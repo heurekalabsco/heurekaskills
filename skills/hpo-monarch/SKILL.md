@@ -9,12 +9,12 @@ tags: [public-data, human-genetics, phenotyping, rare-disease]
 covers: [human phenotype ontology, hpo, hp.obo, phenotype.hpoa, hpoa, genes_to_phenotype, phenotype annotation, rare disease, mendelian disease, monarch initiative, monarch kg, knowledge graph, mondo, omim, orphanet, orphadata, decipher, ncbi gene, hgnc, gene-disease association, disease-phenotype association, gene-phenotype association, not qualifier, negated, obsolete term, alt_id, ontology descendants, seizure, marfan syndrome, human]
 papers: [doi:10.1093/nar/gkad1005, doi:10.1093/nar/gkad1082]
 access: [open]
-datasets: [https://github.com/obophenotype/human-phenotype-ontology/releases/download/v2026-09-01/hp.obo, https://github.com/obophenotype/human-phenotype-ontology/releases/download/v2026-09-01/phenotype.hpoa, https://github.com/obophenotype/human-phenotype-ontology/releases/download/v2026-09-01/genes_to_disease.txt, https://api.monarchinitiative.org/v3/api/version, https://data.monarchinitiative.org/monarch-kg/2026-11-11/tsv/all_associations/causal_gene_to_disease_association.all.tsv.gz]
+datasets: [https://github.com/obophenotype/human-phenotype-ontology/releases/download/v2026-09-01/hp.obo, https://github.com/obophenotype/human-phenotype-ontology/releases/download/v2026-09-01/phenotype.hpoa, https://github.com/obophenotype/human-phenotype-ontology/releases/download/v2026-09-01/genes_to_disease.txt, https://github.com/obophenotype/human-phenotype-ontology/releases/download/v2026-09-01/genes_to_phenotype.txt, https://api.monarchinitiative.org/v3/api/version]
 allowed-tools: Read, Write, Edit, Bash
 verified:
-  date: 2026-11-19
-  against: HPO release v2026-09-01 (hp.obo data-version hp/releases/2026-09-01, phenotype.hpoa version 2026-09-02) / Monarch API 1.32.0 on Monarch KG 2026-11-11 / Python 3.12 standard library only / curl 8 / macOS arm64
-  executed: 9
+  date: 2026-11-24
+  against: HPO release v2026-09-01 (hp.obo data-version hp/releases/2026-09-01, phenotype.hpoa version 2026-09-02) / MONDO SSSOM mappings 2026-10-04 / Monarch API 1.32.0 on Monarch KG 2026-11-11 / Python 3.12 standard library only / curl 8 / macOS arm64
+  executed: 10
   unverified: 0
 ---
 
@@ -40,35 +40,87 @@ No account or key for either. Everything below runs on the Python standard libra
 
 ## Licence and terms — read before you redistribute
 
-**HPO.** The HPO licence page (https://hpo.jax.org/license, a single-page app; the text is served
-from its JavaScript bundle) says the files "are freely available" and that "anyone can download
-the HPO and use the ontologies or other HPO files under three conditions": that the HPO
-Consortium is acknowledged and cited, that any HPO file displayed publicly includes its date or
-version, and that "neither the content of the HPO file(s) nor the logical relationships embedded
-within the HPO file(s) be altered in any way". It also asks users to state "This service/product
-uses the Human Phenotype Ontology (version information)" in their online presence. There is no
-non-commercial clause on the files. The same site's separate website terms restrict copying
-*website content* to "personal, noncommercial use"; that clause covers pages on hpo.jax.org,
-not the release files on GitHub. So: cite, carry the version (the helper keeps it), and do not
-ship a modified `hp.obo` under the HPO name — derived tables are fine, an edited ontology is not.
+**HPO.** The licence page is https://hpo.jax.org/license. It is a single-page app that answers
+HTTP `404` to a plain fetch, so the text below was read from the JavaScript bundle it renders
+from (`chunk-ML2UL3JR.js`, read 2026-11-19 and again 2026-11-24, unchanged); re-read it in a
+browser before relying on it. It opens:
 
-**OMIM-derived content.** In `phenotype.hpoa` about 170,000 rows are keyed on `OMIM:` disease
-ids. The annotations themselves are HPO curation (see the `biocuration` column) released under
-HPO's terms; the disease ids and names name OMIM entries. OMIM's own data — its clinical text and
-its `morbidmap` gene map — is a separate product from Johns Hopkins, downloadable only with a
-registered key, and its download terms require a licence for commercial use and for
-redistribution (omim.org answers automated clients with a Cloudflare `403`, so read the terms
-there in a browser). HPO's `genes_to_disease.txt` takes its OMIM gene links from NCBI's
-`mim2gene_medgen`, not from OMIM's files.
+> All of the following license restrictions apply to all files provided by the HPO project:
+> 1. The HPO vocabularies, annotation files, tools and documentation are freely available.
+> 2. The HPO is copyrighted to protect the integrity of the vocabularies, which means that
+>    changes to the HPO vocabularies need to be done by HPO developers. However, anyone can
+>    download the HPO and use the ontologies or other HPO files under three conditions:
+>    - That the Human Phenotype Ontology Consortium is **acknowledged** and **cited** properly.
+>    - That any HPO Consortium file(s) displayed publicly *include the date(s) and/or version
+>      number(s)* of the relevant HPO file(s).
+>    - That neither the content of the HPO file(s) nor the logical relationships embedded within
+>      the HPO file(s) be altered in any way. (Content additions and modifications have to be
+>      suggested using our issue tracker.)
 
-**Monarch.** The Monarch app and API code are BSD-3-Clause. Monarch states no single licence for
-the graph's data: its terms page sends you to per-source licensing, and the graph's own
-`NOTICE.md` lists attribution obligations that pass to anyone redistributing it. In practice:
-Orphanet-sourced edges are CC BY 4.0 ("Data: Orphadata … licensed under CC BY 4.0"), HPO-sourced
-edges carry HPO's terms above, and edges whose `primary_knowledge_source` is `infores:omim` on
-gene–disease associations come from OMIM's key-gated `morbidmap` download. Before redistributing
-Monarch output, group it by `primary_knowledge_source` and check each source's terms; for
-commercial redistribution of OMIM-sourced edges, OMIM's licence applies.
+It also asks users to state "This service/product uses the Human Phenotype Ontology (version
+information)" in their online presence.
+
+What that does and does not settle:
+
+- **The licence page sets no non-commercial condition** — its three conditions are attribution,
+  versioning and no alteration. But a **separate** page on the same site, the Warranty,
+  Disclaimer, and Copyright Notice, says the HPO Site and its content "are to be used only for
+  research and educational purposes" and that "The Jackson Laboratory authorizes you to view or
+  download a single copy of the Content on the HPO Site solely for your personal, noncommercial
+  use. Any reproduction or use for commercial purpose is prohibited without the prior express
+  written permission of The Jackson Laboratory." *Our reading* is that this second page governs
+  the website — its subject throughout is "the HPO Site and the Content" — while the licence page
+  governs the release files, which is the page `hp.obo` itself points at
+  (`property_value: terms:license https://hpo.jax.org/app/license`). That is a reading, not
+  something either page states, and HPO has not reconciled them. A commercial user relying on
+  the files should get JAX's written position rather than ours; both pages were read 2026-11-24.
+- **The no-alteration condition applies to every HPO file**, not just `hp.obo`: the restrictions
+  are stated for "all files provided by the HPO project" and for "the content of the HPO
+  file(s)". So keep the downloaded files byte-identical. *Our reading* is that a derived table
+  of your own — a filtered join, written to your own path under your own name, carrying the
+  release version — is not an altered HPO file; the page does not say so, and that reading is
+  what the `## Get the files` route relies on. If you need certainty, ask HPO's issue tracker.
+  Do not write derived output into the folder holding the release files, and do not redistribute
+  anything as an HPO file.
+
+**OMIM-derived content — this reaches the annotation files, not just Monarch.** HPO's annotation
+documentation (https://obophenotype.github.io/human-phenotype-ontology/annotations/phenotype_hpoa/,
+read 2026-11-24) says of the `evidence` column:
+
+> Annotations that have been extracted by parsing the Clinical Features sections of the omim.txt
+> file are assigned the evidence code IEA (inferred from electronic annotation). Please note that
+> you need to contact OMIM in order to reuse these annotations in other software products.
+
+In v2026-09-01 that is **30,061 of the 286,651 rows** (10.5%) of `phenotype.hpoa` — every `IEA`
+row with an `OMIM:` disease id, across 3,946 diseases (the only other `IEA` rows are 246
+DECIPHER ones). They are not a separate file: they sit in `phenotype.hpoa` beside the `PCS` and
+`TAS` rows, they propagate into any gene → phenotype table built from it (7.6% of the rows in the
+one built below), and they are among the `infores:omim` disease → phenotype edges Monarch serves.
+**Split them out or flag them**, which is why `evidence` is a column in every derived table in
+this skill — and if your product reuses them, HPO's own instruction is to contact OMIM first.
+
+`evidence == "IEA"` is the test. The `biocuration` column is not: only 20,777 of the 30,061
+OMIM-`IEA` rows are stamped `HPO:iea`, while 30,568 rows carry that stamp in total — so it both
+misses OMIM-`IEA` rows and appears on rows that are not.
+
+OMIM's own products — the clinical text and the `morbidmap` gene map — are separate, from Johns
+Hopkins, and downloadable only with a registered key. **Inherited, not verified:** secondary
+sources say OMIM requires a licence for commercial use and for redistribution. omim.org answers
+scripted clients with a Cloudflare `403`, so we could not read
+https://www.omim.org/help/agreement or the download page directly; read them in a browser before
+acting. HPO's `genes_to_disease.txt` takes its OMIM gene links from NCBI's `mim2gene_medgen`, not
+from OMIM's own files.
+
+**Monarch.** The Monarch app and API **code** is BSD-3-Clause (its repository's LICENSE, and the
+"License BSD-3-Clause" line at the foot of each ingest page on
+https://monarch-app.monarchinitiative.org/Sources/ — that line is the ingest *code*'s licence,
+not the licence of the data that ingest pulls in; OMIM data is not BSD-3-Clause). Monarch states
+no single licence for the graph's data: its terms page sends you to per-source licensing, and the
+graph's own `NOTICE.md` lists attribution obligations that pass to anyone redistributing it. In
+practice: Orphanet-sourced edges are CC BY 4.0 ("Data: Orphadata … licensed under CC BY 4.0"),
+HPO-sourced edges carry HPO's terms above including the IEA caveat, and `infores:omim` on
+gene–disease associations is OMIM's key-gated `morbidmap` download. Before redistributing Monarch
+output, group it by `primary_knowledge_source` and check each source's terms.
 
 Monarch's terms also say its tools "should not be used for direct diagnostic use or medical
 decision-making". Neither source is a clinical product.
@@ -103,7 +155,8 @@ decision-making". Neither source is a clinical product.
 
 ## The helper
 
-Every block below imports this. Save it as `hpo_tools.py`.
+Save it as `hpo_tools.py`. Every block in the sections below imports it; `## Try it` deliberately
+does not, so that it can be pasted on its own.
 
 ```python
 # hpo_tools.py
@@ -414,13 +467,76 @@ edge: these are HPO's annotations of OMIM diseases (`aggregator_knowledge_source
 ## Joining across sources: ids, with the right prefix
 
 Every join in this skill keys on identifiers. Disease and phenotype names drift between releases
-and sources; ids do not. Measured on v2026-09-01: of the 12,880 diseases in `phenotype.hpoa`,
-matching the disease name to a MONDO label agreed with the MONDO id mapping for 7,431, found no
-label for 5,222, and **picked a different MONDO disease for 132** — `OMIM:106210` "Aniridia"
-label-matches the umbrella `MONDO:0019172` (aniridia), while its id maps to the specific
-`MONDO:0024507` (aniridia 1); `OMIM:227500` "Factor VII deficiency" label-matches
-`MONDO:0002244` (factor VII deficiency, which includes acquired forms) while its id maps to
-`MONDO:0009211` (congenital factor VII deficiency).
+and sources; ids do not. Measure it rather than taking it on trust — this block scores the
+12,880 diseases of `phenotype.hpoa` v2026-09-01 against the **dated MONDO SSSOM crosswalk
+`2026-10-04`** from Monarch's mapping archive — the one Monarch KG 2026-11-11 ingested; MONDO's
+own ontology release (2026-11-03) publishes no SSSOM asset, so this dated table is what can be
+pinned. The matching rule: `disease_name` to a MONDO label by exact string equality after
+lowercasing and stripping, MONDO labels taken from the file's `subject_label` column (every
+MONDO term carrying at least one mapping), scoring only diseases whose own id has exactly one
+`skos:exactMatch` MONDO id, and requiring the label's match set to equal the id's:
+
+```python
+import collections, csv, os, urllib.request
+import hpo_tools as h
+
+MAPPINGS = "2026-10-04"            # Monarch's dated SSSOM archive, not a MONDO ontology release
+sssom = f"mondo-{MAPPINGS}.sssom.tsv"
+if not os.path.exists(sssom):
+    urllib.request.urlretrieve(
+        f"https://data.monarchinitiative.org/mappings/{MAPPINGS}/mondo.sssom.tsv", sssom)
+
+with open(sssom, encoding="utf-8") as fh:
+    maps = list(csv.DictReader([l for l in fh if not l.startswith("#")], delimiter="\t"))
+exact = collections.defaultdict(set)        # non-MONDO id -> MONDO ids
+by_label = collections.defaultdict(set)     # lowercased MONDO label -> MONDO ids
+for m in maps:
+    by_label[m["subject_label"].strip().lower()].add(m["subject_id"])
+    if m["predicate_id"] == "skos:exactMatch":
+        exact[m["object_id"]].add(m["subject_id"])
+
+diseases = {r["database_id"]: r["disease_name"] for r in h.read_tsv(h.download("phenotype.hpoa"))}
+tally, wrong = collections.Counter(), []
+for did, name in diseases.items():
+    ids = exact.get(did.replace("ORPHA:", "Orphanet:"), set())
+    if len(ids) != 1:
+        tally["no single MONDO id for the disease id"] += 1
+        continue
+    hit = by_label.get(name.strip().lower(), set())
+    if not hit:
+        tally["label matches nothing"] += 1
+    elif hit == ids:
+        tally["label agrees with the id"] += 1
+    else:
+        tally["label picks a DIFFERENT disease"] += 1
+        wrong.append((did, name, sorted(ids)[0], sorted(hit)[0]))
+print("diseases:", len(diseases), "| mappings", MAPPINGS)
+for k, v in tally.most_common():
+    print(f"  {v:6d}  {k}")
+labels = {m["subject_id"]: m["subject_label"] for m in maps}
+for did, name, by_id, by_name in sorted(wrong)[:3]:
+    print(f"  {did} {name!r}: id -> {by_id} {labels[by_id]!r}, label -> {by_name} {labels[by_name]!r}")
+```
+
+```
+diseases: 12880 | mappings 2026-10-04
+    7439  label agrees with the id
+    5214  label matches nothing
+     132  label picks a DIFFERENT disease
+      95  no single MONDO id for the disease id
+  OMIM:100600 'Acanthosis nigricans': id -> MONDO:0043003 'familial acanthosis nigricans', label -> MONDO:0007035 'acanthosis nigricans'
+  OMIM:104300 'Alzheimer disease': id -> MONDO:0007088 'Alzheimer disease type 1', label -> MONDO:0004975 'Alzheimer disease'
+  OMIM:105150 'Cerebral amyloid angiopathy': id -> MONDO:0007098 'ACys amyloidosis', label -> MONDO:0005620 'cerebral amyloid angiopathy'
+```
+
+132 diseases land on a *different* MONDO record by name, and the failure is systematic rather
+than random: OMIM names the specific entity ("Alzheimer disease" is OMIM's type 1 entry,
+`MONDO:0007088`) while the identical label in MONDO is the broad parent (`MONDO:0004975`). A
+label join therefore quietly climbs the hierarchy. Another 5,214 names match nothing at all, so
+it also drops 40% of the file. The counts move with either release — re-run the block rather than
+quoting these — but the three categories do not, and both other label-matching passes we tried
+(including an earlier run against Monarch's `mappings/latest`) landed within a few rows of
+these.
 
 The id crosswalks, each with its trap:
 
@@ -434,14 +550,25 @@ The id crosswalks, each with its trap:
 ```python
 import hpo_tools as h
 
+LIMIT = 50
+
+def checked(path, **params):
+    """/mappings with the page size stated, and a refusal rather than a silent truncation."""
+    code, d = h.monarch(path, limit=LIMIT, **params)
+    if code != 200:
+        raise RuntimeError(f"{code}: {d}")
+    if d["total"] > len(d["items"]):
+        raise RuntimeError(f"{params}: {d['total']} mappings, only {len(d['items'])} read — page it")
+    return d["items"]
+
 def mondo_for(curie):
     curie = curie.replace("ORPHA:", "Orphanet:")
-    code, d = h.monarch("/mappings", object_id=curie, predicate_id="skos:exactMatch", limit=50)
-    return sorted({m["subject_id"] for m in d["items"]})
+    return sorted({m["subject_id"]
+                   for m in checked("/mappings", object_id=curie, predicate_id="skos:exactMatch")})
 
 def hgnc_for(ncbigene):
-    code, d = h.monarch("/mappings", entity_id=f"NCBIGene:{ncbigene}", limit=50)
-    return sorted({m["subject_id"] for m in d["items"] if m["subject_id"].startswith("HGNC:")})
+    return sorted({m["subject_id"] for m in checked("/mappings", entity_id=f"NCBIGene:{ncbigene}")
+                   if m["subject_id"].startswith("HGNC:")})
 
 for c in ["OMIM:154700", "ORPHA:558", "OMIM:106210", "OMIM:227500"]:
     print(c, "->", mondo_for(c))
@@ -464,46 +591,62 @@ MONDO:0007947 Marfan syndrome ['OMIM:154700', 'Orphanet:284963', 'Orphanet:558']
 
 ## Get the files
 
-**The pinned HPO release** — the ontology and the three annotation files, with a manifest of
-sizes, checksums and the version line each file carries, plus a gene → phenotype table rebuilt
-with NOT rows removed and `aspect` kept so you can filter to `P`:
+**The pinned HPO release** — the ontology and the three annotation files left untouched in their
+own folder, a manifest of sizes, checksums and the version line each file carries, and, written
+to a **separate** folder under its own name, a gene → phenotype table with NOT rows removed,
+`aspect` kept so you can filter to `P`, and the OMIM-`IEA` rows split into their own file so the
+reuse condition quoted above travels with them:
 
 ```python
 import collections, csv, hashlib, json, os
 import hpo_tools as h
 
 NAMES = ["hp.obo", "phenotype.hpoa", "genes_to_disease.txt", "genes_to_phenotype.txt"]
-manifest = {"release": h.RELEASE, "source": h.HPO,
-            "terms": "https://hpo.jax.org/license — cite HPO, show this version, do not alter the files",
+RELEASE_DIR = f"hpo-{h.RELEASE}"        # the downloaded HPO files: never written to
+DERIVED_DIR = "phenotype-tables"        # our own output, under our own name
+os.makedirs(DERIVED_DIR, exist_ok=True)
+
+manifest = {"hpo_release": h.RELEASE, "source": h.HPO,
+            "hpo_terms": "https://hpo.jax.org/license — acknowledge and cite HPO, publish this "
+                         "version with any displayed file, do not alter the files",
+            "omim_iea": "rows with evidence=IEA and an OMIM: disease id are parsed from OMIM "
+                        "clinical features; HPO says to contact OMIM to reuse them in a product",
             "files": []}
 for n in NAMES:
-    p = h.download(n)
+    p = h.download(n)                                  # into RELEASE_DIR, unmodified
     with open(p, encoding="utf-8") as fh:
         head = [l.strip() for l, _ in zip(fh, range(30)) if l.startswith(("data-version", "#version", "#date"))]
     manifest["files"].append({"name": n, "bytes": os.path.getsize(p),
                               "sha256": hashlib.sha256(open(p, "rb").read()).hexdigest(), "header": head})
-out = f"hpo-{h.RELEASE}"
-json.dump(manifest, open(f"{out}/MANIFEST.json", "w"), indent=1)
+json.dump(manifest, open(f"{DERIVED_DIR}/MANIFEST.json", "w"), indent=1)
 
-onto = h.load_obo(f"{out}/hp.obo")
+onto = h.load_obo(f"{RELEASE_DIR}/hp.obo")
 genes = collections.defaultdict(set)
-for r in h.read_tsv(f"{out}/genes_to_disease.txt"):
+for r in h.read_tsv(f"{RELEASE_DIR}/genes_to_disease.txt"):
     genes[r["disease_id"]].add((r["ncbi_gene_id"], r["gene_symbol"], r["association_type"]))
-n = 0
-with open(f"{out}/gene_phenotype_positive.tsv", "w", newline="") as fh:
-    w = csv.writer(fh, delimiter="\t")
-    w.writerow(["ncbi_gene_id", "gene_symbol", "association_type", "hpo_id", "hpo_name", "aspect",
-                "disease_id", "frequency", "evidence", "reference"])
-    for r in h.read_tsv(f"{out}/phenotype.hpoa"):
-        if r["qualifier"] == "NOT":
-            continue
-        for gid, sym, kind in sorted(genes.get(r["database_id"], ())):
-            w.writerow([gid, sym, kind, r["hpo_id"], onto["terms"][r["hpo_id"]]["name"], r["aspect"],
-                        r["database_id"], r["frequency"], r["evidence"], r["reference"]])
-            n += 1
+
+COLS = ["ncbi_gene_id", "gene_symbol", "association_type", "hpo_id", "hpo_name", "aspect",
+        "disease_id", "frequency", "evidence", "reference"]
+counts = collections.Counter()
+open_files = {k: open(f"{DERIVED_DIR}/gene_phenotype_{k}.tsv", "w", newline="") for k in ("open", "omim_iea")}
+writers = {k: csv.writer(fh, delimiter="\t") for k, fh in open_files.items()}
+for w in writers.values():
+    w.writerow(COLS)
+for r in h.read_tsv(f"{RELEASE_DIR}/phenotype.hpoa"):
+    if r["qualifier"] == "NOT":
+        continue
+    bucket = "omim_iea" if r["evidence"] == "IEA" and r["database_id"].startswith("OMIM:") else "open"
+    for gid, sym, kind in sorted(genes.get(r["database_id"], ())):
+        writers[bucket].writerow([gid, sym, kind, r["hpo_id"], onto["terms"][r["hpo_id"]]["name"],
+                                  r["aspect"], r["database_id"], r["frequency"], r["evidence"],
+                                  r["reference"]])
+        counts[bucket] += 1
+for fh in open_files.values():
+    fh.close()
 for f in manifest["files"]:
     print(f["name"], f["bytes"], f["sha256"][:12], f["header"])
-print(n, "rows in gene_phenotype_positive.tsv")
+print(dict(counts), "rows;", round(100 * counts["omim_iea"] / sum(counts.values()), 1), "% OMIM-IEA")
+print(sorted(os.listdir(DERIVED_DIR)), "| release folder untouched:", sorted(os.listdir(RELEASE_DIR)))
 ```
 
 ```
@@ -511,12 +654,17 @@ hp.obo 10863613 93dace952fcb ['data-version: hp/releases/2026-09-01']
 phenotype.hpoa 35816037 e89aa39c8f97 ['#version: 2026-09-02']
 genes_to_disease.txt 1492039 7937a1b92779 []
 genes_to_phenotype.txt 20821704 507a17bff9c4 []
-333807 rows in gene_phenotype_positive.tsv
+{'open': 308320, 'omim_iea': 25487} rows; 7.6 % OMIM-IEA
+['MANIFEST.json', 'gene_phenotype_omim_iea.tsv', 'gene_phenotype_open.tsv'] | release folder untouched: ['genes_to_disease.txt', 'genes_to_phenotype.txt', 'hp.obo', 'phenotype.hpoa']
 ```
 
 One row per annotation row × linked gene, so a gene–phenotype pair recurs when a disease has
 several annotation rows for the term (different onset, frequency or source) or the gene has
-several links to the disease; the distinct (gene, phenotype, disease) count is 333,157.
+several links to the disease; the distinct (gene, phenotype, disease) count across both files is
+333,157. The 25,487 rows in `gene_phenotype_omim_iea.tsv` are what a product would have to clear
+with OMIM, and they are invisible in `genes_to_phenotype.txt`, which has no evidence column at
+all. (7.6% here against 10.5% of `phenotype.hpoa`, because each annotation row is multiplied by
+the genes linked to its disease and OMIM-`IEA` diseases carry fewer gene links on average.)
 `genes_to_disease.txt` and `genes_to_phenotype.txt` carry no version line, so the manifest's
 release tag and checksum are what identify them.
 
@@ -557,6 +705,9 @@ you would rather query it locally than page an API.
 | `https://hpo.jax.org/license`, `/app/license` | HTTP `404` with the app shell; the licence text is rendered by JavaScript | read it in a browser; quote it with the date |
 | `purl.obolibrary.org/obo/hp/hpoa/phenotype.hpoa` | redirects to `releases/latest` — moves under you | `releases/download/v2026-09-01/...` or the dated PURL |
 | `genes_to_phenotype.txt` as "genes with this phenotype" | includes 826 rows that exist only because of a NOT annotation | rebuild from `genes_to_disease.txt` + `phenotype.hpoa` (above) |
+| `genes_to_phenotype.txt` when the reuse terms matter | no `evidence` column, so the 30,061 OMIM-`IEA` rows are indistinguishable | rebuild from `phenotype.hpoa` and keep `evidence` |
+| `biocuration` as the OMIM-`IEA` marker | 20,777 of the 30,061 carry `HPO:iea`, and 30,568 rows carry it in all | `evidence == "IEA"` and an `OMIM:` disease id |
+| `purl.obolibrary.org/obo/mondo/releases/<date>/mondo.sssom.tsv` | `404` — MONDO's release assets have no SSSOM table | `data.monarchinitiative.org/mappings/<date>/mondo.sssom.tsv` |
 | Monarch `/association` with no `limit` | 20 rows, `total` says thousands | `associations()` pages at 500 and checks the count |
 | Monarch `limit=501` or more | `422` | 500 and `offset` |
 | Monarch `object=HP:…` expecting the exact term | descendants included (`direct` defaults to false): 5,350 vs 2,561 for seizure | `direct=true`, or keep the default and say so |
@@ -569,37 +720,128 @@ you would rather query it locally than page an API.
 ## Try it
 
 **Data.** HPO release `v2026-09-01` from GitHub — `hp.obo` (11 MB), `phenotype.hpoa` (36 MB),
-`genes_to_disease.txt` (1.5 MB), `genes_to_phenotype.txt` (21 MB) — free to use under the HPO
-licence quoted above; and the live Monarch v3 API. No account, no key. The first run took about
-five minutes on 2026-11-19, almost all of it downloading; reruns reuse the files. Confirmed
-reachable 2026-11-19.
+`genes_to_disease.txt` (1.5 MB), `genes_to_phenotype.txt` (21 MB) — downloadable by anyone under
+the HPO licence quoted above (cite HPO, keep the version, do not alter the files; the OMIM-`IEA`
+rows carry HPO's contact-OMIM condition, and the block below counts them rather than reusing
+them); and the live Monarch v3 API. No account, no key. A cold run took 2 min 51 s on 2026-11-24,
+almost all of it downloading; reruns reuse the files. Confirmed reachable 2026-11-24.
 
-**Run.** In a fresh directory, with `hpo_tools.py` from *The helper* saved there.
+**Run.** One block, in a fresh directory. Standard library only, nothing else to set up — it
+repeats the few helper functions it needs so it can be pasted on its own.
 
 ```python
-import collections, hpo_tools as h
+import collections, csv, json, os, shutil, urllib.error, urllib.parse, urllib.request
 
-onto = h.load_obo(h.download("hp.obo"))
-hpoa = h.read_tsv(h.download("phenotype.hpoa"))
-g2d = h.read_tsv(h.download("genes_to_disease.txt"))
-g2p = h.read_tsv(h.download("genes_to_phenotype.txt"))
+REL = "v2026-09-01"
+HPO = f"https://github.com/obophenotype/human-phenotype-ontology/releases/download/{REL}"
+MON = "https://api.monarchinitiative.org/v3/api"
+
+def get(name):                                     # download once, keep the file byte-identical
+    os.makedirs(f"hpo-{REL}", exist_ok=True)
+    dest = f"hpo-{REL}/{name}"
+    if not os.path.exists(dest):
+        with urllib.request.urlopen(f"{HPO}/{name}", timeout=900) as r, open(dest + ".part", "wb") as o:
+            shutil.copyfileobj(r, o)
+        os.replace(dest + ".part", dest)
+    return dest
+
+def read_tsv(path):
+    with open(path, encoding="utf-8") as fh:
+        return list(csv.DictReader([l for l in fh if not l.startswith("#")], delimiter="\t"))
+
+def api(path, **q):
+    url = f"{MON}{path}" + (f"?{urllib.parse.urlencode(q, doseq=True)}" if q else "")
+    try:
+        with urllib.request.urlopen(url, timeout=90) as r:
+            return r.status, json.load(r)
+    except urllib.error.HTTPError as e:
+        return e.code, e.read().decode("utf-8", "replace")[:200]
+
+def page_all(**q):                                 # every row, 500 at a time, count checked
+    rows, off = [], 0
+    while True:
+        code, d = api("/association", limit=500, offset=off, **q)
+        assert code == 200, d
+        rows += d["items"]; off += 500
+        if off >= d["total"] or not d["items"]:
+            break
+    assert len(rows) == d["total"] == len({r["id"] for r in rows}), f"{len(rows)} of {d['total']}"
+    return rows
+
+terms, alt, version, cur = {}, {}, None, None      # hp.obo, [Term] stanzas only
+for line in open(get("hp.obo"), encoding="utf-8"):
+    line = line.rstrip("\n")
+    if line.startswith("data-version: "):
+        version = line.split(": ", 1)[1]
+    if line.startswith("["):
+        cur = {"is_a": [], "alt_id": [], "obsolete": False, "replaced_by": [], "consider": []} \
+            if line == "[Term]" else None
+        continue
+    if cur is None or ": " not in line:
+        continue
+    k, v = line.split(": ", 1)
+    if k == "id":
+        terms[v] = cur
+    elif k == "name":
+        cur["name"] = v
+    elif k in ("is_a", "alt_id", "replaced_by", "consider"):
+        cur[k].append(v.split(" ", 1)[0])
+    elif k == "is_obsolete":
+        cur["obsolete"] = v == "true"
+kids = collections.defaultdict(set)
+for tid, t in terms.items():
+    if not t["obsolete"]:
+        for p in t["is_a"]:
+            kids[p].add(tid)
+    for a in t["alt_id"]:
+        alt[a] = tid
+
+def resolve(tid):
+    t = terms.get(tid)
+    if t and not t["obsolete"]:
+        return tid, "current"
+    if t and len(t["replaced_by"]) > 1:
+        return None, "ambiguous"
+    if t and t["replaced_by"]:
+        return t["replaced_by"][0], "replaced_by"
+    if tid in alt and not terms[alt[tid]]["obsolete"]:
+        return alt[tid], "alt_id"
+    return None, "obsolete" if t else "unknown id"
+
+def descendants(root):
+    out, stack = {root}, [root]
+    while stack:
+        for k in kids.get(stack.pop(), ()):
+            if k not in out:
+                out.add(k); stack.append(k)
+    return out
+
+hpoa = read_tsv(get("phenotype.hpoa"))
+g2d = read_tsv(get("genes_to_disease.txt"))
+g2p = read_tsv(get("genes_to_phenotype.txt"))
 
 # 1. the release you think you have
-assert onto["version"] == "hp/releases/2026-09-01"
+assert version == "hp/releases/2026-09-01"
 
-# 2. obsolete and merged ids resolve, ambiguous ones do not
-assert h.resolve(onto, "HP:0034653") == ("HP:0033303", "replaced_by")
-assert h.resolve(onto, "HP:0410382")[0] is None
-assert h.resolve(onto, "HP:0000535")[0] is None
+# 2. obsolete and merged ids resolve; ambiguous and consider-only ones do not
+assert resolve("HP:0034653") == ("HP:0033303", "replaced_by")
+assert resolve("HP:0001425") == ("HP:0000005", "replaced_by")
+assert resolve("HP:0410382")[0] is None and resolve("HP:0000535")[0] is None
 
 # 3. exact term vs descendants
-sub = h.descendants(onto, "HP:0001250")
+sub = descendants("HP:0001250")
 pos = [r for r in hpoa if r["qualifier"] != "NOT"]
 exact = {r["database_id"] for r in pos if r["hpo_id"] == "HP:0001250"}
 deep = {r["database_id"] for r in pos if r["hpo_id"] in sub}
 assert exact < deep
 
-# 4. genes_to_phenotype.txt turns NOT annotations into positive rows
+# 4. OMIM-IEA rows, which HPO says to clear with OMIM before reuse, are mixed into the file
+iea_omim = [r for r in hpoa if r["evidence"] == "IEA" and r["database_id"].startswith("OMIM:")]
+assert iea_omim and all(r["aspect"] for r in iea_omim)
+stamped = sum(1 for r in iea_omim if "HPO:iea" in r["biocuration"])
+assert stamped < len(iea_omim), "biocuration does not identify every OMIM-IEA row; use evidence"
+
+# 5. genes_to_phenotype.txt turns NOT annotations into positive rows
 genes = collections.defaultdict(set)
 for r in g2d:
     genes[r["disease_id"]].add(r["ncbi_gene_id"].removeprefix("NCBIGene:"))
@@ -609,31 +851,35 @@ shipped = {(r["ncbi_gene_id"], r["hpo_id"], r["disease_id"]) for r in g2p}
 assert both == shipped
 assert ("2896", "HP:0001297", "ORPHA:100070") in shipped - positive
 
-# 5. Monarch: version, descendants by default, the 20-row default page, the 500 cap, paging
-code, v = h.monarch("/version")
+# 6. Monarch: version, descendants by default, the 20-row default page, the 500 cap, paging
+code, v = api("/version")
 CAT = "biolink:DiseaseToPhenotypicFeatureAssociation"
-t_direct = h.monarch("/association", object="HP:0001250", category=CAT, direct="true", limit=0)[1]["total"]
-t_deep = h.monarch("/association", object="HP:0001250", category=CAT, limit=0)[1]["total"]
-first = h.monarch("/association", object="HP:0001250", category=CAT)[1]
+t_direct = api("/association", object="HP:0001250", category=CAT, direct="true", limit=0)[1]["total"]
+t_deep = api("/association", object="HP:0001250", category=CAT, limit=0)[1]["total"]
+first = api("/association", object="HP:0001250", category=CAT)[1]
 assert t_deep > t_direct and len(first["items"]) == 20 < first["total"]
-assert h.monarch("/association", object="HP:0001250", limit=501)[0] == 422
-rows = h.associations(object="HP:0001250", category=CAT, direct="true")
+assert api("/association", object="HP:0001250", limit=501)[0] == 422
+rows = page_all(object="HP:0001250", category=CAT, direct="true")
 assert len(rows) == t_direct and all(r["object"] == "HP:0001250" for r in rows)
 neg = [r for r in rows if r["negated"] is True]
 assert neg, "Monarch returns negated has_phenotype rows; filter them"
 
-# 6. the NOT row survives in Monarch as negated, on the MONDO id, not as a gene edge
-mondo = h.monarch("/mappings", object_id="Orphanet:100070", predicate_id="skos:exactMatch")[1]["items"][0]["subject_id"]
-edge = h.monarch("/association", subject=mondo, object="HP:0001297", direct="true")[1]["items"]
+# 7. the NOT row survives in Monarch as negated, on the MONDO id, not as a gene edge
+code, m = api("/mappings", object_id="Orphanet:100070", predicate_id="skos:exactMatch", limit=50)
+assert m["total"] == len(m["items"]) == 1, f"{m['total']} mappings — read them all before picking"
+mondo = m["items"][0]["subject_id"]
+edge = api("/association", subject=mondo, object="HP:0001297", direct="true")[1]["items"]
 assert [e["negated"] for e in edge] == [True]
-assert h.monarch("/association", subject="HGNC:4601", object="HP:0001297", direct="true")[1]["total"] == 0
+assert api("/association", subject="HGNC:4601", object="HP:0001297", direct="true")[1]["total"] == 0
 
-# 7. prefixes: ORPHA: is not Orphanet:, OMIM is not a Monarch entity
-assert h.monarch("/mappings", object_id="ORPHA:100070")[1]["total"] == 0
-assert h.monarch("/entity/OMIM:619340")[0] == 404
+# 8. prefixes: ORPHA: is not Orphanet:, OMIM is not a Monarch entity
+assert api("/mappings", object_id="ORPHA:100070")[1]["total"] == 0
+assert api("/entity/OMIM:619340")[0] == 404
 
-print("HPO", onto["version"], "| hpoa rows", len(hpoa), "| NOT", len(hpoa) - len(pos))
+print("HPO", version, "| hpoa rows", len(hpoa), "| NOT", len(hpoa) - len(pos))
 print("seizure subtree", len(sub), "terms | diseases exact", len(exact), "| + descendants", len(deep))
+print("OMIM-IEA rows", len(iea_omim), "| of those stamped HPO:iea", stamped,
+      "| contact OMIM before reusing them")
 print("genes_to_phenotype", len(shipped), "| only via NOT", len(shipped - positive))
 print("Monarch", v["monarch_api_version"], "KG", v["monarch_kg_version"],
       "| seizure direct", t_direct, "| with descendants", t_deep, "| negated", len(neg))
@@ -655,13 +901,16 @@ Invariants — a failure means the skill is wrong:
   returns exactly `total` distinct rows; `direct=true` returns only the queried term.
 - Monarch keeps the NOT as `negated: true` on the MONDO disease and makes no GRN – Stroke gene edge.
 - `ORPHA:` ids have no mapping until rewritten to `Orphanet:`; `/entity/OMIM:…` is `404`.
+- `phenotype.hpoa` contains OMIM-`IEA` rows, and `biocuration` does not mark all of them —
+  the row HPO says to clear with OMIM is identified by `evidence`, and only by `evidence`.
 
-Observed 2026-11-19 — HPO numbers are fixed by the pinned release; Monarch numbers move with each
+Observed 2026-11-24 — HPO numbers are fixed by the pinned release; Monarch numbers move with each
 graph build, so a mismatch there is drift to investigate:
 
 ```
 HPO hp/releases/2026-09-01 | hpoa rows 286651 | NOT 733
 seizure subtree 347 terms | diseases exact 2544 | + descendants 3129
+OMIM-IEA rows 30061 | of those stamped HPO:iea 20777 | contact OMIM before reusing them
 genes_to_phenotype 333983 | only via NOT 826
 Monarch 1.32.0 KG 2026-11-11 | seizure direct 2561 | with descendants 5350 | negated 14
 ORPHA:100070 -> MONDO:0015059 | NOT Stroke kept as negated: True
