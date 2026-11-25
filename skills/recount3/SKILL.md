@@ -12,8 +12,8 @@ access: [open]
 datasets: [https://recount-opendata.s3.amazonaws.com/recount3/release/human/homes_index, https://recount-opendata.s3.amazonaws.com/recount3/release/human/data_sources/sra/gene_sums/15/SRP009615/sra.gene_sums.SRP009615.G026.gz, https://recount-opendata.s3.amazonaws.com/recount3/release/human/data_sources/sra/metadata/15/SRP009615/sra.recount_qc.SRP009615.MD.gz, https://recount-opendata.s3.amazonaws.com/recount3/release/human/data_sources/sra/junctions/15/SRP009615/sra.junctions.SRP009615.ALL.MM.gz, https://recount-opendata.s3.amazonaws.com/recount3/release/human/data_sources/gtex/gene_sums/ER/BLADDER/gtex.gene_sums.BLADDER.G026.gz, https://recount-opendata.s3.amazonaws.com/recount3/release/human/data_sources/gtex/metadata/gtex.recount_project.MD.gz, https://recount-opendata.s3.amazonaws.com/recount3/release/mouse/data_sources/sra/gene_sums/63/SRP170963/sra.gene_sums.SRP170963.M023.gz, https://recount-opendata.s3.amazonaws.com/recount3/release/human/annotations/gene_sums/human.gene_sums.G029.gtf.gz]
 allowed-tools: Read, Write, Edit, Bash
 verified:
-  date: 2026-11-19
-  against: recount-opendata S3 bucket recount3/release (project index rows processed 2019-10-01 to 2025-09-26) / annotations G026 G029 M023 / recount3 R package source on the devel branch, read not run / Python 3.12 stdlib only / curl 8.7.1
+  date: 2026-11-24
+  against: recount-opendata S3 bucket recount3/release (index rows processed 2019-10-01 to 2025-09-26 human, 2020-01-01 to 2026-02-18 mouse) / annotations G026 G029 M023 / ENA portal read_run report / recount3 R package source on the devel branch, read not run / Python 3.12 stdlib only / curl 8.7.1
   executed: 6
   unverified: 1
   unverified_reason: The Bioconductor recount3 block was not run because the package is not installed in the validating environment. Re-run from an R 4.4 or later session with recount3 installed from Bioconductor.
@@ -39,7 +39,8 @@ Three traps cause most wrong recount3 analyses, and none raises an error:
 
 1. **The counts are base-pair coverage sums, not read counts.** A raw cell is roughly
    *read count x read length*. Hand it to a count model unscaled and every library looks
-   36x to 200x deeper than it is, by a factor that differs between studies.
+   tens to hundreds of times deeper than it is (40x and 156x in the two studies measured
+   below), by a factor that differs between studies.
 2. **The annotation is part of the file name, and the gene id version moves with it.**
    `ENSG00000141510.16` (GENCODE v26) and `ENSG00000141510.17` (v29) are the same TP53.
 3. **Sample ids differ by source.** SRA columns are run accessions, GTEx columns are
@@ -54,7 +55,7 @@ The bucket is `s3://recount-opendata`, readable anonymously over plain HTTPS at
 answers every file request with a 302 redirect to the same bucket, and its directory
 URLs return 404. Point code at the bucket.
 
-Every project file follows one grammar:
+Counts and junctions follow one grammar:
 
     {root}/{organism}/data_sources/{source}/{kind}/{shard}/{project}/{source}.{kind}.{project}.{ext}.gz
 
@@ -62,9 +63,22 @@ Every project file follows one grammar:
 |---|---|
 | `organism` | `human`, `mouse` |
 | `source` | `sra`, `gtex`, `tcga` (mouse has `sra` only) |
-| `kind` | `metadata`, `gene_sums`, `exon_sums`, `junctions`, `base_sums` (per-run bigWig coverage) |
+| `kind` | `gene_sums`, `exon_sums`, `junctions` |
 | `shard` | the **last** two characters of the project: `SRP009615` is `15`, `BLADDER` is `ER`, `CHOL` is `OL` |
-| `ext` for counts | the annotation code, below |
+| `ext` | the annotation code for counts, `ALL`/`UNIQUE` plus `ID`/`MM`/`RR` for junctions |
+
+Two kinds do not follow it, and the difference is in the file name, so a path built
+from the table above 404s:
+
+- **Metadata** is `{...}/metadata/{shard}/{project}/{source}.{table}.{project}.MD.gz` —
+  the table name stands where `kind` would, and the word `metadata` never appears in
+  the file name: `sra.recount_qc.SRP009615.MD.gz`, `gtex.gtex.BLADDER.MD.gz`.
+- **base_sums** is one bigWig per run, under a second shard inside the project
+  directory, and it is not gzipped:
+  `{...}/base_sums/{shard}/{project}/{sub}/{source}.base_sums.{project}_{run}.ALL.bw`.
+  The sub-shard is the last two characters of the run id —
+  `base_sums/08/SRP166108/00/sra.base_sums.SRP166108_SRR8076200.ALL.bw`, and for GTEx
+  `base_sums/ER/BLADDER/4L/gtex.base_sums.BLADDER_GTEX-S3XE-1226-SM-4AD4L.1.ALL.bw`.
 
 | code | annotation | organism |
 |---|---|---|
@@ -145,11 +159,12 @@ read of length *L* that lies inside a gene adds *L* to that gene. The R package 
 says so directly ("the raw counts are the sum of base-level coverage"). Two
 consequences:
 
-- **The scale is read length.** For a 36 bp single-end study a raw value is about 36x
-  the reads; for a 2x76 paired-end GTEx sample about 150x. The ratio differs per study,
-  so unscaled raw values are not comparable across studies, and a count model that
-  expects reads (`pydeseq2`, edgeR, limma-voom) is handed libraries 36 to 200 times
-  deeper than were sequenced.
+- **The scale is read length.** Measured against the featureCounts read totals in
+  `recount_qc`: 39.9x the reads in a 36 bp single-end study, 156x in paired-end GTEx
+  BLADDER (mapped length ~150), 105x in TCGA CHOL (~95). The ratio differs per study, so
+  unscaled raw values are not comparable across studies, and a count model that expects
+  reads (`pydeseq2`, edgeR, limma-voom) is handed libraries that many times deeper than
+  were sequenced.
 - **There are two documented ways back**, both computed from `recount_qc`:
   - read-scale counts: `raw / star.average_mapped_length`, what the R package's
     `compute_read_counts()` does (for paired-end runs this length is both mates
@@ -179,8 +194,9 @@ for j, run in enumerate(runs, 1):
     L = float(q["star.average_mapped_length"])
     auc = float(q["bc_auc.all_reads_all_bases"])
     col = [int(r[j]) for r in genes[1:]]
-    # Guard: coverage over genes is a subset of all coverage. If this fails, the QC row
-    # does not describe this column and neither scaling is meaningful (see Trap 1b).
+    # Guard: coverage over genes is a subset of all coverage. An assert, not a filter:
+    # if it fires for any column, distrust the whole project, because the columns that
+    # pass are not thereby trustworthy (see Trap 1b).
     assert sum(col) <= auc, (run, sum(col), auc)
     reads[run] = [round(v / L) for v in col]
     auc_scaled[run] = [round(v * 4e7 / auc) for v in col]
@@ -195,18 +211,35 @@ this study, 1.01 to 1.06 in GTEx BLADDER, 1.09 to 1.16 in TCGA CHOL. They are no
 does not — and they should never be off by a factor of read length. If yours is near
 36, 76, 100 or 150, the coverage was not scaled.
 
-### Trap 1b — sometimes the QC row and the counts disagree
+### Trap 1b — a project whose counts do not describe its runs
 
-In mouse SRP170963 (368 single-cell runs, P7 microglia), 356 count columns hold **more**
-gene coverage than the run's total coverage in `recount_qc`, which cannot happen if both
-describe one alignment. The SRA record decides which is wrong: SRR8249477 sequenced
-32,850 bases according to SRA, and its `gene_sums` column holds over 600 million bases of
-gene coverage. So the count columns do not belong to the runs they are labelled with,
-and no scaling repairs that. We found this in 1 of the 5 projects we read in full and in
-none of 22 more sampled for this check alone (15 human, 7 mouse SRA projects of 3 to 40
-runs each), so it is not common, and it is silent where it happens.
-Keep the `sum(col) <= auc` guard in any loop over projects; it is the cheap check that
-catches this.
+In mouse SRP170963 (368 count columns, P7 microglia), 356 columns hold **more** gene
+coverage than the run's total coverage in `recount_qc`, which cannot happen if both
+describe one alignment. ENA says which side is right: across the 368 runs,
+log10(`bc_auc.all_reads_all_bases`) tracks log10(ENA `base_count`) at r = 0.994, while
+log10(column sum) tracks it at r = 0.046. So the QC and sequencing records agree with
+each other, and the counts agree with neither. SRR8249477 is the extreme case — ENA and
+SRA both record 219 read pairs and 32,850 bases sequenced, and its column holds
+619,738,665 bases of gene coverage.
+
+**What this is remains open.** Mislabelled columns are one hypothesis, and the obvious
+version of it does not fit: the project's columns total 310.5 Gb of gene coverage while
+all 369 runs together sequenced 65.7 Gb (ENA) and their AUC totals 62.1 Gb, so these are
+not this project's own runs in the wrong order. Whatever produced them, the numbers are
+not this study's expression, and no scaling repairs that.
+
+**One bad column condemns the project, not the column.** Twelve columns do pass
+`sum(col) <= auc`, and eight of those also land inside the 0.9 to 1.3 read-scale check
+of Trap 1 (SRR8249289 0.96, SRR8249306 0.97, SRR8249277 1.01, SRR8249468 1.04, and four
+more up to 1.27) — they look healthy by both tests and still carry 0.63 to 0.88 times
+ENA's sequenced bases as *gene* coverage, which no real library reaches. Filtering to
+the columns that pass is how you keep the wrong numbers. Assert the guard, and if it
+fires anywhere in the project, drop the project.
+
+We found this in 1 of the 5 projects we read in full and in none of 22 more sampled for
+this check alone (15 human, 7 mouse SRA projects of 3 to 40 runs each), so it is not
+common, and it is silent where it happens. Note also that `recount_qc` has 369 rows here
+against 368 count columns: SRR8249435 has QC and no counts.
 
 ## Trap 2 — annotation versions and id suffixes
 
@@ -222,9 +255,10 @@ different keys:
 
 Join on the versioned id when both sides come from the same annotation; that is the
 exact key. Strip the suffix only to cross annotations, and know what stripping costs:
-G026 has 45 `_PAR_Y` rows (`ENSG00000002586.18_PAR_Y` is the Y copy of CD99) that
-collapse onto their X-copy id; in SRP009615 and GTEx BLADDER all 45 are all-zero rows. Drop the
-`_PAR_Y` rows before stripping, never after. Do not join on gene symbol: 2,699 symbols
+G026 and G029 each have 45 `_PAR_Y` rows (`ENSG00000002586.18_PAR_Y` is the Y copy of
+CD99 in G026, `.19_PAR_Y` in G029) that collapse onto their X-copy id; in SRP009615 and
+GTEx BLADDER all 45 are all-zero rows. Drop the `_PAR_Y` rows before stripping, never
+after. Do not join on gene symbol: 2,699 symbols
 repeat within G026 alone (`Y_RNA` 831 times).
 
 G026 is the GENCODE build GTEx v8 used, and TP53 is `ENSG00000141510.16` in both; the
@@ -358,6 +392,8 @@ base-level coverage.
 - `https://duffel.rail.bio/recount3/` and every directory under it: 404. Files there
   302 to the S3 bucket; use the bucket.
 - Guessing the shard from the first characters of the project: 404. It is the last two.
+- Building a metadata or `base_sums` path from the counts grammar: 404. Metadata names
+  the table where counts name the kind, and `base_sums` adds a per-run sub-shard.
 - A `recount_pred` table for a GTEx or TCGA project: there is none; only SRA projects
   carry it.
 - Sample ids in the junction `.ID.gz` against count-file columns: no match; they are
@@ -440,24 +476,28 @@ x = [sum(int(r[j]) for r in g2[1:]) / int(Q2[s]["gene_fc_count_all.assigned"]) f
 print("GTEx BLADDER raw / reads: median %.1f, every run paired (mapped/read length = 2)" % statistics.median(x))
 assert statistics.median(x) > 140
 
-# 4. COUNTER-EXAMPLE: a project whose count columns do not describe their runs. In mouse
+# 4. COUNTER-EXAMPLE: a project whose counts do not describe its runs. In mouse
 #    SRP170963 most columns hold MORE gene coverage than the run's total coverage (AUC),
-#    and SRA's own record says SRR8249477 sequenced 32,850 bases. Scaling these columns
-#    by their QC row gives nonsense. Check before you scale.
+#    and SRA's own record says SRR8249477 sequenced 32,850 bases. The columns that pass
+#    the guard are not thereby healthy: one failure condemns the project, so this step
+#    counts the quiet ones too rather than filtering to them.
 _, g3, Q3, _ = project_files("mouse", "sra", "SRP170963", "M023")
 _, sra = table("mouse/data_sources/sra/metadata/63/SRP170963/sra.sra.SRP170963.MD.gz")
 SRA = {r[1]: dict(zip(sra[0], r)) for r in sra[1:]}
-bad = 0
+bad, quiet = 0, 0
 for j, s in enumerate(g3[0][1:], 1):
     raw = sum(int(r[j]) for r in g3[1:])
     if raw > int(Q3[s]["bc_auc.all_reads_all_bases"]):
         bad += 1
+    elif 0.9 < raw / float(Q3[s]["star.average_mapped_length"]) / int(Q3[s]["gene_fc_count_all.assigned"]) < 1.3:
+        quiet += 1  # passes both of Trap 1's checks inside a project that is not usable
     if s == "SRR8249477":
         print(f"SRR8249477              : {raw} bases of gene coverage, "
               f"{SRA[s]['run_total_bases']} bases sequenced (SRA)")
         assert raw > 1000 * int(SRA[s]["run_total_bases"])
-print(f"mouse SRP170963         : {bad} of {len(g3[0]) - 1} runs have gene coverage > total AUC")
-assert bad > 0
+print(f"mouse SRP170963         : {bad} of {len(g3[0]) - 1} columns exceed total AUC, "
+      f"{quiet} more pass both checks and are still not usable")
+assert bad > 0 and quiet > 0
 
 # 5. Annotation versions are different keys. Same gene, different version suffix.
 def gene_ids(ann):
@@ -478,9 +518,11 @@ shared_v = len(set(g26) & set(g29))
 bare = lambda ids: {i.split(".")[0] for i in ids}
 print(f"G026 vs G029 shared ids : {shared_v} versioned, {len(bare(g26) & bare(g29))} after stripping the suffix")
 # Stripping the suffix is not free either: _PAR_Y twins collapse onto their X copy.
-par = [k for k in g26 if k.endswith("_PAR_Y")]
-assert len(bare(g26)) == len(g26) - len(par)
-print(f"G026 _PAR_Y rows        : {len(par)} (collapse onto the X-copy id if you strip the suffix)")
+par = {a: [k for k in ids if k.endswith("_PAR_Y")] for a, ids in (("G026", g26), ("G029", g29))}
+for a, ids in (("G026", g26), ("G029", g29)):
+    assert len(bare(ids)) == len(ids) - len(par[a])
+print(f"_PAR_Y rows G026 / G029 : {len(par['G026'])} / {len(par['G029'])} "
+      "(collapse onto the X-copy id if you strip the suffix)")
 
 # 6. Sample ids differ by source. GTEx columns are SAMPID plus a ".N" run suffix, and the
 #    same SAMPID can be two or three columns.
@@ -518,10 +560,12 @@ print("OK")
 - Per run, gene coverage sum <= `bc_auc.all_reads_all_bases` in a healthy project, and
   raw / `star.average_mapped_length` lands within 0.9 to 1.3 of
   `gene_fc_count_all.assigned`. Raw / assigned reads is on the order of read length,
-  never near 1.
+  never near 1. Both checks passing for a column says nothing about the project: in
+  SRP170963 eight columns pass both.
 - Paired-end runs have `star.average_mapped_length` about twice `avg_len`.
 - The G026 GTF has exactly one gene per row of a G026 gene file; G026 and G029 give TP53
-  different version suffixes; stripping suffixes in G026 loses exactly the `_PAR_Y` rows.
+  different version suffixes; in both, stripping suffixes loses exactly the `_PAR_Y`
+  rows.
 - Every GTEx column id ends in `.N`; junction `.ID.gz` rows are `rail_id`s, and each
   `.MM.gz` column sum equals that run's `junction_coverage`.
 
@@ -533,17 +577,17 @@ raw sum / reads assigned: median 39.9  (read length here: 36 bp)
 raw/L   / reads assigned: min 1.108 max 1.127
 GTEx BLADDER raw / reads: median 156.4, every run paired (mapped/read length = 2)
 SRR8249477              : 619738665 bases of gene coverage, 32850 bases sequenced (SRA)
-mouse SRP170963         : 356 of 368 runs have gene coverage > total AUC
+mouse SRP170963         : 356 of 368 columns exceed total AUC, 8 more pass both checks and are still not usable
 TP53 in G026 / G029     : ['ENSG00000141510.16', 'ENSG00000141510.17']
 G026 vs G029 shared ids : 60482 versioned, 63437 after stripping the suffix
-G026 _PAR_Y rows        : 45 (collapse onto the X-copy id if you strip the suffix)
+_PAR_Y rows G026 / G029 : 45 / 45 (collapse onto the X-copy id if you strip the suffix)
 GTEx columns            : 19214; 146 extra columns share a SAMPID with another column
 junctions               : 281448 x 12, column sums == junction_coverage for all 12
 OK
 ```
 
-If step 4 stops failing its guard, recount3 has repaired SRP170963: replace it with
-another counter-example or drop the step, and say so.
+If step 4 stops finding columns over AUC, or stops finding quiet ones, recount3 has
+changed SRP170963: replace it with another counter-example or drop the step, and say so.
 
 ## Citing it
 
