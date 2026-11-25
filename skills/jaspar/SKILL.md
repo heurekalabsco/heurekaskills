@@ -12,8 +12,8 @@ access: [open]
 datasets: [https://jaspar.elixir.no/download/data/2026/CORE/JASPAR2026_CORE_redundant_pfms_jaspar.txt, https://jaspar.elixir.no/download/data/2026/CORE/JASPAR2026_CORE_non-redundant_pfms_jaspar.txt, https://jaspar.elixir.no/download/data/2026/collections/JASPAR2026_UNVALIDATED_non-redundant_pfms_jaspar.txt, https://jaspar.elixir.no/download/database/JASPAR2026.sql.gz, "https://jaspar.elixir.no/api/v1/matrix/MA0106.3/?format=json"]
 allowed-tools: Read, Write, Edit, Bash
 verified:
-  date: 2026-11-19
-  against: JASPAR 2026 (11th release, PMID 41325984) at jaspar.elixir.no live 2026-11-19 / JASPAR 2024 release files and dump for the pinning check / Python 3.12 standard library only / curl 8 / macOS arm64
+  date: 2026-11-24
+  against: JASPAR 2026 (11th release, PMID 41325984) at jaspar.elixir.no live 2026-11-24 / JASPAR 2024 release files and dump for the pinning and accession-drift checks / Python 3.12 standard library only / curl 8 / macOS arm64
   executed: 5
   unverified: 0
 ---
@@ -35,7 +35,7 @@ formats with `Bio.motifs` and builds PWMs and scores from them.
 
 ## Licence and access
 
-From every page footer of <https://jaspar.elixir.no/about/>, read 2026-11-19:
+From every page footer of <https://jaspar.elixir.no/about/>, read 2026-11-24:
 
 > JASPAR is brought to you by a collaborative effort of several research labs and it is licensed
 > under the Creative Commons Attribution 4.0 International License.
@@ -55,13 +55,21 @@ proteins**:
   JASPAR 2026, 113 of 1,832 multi-version base ids change UniProt accession across versions and 119
   change species. JASPAR's documentation recommends using every profile for the taxon rather than
   only the species of interest, so this is by design — but it means a base id is not a protein.
+  (113 counts only versions that carry a usable accession; 132 if an empty accession counts as a
+  change, 154 if an empty string and a missing protein row are treated as different states.)
 - A **bare base id is a moving pointer**. `/api/v1/matrix/MA0106/` answers 200 with whatever version
   is newest today (`MA0106.3`), so a table keyed on base id silently changes meaning at the next
   release. Store and join on the full versioned id.
 - Ids can disappear: 64 ids are `removed` in 2026 (e.g. `MA0553.1`, `MA1006.2`) and answer `404`;
   `matrix-history` records them. Ids are case-sensitive (`ma0106.3` is `404`).
-- The name under one id can change between releases while the counts stay identical: `MA0089.*`
-  was `MAFG::NFE2L1` in 2024 and is `MAFG::NRF1` in 2026; `MA1540.3` went `NR5A1` → `Nr5a1`.
+- The name under one id can change between releases while the counts stay identical, **and the
+  accession can follow it to a different protein**. `MA0089.*` was `MAFG::NFE2L1` in 2024 and is
+  `MAFG::NRF1` in 2026. The counts and the cited paper are unchanged (PMID 9421508, MafG with
+  TCF11/LCR-F1/Nrf1), but the 2024 dump gives human `MA0089.2`/`.3` the single accession `Q14494`
+  (NFE2L1, whose aliases include NRF1) and the 2026 dump gives them `O15525` + `Q16656` — and
+  `Q16656` is NRF1 *nuclear respiratory factor 1*, a different gene. So an accession join is not
+  immune to a rename: it inherits whatever protein the curators attached to the name, and an
+  ambiguous symbol can move it. `MA1540.3` went `NR5A1` → `Nr5a1` with no accession change.
 
 **Collections.** `CORE` (ids `MA…`) is the curated set. `UNVALIDATED` (ids `UN…`, introduced in
 2020) holds profiles the curators found no orthogonal literature support for; JASPAR's own docs say to
@@ -71,15 +79,19 @@ use them with caution. The API's matrix list
 **Redundant vs non-redundant.** The release files come in two cuts. *Redundant* is every version of
 every base id (CORE 2026: 4,572 matrices over 2,633 base ids). *Non-redundant* is exactly the
 highest version of each base id (2,633) — it does **not** collapse different base ids for the same
-TF: CTCF has three CORE base ids (`MA0139`, `MA1929`, `MA1930`), and 71 names sit on more than one
-base id in the 2026 non-redundant CORE file.
+TF: the name `CTCF` sits on four CORE base ids in the 2026 non-redundant file — `MA0139`, `MA1929`
+and `MA1930`, all human `P49711`, plus `MA0531`, which is *Drosophila* CTCF (`Q9VS55`) — and 71
+names in that file sit on more than one base id.
 
 ## Pin the release
 
 Release files and the database dump live under a year-stamped path and stay downloadable for older
-releases (2022, 2024 and 2026 all answered 200 on 2026-11-19). The REST API does **not** pin: it
-serves the newest release, and its `release=` parameter only knows 2020 and 2022 — `release=2024`
-and `release=1999` silently return 2026 data. So: pin with the files, use the API for lookups.
+releases (2022, 2024 and 2026 all answered 200 on 2026-11-24). The REST API does **not** pin: it
+serves the newest release, and its `release=` parameter has three behaviours. `release=2022` really
+pins (2,430 CORE matrices against 4,572 for 2026). `release=2020`, the only other year the docs
+claim, answers **HTTP 500 with an HTML body**. Every other value, including `release=2024` and
+`release=1999`, is **silently ignored** and returns 2026 data. So: pin with the files, use the API
+for lookups.
 
 ```bash
 curl -s "https://jaspar.elixir.no/api/v1/releases/?format=json&page_size=3" | python3 -c "
@@ -87,7 +99,7 @@ import json, sys
 for r in json.load(sys.stdin)['results']: print(r['year'], r['release_number'], 'PMID', r['pubmed_id'])"
 ```
 
-On 2026-11-19:
+On 2026-11-24:
 
 ```
 2026 11 PMID 41325984
@@ -169,7 +181,7 @@ assert len(set(ids)) == len(ids)
 print(len(ids), "CORE matrices,", len({r["base_id"] for r in core}), "base ids")
 ```
 
-`4572 CORE matrices, 2633 base ids` on 2026-11-19, in about 12 seconds. A 404 (`HTTPError`) raises at
+`4572 CORE matrices, 2633 base ids` on 2026-11-24, in 10 to 15 seconds. A 404 (`HTTPError`) raises at
 once; one non-JSON response to a valid `matrix-history` query was seen and did not repeat, which is
 what the retry is for.
 
@@ -191,9 +203,10 @@ what the retry is for.
 TF names in JASPAR are free text with species-specific case (`RUNX1` human, `Runx1` mouse), dimers
 written `A::B`, and renames between releases. Matching a gene symbol against them goes wrong in a
 specific way: case-folded, 47 names in the 2026 non-redundant CORE file map to more than one set of
-UniProt accessions. The worked case: looking up human RUNX1 by name in the non-redundant file finds `MA0002.3`,
-which is **mouse** Runx1 (`Q03347`); the only matrix carrying the human accession `Q01196` is the
-older `MA0002.1`. A name join hands you the wrong species; an accession join finds the right matrix
+UniProt accessions, counting only the matrices that carry one (56 if the accession-less matrices
+below count as a set of their own). The worked case: looking up human RUNX1 by name in the
+non-redundant file finds `MA0002.3`, which is **mouse** Runx1 (`Q03347`); the only matrix carrying
+the human accession `Q01196` is the older `MA0002.1`. A name join hands you the wrong species; an accession join finds the right matrix
 and tells you it is not the newest one.
 
 `download/database/JASPAR<year>.sql.gz` is written in SQLite syntax (`PRAGMA`, `AUTOINCREMENT`) and
@@ -209,17 +222,22 @@ class, family, type, source, medline…), `MATRIX_HISTORY`, `TFFM`. Things to ha
 - **Dimers carry two accessions** (85 non-redundant CORE matrices), one carries three; one accession
   can sit on several base ids (126 accessions in 2026 non-redundant CORE, e.g. CTCF `P49711` on
   three).
-- **Accessions are corrected between releases.** In the 2024 dump, mouse `MA0002.2` and `MA0002.3`
-  carry the human accession `Q01196`; the 2026 dump gives them mouse `Q03347`. Join against the dump
-  of the release you pinned, and resolve accessions with `uniprot` if the release is old.
+- **Accessions move between releases, and not always towards the right protein.** In the 2024 dump,
+  mouse `MA0002.2` and `MA0002.3` carry the human accession `Q01196`; the 2026 dump gives them mouse
+  `Q03347` — a correction. `MA0089` (above) moved the other way, from NFE2L1 to a gene that merely
+  shares the symbol NRF1. An accession join is far better than a name join and still inherits the
+  curators' name-to-protein call, so when a result surprises you, check the matrix's `medline`
+  annotation against the accession before trusting it. Join against the dump of the release you
+  pinned, and resolve accessions with `uniprot` if the release is old.
 
 ## Reading the counts
 
-- The `jaspar`-format text files print **rounded integer counts**. 275 matrices hold fractional
-  counts (e.g. `MA1153.1` A at position 1 is `88.235` in the API and the dump, `88` in the file).
-  For exact values, read `pfm` from the API or `MATRIX_DATA` from the dump. Across all 5,935
-  matrices the text files and the dump differ in exactly those 275, each within rounding (some are
-  float noise, `MA1930.1` holds `293.000000000001`, so compare with a tolerance); the API
+- The `jaspar`-format text files print **rounded integer counts**. 273 matrices hold genuinely
+  fractional counts (e.g. `MA1153.1` A at position 1 is `88.235` in the API and the dump, `88` in
+  the file), each rounded by at most 0.5. For exact values, read `pfm` from the API or
+  `MATRIX_DATA` from the dump. Compare the two with a tolerance: across all 5,935 matrices 275
+  differ bytewise, and the two extra are float noise rather than rounding (`MA1930.1` holds
+  `293.000000000001`, `MA1929.1` `904.999999999999`), so at a 1e-9 tolerance it is 273. The API
   matched the dump on a 22-matrix sample (oldest, widest, narrowest, largest, multi-species,
   three-accession, random).
 - Column totals are not constant: 2,497 of 5,935 matrices have column sums that vary by more
@@ -236,6 +254,7 @@ and `2024`.
 
 ```python
 import csv, gzip, hashlib, json, os, sqlite3, sys, urllib.request
+from collections import Counter
 
 REL = sys.argv[1] if len(sys.argv) > 1 else "2026"      # the release year you pin
 OUT = f"Data/jaspar/{REL}"
@@ -268,7 +287,8 @@ db.executescript(gzip.open(os.path.join(OUT, f"JASPAR{REL}.sql.gz"), "rt", encod
 db.commit()
 rows = db.execute("""
     SELECT m.BASE_ID || '.' || m.VERSION, m.BASE_ID, m.VERSION, m.COLLECTION, m.NAME,
-           COALESCE(NULLIF(p.ACC, ''), ''),
+           NULLIF(p.ACC, ''),
+           CASE WHEN p.ACC IS NULL THEN 'absent' WHEN p.ACC = '' THEN 'empty' ELSE 'accession' END,
            (SELECT group_concat(TAX_ID, ',') FROM MATRIX_SPECIES s WHERE s.ID = m.ID),
            m.VERSION = (SELECT MAX(VERSION) FROM MATRIX x WHERE x.BASE_ID = m.BASE_ID)
     FROM MATRIX m LEFT JOIN MATRIX_PROTEIN p ON p.ID = m.ID
@@ -276,36 +296,44 @@ rows = db.execute("""
 tsv = os.path.join(OUT, f"JASPAR{REL}_matrix_uniprot.tsv")
 with open(tsv, "w", newline="") as fh:
     w = csv.writer(fh, delimiter="\t")
-    w.writerow(["matrix_id", "base_id", "version", "collection", "name", "uniprot", "tax_ids", "latest"])
-    w.writerows(rows)
+    w.writerow(["matrix_id", "base_id", "version", "collection", "name", "uniprot",
+                "uniprot_status", "tax_ids", "latest"])
+    w.writerows(rows)                       # a NULL accession writes an empty cell, never ''
 n_matrix = db.execute("SELECT COUNT(*) FROM MATRIX").fetchone()[0]
+status = Counter(r[6] for r in rows)
 print(f"{len(rows):,} rows for {n_matrix:,} matrices -> {tsv}")
+print("  uniprot_status:", dict(status), "- join on rows where it is 'accession'")
 
 json.dump({"jaspar_release": REL, "files": manifest, "matrices_in_sql": n_matrix},
           open(os.path.join(OUT, "manifest.json"), "w"), indent=2)
 ```
 
-On 2026-11-19, `2026`: four files (1.59 MB, 818 kB, 552 kB, 2.23 MB), `6,573 rows for 5,935
-matrices`. `2024`: `5,591 rows for 5,278 matrices`. The dump covers CORE and UNVALIDATED; filter
-`collection` in the TSV. An empty `uniprot` cell means JASPAR has no accession for that matrix.
+On 2026-11-24, `2026`: four files (1.59 MB, 818 kB, 552 kB, 2.23 MB), `6,573 rows for 5,935
+matrices`, of which 6,279 carry an accession, 262 are `empty` and 32 `absent`. `2024`: `5,591 rows
+for 5,278 matrices`, 5,292 / 260 / 39. The dump covers CORE and UNVALIDATED; filter
+`collection` in the TSV. `uniprot_status` separates the two kinds of non-answer the page warns
+about — `empty` (an `ACC = ''` row) and `absent` (no protein row at all) — and both leave `uniprot`
+blank, so join only on `uniprot_status = 'accession'`.
 
 Other files on the downloads page, same year-stamped layout: per-taxon CORE cuts
 (`JASPAR2026_CORE_<taxon>_{redundant,non-redundant}_pfms_{jaspar,meme,transfac}.txt`, also `.zip`),
 UNVALIDATED under `collections/`, binding sites `sites.tar.gz` (300 MB) and `bed.tar.gz` (298 MB),
-`centrality.tar.gz` (90 MB), `TFFM.tar.gz`, and all logos as `download/data/all/sequence_logos_svg.tar.gz`.
+`centrality.tar.gz` (90 MB), and all logos as `download/data/all/sequence_logos_svg.tar.gz` (262 MB).
+There is no TFFM tarball under this path (see below); the dump's `TFFM` table is the TFFM route.
 
 ## What does not work
 
 | what | what happens | instead |
 |---|---|---|
-| `release=2024` (or any year but 2020/2022) on API routes | silently returns 2026 data | pin with the year-stamped files and dump |
+| `release=2024`, `release=1999`, any year but 2020/2022, on API routes | silently returns 2026 data | pin with the year-stamped files and dump |
+| `release=2020` on API routes | HTTP `500` with an HTML body | only `release=2022` really pins |
 | `page_size` above 1000 | 1,000 rows, no warning | walk `next`, assert against `count` |
 | a bare base id, `matrix/MA0106/` | 200, newest version today | always store `BASE.VERSION` |
 | `matrix/` without `collection=` | CORE and UNVALIDATED mixed | `collection=CORE` |
 | `search=<UniProt accession>` on the list | 0 hits | the dump's `MATRIX_PROTEIN`, or per-matrix `uniprot_ids` |
 | `sites/{matrix_id}/` | 200 with every field `null` for all 5 matrices tried | `sites.tar.gz` / `bed.tar.gz` |
 | `?format=bed` on a matrix | `404` | the bed tarball |
-| `download/data/2026/TFFM_table.csv` (linked from the downloads page) | `404` | `TFFM` table in the dump, or `TFFM.tar.gz` |
+| `download/data/2026/TFFM_table.csv` and `TFFM.tar.gz`, both linked from the downloads page | `404` (the 404 page is 32 kB, so check the status, not the size) | the `TFFM` table in the database dump — the only working route |
 | `jaspar`-format text for exact counts | rounded to integers for 275 matrices | API `pfm` or the dump's `MATRIX_DATA` |
 | a removed id such as `MA0553.1` | `404` | `matrix-history/?base_id=MA0553` |
 
@@ -313,7 +341,7 @@ UNVALIDATED under `collections/`, binding sites `sites.tar.gz` (300 MB) and `bed
 
 **Data.** JASPAR 2026 (CC BY 4.0) from `jaspar.elixir.no`: the CORE redundant and non-redundant PFM
 files, the UNVALIDATED non-redundant file, the 2.2 MB database dump, and live API calls. No account.
-Confirmed reachable 2026-11-19.
+Confirmed reachable 2026-11-24.
 
 **Run.** In a fresh directory; standard library only; about 3–4 minutes, most of it the API's
 1,000-row page.
@@ -382,6 +410,11 @@ code, d = api("matrix/", collection="CORE", page_size=5000)
 assert d["count"] == len(core_all) and len(d["results"]) == 1000 and d["next"]
 code, d24 = api("matrix/", collection="CORE", release=2024, page_size=1)
 assert d24["count"] == len(core_all)          # release=2024 is silently ignored
+code, _ = get(f"{API}/matrix/?format=json&collection=CORE&release=2020&page_size=1")
+assert code == 500                            # the one other year the docs name errors
+code, d22 = api("matrix/", collection="CORE", release=2022, page_size=1)
+assert d22["count"] < len(core_all)           # release=2022 is the one that really pins
+print("release= : 2022 pins at", d22["count"], "| 2024 ignored | 2020 is a 500")
 code, dall = api("matrix/", page_size=1)
 print("API matrix count: CORE", d["count"], "| no collection filter", dall["count"], "(CORE + UNVALIDATED)")
 
@@ -399,10 +432,16 @@ code, m = api("matrix/MA1153.1/")                  # fractional counts: the text
 assert m["pfm"]["A"][0] == 88.235 and core_all["MA1153.1"][1]["A"][0] == 88.0
 
 # 5. UniProt joins from the SQL dump (SQLite syntax, loads with the standard library)
+sql_gz = fetch(FILES["sql"])                  # download before touching the db path
 if not os.path.exists("jaspar.sqlite"):
-    db = sqlite3.connect("jaspar.sqlite")
-    db.executescript(gzip.open(fetch(FILES["sql"]), "rt", encoding="utf-8").read())
-    db.commit()
+    part = "jaspar.sqlite.part"               # a half-loaded db must not take the real name
+    if os.path.exists(part):
+        os.remove(part)
+    loading = sqlite3.connect(part)
+    loading.executescript(gzip.open(sql_gz, "rt", encoding="utf-8").read())
+    loading.commit()
+    loading.close()
+    os.replace(part, "jaspar.sqlite")
 db = sqlite3.connect("jaspar.sqlite")
 acc = defaultdict(set)
 for b, v, a in db.execute("SELECT m.BASE_ID, m.VERSION, p.ACC FROM MATRIX m JOIN MATRIX_PROTEIN p ON p.ID = m.ID"):
@@ -439,18 +478,20 @@ print("removed in", REL, ":", rm["count"], "| MA0553.1 -> 404")
 
 *Invariants* — an assertion failing here means the skill is wrong: the non-redundant file is exactly
 the highest version of each base id; CORE ids start `MA`, UNVALIDATED `UN`; the API caps a page at
-1,000 rows and ignores `release=2024`; a bare base id resolves to a version in the non-redundant
+1,000 rows, ignores `release=2024`, errors on `release=2020` and pins on `release=2022`; a bare base
+id resolves to a version in the non-redundant
 file; API `pfm` equals the file for integer matrices and keeps the fraction the file rounds
 (`MA1153.1`); the dump holds every matrix the API lists; in the 2026 dump human RUNX1 `Q01196` is
 only on `MA0002.1` and a name lookup of `RUNX1` in the non-redundant file reaches a matrix without
 it; the API's human-latest list contains `MA0002.1`, which the release file supersedes; `MA0553.1`
 is `404` and listed as removed.
 
-*Observed* on 2026-11-19, JASPAR 2026 — a mismatch is drift to investigate:
+*Observed* on 2026-11-24, JASPAR 2026 — a mismatch is drift to investigate:
 
 ```
 JASPAR 2026 files: CORE 4572 matrices / 2633 base ids; UNVALIDATED nr 1031
 API newest release: 2026 | total 11
+release= : 2022 pins at 2430 | 2024 ignored | 2020 is a 500
 API matrix count: CORE 4572 | no collection filter 5935 (CORE + UNVALIDATED)
 MA0106 -> MA0106.3
 matrices with an empty-string accession 262 | with no protein row 32
@@ -460,8 +501,8 @@ removed in 2026 : 64 | MA0553.1 -> 404
 ```
 
 When the next release ships, the API moves to it while `REL` stays 2026, so the assertions that
-compare the live API with the pinned files (steps 2, 3 and 5) will fail. That failure is the signal: re-pin `REL` to the new year and re-take
-the observed values.
+compare the live API with the pinned files (steps 2, 3 and 5) will fail. That failure is the
+signal: re-pin `REL` to the new year and re-take the observed values.
 
 ## Sources
 
@@ -472,4 +513,4 @@ the observed values.
 - Rauluseviciute et al. (2024) JASPAR 2024: 20th anniversary of the open-access database of
   transcription factor binding profiles. *Nucleic Acids Research* 52, D174–D182 — PMID 37962376
 
-Cite the release by year and its paper, e.g. "JASPAR 2026 CORE non-redundant, downloaded 2026-11-19".
+Cite the release by year and its paper, e.g. "JASPAR 2026 CORE non-redundant, downloaded 2026-11-24".
