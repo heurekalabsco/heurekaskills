@@ -16,7 +16,7 @@ verified:
   against: GenCDR at commit bacae83 (package version 0.2.0, Apache-2.0) / weights release v1.0.0 published 2026-10-25, all three archives downloaded and loaded / torch 2.15.0, transformers 4.57.6, numpy 1.26.4, typer 0.12.5 from PyPI / Python 3.11.14 on macOS 27.0 arm64, Apple M1 Max, CPU only, no CUDA device / repository LICENSE, README, pyproject and release body read 2026-11-19
   executed: 3
   unverified: 1
-  unverified_reason: The alignment block is a weighted-DPO training loop that needs the align extra and a reward CSV carrying rewards from a downstream objective this host has no way to compute, so running it would produce a checkpoint trained on numbers that mean nothing. Its two commands are reproduced as upstream publishes them and marked as not run. Unblocked by a real reward column — binding, expression or a structural score — on designs from the generation block.
+  unverified_reason: The alignment block is a weighted-DPO training loop that needs the align extra and a reward CSV carrying rewards from a downstream objective this host has no way to compute, so running it would produce a checkpoint trained on numbers that mean nothing. Its two commands follow upstream's documented invocation, with the pinned-commit install and the reader's own reward path substituted, and are marked as not run. Unblocked by a real reward column — binding, expression or a structural score — on designs from the generation block.
 ---
 
 # GenCDR — generate antibody and nanobody CDRs on a framework prompt
@@ -122,7 +122,8 @@ cat > gencdr_try.py <<'EOF'
 # things about this API that are silent rather than loud.
 import json, urllib.request
 from gencdr import GenCDRGenerator, cache_root
-from gencdr.checkpoints import RELEASE_TAG, _MODEL_SHA256
+from gencdr.tokenizer import CANONICAL_AA_ALPHABET
+from gencdr import checkpoints
 
 FW = ("https://raw.githubusercontent.com/AstraZeneca/GenCDR/"
       "bacae830cea2d8e2640254ef884a1f0ecfc657af/examples/frameworks/heavy_vh.json")
@@ -130,8 +131,12 @@ AA = set("ACDEFGHIKLMNPQRSTVWY")
 
 # The package fetches the weights from a pinned release and refuses anything whose SHA-256
 # is not the published one, so a successful load IS the integrity check.
-print("release:", RELEASE_TAG, "| cache:", cache_root())
-assert RELEASE_TAG == "v1.0.0" and len(_MODEL_SHA256) == 3
+# `_MODEL_SHA256` is underscore-private, so read it defensively: an upstream rename should
+# cost one line of output, not the whole script.
+digests = getattr(checkpoints, "_MODEL_SHA256", None)
+print("release:", checkpoints.RELEASE_TAG, "| cache:", cache_root(),
+      "| digests:", len(digests) if digests else "private name moved — check upstream")
+assert checkpoints.RELEASE_TAG == "v1.0.0"
 
 fw = json.load(urllib.request.urlopen(FW))
 frameworks = {k: fw[k] for k in ("fr1", "fr2", "fr3", "fr4")}
@@ -148,8 +153,13 @@ usable = [d for d in parsed if d["cdr1"] and d["cdr2"] and d["cdr3"]]
 print(f"\n16 samples: {len(parsed)} parsed_ok, {len(usable)} with all three CDRs non-empty")
 for d in usable[:3]:
     print("  ", d["cdr1"], d["cdr2"], d["cdr3"])
-assert all(set(d[c]) <= AA for d in usable for c in ("cdr1", "cdr2", "cdr3"))
-assert len(usable) <= len(parsed)      # the filter a reader needs is stricter than parsed_ok
+# Asserting the CDRs are canonical would prove nothing: upstream rejects a non-canonical
+# residue inside the predicate that produced `parsed` (generator.py appends
+# `non_canonical_aa_in_*` to `issues`, and `parsed_ok` is `len(issues) == 0`), so no
+# parsed_ok design can carry one. Check the alphabet that guard uses instead — that is
+# falsifiable, and it fails if upstream ever widens it:
+assert set(CANONICAL_AA_ALPHABET) == AA, "upstream changed its residue alphabet"
+assert len(usable) < len(parsed), "every parsed_ok design had three CDRs — see silence 1"
 
 # 2. `scheme` is a no-op unless the generator was built with include_scheme_token=True.
 #    An unknown scheme name is accepted in silence by the default loader.
@@ -187,8 +197,9 @@ assert any(d["parsed_ok"] for d in wrong), "upstream added a guard — good news
 item = dict(chain_type="H", fr1=frameworks["fr1"], cdr1=usable[0]["cdr1"],
             fr2=frameworks["fr2"], cdr2=usable[0]["cdr2"],
             fr3=frameworks["fr3"], cdr3=usable[0]["cdr3"], fr4=frameworks["fr4"])
+# reduction defaults to "mean", so these are per-residue averages, not sequence totals.
 regions = gen.batch_log_likelihood_regions_from_segments([item])
-print("log-likelihood per region:", {k: round(v[0], 4) for k, v in regions.items()})
+print("mean per-residue log-likelihood:", {k: round(v[0], 4) for k, v in regions.items()})
 assert set(regions) == {"full", "framework", "cdr"} and all(v[0] < 0 for v in regions.values())
 EOF
 
@@ -197,13 +208,18 @@ python gencdr_try.py
 
 **Expect** — invariants, true of any version, so a failure means this page is wrong:
 
-- the release tag the package fetches from is `v1.0.0`, and it carries three digests;
+- the release tag the package fetches from is `v1.0.0`;
 - `25,246,464` parameters, a 4-layer LLaMA with hidden size 768 and a 48-token vocabulary;
-- every CDR in a usable design is drawn from the 20 standard amino acids;
+- the alphabet upstream's non-canonical-residue guard checks against is the 20 standard amino
+  acids (asserting that the *output* is canonical would prove nothing — that guard sits inside
+  `parsed_ok`, so no parsed design can fail it);
+- at least one `parsed_ok` design is missing a CDR, which is silence 1 below;
 - with the default loader, `scheme="imgt"` and `scheme="not-a-scheme"` produce byte-identical
   text, and with `include_scheme_token=True` both an unknown scheme and `None` raise `KeyError`;
 - a paired call on the single-chain checkpoint returns `parsed_ok` designs rather than raising;
-- the three region log-likelihoods are all negative.
+- the three region values are all negative. They are **mean per-residue** log-likelihoods,
+  not sequence totals: `reduction` defaults to `"mean"`, and `reduction="sum"` gives totals.
+  Rank designs of differing CDR length on sums, or the shorter CDR wins on the mean alone.
 
 Observed on 2026-11-19 (`seed=0` is deterministic on CPU — this output reproduced exactly on a
 re-run, so the sequences are a version-stamped observation and will move when torch or
@@ -221,7 +237,7 @@ scheme="imgt" and scheme="not-a-scheme" are byte-identical with the default load
 include_scheme_token=True, scheme=None -> KeyError: None
 include_scheme_token=True, scheme='not-a-scheme' -> KeyError: 'not-a-scheme'
 paired call on the single-chain checkpoint: [(True, 'QQGLYSNPMYYFDY', 'QQSHNTPLT'), (True, 'ARAPSGYALRY', 'QQSYSTPT')]
-log-likelihood per region: {'full': -0.4807, 'framework': -0.3638, 'cdr': -0.7899}
+mean per-residue log-likelihood: {'full': -0.4807, 'framework': -0.3638, 'cdr': -0.7899}
 ```
 
 Generation itself is cheap: measured here, a warm load is 0.13 s, 16 samples 0.76 s and 64
@@ -326,7 +342,12 @@ signature change.
 
 One extra pin fixes it, and the CSV it writes is the most convenient output this tool has:
 
+Run it in the Try it directory, inside that venv — `click<8.2` is a **downgrade**, and outside
+the venv it would demote click for every other tool sharing that environment:
+
 ```bash
+set -e
+cd "$COLD" && . .venv/bin/activate
 pip install -q "click<8.2"
 curl -fsSLO https://raw.githubusercontent.com/AstraZeneca/GenCDR/bacae830cea2d8e2640254ef884a1f0ecfc657af/examples/frameworks/heavy_vh.json
 gencdr generate --model iggencdr --frameworks heavy_vh.json --chain-type H \
@@ -349,11 +370,15 @@ policy, with samples compared inside scaffold groups. You supply a CSV of design
 `reward` column — binding, expression, developability, a structural score, an assay readout —
 and a `meta_framework_source` label grouping designs that share a scaffold, plus the framework
 and CDR columns. Upstream publishes an example CSV at `examples/rewards/single_rewards.csv` and
-documents the schema in its README.
+documents the schema in its README. Note that `--reward-csv` below is **your** file: the git
+install brings no `examples/` tree, so nothing puts upstream's copy on disk. Fetch it with
+`curl -fsSLO https://raw.githubusercontent.com/AstraZeneca/GenCDR/bacae830cea2d8e2640254ef884a1f0ecfc657af/examples/rewards/single_rewards.csv`
+if you want to read the schema, but see below for why training on it is pointless.
 
 ```bash
+set -e
 pip install -q "gencdr[align] @ git+https://github.com/AstraZeneca/GenCDR.git@bacae830cea2d8e2640254ef884a1f0ecfc657af"
-gencdr align --model iggencdr --reward-csv single_rewards.csv \
+gencdr align --model iggencdr --reward-csv your_rewards.csv \
     --output-dir aligned --beta 0.15 --max-epochs 5 --batch-size 16
 ```
 
@@ -367,8 +392,10 @@ arbitrarily. `--paired` aligns `p-iggencdr` from `meta_h_*` / `meta_l_*` columns
 
 ## What does not work
 
-- **`pip install gencdr` on Python 3.12 or newer** — refused at metadata, see *Before the first
-  block*. Use 3.10 or 3.11.
+- **`pip install gencdr`** — there is no `gencdr` on PyPI (the JSON API answers 404), so this
+  fails on every Python version with `No matching distribution found`. Install from the git URL,
+  as every block here does. That path is the one with the version constraint: on 3.12 or newer it
+  refuses at metadata, see *Before the first block*. Use 3.10 or 3.11.
 - **Installing the package at tag `v1.0.0`** — that tag is the weights release and points at the
   initial commit, which cannot download weights. Pin a commit on `main`.
 - **The `gencdr` CLI on a fresh install** — the click incompatibility above. `pip install
