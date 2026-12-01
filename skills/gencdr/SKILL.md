@@ -70,10 +70,12 @@ tag therefore gives you code that cannot fetch the weights the tag publishes. (T
 the tag's source, not run here; what was run is the later commit.) The automatic download landed
 on `main` the same day the weights were released.
 
-So: pin the **code** to a commit, and let it fetch the **weights** from `v1.0.0`. Every block
-below installs commit `bacae83` (`bacae830cea2d8e2640254ef884a1f0ecfc657af`, 2026-10-25), which
-is `main` as it stood when this page was written and the first commit that can download
-anything.
+So: pin the **code** to a commit, and let it fetch the **weights** from `v1.0.0`. Both blocks
+below that install the package pin commit `bacae83`
+(`bacae830cea2d8e2640254ef884a1f0ecfc657af`, 2026-10-25), which is `main` as it stood when this
+page was written and the first commit that can download anything. The other two blocks install
+nothing and run against whatever is already on the path, so run them in the environment the
+first block builds.
 
 The weights are integrity-checked for you, which is worth knowing because it means you do not
 have to do it yourself: `checkpoints.py` carries the SHA-256 of each archive as a literal, and
@@ -89,8 +91,10 @@ verification.
   workaround on this page; use a 3.11 interpreter.
 - **About 1.4 GB of disk** for the environment (torch is most of it) plus 96 MB per checkpoint.
 - **Weights cache.** Archives are unpacked to `~/.cache/gencdr/<model>/`; set `GENCDR_HOME` to
-  put them somewhere else. Every block below sets it, so a trial run leaves nothing behind in
-  your home directory.
+  put them somewhere else. The first block below exports it and the later blocks inherit it, so
+  a trial run leaves nothing in your home directory **as long as you stay in that shell**. Open
+  a fresh terminal for a later block and it will populate `~/.cache/gencdr` instead — export
+  `GENCDR_HOME` again first if that matters to you.
 - **No GPU.** The constructor's `fp=16` default is honoured only on CUDA, so a CPU or MPS load
   is fp32 whatever you pass. With `device=None` it picks CUDA, then MPS, then CPU — on a Mac
   that means MPS, so name `device="cpu"` if you want the numbers below.
@@ -324,7 +328,7 @@ One extra pin fixes it, and the CSV it writes is the most convenient output this
 
 ```bash
 pip install -q "click<8.2"
-curl -sO https://raw.githubusercontent.com/AstraZeneca/GenCDR/bacae830cea2d8e2640254ef884a1f0ecfc657af/examples/frameworks/heavy_vh.json
+curl -fsSLO https://raw.githubusercontent.com/AstraZeneca/GenCDR/bacae830cea2d8e2640254ef884a1f0ecfc657af/examples/frameworks/heavy_vh.json
 gencdr generate --model iggencdr --frameworks heavy_vh.json --chain-type H \
     --n-samples 4 --out-csv designs.csv
 ```
