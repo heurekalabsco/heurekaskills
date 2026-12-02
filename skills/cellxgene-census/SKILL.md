@@ -5,7 +5,7 @@ category: data
 license: MIT
 author: K-Dense Inc. (adapted by Heureka Labs)
 attribution: https://github.com/K-Dense-AI/scientific-agent-skills
-version: 1.2.1
+version: 1.3.0
 tags: [single-cell, atlas, transcriptomics, spatial, public-data]
 covers: [single-cell, scRNA-seq, spatial transcriptomics, gene expression, cell atlas, skeletal muscle aging, skeletal muscle ageing, human, mouse, marmoset, macaque, chimpanzee, brain, blood, kidney, lung, liver, heart, neuron, T cell, B cell, macrophage, COVID-19, Alzheimer disease, Visium, Slide-seqV2, Smart-seq2, h5ad, anndata, TileDB-SOMA]
 papers: [PMID:39607691, doi:10.1038/s43587-024-00613-3]
@@ -13,11 +13,11 @@ access: [open]
 datasets: [https://census.cellxgene.cziscience.com/cellxgene-census/v1/release.json, https://datasets.cellxgene.cziscience.com/85954cff-a901-4de2-bd7f-a23b0077812b.h5ad, https://datasets.cellxgene.cziscience.com/05bd6f1d-bc18-4e6c-bac7-70f4e4ee6db9.h5ad, 'https://api.cellxgene.cziscience.com/curation/v1/collections?visibility=PUBLIC']
 allowed-tools: Read, Write, Edit, Bash
 verified:
-  date: 2026-08-27
-  against: Census 2025-11-08 LTS (schema 2.4.0, 1,845 datasets) and 2023-05-15 LTS / CELLxGENE Discover curation API v1 (388 public collections, 2,216 datasets) / cellxgene-census 1.17.0 / tiledbsoma 2.3.0 / tiledbsoma-ml 0.1.0 / spatialdata 0.8.0 / anndata 0.13.3.post0 / scanpy 1.12.4 / numpy 2.5.2 / pandas 2.3.3 / Python 3.12.8
-  executed: 38
-  unverified: 20
-  unverified_reason: Every block was executed in document order in one working directory; the 20 outstanding are all expression reads or depend on one — get_anndata over ten thousand to ten million cells, the full-atlas ExperimentDataset stream in Use Case 3, and the scanpy and scanorama workflows built on those slices. Each was attempted and killed at a two-to-three minute cap on a 15 Mbit/s domestic link, where a 2,000-cell fourteen-gene get_anndata takes ten minutes; the binding resource is bandwidth to the Census S3 bucket rather than memory, so an in-region machine unblocks all of them. Two notes on the edges — the get_presence_matrix call inside the size-estimate block is separately confirmed by the Try it, which returns the full 1,845 x 61,497 matrix, and the multi-dataset integration block additionally needs the scanorama install the text names, which this environment did not carry.
+  date: 2026-11-30
+  against: Census 2025-11-08 LTS (schema 2.4.0, 1,845 datasets) and 2023-05-15 LTS / CELLxGENE Discover curation API v1 (408 public collections, 2,299 datasets) / cellxgene-census 1.17.0 / tiledbsoma 2.3.0 / anndata 0.12.19 / numpy 2.4.6 / pandas 2.3.3 / Python 3.11.18
+  executed: 40
+  unverified: 18
+  unverified_reason: The 18 outstanding are expression reads too large for this environment or blocks that depend on one — get_anndata over ten thousand to ten million cells, the full-atlas ExperimentDataset stream in Use Case 3, and the scanpy and scanorama workflows built on those slices. Each needs either more resident memory than 15 GB or the scanorama install the text names. The two that were previously bandwidth-blocked now run and are counted as executed — the 3,364-cell three-gene marker query and the 2,000-cell fourteen-gene worked example, in 53 and 34 seconds respectively. A machine with more memory unblocks the rest; nothing here waits on the Census.
 ---
 # CZ CELLxGENE Census
 
@@ -42,31 +42,40 @@ The Census is CZI's own versioned aggregation of **CZ CELLxGENE Discover**, rebu
 and frozen at each release. Every dataset in a release is a Discover dataset. The converse does
 not hold, and the gap is the coverage question to settle before concluding a study is not there.
 
-Measured 2026-08-27 against the public Discover catalogue, which needs no key:
+Measured 2026-11-30 against the public Discover catalogue, which needs no key:
 
 | | |
 |---|---:|
-| public Discover collections / datasets | 388 / 2,216 |
+| public Discover collections / datasets | 408 / 2,299 |
 | of those, in Census `2025-11-08` | 1,845, across 313 collections |
 | Census datasets absent from Discover | 0 |
-| **Discover datasets absent from the Census** | **371** |
+| **Discover datasets absent from the Census** | **454** |
 
-Those 371 break down three ways, and the largest has nothing to do with the data:
+**Only the Discover column moves.** A release is frozen, so every Census figure on this page
+reproduces indefinitely — all of them did, re-run three months after they were written. Discover
+keeps growing, so the two catalogue rows above are a measurement with a date on it and the gap
+widens on its own: the same queries returned 388 / 2,216 and 371 absent on 2026-08-27. Re-measure
+before quoting them, and do not read a growing gap as the Census losing data.
 
-- **203**, across 55 collections, were published to Discover *after* the 2025-11-08 build. A
+Those 454 break down three ways, and the largest has nothing to do with the data:
+
+- **312**, across 78 collections, were published to Discover *after* the 2025-11-08 build. A
   release is frozen at its build date; later deposits appear in later builds, not this one.
-- **62** carry an organism no release models — zebrafish, mouse lemur, pig, rat.
-- **106** are human or mouse, were on Discover before the build, and still did not make it. The
-  inclusion criteria are narrower than Discover's, and assay is the main axis: all 13 `MERFISH`,
-  all 10 `snmC-Seq2`, all 6 `snm3C-seq` and all 6 `10x scATAC-seq` datasets in the catalogue are
-  absent.
+- **33** carry an organism no release models — zebrafish and pig. This bucket shrinks as the
+  catalogue grows rather than growing with it, because the three organisms the 2025-11-08 build
+  added (marmoset, macaque, chimpanzee) are now modelled, and a further 54 unmodelled-organism
+  datasets were also deposited after the build and are counted in the line above.
+- **109** carry an organism the release does model, were on Discover before the build, and still
+  did not make it. The inclusion criteria are narrower than Discover's, and assay is the main
+  axis: all 13 `MERFISH`, all 10 `snmC-Seq2`, all 6 `snm3C-seq` and all 6 `10x scATAC-seq`
+  datasets in the catalogue are absent.
 
 Assay does not decide it on its own, though, and guessing gets this wrong in the confident
-direction: 87 of the 107 `10x multiome` datasets on Discover *are* in the release, as are 238 of
+direction: 87 of the 117 `10x multiome` datasets on Discover *are* in the release, as are 238 of
 310 `Slide-seqV2` and 302 of 350 `Visium`. Check the id, do not infer from the platform.
 
-**It is not a Human Cell Atlas mirror.** 61 Discover collections carry an HCA consortium label,
-holding 341 datasets; 28 of those are absent from `2025-11-08`, and 7 of the 61 collections are
+**It is not a Human Cell Atlas mirror.** 66 Discover collections carry an HCA consortium label,
+holding 353 datasets; 40 of those are absent from `2025-11-08`, and 12 of the 66 collections are
 absent entirely. Reading "not in the Census" as "not in the HCA" loses studies silently.
 
 So a negative Census result is a statement about one build, not about the field. Ask Discover
@@ -757,8 +766,10 @@ with cellxgene_census.open_soma(census_version=VERSION) as census:
     adata.write_h5ad(f"{OUT}/kedlian_muscle_satellite_cells.h5ad")
 ```
 
-That lands `2000 x 14` in 193,276 bytes, covering all six development stages and 16 of the 17
-donors, and it took ten minutes on a 15 Mbit/s link — for two thousand cells and fourteen genes.
+That lands `2000 x 14` in about 193 KB — 193,276 bytes written by `anndata` 0.13.3 and 193,524 by
+0.12.19, so check the shape and not the byte count — covering all six development stages and 16 of
+the 17 donors. It took ten minutes on a 15 Mbit/s link for two thousand cells and fourteen genes,
+and 34 seconds on a fast one.
 `get_anndata` is the expensive step in every one of these workflows; budget for it.
 
 `development_stage` is how age reaches you here: this release bins the 17 donors into
