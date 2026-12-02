@@ -69,6 +69,10 @@ const slugs = listSkillDirs(SKILLS);
 const attributed = new Set();
 const tagUses = new Map();
 const coversUses = new Map();
+// Declared-vs-actual verification counts, one row per skill that declares a numeric
+// `executed`. Collected for the end-of-run report, which is the only thing in this file
+// that compares the declaration against the fences. See the note at the floor below.
+const coverage = [];
 // Skills whose frontmatter could not be read at all. They already reported a real
 // error; the NOTICE pairing below cannot say anything true about them, so it stays
 // quiet rather than adding a second, misleading one.
@@ -492,6 +496,22 @@ for (const slug of slugs) {
       if (runnable === 0) {
         err(slug, 'verified.executed + verified.unverified is 0 — a skill with no runnable block cannot claim verification');
       } else {
+        // BOTH TERMS OF THIS RATIO COME FROM THE FRONTMATTER, so the floor bounds the
+        // ratio an author reports and not the share of the skill that ran. With
+        // `unverified: 0` the ratio is 1.0 at every value of `executed` — measured on
+        // 2026-12-02 by mutating a skill with 77 fences, where `executed: 1,
+        // unverified: 0` passes and `executed: 1, unverified: 7` fails at 13%. The only
+        // way to fail this floor is to declare a skipped block, so it penalises
+        // disclosing a gap and is silent on omitting one. On that date the floor could
+        // not fire on 117 of 169 skills (69%), all of them at `unverified: 0`.
+        //
+        // Left as-is deliberately. Fixing it means deciding how far the registry trusts
+        // an author's own denominator, which is #388's open question and a judgement
+        // about the registry rather than a bug. The end-of-run report below is #388's
+        // option (3): it surfaces the gap as a queue without changing what passes.
+        // Do not "tighten" this line without reading #388 — 22 shipped skills declare
+        // fewer blocks than they contain, and a lower bound here fails all of them at
+        // once, in CI, on PRs that have nothing to do with the change.
         const pct = ran / runnable;
         if (pct < MIN_VERIFIED) {
           err(slug, `only ${ran}/${runnable} runnable blocks executed (${Math.round(pct * 100)}%) — the floor is ${Math.round(MIN_VERIFIED * 100)}%. Execute more, or drop what cannot be verified`);
@@ -507,6 +527,7 @@ for (const slug of slugs) {
         if (runnable > present) {
           err(slug, `verified claims ${runnable} runnable block(s) (${ran} executed + ${skipped} unverified) but the skill contains ${present} — a count that outran its own file, so re-count rather than trusting either number`);
         }
+        coverage.push({ slug, ran, skipped, declared: runnable, present });
       }
     }
   }
@@ -925,4 +946,28 @@ if (singletons.length) {
 const coversSingletons = [...coversUses.entries()].filter(([, n]) => n === 1).length;
 if (coversUses.size) {
   console.log(`  ${coversUses.size} unique covers terms; ${coversSingletons} used by a single skill — free text by design, but check for spelling drift`);
+}
+
+// Not a failure, and that is the point: #388's option (3). The floor above cannot see the
+// gap between what a skill declares runnable and what it contains, so nothing in CI would
+// ever mention a 10-of-168 declaration. This does, as a queue to work through rather than
+// a gate to clear — it changes no PR's fate. A skill declaring fewer blocks than it holds
+// is not thereby wrong: most registry fences are narrative fragments that cannot run
+// standalone, which is exactly why the judgement cannot be automated and is reported here
+// instead. What the numbers answer is "which pages should a human look at first".
+if (coverage.length) {
+  const unreachable = coverage.filter((c) => c.skipped === 0).length;
+  const under = coverage
+    .filter((c) => c.declared < c.present)
+    .sort((a, b) => a.declared / a.present - b.declared / b.present);
+  console.log(`  ${coverage.length} skill(s) declare a numeric verified.executed; `
+            + `the ${Math.round(MIN_VERIFIED * 100)}% floor cannot fire on ${unreachable} of them `
+            + `(unverified: 0 reads as 100% at any executed count — #388)`);
+  if (under.length) {
+    console.log(`  ${under.length} declare fewer runnable blocks than the skill contains, widest gaps first:`);
+    for (const c of under.slice(0, 8)) {
+      console.log(`    ${c.slug}: declares ${c.declared} (${c.ran} executed + ${c.skipped} unverified) of ${c.present} fences`);
+    }
+    if (under.length > 8) console.log(`    …and ${under.length - 8} more`);
+  }
 }
