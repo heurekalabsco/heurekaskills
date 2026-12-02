@@ -4,13 +4,13 @@ description: Score variants from deep mutational scanning and other selection ex
 category: analysis
 license: CC-BY-4.0
 author: Heureka Labs
-version: 1.0.0
+version: 1.1.0
 tags: [deep-mutational-scanning, variant-effect, selection, enrich2, regression]
 datasets: []
 allowed-tools: Read, Write, Edit, Bash
 verified:
-  date: 2026-10-12
-  against: Enrich2 2.0.2 / pandas 3.0.6 / numpy 2.5.4 / PyTables 3.11.1 / Python 3.12.3
+  date: 2026-12-01
+  against: Enrich2 2.0.2 / pandas 3.0.6, the newest release that works -- 3.1.0, 3.1.1 and 3.1.2 all fail the first scoring step, see Troubleshooting / numpy 2.5.5 / PyTables 3.11.1 / Python 3.12.3 with Tk present
   executed: 8
   unverified: 0
 ---
@@ -48,9 +48,16 @@ model assumes that.
   headless server and container images routinely omit it. Install it into the same Python
   minor version you installed Enrich2 under — a `python3-tk` built for 3.12 does nothing
   for a 3.11 virtual environment.
+- **Enrich2 2.0.2 does not work with pandas 3.1 or newer**, so the install has to hold pandas
+  below it. Every scoring run reads its counts back out of the HDF5 store with a joint `where`
+  clause, and pandas 3.1 stopped collapsing those, so the first scoring step dies with
+  `NotImplementedError: unable to collapse Joint Filters` once the store has already been
+  written. Enrich2 does not cap pandas in its own metadata, so a plain
+  `pip install "Enrich2==2.0.2"` resolves to 3.1.x today and fails on the first scoring run.
+  Confirmed against 3.1.0, 3.1.1 and 3.1.2; 3.0.6 is the newest release that works.
 
 ```bash
-pip install "Enrich2==2.0.2"
+pip install "Enrich2==2.0.2" "pandas<3.1"
 # Debian/Ubuntu, and any headless image without Tk:
 #   apt-get install -y python3-tk
 ```
@@ -214,7 +221,7 @@ and inline data makes that exactly reproducible.
 falling library, `var_E` collapses to a fifth of its starting count.
 
 ```bash
-pip install "Enrich2==2.0.2"
+pip install "Enrich2==2.0.2" "pandas<3.1"
 # Debian/Ubuntu, and any headless image without Tk:
 #   apt-get install -y python3-tk
 ```
@@ -418,6 +425,10 @@ ValueError: Insufficient number of timepoints for regression scoring [two timepo
 ValueError: Failed to use wild type log ratio method, wild type sequence not present [two timepoints]
 ```
 
+- `NotImplementedError: unable to collapse Joint Filters` — pandas is 3.1 or newer. It
+  surfaces from pandas' own HDF5 layer while Enrich2 reads counts back for scoring, so it
+  lands *after* the data store has been created and reads like a mid-run crash rather than a
+  dependency mismatch. Reinstall with `pandas<3.1`; see the requirements section above.
 - `ModuleNotFoundError: No module named 'tkinter'` — Tk is missing for *this* interpreter.
   See the requirements section above; it is not an Enrich2 configuration problem.
 - `ValueError: Invalid column names for counts file [...]` — the data column is not named
