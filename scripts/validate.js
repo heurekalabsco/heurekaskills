@@ -500,10 +500,18 @@ for (const slug of slugs) {
         // ratio an author reports and not the share of the skill that ran. With
         // `unverified: 0` the ratio is 1.0 at every value of `executed` — measured on
         // 2026-12-02 by mutating a skill with 77 fences, where `executed: 1,
-        // unverified: 0` passes and `executed: 1, unverified: 7` fails at 13%. The only
-        // way to fail this floor is to declare a skipped block, so it penalises
-        // disclosing a gap and is silent on omitting one. On that date the floor could
-        // not fire on 117 of 169 skills (69%), all of them at `unverified: 0`.
+        // unverified: 0` passes and `executed: 1, unverified: 7` fails at 13%. On that
+        // date the floor could not fire on 117 of 169 skills (69%), all at `unverified: 0`.
+        //
+        // Rearranging says it more exactly than any prose can, and cannot drift from the
+        // line below: `ran/(ran+skipped) < MIN_VERIFIED` holds iff
+        // `skipped > ran * (1 - MIN_VERIFIED) / MIN_VERIFIED`, which at the current 0.5 is
+        // just `skipped > ran`. **To fail this floor you must declare more unverified
+        // blocks than executed ones.** Disclosing *a* gap is free — `1, 1` passes at
+        // exactly 50% — and the floor bites only on admitting the unverified half is the
+        // larger one. (The rearrangement is exact; evaluating it in floats disagrees only
+        // where pct === MIN_VERIFIED, e.g. 3/7 at a floor of 0.3. The 0.5 form is an
+        // integer comparison, checked against all 3,721 pairs up to 60.)
         //
         // Left as-is deliberately. Fixing it means deciding how far the registry trusts
         // an author's own denominator, which is #388's open question and a judgement
