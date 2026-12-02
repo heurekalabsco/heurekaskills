@@ -5,13 +5,13 @@ category: analysis
 license: MIT
 author: K-Dense Inc. (adapted by Heureka Labs)
 attribution: https://github.com/K-Dense-AI/scientific-agent-skills
-version: 1.3.0
+version: 1.3.1
 tags: [microbiome, diversity, unifrac, ordination, permanova]
 allowed-tools: Read, Write, Edit, Bash
 datasets: []
 verified:
-  date: 2026-09-23
-  against: scikit-bio 0.7.4 / NumPy 2.4.6 / pandas 3.0.6 / SciPy 1.17.1 / Python 3.11.15
+  date: 2026-12-02
+  against: scikit-bio 0.7.4 / NumPy 2.4.6 / pandas 3.1.2 / SciPy 1.17.1 / Python 3.11.18
   executed: 21
   unverified: 0
 ---
