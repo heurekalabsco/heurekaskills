@@ -30,8 +30,10 @@ gp.Biomart      # gene/ID conversion
 gp.get_library_name(organism="human")  # list Enrichr libraries
 gp.get_library("KEGG_2021_Human")      # fetch a library as a dict
 gp.read_gmt("sets.gmt")                 # load a local GMT as a dict
-# plots: gp.dotplot, gp.barplot, gp.ringplot, gp.enrichment_map,
+# plots: gp.dotplot, gp.barplot, gp.enrichment_map,
 #        gp.gseaplot, gp.gseaplot2, gp.heatmap
+# ringplot is not re-exported at the top level: gp.ringplot raises
+# AttributeError. Use "from gseapy.plot import ringplot" instead.
 ```
 
 ## ORA
@@ -163,9 +165,14 @@ gp.barplot(enr.results, column="Adjusted P-value", top_term=15, ofname="bar.png"
 gp.dotplot(pre.res2d, column="FDR q-val", title="GSEA", ofname="gsea_dot.png")  # GSEA
 gp.gseaplot(term=pre.res2d.Term.iloc[0], ofname="running.png",
             **pre.results[pre.res2d.Term.iloc[0]])                    # running-ES curve
-gp.enrichment_map(pre.res2d)          # nodes=terms, edges=gene overlap (returns graph)
+nodes, edges = gp.enrichment_map(pre.res2d)   # two DataFrames, not a graph object:
+                                              # nodes=terms, edges=gene overlap
 ```
 `dotplot`/`barplot` return a Matplotlib `Axes`; `get_figure().savefig(...)` to save.
+`enrichment_map` keeps only terms passing its significance `cutoff` and then raises
+`ValueError: Can not detetermine colormap` if every survivor has the same value —
+which happens routinely when the top sets all report `FDR q-val` of exactly 0. Pass a
+looser `cutoff`, or build the graph from the returned frames yourself.
 
 ## Result columns
 
