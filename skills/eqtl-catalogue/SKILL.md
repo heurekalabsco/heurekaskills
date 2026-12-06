@@ -4,17 +4,17 @@ description: Query the eQTL Catalogue's uniformly processed molQTL summary stati
 category: data
 license: CC-BY-4.0
 author: Heureka Labs
-version: 1.0.0
+version: 1.1.0
 tags: [eqtl, sqtl, gene-expression, human-genetics, public-data]
 covers: [eqtl, sqtl, molqtl, expression quantitative trait locus, splicing qtl, transcript qtl, exon qtl, summary statistics, fine mapping, credible set, susie, colocalisation, cis-qtl, lead variant, permutation p-value, gtex, blueprint, immune cell, monocyte, macrophage, t cell, lcl, brain, adipose, tabix, parquet, grch38, ensembl gene, rsid, molecular trait]
 papers: [PMID:34493866, PMID:37721944, PMID:26708335, PMID:29379200, PMID:27863251, PMID:32913098]
 access: [open]
 platform: ebi-ftp
-datasets: [https://raw.githubusercontent.com/eQTL-Catalogue/eQTL-Catalogue-resources/master/data_tables/dataset_metadata_r7.tsv, https://raw.githubusercontent.com/eQTL-Catalogue/eQTL-Catalogue-resources/master/data_tables/dataset_metadata_r8_beta.tsv, https://raw.githubusercontent.com/eQTL-Catalogue/eQTL-Catalogue-resources/master/tabix/Columns.md, https://ftp.ebi.ac.uk/pub/databases/spot/eQTL/sumstats/QTS000002/QTD000021/QTD000021.all.tsv.gz, https://ftp.ebi.ac.uk/pub/databases/spot/eQTL/sumstats/QTS000002/QTD000021/QTD000021.all.tsv.gz.tbi, https://ftp.ebi.ac.uk/pub/databases/spot/eQTL/sumstats/QTS000002/QTD000021/QTD000021.permuted.tsv.gz, https://ftp.ebi.ac.uk/pub/databases/spot/eQTL/sumstats/QTS000015/QTD000116/QTD000116.all.tsv.gz, https://ftp.ebi.ac.uk/pub/databases/spot/eQTL/susie/QTS000002/QTD000021/QTD000021.credible_sets.tsv.gz, https://ftp.ebi.ac.uk/pub/databases/spot/eQTL/r8_beta/sumstats/QTS000015/QTD000116/QTD000116.permuted.parquet]
+datasets: [https://raw.githubusercontent.com/eQTL-Catalogue/eQTL-Catalogue-resources/master/data_tables/dataset_metadata_r7.tsv, https://raw.githubusercontent.com/eQTL-Catalogue/eQTL-Catalogue-resources/master/data_tables/dataset_metadata_r8_beta.tsv, https://raw.githubusercontent.com/eQTL-Catalogue/eQTL-Catalogue-resources/master/tabix/Columns.md, https://ftp.ebi.ac.uk/pub/databases/spot/eQTL/sumstats/QTS000002/QTD000021/QTD000021.all.tsv.gz, https://ftp.ebi.ac.uk/pub/databases/spot/eQTL/sumstats/QTS000002/QTD000021/QTD000021.all.tsv.gz.tbi, https://ftp.ebi.ac.uk/pub/databases/spot/eQTL/sumstats/QTS000002/QTD000021/QTD000021.permuted.tsv.gz, https://ftp.ebi.ac.uk/pub/databases/spot/eQTL/sumstats/QTS000015/QTD000116/QTD000116.all.tsv.gz, https://ftp.ebi.ac.uk/pub/databases/spot/eQTL/susie/QTS000002/QTD000021/QTD000021.credible_sets.tsv.gz]
 allowed-tools: Read, Write, Edit, Bash
 verified:
-  date: 2026-11-19
-  against: eQTL Catalogue release 7 (758 datasets, 42 studies, files dated 2023-04-06) and pre-release 8 beta (592 datasets, 16 studies, files dated 2026-09-09) read over https from the EMBL-EBI public FTP / dataset metadata tables at eQTL-Catalogue-resources master / pysam 0.24.1 (htslib 1.24) / pyarrow 26.0.1 / Python 3.12.8 / curl 8.15.0
+  date: 2026-12-06
+  against: eQTL Catalogue release 7 (758 datasets, 42 studies, files dated 2023-04-06) read over https from the EMBL-EBI public FTP, every observed figure reproducing the 2026-11-19 run exactly / pre-release 8 inventory from the dataset metadata table at eQTL-Catalogue-resources master (592 datasets, 16 studies) / the pre-release 8 file tree itself returned 403 Forbidden to anonymous https on 2026-12-06 while the release-7 trees beside it on the same host returned 200 / pysam 0.24.1 (htslib 1.24) / pyarrow 26.0.1 / Python 3.13.18 / curl 8.15.0
   executed: 12
   unverified: 0
 ---
@@ -62,10 +62,14 @@ the project's own resources repository. `ftp://` URLs appear throughout the upst
 documentation; the same paths over `https://` work and are what range requests and tabix
 need, so prefer them.
 
-## The two live releases are different file formats, not different directories
+## Two releases, two file formats — and only release 7 can be downloaded
 
-This is the one that wastes a day. Release 7 and pre-release 8 are both current, both
-served, and interchangeable in neither path nor parser.
+This is the one that wastes a day. Release 7 and pre-release 8 are both current releases,
+and interchangeable in neither path nor parser. Since at least 2026-12-06 they also differ
+in something blunter: **every path under `r8_beta/` answers `403 Forbidden` to anonymous
+HTTPS**, while the release-7 trees beside it on the same host answer 200. Pre-release 8
+*metadata* is unaffected — it lives in the project's resources repository rather than on the
+FTP — so you can still read what pre-release 8 contains, and still cannot fetch any of it.
 
 | | release 7 | pre-release 8 (beta) |
 |---|---|---|
@@ -75,6 +79,7 @@ served, and interchangeable in neither path nor parser.
 | permutations | `<QTD>.permuted.tsv.gz` | `<QTD>.permuted.parquet` |
 | region query | tabix on the `.tbi` | parquet row-group/predicate pushdown |
 | datasets | 758 across 42 studies | 592 across 16 studies |
+| file tree, checked 2026-12-06 | HTTP 200 | HTTP 403 Forbidden |
 
 There is no `.tbi` anywhere under `r8_beta`, so tabix cannot be pointed at it at all. And
 pre-release 8 is not a subset of release 7. Of its 16 studies, read from the two metadata
@@ -93,17 +98,27 @@ So the choice is per study, not per release: release 7 is the only source for th
 for GTEx v8; pre-release 8 is the only source for GTEx v10, the four new datasets and the
 reannotated versions. Where a study is in both, say which release you used.
 
+While `r8_beta/` is closed that choice is not actually available. The nine studies that
+exist only in pre-release 8 cannot be downloaded at all, and an analysis that wants GTEx
+v10 has to wait for the tree to reopen or use GTEx v8 from release 7 and say which it
+used. Everything else on this page is release 7 and unaffected.
+
 ```python
 """Confirm the layout of both releases before trusting any path. Stdlib only."""
 import re
+import urllib.error
 import urllib.request
 
 BASE = "https://ftp.ebi.ac.uk/pub/databases/spot/eQTL"
 
 
 def listing(url):
-    with urllib.request.urlopen(url, timeout=120) as fh:
-        html = fh.read().decode("utf-8", "replace")
+    """The file names in a directory, or the HTTP status if the server refuses it."""
+    try:
+        with urllib.request.urlopen(url, timeout=120) as fh:
+            html = fh.read().decode("utf-8", "replace")
+    except urllib.error.HTTPError as exc:
+        return exc.code
     return re.findall(r'href="([^"?/][^"]*)"', html)
 
 
@@ -112,10 +127,18 @@ r8 = listing(f"{BASE}/r8_beta/sumstats/QTS000015/QTD000116/")
 print("release 7 :", r7)
 print("r8 beta   :", r8)
 
+# INVARIANT -- release 7 is served, as bgzip TSV plus a tabix index.
+assert isinstance(r7, list), f"release 7 should be readable, got HTTP {r7}"
 assert any(f.endswith(".all.tsv.gz") for f in r7), "release 7 should ship bgzip TSV"
 assert any(f.endswith(".tbi") for f in r7), "release 7 should ship a tabix index"
-assert any(f.endswith(".all.parquet") for f in r8), "r8_beta should ship parquet"
-assert not any(f.endswith(".tbi") for f in r8), "r8_beta has no tabix index -- confirmed"
+
+# OBSERVED 2026-12-06 -- r8_beta answers 403, so there is nothing under it to parse.
+# The branch below is the pre-release 8 layout and runs again the day the tree reopens.
+if isinstance(r8, int):
+    print(f"r8_beta refused over anonymous https: HTTP {r8} -- no file layout to check")
+else:
+    assert any(f.endswith(".all.parquet") for f in r8), "r8_beta should ship parquet"
+    assert not any(f.endswith(".tbi") for f in r8), "r8_beta has no tabix index -- confirmed"
 ```
 
 `GET /sumstats/` does return a listing — 42 `QTS…/` directories in release 7 — but the
@@ -490,7 +513,10 @@ the quickest check that a set is one signal rather than two merged.
 
 Merged credible sets for pre-release 8, one parquet per quantification method, are deposited
 on Zenodo under CC-BY-4.0 at <https://doi.org/10.5281/zenodo.22846842> — convenient if you
-want every dataset at once rather than one at a time.
+want every dataset at once rather than one at a time. That is a separate deposit on a
+separate host, so the FTP permissions described below do not apply to it; this page did not
+re-check it on 2026-12-06, so treat its reachability as unconfirmed rather than as the
+pre-release 8 route of last resort.
 
 ## Get the files
 
@@ -631,7 +657,22 @@ to cite the eQTL Catalogue paper — Kerimov *et al.* 2021 (PMID:34493866); 2023
 dataset you used, and to acknowledge their funding. `pmid` is a column in the metadata
 table, which makes the per-dataset citation mechanical.
 
-## Pre-release 8: parquet, and the X chromosome
+## Pre-release 8: parquet, the X chromosome, and a closed door
+
+**On 2026-12-06 none of this could be downloaded.** Every path under
+`/pub/databases/spot/eQTL/r8_beta/` returns `403 Forbidden` over anonymous HTTPS — the
+directory itself, `sumstats/`, `susie/`, and individual files — including the
+`r8_beta/susie/` link the project's own Data access page publishes. The release-7 trees
+beside it on the same host return 200 and a name that does not exist there returns 404, so
+the server is distinguishing the three: this is the publisher's permissions rather than a
+client or firewall problem at your end. The project's release notes schedule the **final r8
+release for December 2026**, which makes a release swap in progress the most likely reading,
+but the Catalogue has not said so and until the tree reopens pre-release 8 bulk files have
+no public route. Unaffected: the pre-release 8 metadata table, which is what every section
+above reads the r8 inventory from.
+
+The rest of this section is the format as it was last read in full on 2026-11-19, kept
+because it is what to expect when the tree reopens.
 
 Pre-release 8 carries no tabix index, so region selection happens in the parquet reader.
 The permuted files are small enough to read whole; for the 4–5 GB nominal files use
@@ -642,7 +683,8 @@ Two things differ beyond the format. The schema is typed — `position` is `int3
 been reprocessed include X-chromosome QTLs as a matter of course.
 
 ```python
-"""Pre-release 8 is parquet. Same columns, typed, and X is there."""
+"""Pre-release 8 is parquet. Same columns, typed, and X is there -- when it is served."""
+import urllib.error
 import urllib.request
 
 import pyarrow.parquet as pq
@@ -650,8 +692,15 @@ import pyarrow.parquet as pq
 URL = ("https://ftp.ebi.ac.uk/pub/databases/spot/eQTL/r8_beta/sumstats/"
        "QTS000015/QTD000116/QTD000116.permuted.parquet")
 
-with urllib.request.urlopen(URL, timeout=300) as fh:
-    open("QTD000116.permuted.parquet", "wb").write(fh.read())
+try:
+    with urllib.request.urlopen(URL, timeout=300) as fh:
+        open("QTD000116.permuted.parquet", "wb").write(fh.read())
+except urllib.error.URLError as exc:
+    why = f"HTTP {exc.code}" if isinstance(exc, urllib.error.HTTPError) else exc.reason
+    print(f"r8_beta is not readable over anonymous https ({why}).")
+    print("That was 403 Forbidden on 2026-12-06; release 7 above is unaffected. The")
+    print("checks below need the file and run again when the tree reopens.")
+    raise SystemExit(0)
 
 pf = pq.ParquetFile("QTD000116.permuted.parquet")
 print(f"{pf.metadata.num_rows} rows x {pf.metadata.num_columns} columns")
@@ -675,14 +724,17 @@ argument for reading the header in release 7 rather than hardcoding indices.
 
 ## Try it
 
-**Data.** eQTL Catalogue release 7 and pre-release 8 beta, over anonymous HTTPS from the
-EMBL-EBI public FTP, CC-BY-4.0, no key or account. Four artefacts, each chosen because it
-exercises a trap: the retired REST API endpoint (410 Gone), the two dataset metadata tables
+**Data.** eQTL Catalogue release 7 over anonymous HTTPS from the EMBL-EBI public FTP, plus
+the two dataset metadata tables from the project's resources repository, CC-BY-4.0, no key
+or account. Nothing here touches the `r8_beta/` file tree, which is refused — the
+pre-release 8 artefact used is its metadata table, served from the resources repository and
+unaffected. Four artefacts, each chosen because it exercises a trap: the retired REST API
+endpoint (410 Gone), the two dataset metadata tables
 (a `QTD` id meaning different data in each), release 7 BLUEPRINT monocyte `ge`
 (`QTS000002/QTD000021` — unlabelled tabix columns, a CRLF header, autosomes only, and the
 three-rsid indel `chr11_8600556_TAA_T`), and release 7 GTEx adipose subcutaneous
 (`QTS000015/QTD000116` — the same id, X-chromosome contig present). All last confirmed
-reachable 2026-11-19.
+reachable 2026-12-06.
 
 **Run.** Needs `pysam` (`pip install pysam`). It downloads about 5 MB and, because
 htslib caches a remote tabix index next to the working directory, leaves two `.tbi` files
@@ -806,7 +858,7 @@ lead = min(prows, key=lambda r: float(r["p_beta"]))
 check("the top eGene's p_beta resolves past that floor",
       float(lead["p_beta"]) < float(lead["p_perm"]), True)
 
-print("\n7. OBSERVED 2026-11-19, release 7 (file dates 2023-04-06) -- drift, not failure.")
+print("\n7. OBSERVED 2026-12-06, release 7 (file dates 2023-04-06) -- drift, not failure.")
 print(f"     release 7 {len(r7)} datasets / "
       f"{len({r['study_id'] for r in r7.values()})} studies")
 check("QTD000021 permuted traits", len(prows), 16060)
@@ -817,6 +869,11 @@ check("  traits with p_beta < 0.01",
 check("rows in 11:8600000-8700000", len(rows), 6303)
 s7, s8 = ({r["study_id"] for r in t.values()} for t in (r7, r8))
 check("r8_beta study ids: carried from r7, new", (len(s8 & s7), len(s8 - s7)), (7, 9))
+try:
+    get(f"{FTP}/r8_beta/sumstats/", 60)
+    print("     r8_beta file tree is readable again -- re-check the parquet section")
+except urllib.error.HTTPError as exc:
+    print(f"     r8_beta file tree: HTTP {exc.code} (403 on 2026-12-06, metadata unaffected)")
 
 print(f"\n{sum(ok)}/{len(ok)} checks passed")
 assert all(ok), "eQTL Catalogue self-check failed"
@@ -824,7 +881,7 @@ assert all(ok), "eQTL Catalogue self-check failed"
 
 **Expect.** All checks `PASS` and a final `28/28 checks passed`. Sections 1–6 are
 invariants: a failure there means this page is wrong about the resource. Section 7 is
-observed on release 7 as of 2026-11-19 — those counts move only when the release is
+observed on release 7 as of 2026-12-06 — those counts move only when the release is
 re-processed, so a mismatch there means a new release has landed and the dataset ids,
 counts and file format all need re-checking, not that the skill is broken.
 
@@ -844,16 +901,24 @@ counts and file format all need re-checking, not that the skill is broken.
 - **Release 7 is a 2023 processing.** Its genotypes, Ensembl annotation and dbSNP build
   (v151 rsids) are those of 2023. Say which release you used and when you pulled it;
   pre-release 8 carries 7 of the 42 forward (GTEx as v10 data under the same id) and
-  will change numbers for those.
+  will change numbers for those. It is also the only release you can currently pull: the
+  pre-release 8 file tree was refused on 2026-12-06, so a 2023 processing is in practice
+  the whole of what is downloadable.
 - **Credible sets are per-dataset, not consensus.** The same locus fine-mapped in two
   tissues gives two credible sets, and their overlap is evidence about sharing, not a
   single answer. Report `cs_size` and `cs_min_r2` alongside any top-`pip` variant.
 
 ## Sources
 
-- Data access, after the REST API retirement — <https://www.ebi.ac.uk/eqtl/Data_access/>
+- Data access, after the REST API retirement — <https://www.ebi.ac.uk/eqtl/Data_access/>.
+  It still describes parquet files on the FTP and still links `r8_beta/susie/`, which
+  returned 403 on 2026-12-06; the release-7 links on the same page are fine
+- Release notes, including the final r8 release scheduled for December 2026 —
+  <https://www.ebi.ac.uk/eqtl/Release_notes/>
 - Licence (CC-BY-4.0) — <https://www.ebi.ac.uk/eqtl/License/>
-- FTP root, release 7 and `r8_beta` — <https://ftp.ebi.ac.uk/pub/databases/spot/eQTL/>
+- FTP root, release 7 and `r8_beta` — <https://ftp.ebi.ac.uk/pub/databases/spot/eQTL/>.
+  The root listing still shows an `r8_beta/` entry; the subtree under it returned 403 on
+  2026-12-06 while `sumstats/` and `susie/` returned 200
 - Dataset metadata tables and column documentation —
   <https://github.com/eQTL-Catalogue/eQTL-Catalogue-resources> (`data_tables/`, `tabix/`).
   `tabix/tabix_ftp_paths.tsv` gives the metadata joined to ready-made paths for the
