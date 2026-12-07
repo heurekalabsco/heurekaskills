@@ -4,7 +4,7 @@ description: Run sc-HeurekaBench, an ICLR 2026 benchmark of open-ended and multi
 category: data
 license: CC-BY-4.0
 author: Heureka Labs
-version: 1.0.0
+version: 1.0.1
 tags: [benchmark, single-cell, agents, evaluation, public-data]
 covers: [sc-heurekabench, heurekabench, agent benchmark, ai co-scientist, agent evaluation, open-ended questions, multiple choice, single-cell, scRNA-seq, snRNA-seq, ATAC-seq, multiome, h5ad, anndata, skeletal muscle, neuroblastoma, T cell, macrophage, microglia, neuron, endothelial, organoid, embryo, aging, myocarditis, COVID-19, infection, human, mouse, llm judge]
 papers: [doi:10.48550/arXiv.2601.01678]
@@ -13,8 +13,8 @@ platform: huggingface
 datasets: [https://raw.githubusercontent.com/mlbio-epfl/HeurekaBench/main/scheurekabench/benchmark/mcq_lite.json, https://raw.githubusercontent.com/mlbio-epfl/HeurekaBench/main/scheurekabench/benchmark/oeq_lite.json]
 allowed-tools: Read, Write, Edit, Bash
 verified:
-  date: 2026-09-18
-  against: HeurekaBench repository at main (mlbio-epfl/HeurekaBench) / sibasmarakp/sc-HeurekaBench dataset revision of 2026-09-14 / Python 3.12
+  date: 2026-12-07
+  against: HeurekaBench repository at main, commit 505ae34, re-read 2026-12-07 / the six question files are unchanged — 13 and 12 papers for mcq and oeq, 37 and 41 insights, 50 questions each, 7 papers each for the lite pair giving 18 and 22 / both upstream split patterns still recover every question marker on the lite sets, with 4 multi-letter gold answers / licences unchanged — MIT at the root, Apache-2.0 on the vendored Biomni 0.0.6, MIT on the vendored CellVoyager, and the Biomni licence note still lists the same six components needing a commercial licence, each with an alternative / the four runners' flags re-read off their argparse blocks and unchanged, question type still constrained to mcq or oe on the two run_baselines scripts only / corpus still ungated, public, MIT, six parts, 29,070,546,131 bytes, re-uploaded 2026-10-30 so its digest is still taken at download time / Python 3.13.18
   executed: 6
   unverified: 4
   unverified_reason: >-
