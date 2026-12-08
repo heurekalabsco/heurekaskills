@@ -4,13 +4,13 @@ description: Check whether a docked or generated ligand pose is physically plaus
 category: analysis
 license: CC-BY-4.0
 author: Heureka Labs
-version: 1.0.0
+version: 1.0.1
 tags: [docking, pose-validation, quality-control, rdkit, rmsd]
 datasets: [https://files.rcsb.org/download/1IEP.pdb, https://files.rcsb.org/ligands/download/STI_ideal.sdf]
 allowed-tools: Read, Write, Edit, Bash
 verified:
-  date: 2026-10-01
-  against: posebusters 0.6.5 (PyPI) / RDKit 2026.3.6 / pandas 3.0.6 / Python 3.11.15 on Linux x86_64
+  date: 2026-12-08
+  against: posebusters 0.6.5 (PyPI) / RDKit 2026.09.3 / pandas 3.1.2 / Python 3.13.18 on Linux x86_64. All 10 blocks re-executed, and Try it again cold in a fresh directory from the two public RCSB files. Every invariant held — 37 atoms and 41 bonds read from the entry, aromatic atoms 0 to 24 on templating, 22 of 22 in dock mode, non-aromatic ring non-flatness the only failure without bond orders, 12 mol checks against 22 dock, rmsd 0.0 / 1.5 / 10.0 with kabsch 0.0 throughout, 28 plain redock checks and 1 of 3 valid. Full-report widths unchanged at 112 dock and 133 redock of which 46 are booleans, and the five-clash 0.49 worst-contact figure quoted in the prose reproduced exactly. Figures held on RDKit 2026.09.3 and pandas 3.1.2, both newer than the first pass.
   executed: 10
   unverified: 0
 ---
