@@ -13,7 +13,7 @@ datasets: ['https://www.ebi.ac.uk/pride/ws/archive/v3/search/projects?keyword=li
 allowed-tools: Read, Write, Edit, Bash
 verified:
   date: 2026-12-10
-  against: PRIDE Archive REST API v3, api-docs info.version 3.0, OpenAPI 3.0.1 / Python 3.13.18 standard library only / curl 8.5.0 / every fenced block re-run 2026-12-10 and Try it re-run cold in an empty directory; the ProteomeCentral accession resolver run 2026-12-12 from a host with ProteomeCentral access
+  against: PRIDE Archive REST API v3, api-docs info.version 3.0, OpenAPI 3.0.1 / Python 3.13.18 standard library only / curl 8.5.0 / every other fenced block re-run 2026-12-10 and Try it re-run cold in an empty directory; the ProteomeCentral accession resolver run 2026-12-12 from a host with ProteomeCentral access
   executed: 11
   unverified: 0
 ---
@@ -663,7 +663,7 @@ PXD010154: indexed 1939 (= /files/count 1939) · manifest 1942 (housekeeping exc
 ```
 
 Read `PXD000001` carefully, because it is the archive's first dataset and still the
-one most often used as a worked example. `/files/all` lists **8 files**. The project
+one most often used as a worked example. `/files/all` lists **9 files** (8 until a community-annotated SDRF was added in late 2026). The project
 directory at
 `https://ftp.pride.ebi.ac.uk/pride/data/archive/2012/03/PXD000001/` holds **11**,
 plus 2 more under `generated/` — **13 in total**. The four data files it does not
@@ -1032,7 +1032,7 @@ for prot in ("P04637", "P00533", "P68871", "P02768", "Q9BYF1"):
 **This index grew substantially during 2026, and the old advice about its gaps no
 longer describes it.** On 2026-08-18 only three of these five resolved: P00533 (EGFR)
 and Q9BYF1 (ACE2) both returned 404 despite appearing in a great deal of published
-proteomics, and the three that did resolve reported two to three orders of magnitude
+proteomics, and the three that did resolve reported well over an order of magnitude
 fewer projects than they do now — P04637 (TP53) went from 131 projects to 5,019. On
 2026-12-10 every real UniProt accession tried resolved, including ones outside the
 human core: P0DTC2 (SARS-CoV-2 spike) returns 93 projects and P9WHE3
@@ -1160,8 +1160,9 @@ GSTM3 co-immunoprecipitation study, a **COMPLETE** submission with mzIdentML res
 The other four are the counter-examples this skill was corrected against:
 
 - `PXD055605` — 8,741 files, to prove `/files/all` is genuinely unpaginated.
-- `PXD000001` — the archive's first dataset, where the file index lists 9 of the 12
-  files in the project directory, and 2 of the 9 it does list have no published MD5.
+- `PXD000001` — the archive's first dataset, where the file index lists 9 files and the
+  checksum manifest 11 (housekeeping excluded), and they share only 7: four data files on
+  disk are missing from the index, and the 2 generated files it does list have no MD5.
 - `PRD000749` — a legacy `PRIDE`-type submission whose file records carry a
   **40-character SHA-1** where every modern record carries `""`.
 - `PAD000052` — an `AFFINITY` submission on a `PAD` accession whose `RESULT` is an
@@ -1414,9 +1415,9 @@ grows, so treat a mismatch as drift to investigate rather than a failure:
   "PEAK": 5, "RESULT": 5}`, 27 files, ~688 MB
 - PXD000001 → index 9 · manifest 12 · not indexed
   `['PRIDE_Exp_mzData_Ac_22134.xml.gz', 'PXD000001_mztab.txt', two 20141210 files]`
-- The `EXPERIMENTAL DESIGN` entries on PXD050610, PXD074038 and PXD000001 are all
-  community-annotated SDRF files added since 2026-08, which is why several counts here
-  are one higher than the 2026-08 run recorded
+- PXD050610, PXD074038 and PXD000001 each gained a community-annotated SDRF file since
+  2026-08 (PXD074038's own `GSTM3_SDRF.sdrf.tsv` was already there), which is why several
+  counts here are one higher than the 2026-08 run recorded
 - The embargo check resolved `PXD088671` on the day of writing; it will resolve a
   different accession on yours, and that is the assertion working
 - Archive scale: 43,242 projects · 3,945,446 files · 5,842 organisms
