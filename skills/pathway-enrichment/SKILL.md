@@ -5,15 +5,16 @@ category: analysis
 license: MIT
 author: K-Dense Inc. (adapted by Heureka Labs)
 attribution: https://github.com/K-Dense-AI/scientific-agent-skills
-version: 1.3.0
+version: 1.4.0
 tags: [gsea, enrichment, gene-ontology, kegg, reactome]
 datasets: []
 allowed-tools: Read, Write, Edit, Bash
 verified:
-  date: 2026-08-29
-  against: gseapy 1.3.1 / pandas 3.0.5 / numpy 2.4.6 / scipy 1.17.1 / Python 3.11.15. Enrichr and MSigDB blocks re-run 2026-08-29 with outbound access to maayanlab.cloud and gsea-msigdb.org
-  executed: 6
-  unverified: 0
+  date: 2026-12-03
+  against: gseapy 1.3.2 / pandas 3.1.2 / numpy 2.4.6 / scipy 1.17.1 / Python 3.11.18
+  executed: 3
+  unverified: 1
+  unverified_reason: The Enrichr library listing needs outbound access to the Enrichr API, which the validating environment does not have. Re-run it from a host with Enrichr access. Runnable total re-counted from 6 to 4 — the Enrichr ORA and preranked-GSEA workflow blocks read input files no block in the skill creates, so a reader cannot run them standalone and they are fragments rather than runnable blocks.
 ---
 # Pathway Enrichment
 
