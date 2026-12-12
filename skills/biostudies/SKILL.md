@@ -742,11 +742,12 @@ S-BIAD4        info.files=19988  listed=19988/19988  1.78 GB  zipped-folder entr
   the total does not.** `S-BIAD1069` declares 2,357,571 files, and `offset=2357571` answers
   with 571 items — not a repeat of the last page but the last page itself, because flooring
   moves the window back to 2,357,000. Push one page further, to `offset=2358571`, and the
-  reply is empty. So an empty page is a sound terminator; it is the *unaligned* offset that
+  reply is empty. (When the total is an exact multiple of `limit`, `offset=total` is
+  already past the end and comes back empty.) So an empty page is a sound terminator; it is the *unaligned* offset that
   misleads, by silently re-serving the page it lands inside.
   A naive `while True: ... if not page: break` pager does **not** hang here: advancing by
-  `len(page)` walks off the aligned grid and it terminates after 8 extra requests, having
-  appended 994 duplicate rows. The damage is silent duplication, not a hang — and the
+  `len(page)` walks off the aligned grid and it terminates after 2,360 requests for the
+  2,358 pages that exist, having appended 571 duplicate rows. The damage is silent duplication, not a hang — and the
   pathological case is the *smallest* deposits, not the largest: `S-BIAD1500` holds one
   file and that pager issues roughly a thousand requests before stopping. Terminate on
   `pagination.total`, and dedupe on `path`.
