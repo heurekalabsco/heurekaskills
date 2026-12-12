@@ -76,14 +76,37 @@ const coverage = [];
 // Skills this change touches, from the merge base with BASE_REF (default origin/main), the same
 // way check-versions.js finds them. null when no base resolves (a shallow or detached clone):
 // then the #388 floor is reported for every skill instead of enforced, and the summary says so.
-const CHANGED = (() => {
-  const run = (...a) => { try { return execFileSync('git', a, { cwd: ROOT, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }); } catch { return null; } };
-  const base = run('merge-base', process.env.BASE_REF || 'origin/main', 'HEAD');
-  if (!base || !base.trim()) return null;
-  const files = [...(run('diff', '--name-only', base.trim()) || '').split('\n'),
-    ...(run('ls-files', '--others', '--exclude-standard', 'skills') || '').split('\n')];
-  return new Set(files.map((f) => /^skills\/([^/]+)\//.exec(f)?.[1]).filter(Boolean));
+//
+// Once a base resolves, a failed git listing does not mean "nothing changed": it enforces the
+// floor on every skill (CHANGED = ALL) rather than none. Paths are read NUL-delimited, so git
+// does not quote non-ASCII names past the slug matcher, and with --no-renames, so a file moved
+// out of a skill still counts against the skill it left.
+const ALL = { has: () => true };
+const BASE_SHA = (() => {
+  try {
+    return execFileSync('git', ['merge-base', process.env.BASE_REF || 'origin/main', 'HEAD'],
+      { cwd: ROOT, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim() || null;
+  } catch { return null; }
 })();
+const CHANGED = (() => {
+  if (!BASE_SHA) return null;
+  const run = (...a) => execFileSync('git', a, { cwd: ROOT, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
+  try {
+    const files = [...run('diff', '--name-only', '-z', '--no-renames', BASE_SHA).split('\0'),
+      ...run('ls-files', '-z', '--others', '--exclude-standard', 'skills').split('\0')];
+    return new Set(files.map((f) => /^skills\/([^/]+)\//.exec(f)?.[1]).filter(Boolean));
+  } catch {
+    return ALL;
+  }
+})();
+// The SKILL.md a skill had at the base, for refusing a verification record replaced by `pending`.
+const atBase = (slug) => {
+  if (!BASE_SHA) return '';
+  try {
+    return execFileSync('git', ['show', `${BASE_SHA}:skills/${slug}/SKILL.md`],
+      { cwd: ROOT, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
+  } catch { return ''; }
+};
 const uncountedQueue = [];
 const uncountedUnknown = [];
 // Skills whose frontmatter could not be read at all. They already reported a real
@@ -482,7 +505,11 @@ for (const slug of slugs) {
     err(slug, 'missing `verified:` — state when this skill was last executed and what fraction of its runnable blocks ran (§7)');
   } else if (V === 'pending') {
     // Predates the rule. The nightshift fills it in when it next touches the skill, the
-    // same way `try-it: pending` clears. This list can only shrink.
+    // same way `try-it: pending` clears. This list can only shrink, so a changed skill may
+    // not trade a real record for `pending`: that would also step around the #388 floor.
+    if (CHANGED !== null && CHANGED.has(slug) && /^verified:[ \t]*\n[ \t]+\w+:/m.test(atBase(slug))) {
+      err(slug, 'replaces a verified: record with `pending` — the pending list only shrinks; keep the record and update it');
+    }
   } else if (typeof V !== 'object' || Array.isArray(V)) {
     err(slug, 'verified must be a mapping (date/against/executed/unverified) or the literal `pending`');
   } else {
@@ -550,8 +577,16 @@ for (const slug of slugs) {
         // #388's floor. Enforced only on skills this change touches, so the skills already
         // under it (18 on 2026-12-12) do not fail every unrelated PR at once; they are listed
         // in the summary as a queue and come into line as they are next edited.
-        const front = runnableBlocks(raw).length;
-        if (runnable < front && !String(V.uncounted_reason ?? '').trim()) {
+        // Counted in the body only: a fence-like line inside a YAML block scalar must not add
+        // a block, or an unmatched one hide every block after it.
+        const front = runnableBlocks(raw.replace(/^---\s*\n[\s\S]*?\n---\s*\n/, '')).length;
+        // A reason is text. `uncounted_reason: true` is YAML for a boolean, and stringifying it
+        // would let a bare `true` stand in for naming the blocks.
+        const reason = typeof V.uncounted_reason === 'string' ? V.uncounted_reason.trim() : '';
+        if (V.uncounted_reason !== undefined && !reason) {
+          err(slug, 'verified.uncounted_reason must be text that names the SKILL.md blocks left out');
+        }
+        if (runnable < front && !reason) {
           const msg = `declares ${runnable} runnable block(s) but SKILL.md alone holds ${front} — count them, or name the ones left out in verified.uncounted_reason (#388)`;
           if (CHANGED === null || CHANGED.has(slug)) {
             if (CHANGED === null) uncountedUnknown.push(slug);
