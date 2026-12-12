@@ -18,6 +18,10 @@ jobs:
       - run: npm ci
       - name: Validate skill format + public-tier boundary
         run: npm run validate
+        env:
+          # The same base as the two checks below, so the #388 floor judges the skills this PR
+          # changes against the branch it targets, not always origin/main.
+          BASE_REF: ${{ github.event.pull_request.base.sha || 'origin/main' }}
 
       - name: Every changed skill carries a version bump
         run: npm run check-versions
