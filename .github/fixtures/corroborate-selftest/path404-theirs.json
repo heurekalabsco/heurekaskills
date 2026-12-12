@@ -1,0 +1,5 @@
+{"checkedAt":"__MINUS_1H__","skills":3,"datasets":3,
+ "dead":[{"slug":"a","url":"https://h1.test/f","status":404,"reason":"HTTP 404"},
+         {"slug":"b","url":"https://h2.test/f","status":404,"reason":"HTTP 404"},
+         {"slug":"c","url":"https://h3.test/f","status":404,"reason":"HTTP 404"}],
+ "inconclusive":[],"unprobed":[],"okUrls":[]}

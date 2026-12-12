@@ -41,6 +41,19 @@ echo "corroborate selftest"
 expect 1 "both vantages saw it die -> stays dead"            agree-ours.json    agree-theirs.json
 expect 0 "only one vantage saw it -> downgraded"             disagree-ours.json disagree-theirs.json
 expect 2 "corroborator failed across 3 hosts -> refused"     agree-ours.json    blanket-theirs.json
+# A 404 or 410 is a host answering about one path; three of them on unrelated hosts are three
+# removals, not a blocked network. Both vantages agreeing must confirm them, not refuse.
+expect 1 "3 unrelated hosts, all 404, both agree -> dead"   path404-ours.json  path404-theirs.json
+# But not outright exempt: a shared CDN or proxy can 404 every name. At six unrelated hosts a
+# path-level status counts as a blanket like any other.
+expect 2 "6 unrelated hosts, all 404 -> refused as a blanket"  path404x6-ours.json path404x6-theirs.json
+# Exit 1 is also what an uncaught exception gives, so check the 3-host case said what it should.
+node scripts/corroborate.js --ours "$TMP/path404-ours.json" --theirs "$TMP/path404-theirs.json" >"$TMP/p404.txt" 2>&1
+if grep -q 'Corroborated 3 dead' "$TMP/p404.txt"; then
+  printf '  ok   %-58s\n' "3-host 404 case confirms all three, not a crash"
+else
+  printf '  FAIL %-58s\n' "3-host 404 case confirms all three, not a crash"; fail=1
+fi
 expect 2 "corroborator has wrong-typed inconclusive"         agree-ours.json    badtype-theirs.json
 # The gap bound is a measured constant, not a chosen one: the liveness workflow's cron said 07:00
 # and it fired five to seven hours late on eight consecutive days, so a six-hour bound refused

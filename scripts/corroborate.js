@@ -135,6 +135,16 @@ if (gapHours > MAX_GAP_HOURS) {
 // Same test check-egress.js --classify applies within a run, and the same threshold: three or more
 // unrelated hosts failing on one status is past coincidence. Unrelated operators do not fail in
 // lockstep.
+//
+// 404 and 410 need more hosts before they count as a signature. Each is normally a host answering
+// about one path, and independent removals do land together: on 2026-12-12 three real ones (an
+// eQTL beta release taken down, a PubChem option withdrawn, a GitHub file deleted with the
+// release), all 404 on three unrelated hosts, refused corroboration for the night. But a shared
+// CDN or an egress proxy can also answer 404 for every name, so they are not exempt outright:
+// at PATH_LEVEL_HOSTS unrelated hosts they count like any other status. Real decay arrives a few
+// at a time; the blanket refusals on record hit twelve to fifteen hosts at once.
+const PATH_LEVEL_STATUSES = new Set([404, 410]);
+const PATH_LEVEL_HOSTS = 6;
 function blanketFailureSignature(report) {
   const byStatus = new Map();
   for (const d of report.dead || []) {
@@ -145,7 +155,8 @@ function blanketFailureSignature(report) {
     byStatus.get(status).add(host);
   }
   for (const [status, hosts] of byStatus) {
-    if (hosts.size >= 3) return { status, hosts: [...hosts] };
+    const pathLevel = PATH_LEVEL_STATUSES.has(Number(status.replace(/^HTTP /, '')));
+    if (hosts.size >= (pathLevel ? PATH_LEVEL_HOSTS : 3)) return { status, hosts: [...hosts] };
   }
   return null;
 }
