@@ -4,12 +4,12 @@ description: Find metagenome studies, samples and analyses in EBI MGnify by biom
 category: data
 license: CC-BY-4.0
 author: Heureka Labs
-version: 1.0.0
+version: 1.0.1
 tags: [public-data, microbiome, metagenomics, ena, pfam]
 covers: [mgnify, ebi metagenomics, metagenome, metatranscriptomics, microbiome, amplicon, 16s, 18s, its, ssu rrna, lsu rrna, silva, motus, taxonomic profile, otu, asv, interpro, pfam, go terms, kegg modules, kegg orthologs, mag, metagenome-assembled genome, species representative, uhgg, human gut, soil, marine, rumen, biome]
 papers: [PMID:36477304, PMID:31696235, PMID:36806692, PMID:32690973]
 access: [open]
-datasets: [https://www.ebi.ac.uk/metagenomics/api/v2/runs/SRR7760815/analyses/, https://www.ebi.ac.uk/metagenomics/api/v2/analyses/MGYA00363409/annotations/taxonomies__ssu, https://www.ebi.ac.uk/metagenomics/api/v2/analyses/MGYA00779426/annotations/taxonomies__ssu, https://www.ebi.ac.uk/metagenomics/api/v2/analyses/MGYA01030663, https://www.ebi.ac.uk/metagenomics/api/v2/biomes/, https://www.ebi.ac.uk/metagenomics/api/v2/genomes/MGYG000000001, https://ftp.ebi.ac.uk/pub/databases/metagenomics/mgnify_genomes/human-gut/v3.0/replaced_species_reps.tsv]
+datasets: [https://www.ebi.ac.uk/metagenomics/api/v2/runs/SRR7760815/analyses/, https://www.ebi.ac.uk/metagenomics/api/v2/analyses/MGYA00363409/annotations/taxonomies__ssu, https://www.ebi.ac.uk/metagenomics/api/v2/analyses/MGYA00779426/annotations/taxonomies__ssu, https://www.ebi.ac.uk/metagenomics/api/v2/analyses/MGYA01030663, https://www.ebi.ac.uk/metagenomics/api/v2/biomes/, https://www.ebi.ac.uk/metagenomics/api/v2/genomes/MGYG000000001, https://ftp.ebi.ac.uk/pub/databases/metagenomics/mgnify_genomes/human-gut/v3.0/replaced_species_reps.tsv, "https://www.ebi.ac.uk/metagenomics/api/v1/analyses/MGYA00592887/go-terms?page_size=2"]
 allowed-tools: Read, Write, Edit, Bash
 verified:
   date: 2026-11-15
