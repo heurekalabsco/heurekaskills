@@ -73,6 +73,19 @@ const coversUses = new Map();
 // `executed`. Collected for the end-of-run report, which is the only thing in this file
 // that compares the declaration against the fences. See the note at the floor below.
 const coverage = [];
+// Skills this change touches, from the merge base with BASE_REF (default origin/main), the same
+// way check-versions.js finds them. null when no base resolves (a shallow or detached clone):
+// then the #388 floor is reported for every skill instead of enforced, and the summary says so.
+const CHANGED = (() => {
+  const run = (...a) => { try { return execFileSync('git', a, { cwd: ROOT, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }); } catch { return null; } };
+  const base = run('merge-base', process.env.BASE_REF || 'origin/main', 'HEAD');
+  if (!base || !base.trim()) return null;
+  const files = [...(run('diff', '--name-only', base.trim()) || '').split('\n'),
+    ...(run('ls-files', '--others', '--exclude-standard', 'skills') || '').split('\n')];
+  return new Set(files.map((f) => /^skills\/([^/]+)\//.exec(f)?.[1]).filter(Boolean));
+})();
+const uncountedQueue = [];
+const uncountedUnknown = [];
 // Skills whose frontmatter could not be read at all. They already reported a real
 // error; the NOTICE pairing below cannot say anything true about them, so it stays
 // quiet rather than adding a second, misleading one.
@@ -513,13 +526,12 @@ for (const slug of slugs) {
         // where pct === MIN_VERIFIED, e.g. 3/7 at a floor of 0.3. The 0.5 form is an
         // integer comparison, checked against all 3,721 pairs up to 60.)
         //
-        // Left as-is deliberately. Fixing it means deciding how far the registry trusts
-        // an author's own denominator, which is #388's open question and a judgement
-        // about the registry rather than a bug. The end-of-run report below is #388's
-        // option (3): it surfaces the gap as a queue without changing what passes.
-        // Do not "tighten" this line without reading #388 — 22 shipped skills declare
-        // fewer blocks than they contain, and a lower bound here fails all of them at
-        // once, in CI, on PRs that have nothing to do with the change.
+        // #388 settled the question this comment used to leave open (Matt, 2026-11-11):
+        // SKILL.md is the floor for the denominator. A skill must declare at least as many
+        // runnable blocks as its own SKILL.md holds, or name the ones it leaves out in
+        // `verified.uncounted_reason` (a continuation fragment, a block needing inputs no
+        // block creates). Reference pages stay outside the floor, because that is where the
+        // narrative fragments live. Enforced below, on the skills a PR changes only.
         const pct = ran / runnable;
         if (pct < MIN_VERIFIED) {
           err(slug, `only ${ran}/${runnable} runnable blocks executed (${Math.round(pct * 100)}%) — the floor is ${Math.round(MIN_VERIFIED * 100)}%. Execute more, or drop what cannot be verified`);
@@ -534,6 +546,19 @@ for (const slug of slugs) {
           .reduce((n, f) => n + runnableBlocks(fs.readFileSync(path.join(dir, f), 'utf8')).length, 0);
         if (runnable > present) {
           err(slug, `verified claims ${runnable} runnable block(s) (${ran} executed + ${skipped} unverified) but the skill contains ${present} — a count that outran its own file, so re-count rather than trusting either number`);
+        }
+        // #388's floor. Enforced only on skills this change touches, so the skills already
+        // under it (18 on 2026-12-12) do not fail every unrelated PR at once; they are listed
+        // in the summary as a queue and come into line as they are next edited.
+        const front = runnableBlocks(raw).length;
+        if (runnable < front && !String(V.uncounted_reason ?? '').trim()) {
+          const msg = `declares ${runnable} runnable block(s) but SKILL.md alone holds ${front} — count them, or name the ones left out in verified.uncounted_reason (#388)`;
+          if (CHANGED === null || CHANGED.has(slug)) {
+            if (CHANGED === null) uncountedUnknown.push(slug);
+            else err(slug, msg);
+          } else {
+            uncountedQueue.push({ slug, runnable, front });
+          }
         }
         coverage.push({ slug, ran, skipped, declared: runnable, present });
       }
@@ -981,4 +1006,14 @@ if (coverage.length) {
     }
     if (under.length > 8) console.log(`    …and ${under.length - 8} more`);
   }
+}
+
+// #388's floor, as a queue. These skills declare fewer runnable blocks than their own SKILL.md
+// holds and give no verified.uncounted_reason. A PR that edits one must fix it; the rest wait.
+if (uncountedQueue.length) {
+  console.log(`  ${uncountedQueue.length} unchanged skill(s) under the SKILL.md floor (#388), fixed when next edited: `
+            + uncountedQueue.map((q) => `${q.slug} ${q.runnable}/${q.front}`).join(', '));
+}
+if (uncountedUnknown.length) {
+  console.log(`  could not resolve a merge base, so the #388 floor was reported, not enforced, for: ${uncountedUnknown.join(', ')}`);
 }

@@ -66,7 +66,7 @@ if (!baseDir) die('--base-dir <repo> is required: the proposed file is rebuilt f
 // The subfields are listed because parseFrontmatterNaive flattens them: `  date: 2026-09-27`
 // inside the `verified:` mapping is a TOP-LEVEL `date` key to the client. That flattening is the
 // client's behaviour, not a bug this gate can fix, so the gate accounts for it.
-const VERIFIED_KEYS = ['date', 'against', 'executed', 'unverified', 'unverified_reason', 'records'];
+const VERIFIED_KEYS = ['date', 'against', 'executed', 'unverified', 'unverified_reason', 'uncounted_reason', 'records'];
 const REFRESH_OWNS = new Set(['verified', 'version', ...VERIFIED_KEYS]);
 // The record a verified skill must keep. `unverified_reason` and `records` may legitimately come
 // and go — a skill that reaches zero unverified blocks no longer needs a reason.
@@ -375,7 +375,7 @@ for (const [file, { hunks }] of files) {
   };
   const SAFE_TEXT = /^[\x20-\x7E–—]*$/;
   const FIELD_LINE = new RegExp(`^  (${VERIFIED_KEYS.join('|')}): ([^\\s|>"'&*!\\[{%@\`#].*)$`, 's');
-  const FREE_TEXT = new Set(['against', 'unverified_reason', 'records']);
+  const FREE_TEXT = new Set(['against', 'unverified_reason', 'uncounted_reason', 'records']);
   const FREE_TEXT_MAX = 900;
   // One refusal per rule per file: the first offending line names the problem, and a block
   // scalar would otherwise report every one of its lines.
