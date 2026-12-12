@@ -40,3 +40,7 @@ jobs:
       # log; it is a change to a public registry that nobody read.
       - name: Selftest the auto-merge gate
         run: npm run refresh-gate-selftest
+      # The `## Try it` cold-run gate scans whatever rawSection returns, so a fragment there
+      # passes silently (#222). Runs here for the same reason as the step above.
+      - name: Selftest the Try it section extractor
+        run: npm run section-selftest
