@@ -4,7 +4,7 @@ description: Search the PRIDE Archive at EMBL-EBI for public mass-spectrometry p
 category: data
 license: CC-BY-4.0
 author: Heureka Labs
-version: 1.1.1
+version: 1.2.0
 tags: [proteomics, mass-spectrometry, pride, public-data, multi-omics]
 covers: [proteomics, proteome, mass spectrometry, phosphoproteomics, lipidomics, immunopeptidomics, LC-MS/MS, shotgun proteomics, data-independent acquisition, TMT, SILAC, label-free, mzML, mzIdentML, mzTab, Orbitrap, timsTOF, MaxQuant, DIA-NN, PXD, ProteomeXchange, liver, heart, blood plasma, kidney, brain, human, mouse, hepatocellular carcinoma, aging]
 papers: [PMID:39494541, PMID:34723319, PMID:36370099, PMID:20716697, PMID:40915658]
@@ -12,16 +12,16 @@ access: [open]
 datasets: ['https://www.ebi.ac.uk/pride/ws/archive/v3/search/projects?keyword=liver&pageSize=1', https://www.ebi.ac.uk/pride/ws/archive/v3/projects/PXD050610, https://www.ebi.ac.uk/pride/ws/archive/v3/projects/PXD074038, https://www.ebi.ac.uk/pride/ws/archive/v3/projects/PXD000001/files/all, https://www.ebi.ac.uk/pride/ws/archive/v3/files/checksum/PXD000001, https://ftp.pride.ebi.ac.uk/pride/data/archive/2026/05/PXD074038/GSTM3_SDRF.sdrf.tsv]
 allowed-tools: Read, Write, Edit, Bash
 verified:
-  date: 2026-08-18
-  against: PRIDE Archive REST API v3 (api-docs info.version 3.0, OpenAPI 3.0.1) / ProteomeCentral PROXI v0.1 / Python 3.12.8 standard library only
+  date: 2026-12-10
+  against: PRIDE Archive REST API v3, api-docs info.version 3.0, OpenAPI 3.0.1 / Python 3.13.18 standard library only / curl 8.5.0 / every fenced block re-run 2026-12-10 and Try it re-run cold in an empty directory; the ProteomeCentral accession resolver run 2026-12-12 from a host with ProteomeCentral access
   executed: 11
   unverified: 0
 ---
 # PRIDE Archive
 
 PRIDE (EMBL-EBI) is the largest public repository of mass-spectrometry proteomics
-data and the founding member of ProteomeXchange. On 2026-08-18 it held **40,770
-projects and 3,504,583 files across 4,743 organisms** — raw spectra, processed
+data and the founding member of ProteomeXchange. On 2026-12-10 it held **43,242
+projects and 3,945,446 files across 5,842 organisms** — raw spectra, processed
 identifications, and the methods text that came with them.
 
 No account, no API key, no licence click-through. Everything below reads a public
@@ -154,7 +154,7 @@ One endpoint. `keyword` is the free-text term, `filter` narrows on controlled fi
 curl -s -D - -o /dev/null \
   "https://www.ebi.ac.uk/pride/ws/archive/v3/search/projects?keyword=liver&pageSize=1" \
   | grep -i total_records
-# total_records: 2194
+# total_records: 2383        # observed 2026-12-10
 ```
 
 That `grep` is not decoration. **The body is a bare JSON list with no hit count, no
@@ -199,20 +199,20 @@ for f in ["organisms==Homo sapiens (human)", "organism==Homo sapiens (human)"]:
 ```
 
 ```
-149 matching projects; showing 5
-  PXD073804  COMPLETE 2026-08-13  RhoBTB1 Binding Proteins in Placenta Detected by APEX2
-  PXD069194  COMPLETE 2026-03-16  Uncoupling TGFβ1 signalling from collagen protein synthesi
-  PXD063438  COMPLETE 2026-01-16  Dynamic Proteomic Analysis of Human Liver Organoids: Optim
-  PXD061806  COMPLETE 2025-10-01  SICyLIA-cTMT enables dissecting redox proteome dynamics wi
-  PXD061593  COMPLETE 2025-11-30  Plasma EV proteome in Rugby players
-  filter 'organisms==Homo sapiens (human)'      -> 932 hits
-  filter 'organism==Homo sapiens (human)'       -> 2193 hits
+162 matching projects; showing 5
+  PXD079508  COMPLETE 2026-10-26  Optimised haemoglobin depletion improves clinical proteomi
+  PXD078552  COMPLETE 2026-09-07  Deuterium oxide labeling methods for bulk and single muscl
+  PXD077494  COMPLETE 2026-09-14  Human Muscle protein responses to exercise during low carb
+  PXD076381  COMPLETE 2026-11-04  Proteomic Profiling of Chondrocytes Secretome post-exposur
+  PXD076274  COMPLETE 2026-11-04  Proteomic Profiling of Chondrocytes Secretome post-exposur
+  filter 'organisms==Homo sapiens (human)'      -> 1034 hits
+  filter 'organism==Homo sapiens (human)'       -> 2383 hits
 ```
 
 Three behaviours that will bite:
 
 - **A wrong filter field name is silently ignored.** `organism==` (singular) returns
-  2193 — the *unfiltered* count — where `organisms==` returns 932. No 400, no warning,
+  2383 — the *unfiltered* count — where `organisms==` returns 1034. No 400, no warning,
   no error key. You get every project in the keyword result and believe you filtered
   to human. Assert that a filter reduced the count before trusting it.
 - **`pageSize` is capped at 100 server-side.** Asking for 1000 returns 100, again with
@@ -258,8 +258,8 @@ order changing the count is proof this is not a boolean AND. Put one term in
 ### Get the filter vocabulary from the facets, never from memory
 
 Filter values must match the indexed term. They are matched case-insensitively but
-they are **not substrings** — `organisms==Homo sapiens` matches exactly one project,
-the one whose organism string is literally that, not the 932 labelled
+they are **not substrings** — `organisms==Homo sapiens` matches the two projects
+whose organism string is literally that, not the 1,034 labelled
 `Homo sapiens (human)`. Read the vocabulary off `/facet/projects`, which also gives
 you the size of each slice before you commit to it:
 
@@ -285,25 +285,33 @@ for dim in ("submissionType", "organisms", "instruments", "experimentTypes",
         print(f"    {count:>6}  {name}")
 ```
 
-Observed 2026-08-18 for `keyword=phosphoproteomics`:
+Observed 2026-12-10 for `keyword=phosphoproteomics`:
 
 ```
 facet dimensions: additionalAttributes, allCountries, diseases, experimentTypes,
 experimentalFactors, instruments, keywords, organisms, organismsPart,
-otherOmicsLinks, projectTags, publicationDate, quantificationMethods, softwares,
-submissionDate, submissionType, updatedDate
+otherOmicsLinks, projectTags, publicationDate, qcAcquisitionMethods, qcAvailable,
+qcMs1Spectra, qcMs2Resolutions, qcMs2Spectra, qcRunDuration, quantificationMethods,
+softwares, submissionDate, submissionType, updatedDate
 
-submissionType:   PARTIAL 1357 · COMPLETE 291 · PRIDE 9
-organisms:        Homo sapiens (human) 913 · Mus musculus (mouse) 370 · S. cerevisiae 61
-instruments:      Q Exactive 439 · Orbitrap Fusion Lumos 257 · Q Exactive HF 217
-experimentTypes:  Shotgun proteomics 1091 · Bottom-up proteomics 309 · DDA 180
-otherOmicsLinks:  NONE 1197 · PRIDE 380 · GEO 65 · BioProject 26 · ArrayExpress 9
-diseases:         Breast cancer 61 · Acute leukemia 53 · Disease free 43
+submissionType:   PARTIAL 1444 · COMPLETE 308 · PRIDE 9
+organisms:        Homo sapiens (human) 984 · Mus musculus (mouse) 385 · S. cerevisiae 63
+instruments:      Q Exactive 447 · Orbitrap Fusion Lumos 279 · Q Exactive HF 233
+experimentTypes:  Shotgun proteomics 1097 · Bottom-up proteomics 375 · DDA 221
+otherOmicsLinks:  NONE 1115 · PRIDE 483 · GEO 147 · BioProject 61 · ArrayExpress 17
+diseases:         Normal 94 · Breast cancer 65 · Acute leukemia 60
 ```
 
-Every dimension in that list is a valid `filter` field except the two date facets,
-which take a year. `otherOmicsLinks==GEO` is how you find the datasets with a paired
-transcriptomics series — you cannot get there by searching for the GSE accession.
+Most dimensions in that list are valid `filter` fields. The two date facets take a
+year. The six `qc…` dimensions are newer than the rest of this page and they do not
+all behave alike: `qcAvailable` and the two categorical ones filter normally, but the
+value must be the indexed term rather than a boolean — `qcAvailable==Run QC available`
+returns 470 where `qcAvailable==true` returns 0. The three numeric range facets
+(`qcMs1Spectra`, `qcMs2Spectra`, `qcRunDuration`) report a `min`/`max`/`count` summary
+instead of terms, and passing one as a `filter` is the one case that answers **HTTP
+500** rather than being silently ignored. `otherOmicsLinks==GEO` is how you find the
+datasets with a paired transcriptomics series — you cannot get there by searching for
+the GSE accession.
 
 ## Triage before you download anything
 
@@ -545,14 +553,15 @@ print("example URL:", http_url(f))
 ```
 
 ```
-PXD050610: 26 files
+PXD050610: 27 files
+  EXPERIMENTAL DESIGN     1 files         0.0 MB  .tsv
   RAW                    25 files     66464.1 MB  .raw
   SEARCH                  1 files        51.4 MB  .xlsx
   -> processed identifications present: NO — reanalysis required
 
 PXD074038: 27 files
-  EXPERIMENTAL DESIGN     1 files         0.0 MB  .tsv
-  OTHER                   6 files         1.4 MB  .txt .xlsx
+  EXPERIMENTAL DESIGN     2 files         0.0 MB  .tsv
+  OTHER                   5 files         1.4 MB  .xlsx
   PEAK                    5 files        43.3 MB  .mgf
   RAW                     5 files       349.8 MB  .raw
   RESULT                  5 files       203.7 MB  .mzid
@@ -580,9 +589,10 @@ independent count. Diff the two:
 import json, urllib.parse, urllib.request
 
 V3 = "https://www.ebi.ac.uk/pride/ws/archive/v3"
-# Excluded from the gap count because their absence is not a data loss. Only
-# `submission.px` is reliably unindexed — `checksum.txt` IS in `/files/all` on modern
-# projects, so a manifest count printed against this set can run one low.
+# Excluded from the gap count because their absence is not a data loss. As of
+# 2026-12-10 none of the three is indexed in `/files/all` on any project checked,
+# including modern ones — PRIDE used to index `checksum.txt` as an `OTHER` file and
+# no longer does, so a manifest count printed against this set no longer runs low.
 HOUSEKEEPING = {"submission.px", "README.txt", "checksum.txt"}
 
 def list_files(accession, name_filter=None):
@@ -636,19 +646,19 @@ for acc in ("PXD074038", "PXD055605", "PXD000561",
 ```
 
 ```
-PXD074038: indexed 27 (= /files/count 27) · manifest 26 (housekeeping excluded)
+PXD074038: indexed 27 (= /files/count 27) · manifest 27 (housekeeping excluded)
   index and manifest agree
-PXD055605: indexed 8741 (= /files/count 8741) · manifest 8740 (housekeeping excluded)
+PXD055605: indexed 8741 (= /files/count 8741) · manifest 8741 (housekeeping excluded)
   index and manifest agree
-PXD000561: indexed 2384 (= /files/count 2384) · manifest 2384 (housekeeping excluded)
+PXD000561: indexed 2385 (= /files/count 2385) · manifest 2385 (housekeeping excluded)
   index and manifest agree
-PXD000001: indexed 8 (= /files/count 8) · manifest 10 (housekeeping excluded)
+PXD000001: indexed 9 (= /files/count 9) · manifest 11 (housekeeping excluded)
   ON DISK, NOT INDEXED : 4 files, 933.1 MB  ['PRIDE_Exp_mzData_Ac_22134.xml.gz', 'PXD000001_mztab.txt', 'TMT_Erwinia_1uLSike_Top10HCD_isol2_45stepped_60min_01-20141210.mzML']
   INDEXED, NO MD5      : 2 files  ['PRIDE_Exp_Complete_Ac_22134.pride.mgf.gz', 'PRIDE_Exp_Complete_Ac_22134.pride.mztab.gz']
-PXD000004: indexed 30 (= /files/count 30) · manifest 25 (housekeeping excluded)
+PXD000004: indexed 31 (= /files/count 31) · manifest 26 (housekeeping excluded)
   ON DISK, NOT INDEXED : 5 files, 1063.0 MB  ['PRIDE_Exp_mzData_Ac_26881.xml.gz', 'PRIDE_Exp_mzData_Ac_26882.xml.gz', 'PRIDE_Exp_mzData_Ac_26883.xml.gz']
   INDEXED, NO MD5      : 10 files  ['PRIDE_Exp_Complete_Ac_26881.pride.mgf.gz', 'PRIDE_Exp_Complete_Ac_26881.pride.mztab.gz', 'PRIDE_Exp_Complete_Ac_26882.pride.mgf.gz']
-PXD010154: indexed 1938 (= /files/count 1938) · manifest 1941 (housekeeping excluded)
+PXD010154: indexed 1939 (= /files/count 1939) · manifest 1942 (housekeeping excluded)
   ON DISK, NOT INDEXED : 3 files, 125.7 MB  ['Synthetic_pepitdes.xlsx', 'Tissues_Rawfilie_list.xlsx', 'spectra_comparison_table_and_plots.zip']
 ```
 
@@ -866,13 +876,13 @@ print("manifest records submissionType:", project["submissionType"],
       "| licence:", project.get("license"))
 ```
 
-Run 2026-08-18:
+Run 2026-12-10:
 
 ```
-  EXPERIMENTAL DESIGN         2,833 B  md5 OK  GSTM3_SDRF.sdrf.tsv
+  EXPERIMENTAL DESIGN         2,210 B  md5 OK  PXD074038_community_annotated.sdrf.tsv
   PEAK                    5,922,524 B  md5 OK  H3_30.mgf
   RESULT                 38,242,131 B  md5 OK  H3_30.mzid
-  OTHER                   6 files, 1 MB  — not requested
+  OTHER                   5 files, 1 MB  — not requested
   RAW                     5 files, 350 MB  — not requested
   SEARCH                  5 files, 90 MB  — not requested
 
@@ -889,6 +899,7 @@ warned about, rather than crashing on it:
      PXD000001_mztab.txt   (fetch by name under the FTP root)
      TMT_Erwinia_1uLSike_Top10HCD_isol2_45stepped_60min_01-20141210.mzML   (fetch by name under the FTP root)
      TMT_Erwinia_1uLSike_Top10HCD_isol2_45stepped_60min_01-20141210.mzXML   (fetch by name under the FTP root)
+  EXPERIMENTAL DESIGN         4,120 B  md5 OK  PXD000001_community_annotated.sdrf.tsv
   PEAK                    5,984,662 B  NO PUBLISHED MD5 — unverifiable  PRIDE_Exp_Complete_Ac_22134.pride.mgf.gz
      note: fileSizeBytes 10,677,205 != 10,668,000 on disk
   RESULT                 10,668,000 B  md5 OK  PRIDE_Exp_Complete_Ac_22134.xml.gz
@@ -896,7 +907,7 @@ warned about, rather than crashing on it:
   RAW                     1 files, 220 MB  — not requested
   SEARCH                  1 files, 21 MB  — not requested
 
-2 files, 16.7 MB -> Data/pride/PXD000001  (1 without a published MD5)
+3 files, 16.7 MB -> Data/pride/PXD000001  (1 without a published MD5)
 manifest records submissionType: COMPLETE | licence: EBI terms of use
 ```
 
@@ -954,7 +965,7 @@ print(f"ascp -QT -l 300m -P33001 -i <aspera-key> {asp.rsplit('/', 1)[0]}/ ./{ACC
 ```
 
 ```
-PXD050610: 26 files, 66.5 GB (25 RAW files at 66.5 GB)
+PXD050610: 27 files, 66.5 GB (25 RAW files at 66.5 GB)
 FTP root   : ftp://ftp.pride.ebi.ac.uk/pride/data/archive/2025/11/PXD050610
 Globus     : https://app.globus.org/file-manager?origin_id=47772002-3e5b-4fd3-b97c-18cee38d...
 ```
@@ -1006,27 +1017,39 @@ for prot in ("P04637", "P00533", "P68871", "P02768", "Q9BYF1"):
 ```
 
 ```
-  P04637: 131 projects, e.g. PXD041817, PXD029496, PXD031975, PXD033910
-          PXD041817 [PARTIAL] IRF2BP2 counteracts the ATF7/JDP2 heterodimer to prevent
-  P00533: not in the protein index (says nothing about the archive)
-  P68871: 346 projects, e.g. PXD033513, PXD055781, PXD029496, PXD030480
-          PXD033513 [PARTIAL] : Interacting partners of Trypanosoma brucei CPSF73 in t
-  P02768: 409 projects, e.g. PXD041817, PXD025214, PXD046028, PXD050767
-          PXD041817 [PARTIAL] IRF2BP2 counteracts the ATF7/JDP2 heterodimer to prevent
-  Q9BYF1: not in the protein index (says nothing about the archive)
+  P04637: 5019 projects, e.g. PXD068489, PXD037285, PXD020079, PXD013112
+          PXD068489 [COMPLETE] A landscape analysis of human SUMOylation: A comprehensi
+  P00533: 7612 projects, e.g. PXD060790, PXD008068, PXD020079, PXD068489
+          PXD060790 [PARTIAL] Genome-wide in vivo CRISPR activation screen identifies 
+  P68871: 9831 projects, e.g. PXD038782, PXD058436, PXD055814, PXD038985
+          PXD038782 [PARTIAL] TOFIMS mass spectrometry-based immunopeptidomics refines
+  P02768: 11295 projects, e.g. PXD024347, PXD024223, PXD038782, PXD058436
+          PXD024347 [PARTIAL] Compatibility of distinct label-free proteomic workflows
+  Q9BYF1: 2105 projects, e.g. PXD068489, PXD020079, PXD019938, PXD037285
+          PXD068489 [COMPLETE] A landscape analysis of human SUMOylation: A comprehensi
 ```
 
-**The index is sparse, and its gaps are not where you would guess.** P04637 (TP53),
-P68871 (haemoglobin beta) and P02768 (serum albumin) resolve; P00533 (EGFR) and
-Q9BYF1 (ACE2) 404, despite both appearing in a great deal of published proteomics.
-So a hit is evidence and a miss is nothing at all. Never report "not detected in
-PRIDE" from this endpoint — say "not in PRIDE's protein index", which is a statement
-about the index.
+**This index grew substantially during 2026, and the old advice about its gaps no
+longer describes it.** On 2026-08-18 only three of these five resolved: P00533 (EGFR)
+and Q9BYF1 (ACE2) both returned 404 despite appearing in a great deal of published
+proteomics, and the three that did resolve reported two to three orders of magnitude
+fewer projects than they do now — P04637 (TP53) went from 131 projects to 5,019. On
+2026-12-10 every real UniProt accession tried resolved, including ones outside the
+human core: P0DTC2 (SARS-CoV-2 spike) returns 93 projects and P9WHE3
+(*M. tuberculosis*) returns 54. A 404 now means the accession itself is unknown here
+— a malformed identifier returns one, a plausible one generally does not.
+
+The epistemic caution still holds, in a weaker form: the index reports
+identifications from the submissions PRIDE has processed, so a miss is still not
+proof the protein was never observed. Never report "not detected in PRIDE" from this
+endpoint — say "not in PRIDE's protein index", which is a statement about the index.
+But treat the sparseness itself as a historical fact about this page rather than a
+property of the endpoint, and re-measure before you design around it.
 
 ## Which API version, and what the version prefix does not do
 
 The current base is `https://www.ebi.ac.uk/pride/ws/archive/v3`, tested here on
-2026-08-18. Its own OpenAPI document lives at `/v3/v3/api-docs` — the doubled `v3` is
+2026-12-10. Its own OpenAPI document lives at `/v3/v3/api-docs` — the doubled `v3` is
 correct, not a typo, and there is no `/api-docs` at the base.
 
 The trap is subtle and worth knowing before you debug something that looks like data
@@ -1045,25 +1068,32 @@ the shape you parse, and treat any surviving v1/v2 URL as already migrated.
 
 ## Other endpoints worth knowing
 
-- `/status/{accession}` returns bare text, and it is the **only** PRIDE endpoint that
-  distinguishes an embargoed submission from a nonexistent one. Three outcomes, all
-  verified 2026-08-18:
+- `/status/{accession}` returns bare text, and it is the PRIDE endpoint that
+  distinguishes an embargoed submission from one PRIDE does not hold. Three outcomes,
+  all re-verified 2026-12-10, and **the third one changed** — see below:
   - `PUBLIC` in under a second — PRIDE-held and released (`PXD050610`, `PAD000052`,
     `PXD055605`, and the legacy `PRD000001`).
   - `PRIVATE` in under a second — **PRIDE-held and embargoed.** `PXD082700`,
-    `PXD082701`, `PXD082706`–`PXD082710`, `PXD082740` and `PXD082746` each returned
-    `PRIVATE` in 0.7 s while `/projects/{accession}` returned 404 for every one of
-    them. ProteomeCentral independently reports all nine as
+    `PXD082701`, `PXD082706`, `PXD082707`, `PXD082709`, `PXD082710` and `PXD082740`
+    each returned `PRIVATE` in under 0.8 s while `/projects/{accession}` returned 404
+    for every one of them. Two more from the same band, `PXD082708` and `PXD082746`,
+    answered `PRIVATE` on 2026-08-18 and answer `PUBLIC` now — their submitters
+    released them, which is the state working as intended rather than a defect in the
+    example. On 2026-08-18 ProteomeCentral independently reported all nine as
     `DatasetNotYetReleased` / `repository: PRIDE`.
-  - **hangs** — not PRIDE's accession at all. `PXD082693` (iProX), `PXD073836`
-    (MassIVE), `PXD082702` (iProX, embargoed), `PXD082711` (MassIVE, embargoed) and
-    the nonexistent `PXD999999999` all time out with no status code and no body.
+  - `NOT_FOUND` in under a second — not PRIDE's accession at all. **This used to
+    hang.** On 2026-08-18 `PXD082693` (iProX), `PXD073836` (MassIVE), `PXD082702`
+    (iProX, embargoed), `PXD082711` (MassIVE, embargoed) and the nonexistent
+    `PXD999999999` all timed out with no status code and no body; on 2026-12-10 all
+    five return HTTP 200 with the body `NOT_FOUND` in under 0.6 s.
 
-  So it is a good repository-and-release check and a poor existence check: only the
-  hang is ambiguous, and it costs you the full timeout. Always pass one — 30 s is
-  enough, since every real answer arrived in under a second on a warm index (a cold
-  one took 21 s). Reach for it *after* `/projects/{accession}` has 404'd, to find out
-  which kind of 404 you have.
+  So it is now a usable existence check as well as a release check, and code written
+  against this page's earlier advice is carrying a 30-second timeout workaround it no
+  longer needs. One ambiguity survives the change: `NOT_FOUND` covers *both* an
+  accession held by another repository and one never issued, so it cannot tell iProX's
+  `PXD082693` from the nonexistent `PXD999999999`. Splitting those two still needs
+  ProteomeCentral, as in the resolver at the top of this page. Reach for `/status`
+  *after* `/projects/{accession}` has 404'd, to find out which kind of 404 you have.
 - `/projects/{accession}/similarProjects` returns full project records for related
   submissions, which is a better neighbourhood search than repeating your keyword.
 - `/projects/reanalysis/{accession}` flags whether a reanalysis of the project exists.
@@ -1082,8 +1112,10 @@ the shape you parse, and treat any surviving v1/v2 URL as already migrated.
 - **PRIDE is half the field.** Say which repositories your survey covered. A PRIDE-only
   search silently excludes iProX, MassIVE, jPOST and PanoramaPublic, and iProX is
   currently the most active of them.
-- **`total_records` wobbles by ±1 between identical calls.** Repeated identical
-  requests returned 931 and 932 for the same filter within seconds. Do not build an
+- **`total_records` can wobble by ±1 between identical calls.** On 2026-08-18
+  repeated identical requests returned 931 and 932 for the same filter within
+  seconds. It did not reproduce on 2026-12-10 — six identical calls all returned
+  1034 — so treat it as intermittent rather than fixed. Either way, do not build an
   equality assertion on a hit count; assert direction and magnitude.
 - **`submissionType` describes the deposit, not the quality.** COMPLETE means a
   standard format was supplied, not that the FDR was sensible, the FASTA was right,
@@ -1103,7 +1135,7 @@ the shape you parse, and treat any surviving v1/v2 URL as already migrated.
   `/projects/{acc}/files/count` read the same index, so they always agree with each
   other and never reveal the gap. State the count you enumerated *and* say you
   reconciled it against `/files/checksum/{accession}`; on `PXD000001` that is the
-  difference between 8 files and 12.
+  difference between 9 files and 12.
 - **"Not in PRIDE" is three claims, not one.** Wrong repository, embargoed, and never
   issued all look identical from `/projects/{accession}`. Do not write "the accession
   is invalid" on the strength of a 404.
@@ -1114,8 +1146,7 @@ A self-contained check that this skill still works. Public data, no account, no 
 nothing downloaded — this is a shape assertion against the live API, which is the
 failure mode a URL check cannot see.
 
-**Data** — live PRIDE v3 endpoints, ProteomeCentral's PROXI resolver, and six named
-public datasets:
+**Data** — live PRIDE v3 endpoints and six named public datasets:
 
     https://www.ebi.ac.uk/pride/ws/archive/v3/search/projects?keyword=liver&pageSize=1
     https://www.ebi.ac.uk/pride/ws/archive/v3/projects/PXD050610
@@ -1129,8 +1160,8 @@ GSTM3 co-immunoprecipitation study, a **COMPLETE** submission with mzIdentML res
 The other four are the counter-examples this skill was corrected against:
 
 - `PXD055605` — 8,741 files, to prove `/files/all` is genuinely unpaginated.
-- `PXD000001` — the archive's first dataset, where the file index lists 8 of the 13
-  files in the project directory, and 2 of the 8 it does list have no published MD5.
+- `PXD000001` — the archive's first dataset, where the file index lists 9 of the 12
+  files in the project directory, and 2 of the 9 it does list have no published MD5.
 - `PRD000749` — a legacy `PRIDE`-type submission whose file records carry a
   **40-character SHA-1** where every modern record carries `""`.
 - `PAD000052` — an `AFFINITY` submission on a `PAD` accession whose `RESULT` is an
@@ -1139,13 +1170,12 @@ The other four are the counter-examples this skill was corrected against:
 The embargo check resolves its own accession at run time from the band below the
 newest public submission, because any specific embargoed accession becomes public
 eventually. All datasets are public and need no account or licence acceptance. Last
-confirmed reachable 2026-08-18.
+confirmed reachable 2026-12-10.
 
 ```python
 import json, urllib.error, urllib.parse, urllib.request
 
 V3 = "https://www.ebi.ac.uk/pride/ws/archive/v3"
-PROXI = "https://proteomecentral.proteomexchange.org/api/proxi/v0.1/datasets"
 
 def api(path, timeout=300):
     with urllib.request.urlopen(V3 + path, timeout=timeout) as r:
@@ -1234,12 +1264,17 @@ big_declared = int(text("/projects/PXD055605/files/count"))
 assert len(big_files) == big_declared == 8741, (len(big_files), big_declared)
 assert len(api("/projects/PXD055605/files?pageSize=1000")[0]) == 100, "paginated sibling caps at 100"
 
-# --- 10. THE FILE INDEX IS NOT THE DIRECTORY. PXD000001: 8 indexed, 12 on disk. ---
+# --- 10. THE FILE INDEX IS NOT THE DIRECTORY. PXD000001: 9 indexed, 12 on disk. ---
+# The absolute count is an observed value and PRIDE does add files to old projects:
+# this asserted `== 8` until 2026-12-10, when a community-annotated SDRF made it 9.
+# What is invariant is that the index agrees with /files/count and is SHORTER than
+# the manifest, so that is what is pinned here; the count is reported, not asserted.
 HOUSEKEEPING = {"submission.px", "README.txt", "checksum.txt"}
 one_files, _ = api("/projects/PXD000001/files/all")
 one_names = {f["fileName"] for f in one_files}
 one_manifest = {l.split("\t")[0] for l in text("/files/checksum/PXD000001").splitlines()[1:] if l.strip()}
-assert len(one_names) == int(text("/projects/PXD000001/files/count")) == 8, len(one_names)
+assert len(one_names) == int(text("/projects/PXD000001/files/count")), len(one_names)
+assert len(one_manifest) > len(one_names), (len(one_manifest), len(one_names))
 unlisted = (one_manifest - one_names) - HOUSEKEEPING
 assert len(unlisted) == 4, sorted(unlisted)
 assert "PXD000001_mztab.txt" in unlisted, "an mzTab result file is missing from the index"
@@ -1267,24 +1302,28 @@ assert aff["submissionType"] == "AFFINITY", aff["submissionType"]
 aff_files, _ = api("/projects/PAD000052/files/all")
 aff_result = [f["fileName"] for f in aff_files if f["fileCategory"]["value"] == "RESULT"]
 assert aff_result and aff_result[0].endswith(".csv"), aff_result
-assert code(f"{PROXI}/PAD000052")[1]["error_code"] == "NoSuchIdentifier", "PAD is not a PX accession"
 
 # --- 14. EMBARGOED != NONEXISTENT, and PRIDE's own 404 cannot tell them apart ---
+# /status used to HANG on an accession PRIDE does not hold; since 2026-12-10 it
+# answers NOT_FOUND in under a second, so the discrimination this step needed
+# ProteomeCentral for in August is now available from PRIDE itself.
 newest = next(r["accession"] for r in api(
     "/search/projects?pageSize=20&sortFields=submissionDate&sortDirection=DESC")[0]
     if r["accession"].startswith("PXD"))
 held = None
 for n in range(int(newest[3:]) - 1, int(newest[3:]) - 25, -1):
     acc = f"PXD{n:06d}"
-    body = code(f"{PROXI}/{acc}")[1] or {}
-    if body.get("error_code") == "DatasetNotYetReleased" and body.get("repository") == "PRIDE":
+    if text(f"/status/{acc}", timeout=30).strip() == "PRIVATE":
         held = acc
         break
 assert held, "no PRIDE-embargoed accession in the 24 below the newest public one"
 assert code(f"{V3}/projects/{held}")[0] == 404, "an embargoed project 404s like a bad accession"
 assert code(f"{V3}/projects/PXD999999999")[0] == 404, "so does one that was never issued"
 assert text(f"/status/{held}", timeout=30).strip() == "PRIVATE", "/status is the discriminator"
-assert code(f"{PROXI}/PXD999999999")[1]["error_code"] == "NoSuchIdentifier", "never issued"
+assert text("/status/PXD999999999", timeout=30).strip() == "NOT_FOUND", "never issued"
+# NOT_FOUND spans 'another repository holds it' and 'never issued': PXD082693 is a
+# public iProX dataset and reads the same as the nonexistent accession above.
+assert text("/status/PXD082693", timeout=30).strip() == "NOT_FOUND", "other-repo reads NOT_FOUND"
 
 print("search        : list of", len(hits), "| total_records header:", total)
 print("pageSize 1000 : server returned", len(big))
@@ -1303,8 +1342,8 @@ print("              : indexed with no published MD5:", generated)
 print("PRD000749     :", legacy["submissionType"], "| record checksum lengths:", digests,
       "(SHA-1, not the TSV's 32-char MD5)")
 print("PAD000052     :", aff["submissionType"], "| RESULT", aff_result)
-print("embargoed     :", held, "-> /projects 404, /status PRIVATE, PROXI DatasetNotYetReleased/PRIDE")
-print("never issued  : PXD999999999 -> /projects 404, PROXI NoSuchIdentifier")
+print("embargoed     :", held, "-> /projects 404, /status PRIVATE")
+print("never issued  : PXD999999999 -> /projects 404, /status NOT_FOUND")
 print("all shape assertions passed")
 ```
 
@@ -1338,10 +1377,12 @@ not that the archive grew:
 - `publicFileLocations` offers exactly `{FTP Protocol, Aspera Protocol}` — **no
   HTTPS** — and the MD5 is a 32-character hex string in the second column of the
   checksum TSV.
-- **The file index is not the project directory.** PXD000001 indexes 8 files while
-  its checksum manifest lists 11; the four data files the index omits include
-  `PXD000001_mztab.txt`. If that assertion ever fails because the gap closed, good —
-  but check it, do not assume it.
+- **The file index is not the project directory.** PXD000001 indexes 9 files while
+  its checksum manifest lists 12; the four data files the index omits include
+  `PXD000001_mztab.txt`. The assertion pins the *gap* and the four named omissions,
+  not the absolute counts — those move when PRIDE adds a file to an old project, and
+  on 2026-12-10 one did. If the gap itself ever closes, good — but check it, do not
+  assume it.
 - **An indexed file can have no published MD5.** PXD000001's two `generated/`
   derivatives are absent from the manifest, so `md5s.get(name, "")` yields `""` and a
   naive equality check reports corruption on an intact file. The assertion pins the
@@ -1349,30 +1390,38 @@ not that the archive grew:
 - **A populated record `checksum` is 40 hex characters, not 32** — SHA-1, on legacy
   `PRIDE`-type submissions. Every `PRD000749` record has one; every modern record has
   `""`.
-- **`AFFINITY` lives on `PAD` accessions and its `RESULT` is not a PSI format**, and
-  ProteomeCentral does not know `PAD` accessions at all.
+- **`AFFINITY` lives on `PAD` accessions and its `RESULT` is not a PSI format.**
+  ProteomeCentral does not know `PAD` accessions at all — documented at the top of
+  this page, and no longer asserted here, because this check now talks only to PRIDE.
 - **Embargoed and never-issued are different states behind the same 404.** A live
-  PRIDE-held embargoed accession returns 404 from `/projects/`, `PRIVATE` from
-  `/status/`, and `DatasetNotYetReleased` from PROXI; `PXD999999999` returns 404 and
-  `NoSuchIdentifier`. If `/status` ever stops answering `PRIVATE`, the only
-  discriminator in the API is gone and the resolver must say so rather than guess.
+  PRIDE-held embargoed accession returns 404 from `/projects/` and `PRIVATE` from
+  `/status/`; `PXD999999999` returns 404 and `NOT_FOUND`. A public dataset held by
+  another repository, `PXD082693` at iProX, also reads `NOT_FOUND` — so `/status`
+  separates *PRIDE-held* from *not PRIDE-held* and does not separate the two kinds of
+  `NOT_FOUND`. Splitting those needs ProteomeCentral. If `/status` ever stops
+  answering `PRIVATE`, the discriminator inside this API is gone and the resolver must
+  say so rather than guess.
 
-Observed 2026-08-18 against API `info.version` **3.0** — these move as the archive
+Observed 2026-12-10 against API `info.version` **3.0** — these move as the archive
 grows, so treat a mismatch as drift to investigate rather than a failure:
 
-- `keyword=liver` → 2194 hits · `organisms==Homo sapiens (human)` → 931 ·
-  submissionType facet `COMPLETE 385, PRIDE 15, AFFINITY 1, PARTIAL 1793`
-- PXD050610 → `{"SEARCH": 1, "RAW": 25}`, 26 files, 66.5 GB, `otherOmicsLinks
-  ['geo:GSE263566']`
-- PXD074038 → `{"OTHER": 6, "SEARCH": 5, "EXPERIMENTAL DESIGN": 1, "RAW": 5,
+- `keyword=liver` → 2383 hits · `organisms==Homo sapiens (human)` → 1034 ·
+  submissionType facet `COMPLETE 407, PRIDE 15, PARTIAL 1961` (no `AFFINITY` in this
+  keyword's slice on this date; there was one in 2026-08)
+- PXD050610 → `{"SEARCH": 1, "EXPERIMENTAL DESIGN": 1, "RAW": 25}`, 27 files,
+  66.5 GB, `otherOmicsLinks ['geo:GSE263566']`
+- PXD074038 → `{"OTHER": 5, "SEARCH": 5, "EXPERIMENTAL DESIGN": 2, "RAW": 5,
   "PEAK": 5, "RESULT": 5}`, 27 files, ~688 MB
-- PXD000001 → index 8 · manifest 11 · not indexed
+- PXD000001 → index 9 · manifest 12 · not indexed
   `['PRIDE_Exp_mzData_Ac_22134.xml.gz', 'PXD000001_mztab.txt', two 20141210 files]`
-- The embargo check resolved `PXD082746` on the day of writing; it will resolve a
+- The `EXPERIMENTAL DESIGN` entries on PXD050610, PXD074038 and PXD000001 are all
+  community-annotated SDRF files added since 2026-08, which is why several counts here
+  are one higher than the 2026-08 run recorded
+- The embargo check resolved `PXD088671` on the day of writing; it will resolve a
   different accession on yours, and that is the assertion working
-- Archive scale: 40,770 projects · 3,504,583 files · 4,743 organisms
-- The ±1 wobble described above means the 931 may read 932 on a repeat call; the
-  assertion allows a tolerance of 2 for exactly this reason
+- Archive scale: 43,242 projects · 3,945,446 files · 5,842 organisms
+- The ±1 wobble described above did not reproduce on this date, but the assertion
+  still allows a tolerance of 2 for exactly that reason
 
 
 ## Sources
