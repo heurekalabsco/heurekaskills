@@ -311,11 +311,51 @@ jobs:
       contents: read
       issues: write
     steps:
+      # The probe's own report, uploaded by the check job above. Without it a comment can only
+      # say "still failing" and link the run, and a reader of an issue titled for one dataset
+      # takes it to mean that dataset — #462 found four such comments on #278, none of them about
+      # the skill in its title. Absent (a publish-only failure, an upload that failed) is fine:
+      # the script falls back to the run link alone.
+      - uses: actions/download-artifact@v4
+        continue-on-error: true
+        with:
+          name: ci-liveness-report
+          path: /tmp/report
       - uses: actions/github-script@v7
         with:
           script: |
             const url = `${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}`;
             const publishFailed = '${{ needs.check.outputs.publish_failed }}' === 'true';
+            // Name what failed, from the probe's JSON: dead and unprobed entries, which are the
+            // two the probe counts as failures. Inconclusive ones are not failures and stay out.
+            const fs = require('fs');
+            let findings = [];
+            try {
+              const r = JSON.parse(fs.readFileSync('/tmp/report/ci-liveness.json', 'utf8'));
+              findings = [...(r.dead || []), ...(r.unprobed || [])];
+            } catch (e) {
+              core.info(`no liveness report to read (${e.message}); the comment will carry the run link only`);
+            }
+            // Every field here can come from a dataset host: `reason` quotes the upstream
+            // Content-Type, and a URL is contributor-declared. So the list goes in a `text` code
+            // block, where nothing renders: no links, no images, no @mentions. Backtick runs are
+            // flattened so a field cannot close the block, each field is length-capped, and the
+            // whole list has a budget, so a hostile or enormous report cannot stop the alert
+            // posting (GitHub refuses a body over 65,536 characters).
+            const MAX = 25, FIELD = 300, BUDGET = 20000;
+            const clean = (v) => String(v ?? '').replace(/`+/g, "'").replace(/[\r\n]+/g, ' ').slice(0, FIELD);
+            const rows = [];
+            let used = 0;
+            for (const f of findings.slice(0, MAX)) {
+              const row = `${clean(f.slug)}: ${clean(f.url || f.value)} — ${clean(f.reason || f.status || 'failed')}`;
+              if (used + row.length > BUDGET) break;
+              rows.push(row);
+              used += row.length + 1;
+            }
+            if (rows.length < findings.length) rows.push(`…and ${findings.length - rows.length} more in the run log`);
+            const what = !publishFailed && findings.length
+              ? `\n\n${findings.length} failing in this run:\n\n\`\`\`text\n${rows.join('\n')}\n\`\`\``
+              : '';
             const title = publishFailed
               ? 'Merged skills are not reaching the published registry'
               : 'Dataset liveness check is failing';
@@ -340,7 +380,7 @@ jobs:
               'dataset (say in the PR that you substituted it and why), or — if none exists — falling back to',
               'an inline generator and stating plainly that the real dataset is gone. Never swap in synthetic',
               'data quietly to make this go green; that turns a visible failure into a silent one.',
-            ].join('\n');
+            ].join('\n') + what;
             const existing = await github.rest.issues.listForRepo({
               owner: context.repo.owner, repo: context.repo.repo,
               state: 'open', labels: publishFailed ? 'publish-liveness' : 'dataset-liveness',
@@ -352,16 +392,21 @@ jobs:
               const today = new Date().toISOString().slice(0, 10);
               const recent = await github.rest.issues.listComments({
                 owner: context.repo.owner, repo: context.repo.repo,
-                issue_number: existing.data[0].number, per_page: 20,
+                issue_number: existing.data[0].number, per_page: 100,
+                // The API lists oldest first, so without `since` an issue past 20 comments never
+                // showed today's, and the once-a-day guard stopped guarding.
+                since: `${today}T00:00:00Z`,
               });
-              if (recent.data.some((c) => c.body.includes(`Still failing as of ${today}`))) {
+              // Matched at the START of a bot comment. The comment now carries probe details after
+              // its first line, and a body-wide search could match a date quoted in that text.
+              if (recent.data.some((c) => c.user?.type === 'Bot' && c.body.startsWith(`Still failing as of ${today}`))) {
                 core.info('already reported today; not commenting again');
                 return;
               }
               await github.rest.issues.createComment({
                 owner: context.repo.owner, repo: context.repo.repo,
                 issue_number: existing.data[0].number,
-                body: `Still failing as of ${today} — ${url}`,
+                body: `Still failing as of ${today} — ${url}${what}`,
               });
             } else {
               await github.rest.issues.create({

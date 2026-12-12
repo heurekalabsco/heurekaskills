@@ -161,7 +161,11 @@ function scanFences(md, blank) {
     const m = /^[ \t]{0,3}(`{3,}|~{3,})/.exec(line);
     if (fence) {
       // A closing fence is the same character, at least as long, and carries no info string.
-      if (m && m[1][0] === fence[0] && m[1].length >= fence.length && !line.slice(m[0].length).trim()) {
+      // The closer is matched at any indentation, not only 0-3 spaces: inside a list item a
+      // fence is indented with the item, and a closer at four spaces is still a closer there.
+      // Missing it left the fence open to end of file, hiding every later heading.
+      const close = /^[ \t]*(`{3,}|~{3,})/.exec(line);
+      if (close && close[1][0] === fence[0] && close[1].length >= fence.length && !line.slice(close[0].length).trim()) {
         fence = null;
       }
       if (blank) out.push('');
@@ -197,6 +201,28 @@ export function sectionBody(md, name) {
 }
 
 export const hasSection = (md, name) => sectionBody(md, name) !== null;
+
+// The raw text under an exact `## <name>` heading, fenced blocks INCLUDED, or '' when the
+// section is absent. sectionBody above returns prose with the code taken out; a gate that
+// scans the section's code needs the code. Both boundaries, the heading and the next `## `,
+// are found on blankFences(md), which keeps one line per line, so a `## ` line inside a fence
+// (a heredoc writing Markdown, a printed report) cannot start or end the section. The regex
+// this replaced was fence-blind: such a line cut the section short and the cold-run gate
+// scanned the fragment, so whatever followed it was never checked (#222).
+export function rawSection(md, name) {
+  // Frontmatter first, as proseOf does: a `~~~` or ``` line inside a YAML block scalar would
+  // otherwise open a fence that swallows the real heading, and the gate would scan nothing.
+  const body = md.replace(/^---\s*\n[\s\S]*?\n---\s*\n/, '');
+  const lines = body.split('\n');
+  const blank = blankFences(body).split('\n');
+  const esc = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const head = new RegExp(`^##\\s+${esc}\\s*$`);
+  const start = blank.findIndex((l) => head.test(l));
+  if (start === -1) return '';
+  let end = blank.findIndex((l, i) => i > start && /^##\s/.test(l));
+  if (end === -1) end = lines.length;
+  return lines.slice(start + 1, end).join('\n');
+}
 
 // List immediate skill slugs (directories) under skills/.
 export function listSkillDirs(skillsRoot) {
