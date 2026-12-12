@@ -1,24 +1,23 @@
 ---
 name: motrpac
-description: Retrieve MoTrPAC rat endurance-training multi-omics — nine assays across twenty tissues — from the openly licensed data package and public bucket, not the account-gated Data Hub. Young-adult 6-month cohort, no aged omics.
+description: Retrieve MoTrPAC rat endurance-training multi-omics — nine assays across twenty tissues — from the openly licensed R data package, not the account-gated Data Hub. Young-adult 6-month cohort, no aged omics. The plain-text bucket route has closed.
 category: data
 license: CC-BY-4.0
 author: Heureka Labs
-version: 1.2.0
+version: 1.3.0
 tags: [multi-omics, exercise, rat, transcriptomics, public-data]
 covers: [exercise, endurance training, treadmill, multi-omics, transcriptomics, proteomics, phosphoproteomics, acetylome, ubiquitylome, metabolomics, epigenomics, atac-seq, rrbs, dna methylation, immunoassay, heart, skeletal muscle, gastrocnemius, vastus lateralis, liver, white adipose, brown adipose, kidney, lung, hippocampus, rat, f344, pass1b, vo2max, aging]
 papers: [PMID:38693412, PMID:32589957, PMID:38701776, PMID:38693320, PMID:38984994, doi:10.5281/zenodo.7877121]
 access: [open]
 platform: motrpac
-datasets: [https://raw.githubusercontent.com/MoTrPAC/MotrpacRatTraining6moData/v2.1.0/data/PHENO.rda, https://raw.githubusercontent.com/MoTrPAC/MotrpacRatTraining6moData/v2.1.0/data/PROT_HEART_DA.rda, https://raw.githubusercontent.com/MoTrPAC/MotrpacRatTraining6moData/v2.1.0/data/METAB_HEART_DA.rda, https://raw.githubusercontent.com/MoTrPAC/MotrpacRatTraining6moData/v2.1.0/data/METAB_NORM_DATA_FLAT.rda, https://raw.githubusercontent.com/MoTrPAC/MotrpacRatTraining6moData/v2.1.0/data/TRAINING_REGULATED_FEATURES.rda, https://storage.googleapis.com/motrpac-rat-training-6mo-extdata/training-da/PROT/pass1b-06_t58-heart_prot-pr_training-dea-fdr.txt, https://storage.googleapis.com/motrpac-rat-training-6mo-extdata/training-da/METAB/redundant/pass1b-06_t58-heart_metab_training-dea-fdr.txt, https://storage.googleapis.com/motrpac-rat-training-6mo-extdata/training-da/IMMUNO/pass1b-06_immunoassay_training-dea-fdr.txt]
+datasets: [https://raw.githubusercontent.com/MoTrPAC/MotrpacRatTraining6moData/v2.1.0/data/PHENO.rda, https://raw.githubusercontent.com/MoTrPAC/MotrpacRatTraining6moData/v2.1.0/data/PROT_HEART_DA.rda, https://raw.githubusercontent.com/MoTrPAC/MotrpacRatTraining6moData/v2.1.0/data/METAB_HEART_DA.rda, https://raw.githubusercontent.com/MoTrPAC/MotrpacRatTraining6moData/v2.1.0/data/METAB_HEART_DA_METAREG.rda, https://raw.githubusercontent.com/MoTrPAC/MotrpacRatTraining6moData/v2.1.0/data/METAB_VENACV_DA.rda, https://raw.githubusercontent.com/MoTrPAC/MotrpacRatTraining6moData/v2.1.0/data/IMMUNO_HEART_DA.rda, https://raw.githubusercontent.com/MoTrPAC/MotrpacRatTraining6moData/v2.1.0/data/METAB_NORM_DATA_FLAT.rda, https://raw.githubusercontent.com/MoTrPAC/MotrpacRatTraining6moData/v2.1.0/data/TRAINING_REGULATED_FEATURES.rda]
 allowed-tools: Read, Write, Edit, Bash
 verified:
-  date: 2026-10-16
-  against: MotrpacRatTraining6moData git tag v2.1.0 (its DESCRIPTION still reads 2.0.0) / motrpac-rat-training-6mo-extdata bucket / BioProject PRJNA908279 via NCBI E-utilities / the ENA read mirror on ftp.sra.ebi.ac.uk / GEO GSE242358 and its three subseries / Python 3.11.17 / pyreadr 0.5.7 / pandas 3.0.6 / numpy 2.4.6 / R 4.3.3. Techniques re-run across 16 assay-by-tissue combinations spanning all nine assays, both sexes, single-sex tissues, an incomplete design cell, an empty selection and four combinations that do not exist; this round also fetched and converted the whole release object by object and enumerated the raw-read inventory in full
-  executed: 9
-  unverified: 3
-  unverified_reason: >-
-    Three blocks were not run on this date, each for want of a network route rather than because anything about them is in doubt. The Data Hub probe needs services.motrpac-data.org and search.motrpac-data.org, which the verifying environment could not reach at all, so the HTTP 401 recorded against them stands from 2026-08-18 and was not re-confirmed. The coverage-grid block needs the GitHub contents API, which the same environment could not reach for this repository — the 206 objects it prints were re-confirmed independently, by git ls-tree --name-only against tag v2.1.0, which is the listing the whole-release block uses. The R package install needs the 400 MB archive from codeload.github.com, refused the same way. Re-run all three from a host with ordinary outbound access to those three endpoints.
+  date: 2026-12-12
+  against: MotrpacRatTraining6moData git tag v2.1.0 (its DESCRIPTION still reads 2.0.0) / BioProject PRJNA908279 via NCBI E-utilities / the ENA read mirror / GEO GSE242358 and its three subseries / Python 3.13.18 / pyreadr 0.5.9 / pandas 3.1.2 / numpy 2.5.5. This round re-ran the open package route end to end, fetched and converted the whole release object by object, re-enumerated the raw-read inventory, and rewrote every cross-check that previously ran against the motrpac-rat-training-6mo-extdata bucket so that it runs against package objects instead — after confirming that bucket now refuses anonymous callers, HTTP 403 on every object and on the bucket root and 401 on its listing endpoint, while other openly readable buckets on the same host answered in the same minute
+  executed: 5
+  unverified: 4
+  unverified_reason: Four blocks were not run on this date. The Data Hub probe needs the consortium portal's service and search hosts, which the verifying environment could not resolve, so the HTTP 401 recorded against them stands from 2026-08-18. The coverage-grid block needs the GitHub contents API, which the same environment could not reach for a third-party repository; the 206 objects it prints were re-confirmed independently this round, by a blobless clone and git ls-tree against tag v2.1.0. The two R blocks need an R installation, which this environment does not have. Re-run the first two from a host with ordinary outbound access, and the R blocks from a host carrying R 4.3 or later
 ---
 # MoTrPAC — rat endurance exercise training multi-omics
 
@@ -46,9 +45,11 @@ both take the values `6M` and `18M` (verified 2026-08-18): body composition, VO2
 speed, muscle mass, fibre typing and plasma clinical analytes. **No aged omics has been
 released on any open route.** Checked, same date:
 
-- not in the R data package — `PHENO` has one age group
-- not on the public bucket — `training-da/PROT/pass1b-06_…` returns 200, the identical
-  URL with `pass1b-18` returns 404, and so does `pass1a-06` (the acute-exercise arm)
+- not in the R data package — `PHENO` has one age group, and no object name carries an
+  age or a `pass1a` acute-exercise marker
+- not on the companion bucket either — while that bucket was still open to anonymous
+  callers, `pass1b-18` and `pass1a-06` both returned 404 against paths where `pass1b-06`
+  returned 200 (checked 2026-08-18; that bucket has since closed, see below)
 - not in GEO — a title search for MoTrPAC returns exactly four *Rattus norvegicus*
   series, `GSE242358` and its three subseries, all titled *…In 6 Months Old Rats*
 
@@ -109,7 +110,7 @@ the portal. Nothing in this skill needs them — every route below is anonymous.
 | `MotrpacRatTraining6mo` | MIT | companion analysis functions, R only |
 | `MotrpacRatTraining6moWATData` | **MIT** | subcutaneous white adipose companion paper |
 | `MotrpacRatTrainingPhysiologyData` | **GPL-3** | physiology for both the 6-month **and 18-month** arms |
-| `motrpac-rat-training-6mo-extdata` bucket | no separate terms — same data as the package | full epigenomics, feature annotations, plain-text DA tables |
+| `motrpac-rat-training-6mo-extdata` bucket | **no longer open** — anonymous callers refused as of 2026-12-12 | formerly full epigenomics, feature annotations and plain-text DA tables |
 | GEO `GSE242358` (+ `GSE242354`, `GSE242355`, `GSE242357`) | GEO terms | raw RNA-seq (915), RRBS (416), ATAC-seq (416) samples |
 
 Two of these repositories report no licence through GitHub's licence API, which is what
@@ -134,7 +135,8 @@ between releases.
 Everything in the data package follows `{ASSAY}_{TISSUE}_{KIND}`, and there is no search
 endpoint, so knowing the grammar *is* the query interface.
 
-Nine assays, with the codes used in bucket paths:
+Nine assays, with the consortium's assay codes — they appear in the `assay_code`
+column of every differential-analysis table and in `ASSAY_ABBREV_TO_CODE`:
 
 | abbrev | code | assay |
 |---|---|---|
@@ -157,8 +159,11 @@ Three naming traps, all confirmed against the objects themselves:
 - **`TISSUE_ABBREV` is hyphenated and object names are not.** The vector holds `SKM-GN`,
   `SKM-VL`, `WAT-SC`; the files are `TRNSCRPT_SKMGN_DA.rda`. Strip the hyphen when you
   build a filename, and keep it when you filter a `tissue` column.
-- **`VENACV` maps to the tissue code `t65-aorta`.** The label was renamed from aorta to
-  vena cava; the code was not. Bucket URLs still need `t65-aorta`.
+- **`VENACV` has two different tissue codes, and the vector disagrees with the data.**
+  The label was renamed from aorta to vena cava. `TISSUE_ABBREV_TO_CODE` still carries
+  the old `t65-aorta`, which is also what the retired bucket's paths used — but the
+  `tissue_code` column inside the objects reads **`t99-vena-cava`** (measured in
+  `METAB_VENACV_DA` at `v2.1.0`). Do not assume the lookup vector and the tables agree.
 - **`TISSUE_ABBREV_TO_CODE` and `ASSAY_ABBREV_TO_CODE` are named character vectors, and
   pyreadr drops the names** — you get the values in order with no keys. Order matches
   `TISSUE_ABBREV` / `ASSAY_ABBREV` exactly (checked in R), so zip them positionally, or
@@ -233,8 +238,9 @@ DA = differential analysis present · N = matrix only · . = assay not run there
 ```
 
 **No assay covers all twenty tissues.** Metabolomics is the widest at nineteen — there is
-no metabolomics on blood, which was profiled by RNA-seq instead, and the bucket returns
-404 for `t30-blood-rna` metab. Transcriptomics is also nineteen (no plasma), the
+no metabolomics on blood, which was profiled by RNA-seq instead, and the package carries no
+`METAB_BLOOD_*` object at all (blood has only the three `TRNSCRPT_BLOOD_*` objects).
+Transcriptomics is also nineteen (no plasma), the
 immunoassay seventeen (no blood, hypothalamus or vena cava), proteomics and
 phosphoproteomics seven, ATAC and RRBS eight, acetylation and ubiquitylation two. The `N`
 row for `ATAC` and `METHYL` is not "matrix only" by accident — see *Epigenomics in the
@@ -457,138 +463,41 @@ Three things that matter more than they look:
   cannot turn into a frame, rather than letting them vanish from a run that reports
   success. *Objects pyreadr cannot read* below says what to do with them.
 
-## A route with no R and no pyreadr at all
+## The plain-text bucket route has closed
 
-The same differential analyses are on a public Google Cloud Storage bucket as
-tab-separated text, which is the shortest path if you only want the training-effect
-results. The grammar, with three exceptions:
-
-```
-https://storage.googleapis.com/motrpac-rat-training-6mo-extdata/training-da/
-    {ASSAY}/pass1b-06_{tissue_code}_{assay_code}_training-dea-fdr.txt
-```
-
-- **`METAB`** sits one level deeper, and the two sub-paths are different analyses **that
-  pair with different package objects**. `METAB/meta-regression/…_metab-meta-reg_…`
-  collapses a metabolite measured on several platforms into one row — 1,234 rows for
-  heart — and is the file that matches `METAB_HEART_DA_METAREG`.
-  `METAB/redundant/…_metab_…` keeps one row per feature **per platform**, with `dataset`,
-  `is_targeted` and `site` columns — 1,430 rows for heart — and is the file that matches
-  plain `METAB_HEART_DA`. Crossing the pair is the easy mistake: `METAB_HEART_DA` against
-  the meta-regression file agrees on neither the row count nor the FDR. A metabolite can
-  appear more than once in the redundant file, so a naive count of significant hits
-  double-counts. The plain `METAB/…_metab_…` path does not exist and returns 404.
-- **`UBIQ`** uses `prot-ub-protein-corrected`, not the `prot-ub` from the code table.
-- **`IMMUNO`** is one pooled file for every tissue, with no tissue in the filename;
-  filter it on `tissue_abbreviation`. **That request answers 200 for a tissue the
-  immunoassay never ran on** — `VENACV`, `HYPOTH` and `BLOOD` are simply absent from the
-  file, and the filter returns an empty frame that a loop will happily write to disk.
-  Every other assay answers 404 for a combination that does not exist. Check the row
-  count, not the status code.
-
-The `TISSUE` map below is the whole of `TISSUE_ABBREV_TO_CODE`. Carrying a handful of
-entries is a trap of its own — with the five obvious ones, three of the seven proteomics
-tissues and fourteen of the nineteen metabolomics tissues raise `KeyError` rather than
-fetching anything, and nothing about `VENACV` suggests `t65-aorta` or `OVARY` suggests
-`t64-ovaries`.
-
-```python
-import io, os, urllib.error, urllib.request, gzip
-import pandas as pd
-
-DA   = "https://storage.googleapis.com/motrpac-rat-training-6mo-extdata/training-da"
-OUT  = "Data/motrpac/tsv"
-os.makedirs(OUT, exist_ok=True)
-
-# TISSUE_ABBREV_TO_CODE in full — five entries is not enough, and there is no way to guess
-# t65-aorta from VENACV or t64-ovaries from OVARY
-TISSUE = {"ADRNL": "t60-adrenal",   "BAT": "t69-brown-adipose", "BLOOD": "t30-blood-rna",
-          "COLON": "t61-colon",     "CORTEX": "t53-cortex",     "HEART": "t58-heart",
-          "HIPPOC": "t52-hippocampus", "HYPOTH": "t54-hypothalamus", "KIDNEY": "t59-kidney",
-          "LIVER": "t68-liver",     "LUNG": "t66-lung",         "OVARY": "t64-ovaries",
-          "PLASMA": "t31-plasma",   "SKM-GN": "t55-gastrocnemius",
-          "SKM-VL": "t56-vastus-lateralis", "SMLINT": "t67-small-intestine",
-          "SPLEEN": "t62-spleen",   "TESTES": "t63-testes",     "VENACV": "t65-aorta",
-          "WAT-SC": "t70-white-adipose"}
-ASSAY  = {"ACETYL": "prot-ac", "ATAC": "epigen-atac-seq", "IMMUNO": "immunoassay",
-          "METAB": "metab", "METHYL": "epigen-rrbs", "PHOSPHO": "prot-ph",
-          "PROT": "prot-pr", "TRNSCRPT": "transcript-rna-seq", "UBIQ": "prot-ub"}
-
-def da_url(assay, tissue, metareg=False):
-    """Default is the REDUNDANT table, because that is what METAB_*_DA pairs with.
-    Pass metareg=True only when joining METAB_*_DA_METAREG — the two differ by 196
-    rows for heart, and crossing them drops 314 of 1,430 keys with FDR off by 0.27."""
-    code = ASSAY[assay]
-    if assay == "IMMUNO":                       # one pooled file, all tissues
-        return f"{DA}/IMMUNO/pass1b-06_immunoassay_training-dea-fdr.txt"
-    if assay == "METAB":
-        # metareg pairs with METAB_*_DA_METAREG; redundant pairs with plain METAB_*_DA
-        sub, code = ("meta-regression", "metab-meta-reg") if metareg else ("redundant", "metab")
-        return f"{DA}/METAB/{sub}/pass1b-06_{TISSUE[tissue]}_{code}_training-dea-fdr.txt"
-    if assay == "UBIQ":
-        code = "prot-ub-protein-corrected"
-    return f"{DA}/{assay}/pass1b-06_{TISSUE[tissue]}_{code}_training-dea-fdr.txt"
-
-want = [("PROT", "HEART"), ("PROT", "CORTEX"), ("PHOSPHO", "KIDNEY"), ("ACETYL", "LIVER"),
-        ("UBIQ", "LIVER"), ("TRNSCRPT", "OVARY"), ("TRNSCRPT", "VENACV"),
-        ("METAB", "HEART"), ("METAB", "VENACV"),
-        ("IMMUNO", "HEART"), ("IMMUNO", "VENACV"), ("PROT", "ADRNL")]
-
-for assay, tissue in want:
-    url = da_url(assay, tissue)
-    try:
-        raw = urllib.request.urlopen(url, timeout=180).read()
-    except urllib.error.HTTPError as e:
-        print(f"  {assay:9} {tissue:7} HTTP {e.code}  {url.rsplit('/', 1)[1]}")
-        continue
-    df = pd.read_csv(io.BytesIO(raw), sep="\t")
-    if assay == "IMMUNO":
-        # The pooled file hyphenates (SKM-GN), the coverage grid above does not (SKMGN).
-        # Matching literally reported SKM-GN, SKM-VL and WAT-SC as never assayed when the
-        # assay ran on all three, at 53, 39 and 53 rows.
-        norm = lambda x: str(x).replace("-", "").upper()
-        df = df[df["tissue_abbreviation"].map(norm) == norm(tissue)]
-        if df.empty:                            # 200 + zero rows is the failure mode here
-            print(f"  {assay:9} {tissue:7} HTTP 200 but 0 rows. IMMUNO ran on 17 of the 20 "
-                  f"tissues; confirm against the coverage grid before concluding it did not "
-                  f"run here")
-            continue
-    key = ["feature_ID", "panel"] if assay == "IMMUNO" else \
-          ["feature_ID", "dataset"] if assay == "METAB" else ["feature_ID"]
-    # METAB's two sub-paths collide on this filename, so record which one produced it.
-    tag = "_metareg" if assay == "METAB" and "meta-regression" in url else ""
-    dest = os.path.join(OUT, f"{assay}_{tissue.replace('-', '')}{tag}_training-dea-fdr.tsv.gz")
-    with gzip.open(dest, "wt") as fh:
-        df.to_csv(fh, sep="\t", index=False)
-    print(f"  {assay:9} {tissue:7} {len(df):>8,} rows x {df.shape[1]:<3} "
-          f"key {'+'.join(key):18} unique {df.drop_duplicates(key).shape[0]:>8,} -> {os.path.basename(dest)}")
-```
-
-Run 2026-10-16:
+Until recently the same differential analyses were also published as tab-separated text on
+a Google Cloud Storage bucket, `motrpac-rat-training-6mo-extdata`. It was the shortest path
+to the training-effect results and the only route that needed neither R nor `pyreadr`.
+**It no longer serves anonymous callers.** Checked 2026-12-12 — every object path and the
+bucket root answer HTTP 403 with a Cloud Storage `AccessDenied` body:
 
 ```
-  PROT      HEART      9,184 rows x 12  key feature_ID         unique    9,184 -> PROT_HEART_training-dea-fdr.tsv.gz
-  PROT      CORTEX    11,108 rows x 12  key feature_ID         unique   11,108 -> PROT_CORTEX_training-dea-fdr.tsv.gz
-  PHOSPHO   KIDNEY    30,144 rows x 12  key feature_ID         unique   30,144 -> PHOSPHO_KIDNEY_training-dea-fdr.tsv.gz
-  ACETYL    LIVER      9,750 rows x 12  key feature_ID         unique    9,750 -> ACETYL_LIVER_training-dea-fdr.tsv.gz
-  UBIQ      LIVER      9,344 rows x 12  key feature_ID         unique    9,344 -> UBIQ_LIVER_training-dea-fdr.tsv.gz
-  TRNSCRPT  OVARY     17,035 rows x 18  key feature_ID         unique   17,035 -> TRNSCRPT_OVARY_training-dea-fdr.tsv.gz
-  TRNSCRPT  VENACV    16,338 rows x 18  key feature_ID         unique   16,338 -> TRNSCRPT_VENACV_training-dea-fdr.tsv.gz
-  METAB     HEART      1,430 rows x 22  key feature_ID+dataset unique    1,430 -> METAB_HEART_training-dea-fdr.tsv.gz
-  METAB     VENACV       213 rows x 22  key feature_ID+dataset unique      213 -> METAB_VENACV_training-dea-fdr.tsv.gz
-  IMMUNO    HEART         39 rows x 18  key feature_ID+panel   unique       39 -> IMMUNO_HEART_training-dea-fdr.tsv.gz
-  IMMUNO    VENACV  HTTP 200 but 0 rows. IMMUNO ran on 17 of the 20 tissues; confirm against the coverage grid before concluding it did not run here
-  PROT      ADRNL   HTTP 404  pass1b-06_t60-adrenal_prot-pr_training-dea-fdr.txt
+<Error><Code>AccessDenied</Code><Message>Access denied.</Message><Details>Anonymous
+caller does not have storage.objects.get access to the Google Cloud Storage object.
 ```
 
-The last two lines are the two ways a combination can be absent, and they do not look
-alike: a 404 carrying a GCS `NoSuchKey` body for every assay served as its own per-tissue
-file, and a 200 carrying nothing for the immunoassay.
+and the JSON listing endpoint answers 401 the same way. So this is a permissions change,
+not a renamed path to hunt for. Other openly readable buckets on the same host answered
+200 in the same minute, so it is this bucket and not a network problem at your end.
 
-This route is plain text and needs nothing but a HTTP client — but it is **unversioned**.
-There is no tag, no checksum and no release note on the bucket. Use the package route
-when reproducibility matters and this one when you want a quick answer or a file too
-large to have been shipped inside the package.
+What it carried, and what replaces it:
+
+| what the bucket served | replacement |
+|---|---|
+| `…_training-dea-fdr.txt` per assay and tissue | the package's `{ASSAY}_{TISSUE}_DA` object — the same analysis, with `selection_fdr` as the training-effect FDR |
+| `METAB/redundant/…` and `METAB/meta-regression/…` | `METAB_{TISSUE}_DA` and `METAB_{TISSUE}_DA_METAREG`, the same two analyses as two objects |
+| one pooled immunoassay file covering every tissue | `IMMUNO_{TISSUE}_DA`, one object per tissue, for the 17 tissues the assay ran on |
+| epigenome-wide `ATAC` and `METHYL` differential analyses | **nothing open** — the package ships only the 5% FDR excerpt, see *Epigenomics in the package is an excerpt* |
+| `*_FEATURE_ANNOT` feature-annotation tables | **nothing open** — these were never package objects |
+
+Two consequences worth being plain about. There is no longer any route to this data that
+needs only an HTTP client: reading the release means reading `.rda`, which means `pyreadr`
+or R. And for epigenome-wide work it is not an inconvenience but a loss of data, because
+those objects existed only on the bucket.
+
+Everything else the bucket served is still openly available as a package object, and the
+package route was always the versioned one — it has a tag and a checksum, which the bucket
+never did. *Get the files* above is now the only route this skill recommends.
 
 ## Raw reads live in SRA, and most reanalysis does not need them
 
@@ -774,14 +683,15 @@ Decide from the inventory which runs you need and fetch those.
 The most consequential thing to get right. For the same tissue and assay you have two
 tables and they answer different questions:
 
-| | rows | what it tests |
+| column in `PROT_HEART_DA.rda` | distinct values | what it tests |
 |---|---|---|
-| `PROT_HEART_DA.rda` | 73,472 | timewise contrasts — each trained timepoint against the sedentary control, **separately per sex** |
-| `…_training-dea-fdr.txt` | 9,184 | one row per feature — an F-test of the whole training model `~1+group` against `~1`, with per-sex F statistics and a combined p and FDR |
+| `adj_p_value` | 73,472 rows | timewise contrasts — each trained timepoint against the sedentary control, **separately per sex** |
+| `selection_fdr` | 9,184, one per feature | an F-test of the whole training model `~1+group` against `~1`, repeated down every row belonging to that feature |
 
-9,184 features × 2 sexes × 4 timepoints = 73,472 exactly, and the `feature_ID` sets are
-identical. The link between them is `selection_fdr` in the `_DA` table, which equals
-`adj_p_value` in the text table to within 1.1e-16 (measured, all 9,184 features).
+9,184 features × 2 sexes × 4 timepoints = 73,472 exactly. Both analyses are in the one
+object, on different columns. The retired bucket served the second one as a separate
+9,184-row text file, which is why older write-ups describe two tables; nothing was lost
+when it closed, because the column was always there.
 
 Which means: **`adj_p_value` inside a `_DA` row is not the training-effect FDR.** It is
 the adjusted p for that one sex-by-timepoint contrast. Selecting training-regulated
@@ -791,12 +701,11 @@ than the one the consortium published.
 ### `feature_ID` is the key for seven assays out of nine
 
 The arithmetic above holds for `PROT`, `PHOSPHO`, `ACETYL`, `UBIQ` and `TRNSCRPT`, where a
-feature is measured once, and for the two epigenomic tables on the bucket (heart ATAC:
-728,326 regions × 2 sexes × 4 timepoints). **It does not hold for `METAB` or `IMMUNO`**,
-where the same metabolite or analyte is measured on several platforms and the row key is
-`feature_ID` **plus the platform column**. The bucket calls that column
-`dataset` in the metabolomics files and `panel` in the immunoassay file; the package calls
-it `dataset` in both.
+feature is measured once. **It does not hold for `METAB` or `IMMUNO`**, where the same
+metabolite or analyte is measured on several platforms and the row key is `feature_ID`
+**plus the `dataset` column**. The package calls that column `dataset` in both; the
+retired bucket called it `panel` in the immunoassay file, which is worth knowing only if
+you still have one of those files on disk.
 
 Measured at `v2.1.0`, heart:
 
@@ -807,12 +716,16 @@ Measured at `v2.1.0`, heart:
 | `IMMUNO_HEART_DA` | 312 | 37 | **39** |
 
 11,440 = 1,430 × 2 × 4 and 312 = 39 × 2 × 4; neither works from the `feature_ID` count.
-And the join to the bucket does not merely lose rows, it **invents** them — merging
-`METAB_HEART_DA` to `METAB/redundant/…` on `feature_ID` alone returns **1,724 rows out of
-a 1,430-row table**, with the wrong FDR attached to the cross-platform ones (max |Δ| 0.88).
-On `["feature_ID", "dataset"]` it returns 1,430, one-to-one, max |Δ| 9.9e-17. Verified the
-same way on plasma, vena cava and hypothalamus metabolomics and on heart and plasma
-immunoassay, and asserted in `## Try it`.
+And a `feature_ID`-only join does not merely lose rows, it **invents** them — joining the
+1,430 distinct `(feature_ID, dataset)` keys of `METAB_HEART_DA` on `feature_ID` alone
+returns **1,724 rows out of a 1,430-row table**, because a metabolite measured on two
+platforms matches itself twice. Keyed on `["feature_ID", "dataset"]` it returns 1,430,
+one-to-one.
+
+Check it per tissue rather than assuming, because the two keys coincide wherever
+metabolomics ran on one platform: at `v2.1.0` plasma is 1,176 features against **1,268**
+keys, while vena cava (213) and hypothalamus (217) are single-platform and identical on
+both counts. Asserted for heart in `## Try it`.
 
 ### `TRAINING_REGULATED_FEATURES` is per feature **and platform**, and not always eight rows
 
@@ -827,14 +740,17 @@ hides — all measured across its 88 assay-by-tissue cells at `v2.1.0`:
 - **The row count per unit is `n_sexes × n_timepoints present`**, so 8 in most cells, **4**
   in ovary and testes, **6** in vena cava, and **both 6 and 8 inside one cell** in brown
   adipose metabolomics. Never derive it from a constant.
-- **For metabolomics the reference table is the meta-regression file, not the redundant
-  one.** Heart: 568 pairs in the selection, 568 rows at `adj_p_value < 0.05` in
-  `METAB/meta-regression/…`, and 603 in `METAB/redundant/…`. Check against the wrong file
-  and 35 features look like a discrepancy in the consortium's selection.
+- **For metabolomics the reference object is the meta-regression one, not the
+  per-platform one.** Heart: the selection holds **561** distinct `feature_ID`, which is
+  exactly the number of features with `selection_fdr < 0.05` in
+  `METAB_HEART_DA_METAREG`, while `METAB_HEART_DA` has **603** `(feature_ID, dataset)`
+  keys below that threshold. Check against the wrong object and the consortium's
+  selection looks inconsistent with its own data.
 
 For heart proteomics — one platform, both sexes, all four timepoints — it collapses to the
-simple case: 693 features, 5,544 rows, exactly the count of `adj_p_value < 0.05` in the
-text table. That cell is the exception that reads like the rule.
+simple case: 693 features, 5,544 rows, exactly the count of features with
+`selection_fdr < 0.05` in `PROT_HEART_DA`. That cell is the exception that reads like the
+rule.
 
 A cell can also be legitimately empty. The immunoassay measured 46 analytes in ovary and
 none reached 5% FDR, so `TRAINING_REGULATED_FEATURES` has **no rows** for `IMMUNO`/`OVARY`
@@ -842,90 +758,41 @@ none reached 5% FDR, so `TRAINING_REGULATED_FEATURES` has **no rows** for `IMMUN
 
 ## Epigenomics in the package is an excerpt
 
-`ATAC` and `METHYL` ship only `_NORM_DATA_05FDR` objects, and the suffix is doing more
-work than it looks. `ATAC_HEART_NORM_DATA_05FDR` has **75 rows**. The full heart ATAC
-differential analysis, which lives only on the bucket, has 5,826,608 rows — **728,326
-regions** × 2 sexes × 4 timepoints — of which exactly 75 pass 5% FDR. The `.rda` was
-parsed on 2026-08-17; the equivalent `training-dea-fdr.txt` was streamed again on
-2026-08-18 and holds 728,326 rows with exactly 75 at `adj_p_value < 0.05`, and
-728,326 × 8 = 5,826,608. The two agree, which is what confirms the suffix means "the
-training-regulated selection" and not "a convenience subset" — and 75 is also the number
-of `ATAC`/`HEART` features in `TRAINING_REGULATED_FEATURES`, at eight rows each.
+`ATAC` and `METHYL` ship only `_NORM_DATA_05FDR` objects, and the suffix is doing more work
+than it looks. `ATAC_HEART_NORM_DATA_05FDR` has **75 rows** — and 75 is also the number of
+`ATAC`/`HEART` features in `TRAINING_REGULATED_FEATURES`, at eight rows each for 600 rows
+in total. Both re-measured at `v2.1.0`. So the suffix means "the training-regulated
+selection", not "a convenience subset".
 
-So any epigenome-wide question — your own multiple-testing correction, a background set,
-an enrichment against all accessible regions — needs the bucket. Objects are readable
-anonymously; the bucket is **not listable**, so a wrong name gives 404 rather than an
-empty result, and the naming convention is the only index you get:
+The full heart ATAC differential analysis is **728,326 regions × 2 sexes × 4 timepoints =
+5,826,608 rows**, of which exactly those 75 pass 5% FDR. Those figures were measured on
+2026-08-17 and 2026-08-18, when the full objects were readable on the
+`motrpac-rat-training-6mo-extdata` bucket.
 
-```python
-import urllib.error, urllib.request
+**That bucket now refuses anonymous callers, and the full epigenomics objects were never
+part of the R data package.** So any epigenome-wide question — your own multiple-testing
+correction, a background set of all accessible regions, an enrichment against it — has **no
+open route today**. The same goes for the `*_FEATURE_ANNOT` annotation tables, which were
+also bucket-only and are not among the 206 package objects.
 
-EXT = "https://storage.googleapis.com/motrpac-rat-training-6mo-extdata"
+What stays open for the two epigenomic assays is the 5% FDR excerpt for eight tissues each
+— brown adipose, heart, hippocampus, kidney, liver, lung, gastrocnemius and subcutaneous
+white adipose — plus `ATAC_META` and `METHYL_META` sample metadata. That is enough to ask
+what the consortium called significant and in which samples, and not enough to re-derive
+it or to put it on a genome-wide background.
 
-probes = [("epigen-rda",    "ATAC_HEART_DA"),
-          ("epigen-rda",    "ATAC_HEART_NORM_DATA"),
-          ("epigen-rda",    "METHYL_HEART_DA"),
-          ("epigen-rda",    "METHYL_SKMGN_DA"),
-          ("epigen-rda",    "ATAC_ADRNL_DA"),          # ATAC was never run on adrenal
-          ("feature-annot", "ATAC_FEATURE_ANNOT"),
-          ("feature-annot", "METHYL_FEATURE_ANNOT"),
-          ("feature-annot", "PROT_FEATURE_ANNOT")]     # documented as .rda; only .txt exists
-
-for folder, obj in probes:
-    url = f"{EXT}/{folder}/{obj}.rda"
-    try:
-        with urllib.request.urlopen(urllib.request.Request(url, method="HEAD"), timeout=45) as r:
-            print(f"  {obj:24} {int(r.headers['Content-Length']):>13,} bytes")
-    except urllib.error.HTTPError as e:
-        print(f"  {obj:24} HTTP {e.code:<9} {folder}/{obj}.rda does not exist")
-
-try:
-    urllib.request.urlopen(f"https://storage.googleapis.com/storage/v1/b/"
-                           f"motrpac-rat-training-6mo-extdata/o", timeout=45)
-    print("\nbucket listing: allowed")
-except urllib.error.HTTPError as e:
-    print(f"\nbucket listing: HTTP {e.code} — anonymous callers cannot enumerate the bucket, "
-          "so the naming convention above is the only index")
-```
-
-Run 2026-10-16:
-
-```
-  ATAC_HEART_DA              250,595,765 bytes
-  ATAC_HEART_NORM_DATA        32,863,319 bytes
-  METHYL_HEART_DA            256,313,831 bytes
-  METHYL_SKMGN_DA            291,527,234 bytes
-  ATAC_ADRNL_DA            HTTP 404       epigen-rda/ATAC_ADRNL_DA.rda does not exist
-  ATAC_FEATURE_ANNOT          29,078,861 bytes
-  METHYL_FEATURE_ANNOT       160,193,038 bytes
-  PROT_FEATURE_ANNOT       HTTP 404       feature-annot/PROT_FEATURE_ANNOT.rda does not exist
-
-bucket listing: HTTP 401 — anonymous callers cannot enumerate the bucket, so the naming convention above is the only index
-```
-
-Two findings in that output worth carrying:
-
-- A 404 means the assay was never run on that tissue, and there is no way to tell the two
-  apart without the coverage grid — `ATAC_ADRNL_DA` is absent because ATAC was not done on
-  adrenal, exactly as the grid shows. Build the grid first; probing names blindly cannot
-  distinguish "not measured" from "wrong filename". Objects that do exist are a quarter of
-  a gigabyte each and use the **unhyphenated** tissue token. pyreadr reads them — the
-  5,826,608-row `ATAC_HEART_DA` was parsed for the numbers above — but it holds the whole
-  frame in memory, so pull the equivalent `training-dea-fdr.txt` and stream it if that is a
-  problem.
-- **Some `.rda` feature-annotation URLs printed in the package's own documentation are
-  dead, and the extension is split by assay.** All seven were probed both ways on
-  2026-08-18: `ATAC` and `METHYL` exist **only as `.rda`** (29 MB and 160 MB); `PROT`,
-  `PHOSPHO`, `UBIQ`, `ACETYL` and `TRNSCRPT` exist **only as `.txt`** (158 MB, 108 MB,
-  3.9 MB, 3.2 MB, 3.1 MB) and 404 as `.rda` — which is the extension the package
-  documentation prints for them. Change the extension before concluding a file is gone.
+If you need the full matrices, the consortium's own Data Hub is where they are distributed,
+behind an account this skill does not use and cannot promise you — *Do not route through
+the Data Hub API* above explains why the programmatic endpoints are not an option either.
+Treat an epigenome-wide reanalysis as blocked on a human asking the consortium, and do not
+plan one on the strength of the excerpt.
 
 ## Objects pyreadr cannot read
 
 Most of the 206 objects are data frames or character vectors and convert cleanly. These do
-not. Checked one by one on 2026-08-18 with pyreadr 0.5.3, and re-confirmed as a complete
-set on 2026-10-16 under pyreadr 0.5.7 — the whole-release fetch above reports exactly these
-eight and no others:
+not. Checked one by one on 2026-08-18 with pyreadr 0.5.3, and re-confirmed as a complete set
+on 2026-10-16 under pyreadr 0.5.7 and again on 2026-12-12 under pyreadr 0.5.9 — the
+whole-release fetch above reports exactly these eight and no others:
 
 | object | how it fails |
 |---|---|
@@ -1145,8 +1012,8 @@ the reason this skill is built the way it is.
 ## Limits worth stating in a write-up
 
 - **Rat, not human.** MoTrPAC has a human arm, and **none of the routes in this skill
-  serve any of it**: the packages are rat-only, the bucket paths are all `pass1b-06`, and
-  the four GEO series are *Rattus norvegicus*. Do not plan around obtaining human MoTrPAC
+  serve any of it**: the packages are rat-only, every open omics object is `pass1b-06`,
+  and the four GEO series are *Rattus norvegicus*. Do not plan around obtaining human MoTrPAC
   data here. Map with
   `RAT_TO_HUMAN_GENE` — 21,461 rows joining rat symbol, RGD, NCBI, Ensembl and UniProt
   identifiers to a human ortholog symbol — and say in the text that you did, because
@@ -1163,46 +1030,49 @@ the reason this skill is built the way it is.
 - **Timepoints are training duration, not time of day.** `comparison_group` counts weeks
   of training. Circadian information is separate, in `PHENO` columns including
   `key.sacrificetime`.
-- **`IMMUNO` is a targeted panel**, tens of analytes, not a discovery assay — 720 rows for
-  17 tissues in one pooled file, 26 to 60 per tissue across six panels. Absence of a
-  protein there means it was not on the panel, and absence of a tissue means the assay was
-  not run there, which the file expresses as nothing at all rather than as an error.
+- **`IMMUNO` is a targeted panel**, tens of analytes, not a discovery assay — 17
+  per-tissue objects, 26 to 54 analytes each (26 to 60 analyte-panel keys) across six
+  panels in total, measured at `v2.1.0`. Absence of a protein means it was not on the
+  panel; absence of a tissue means the assay was not run there, and that shows up as the
+  object simply not existing, so the fetch 404s rather than returning an empty frame.
 - **One intervention.** Progressive treadmill endurance training. Nothing here speaks to
   resistance training, and the acute-exercise arm is not in this release.
 
 ## Try it
 
-A self-contained check on the two open routes, on the claim that decides whether this
+A self-contained check on the one open route, on the claim that decides whether this
 resource fits an aging question, and on the four places where a technique that works on
 heart proteomics silently produces a wrong answer somewhere else. Public data, no account,
 no key.
 
-**Data** — six objects from `MotrpacRatTraining6moData` at tag `v2.1.0` (code MIT, data
-CC BY 4.0), plus four plain-text tables from the public bucket:
+**Data** — eight objects from `MotrpacRatTraining6moData` at tag `v2.1.0` (code MIT, data
+CC BY 4.0):
 
     https://raw.githubusercontent.com/MoTrPAC/MotrpacRatTraining6moData/v2.1.0/data/PHENO.rda
     https://raw.githubusercontent.com/MoTrPAC/MotrpacRatTraining6moData/v2.1.0/data/PROT_HEART_DA.rda
     https://raw.githubusercontent.com/MoTrPAC/MotrpacRatTraining6moData/v2.1.0/data/METAB_HEART_DA.rda
+    https://raw.githubusercontent.com/MoTrPAC/MotrpacRatTraining6moData/v2.1.0/data/METAB_HEART_DA_METAREG.rda
     https://raw.githubusercontent.com/MoTrPAC/MotrpacRatTraining6moData/v2.1.0/data/METAB_VENACV_DA.rda
+    https://raw.githubusercontent.com/MoTrPAC/MotrpacRatTraining6moData/v2.1.0/data/IMMUNO_HEART_DA.rda
     https://raw.githubusercontent.com/MoTrPAC/MotrpacRatTraining6moData/v2.1.0/data/METAB_NORM_DATA_FLAT.rda
     https://raw.githubusercontent.com/MoTrPAC/MotrpacRatTraining6moData/v2.1.0/data/TRAINING_REGULATED_FEATURES.rda
-    https://storage.googleapis.com/motrpac-rat-training-6mo-extdata/training-da/PROT/pass1b-06_t58-heart_prot-pr_training-dea-fdr.txt
-    https://storage.googleapis.com/motrpac-rat-training-6mo-extdata/training-da/METAB/redundant/pass1b-06_t58-heart_metab_training-dea-fdr.txt
-    https://storage.googleapis.com/motrpac-rat-training-6mo-extdata/training-da/METAB/meta-regression/pass1b-06_t58-heart_metab-meta-reg_training-dea-fdr.txt
-    https://storage.googleapis.com/motrpac-rat-training-6mo-extdata/training-da/IMMUNO/pass1b-06_immunoassay_training-dea-fdr.txt
 
-About 20 MB in total, no licence acceptance and no account. Heart proteomics is the
-well-behaved case; heart and vena cava metabolomics and the pooled immunoassay are the
-ones that break a heart-proteomics-shaped pipeline. Last confirmed reachable 2026-10-16.
-Needs `pip install pyreadr pandas`.
+About 30 MB in total, no licence acceptance and no account. Heart proteomics is the
+well-behaved case; heart metabolomics, vena cava metabolomics and the heart immunoassay are
+the ones that break a heart-proteomics-shaped pipeline. Last confirmed reachable
+2026-12-12. Needs `pip install pyreadr pandas numpy`.
+
+Every cross-check here is now **inside the package**. An earlier version of this section
+validated the package objects against the plain-text bucket tables; that bucket stopped
+serving anonymous callers and the checks were rewritten against the package's own
+`_DA_METAREG` and per-tissue `IMMUNO_*_DA` objects, which carry the same two analyses.
 
 ```python
-import io, os, re, urllib.request
+import os, re, urllib.error, urllib.request
 import numpy as np, pandas as pd, pyreadr
 
-TAG  = "v2.1.0"
-PKG  = f"https://raw.githubusercontent.com/MoTrPAC/MotrpacRatTraining6moData/{TAG}/data"
-BUCK = "https://storage.googleapis.com/motrpac-rat-training-6mo-extdata/training-da"
+TAG = "v2.1.0"
+PKG = f"https://raw.githubusercontent.com/MoTrPAC/MotrpacRatTraining6moData/{TAG}/data"
 os.makedirs("motrpac_check", exist_ok=True)
 
 def rda(name):
@@ -1213,9 +1083,6 @@ def rda(name):
     assert tables, f"{name} is not a data.frame — pyreadr returns {{}}, not an error"
     return list(tables.values())[0]
 
-def txt(path):
-    return pd.read_csv(io.BytesIO(urllib.request.urlopen(f"{BUCK}/{path}", timeout=180).read()), sep="\t")
-
 pheno = rda("PHENO")
 trf   = rda("TRAINING_REGULATED_FEATURES")
 trf["platform"] = trf["platform"].fillna("NA")          # NA for the 7 single-platform assays
@@ -1225,38 +1092,32 @@ print("PHENO rows / age groups / protocols :", len(pheno),
       sorted(pheno["key.agegroup"].unique()), sorted(pheno["key.protocol"].unique()))
 assert sorted(pheno["key.agegroup"].unique()) == ["6 months"]
 
-# 2. a _DA table is sex x timepoint contrasts — and feature_ID is the key only for the
+# 2. a _DA table is sex x timepoint contrasts, and feature_ID is the key only for the
 #    seven single-platform assays
 prot = rda("PROT_HEART_DA")
-ptsv = txt("PROT/pass1b-06_t58-heart_prot-pr_training-dea-fdr.txt")
 nfeat, nsex, ntime = (prot["feature_ID"].nunique(), prot["sex"].nunique(),
                       prot["comparison_group"].nunique())
 print("PROT_HEART_DA rows                  :", len(prot),
       f"= {nfeat} features x {nsex} sexes x {ntime} timepoints")
 assert len(prot) == nfeat * nsex * ntime == 73472
-m = prot[["feature_ID", "selection_fdr"]].drop_duplicates().merge(
-        ptsv[["feature_ID", "adj_p_value"]], on="feature_ID")
-print("PROT/HEART matched to bucket TSV    :", len(m),
-      f"| max |Δ FDR| = {float(np.nanmax(np.abs(m.selection_fdr - m.adj_p_value))):.1e}")
-assert len(m) == len(ptsv) == nfeat
 
-# 3. METAB and IMMUNO break that: the row key is feature_ID + dataset, because the same
-#    metabolite is measured on several platforms. Merging on feature_ID alone INFLATES.
+# 3. METAB breaks that key, and the package ships the two analyses as SEPARATE objects.
+#    METAB_*_DA keeps one row per feature per platform; METAB_*_DA_METAREG collapses a
+#    metabolite measured on several platforms into one. Joining them on feature_ID alone
+#    is the easy mistake: it pairs a per-platform FDR with a meta-regression one.
 metab = rda("METAB_HEART_DA")
-red   = txt("METAB/redundant/pass1b-06_t58-heart_metab_training-dea-fdr.txt")
-naive = metab[["feature_ID", "selection_fdr"]].drop_duplicates().merge(
-            red[["feature_ID", "adj_p_value"]], on="feature_ID")
-right = metab[["feature_ID", "dataset", "selection_fdr"]].drop_duplicates().merge(
-            red[["feature_ID", "dataset", "adj_p_value"]], on=["feature_ID", "dataset"])
-print("METAB/HEART bucket rows             :", len(red),
-      f"| merge on feature_ID -> {len(naive)} rows, max |Δ FDR| "
-      f"{float(np.nanmax(np.abs(naive.selection_fdr - naive.adj_p_value))):.1e}"
-      f" | merge on feature_ID+dataset -> {len(right)} rows, max |Δ FDR| "
-      f"{float(np.nanmax(np.abs(right.selection_fdr - right.adj_p_value))):.1e}")
-assert len(naive) > len(red) and len(right) == len(red) == 1430
-assert float(np.nanmax(np.abs(right.selection_fdr - right.adj_p_value))) < 1e-12
-assert metab["feature_ID"].nunique() == 1309 < 1430
+mreg  = rda("METAB_HEART_DA_METAREG")
+mk    = metab.drop_duplicates(["feature_ID", "dataset"])
+naive = mk[["feature_ID", "selection_fdr"]].merge(
+            mreg[["feature_ID", "selection_fdr"]].drop_duplicates(),
+            on="feature_ID", suffixes=("_perplatform", "_metareg"))
+print("METAB_HEART_DA keys / features      :", len(mk), metab["feature_ID"].nunique(),
+      "| METAREG features:", mreg["feature_ID"].nunique(),
+      f"| cross-join on feature_ID -> {len(naive)} rows, max |d FDR| "
+      f"{float(np.nanmax(np.abs(naive.selection_fdr_perplatform - naive.selection_fdr_metareg))):.1e}")
+assert metab["feature_ID"].nunique() == 1309 < len(mk) == 1430
 assert len(metab) == 1430 * nsex * ntime
+assert float(np.nanmax(np.abs(naive.selection_fdr_perplatform - naive.selection_fdr_metareg))) > 0.5
 
 # 4. the design is not a full grid everywhere: female vena cava has no 1w or 2w sample
 ven = rda("METAB_VENACV_DA")
@@ -1264,14 +1125,22 @@ cells = ven.groupby("sex")["comparison_group"].unique().apply(sorted).to_dict()
 print("METAB_VENACV_DA rows                :", len(ven), "| timepoints per sex:", cells)
 assert len(ven) % (2 * 4) != 0 and cells["female"] == ["4w", "8w"]
 
-# 5. IMMUNO is one pooled file for every tissue — HTTP 200 for a tissue it never ran on
-imm = txt("IMMUNO/pass1b-06_immunoassay_training-dea-fdr.txt")
-print("IMMUNO pooled rows / tissues        :", len(imm), imm["tissue_abbreviation"].nunique(),
-      "| VENACV rows:", int((imm["tissue_abbreviation"] == "VENACV").sum()),
-      "| OVARY rows:", int((imm["tissue_abbreviation"] == "OVARY").sum()),
-      "at FDR<0.05:", int((imm[imm.tissue_abbreviation == "OVARY"].adj_p_value < 0.05).sum()))
-assert imm["tissue_abbreviation"].nunique() == 17
-assert (imm["tissue_abbreviation"] == "VENACV").sum() == 0
+# 5. the immunoassay is a per-tissue object like every other assay, keyed feature_ID +
+#    dataset (the panel). It exists for exactly the 17 tissues the assay ran on, so a
+#    tissue it never touched has NO object and the fetch 404s - there is no empty frame.
+imm  = rda("IMMUNO_HEART_DA")
+immk = imm.drop_duplicates(["feature_ID", "dataset"])
+print("IMMUNO_HEART_DA rows / keys / feats :", len(imm), len(immk), imm["feature_ID"].nunique(),
+      "| panels:", imm["dataset"].nunique())
+assert len(imm) == len(immk) * nsex * ntime
+try:
+    urllib.request.urlopen(urllib.request.Request(
+        f"{PKG}/IMMUNO_VENACV_DA.rda", method="HEAD"), timeout=60)
+    raise AssertionError("IMMUNO_VENACV_DA.rda exists — immunoassay coverage has changed")
+except urllib.error.HTTPError as e:
+    print("IMMUNO_VENACV_DA.rda                : HTTP", e.code,
+          "- no object, the immunoassay never ran on vena cava")
+    assert e.code == 404
 
 # 6. the two _FLAT matrices are keyed on pid (8 digits), not viallabel (11)
 flat = rda("METAB_NORM_DATA_FLAT")
@@ -1283,8 +1152,7 @@ assert set(samp) & set(pheno.viallabel.astype(str)) == set()
 assert set(samp) <= set(pheno.pid.astype(str))
 
 # 7. TRAINING_REGULATED_FEATURES: the unit is (feature_ID, platform), and the row count per
-#    unit is n_sexes x n_timepoints present — 8, 6 or 4, not always 8
-mreg = txt("METAB/meta-regression/pass1b-06_t58-heart_metab-meta-reg_training-dea-fdr.txt")
+#    unit is n_sexes x n_timepoints present - 8, 6 or 4, not always 8
 for assay, tissue, expect in [("PROT", "HEART", 8), ("TRNSCRPT", "OVARY", 4),
                               ("METAB", "VENACV", 6), ("IMMUNO", "HEART", 8)]:
     sel = trf[(trf.assay == assay) & (trf.tissue == tissue)]
@@ -1294,32 +1162,47 @@ for assay, tissue, expect in [("PROT", "HEART", 8), ("TRNSCRPT", "OVARY", 4),
           f"{len(sel):>6} rows, {per} rows each")
     assert per == [expect]
     assert len(sel) == sel.drop_duplicates(["feature_ID", "platform"]).shape[0] * expect
-sel = trf[(trf.assay == "METAB") & (trf.tissue == "HEART")]
-print("METAB/HEART: TRF pairs / meta-reg FDR<0.05 / redundant FDR<0.05 :",
-      sel.drop_duplicates(["feature_ID", "platform"]).shape[0],
-      int((mreg.adj_p_value < 0.05).sum()), int((red.adj_p_value < 0.05).sum()))
-assert sel.drop_duplicates(["feature_ID", "platform"]).shape[0] == int((mreg.adj_p_value < 0.05).sum())
-sel = trf[(trf.assay == "PROT") & (trf.tissue == "HEART")]
-assert sel.feature_ID.nunique() == int((ptsv.adj_p_value < 0.05).sum()) == 693
+
+# 8. TRF is the FDR<0.05 selection of the matching object. For metabolomics the matching
+#    object is the META-REGRESSION one, and TRF carries a feature once per platform it was
+#    selected on PLUS a 'meta-reg' row - so count features, not pairs.
+selp = trf[(trf.assay == "PROT")   & (trf.tissue == "HEART")]
+selm = trf[(trf.assay == "METAB")  & (trf.tissue == "HEART")]
+selI = trf[(trf.assay == "IMMUNO") & (trf.tissue == "HEART")]
+print("TRF vs object at FDR<0.05 — PROT/HEART features :",
+      selp.feature_ID.nunique(), "vs", prot[prot.selection_fdr < 0.05].feature_ID.nunique())
+print("                            METAB/HEART features:",
+      selm.feature_ID.nunique(), "vs", mreg[mreg.selection_fdr < 0.05].feature_ID.nunique(),
+      f"(pairs {selm.drop_duplicates(['feature_ID','platform']).shape[0]}: "
+      f"{(selm.platform == 'meta-reg').groupby(selm.feature_ID).any().sum()} meta-reg + "
+      f"{selm[selm.platform != 'meta-reg'].drop_duplicates(['feature_ID','platform']).shape[0]} per-platform)")
+print("                            IMMUNO/HEART pairs  :",
+      selI.drop_duplicates(["feature_ID", "platform"]).shape[0], "vs",
+      int(immk.selection_fdr.lt(0.05).sum()))
+assert selp.feature_ID.nunique() == prot[prot.selection_fdr < 0.05].feature_ID.nunique() == 693
+assert selm.feature_ID.nunique() == mreg[mreg.selection_fdr < 0.05].feature_ID.nunique() == 561
+assert selI.drop_duplicates(["feature_ID", "platform"]).shape[0] == int(immk.selection_fdr.lt(0.05).sum()) == 5
 
 print("\nage groups in the open omics release:", sorted(pheno["key.agegroup"].unique()))
 ```
 
-What it printed on 2026-10-16:
+What it printed on 2026-12-12:
 
 ```
 PHENO rows / age groups / protocols : 6156 ['6 months'] ['phase 1b']
 PROT_HEART_DA rows                  : 73472 = 9184 features x 2 sexes x 4 timepoints
-PROT/HEART matched to bucket TSV    : 9184 | max |Δ FDR| = 1.1e-16
-METAB/HEART bucket rows             : 1430 | merge on feature_ID -> 1724 rows, max |Δ FDR| 8.8e-01 | merge on feature_ID+dataset -> 1430 rows, max |Δ FDR| 9.9e-17
+METAB_HEART_DA keys / features      : 1430 1309 | METAREG features: 1210 | cross-join on feature_ID -> 1229 rows, max |d FDR| 8.8e-01
 METAB_VENACV_DA rows                : 1278 | timepoints per sex: {'female': ['4w', '8w'], 'male': ['1w', '2w', '4w', '8w']}
-IMMUNO pooled rows / tissues        : 720 17 | VENACV rows: 0 | OVARY rows: 46 at FDR<0.05: 0
+IMMUNO_HEART_DA rows / keys / feats : 312 39 37 | panels: 2
+IMMUNO_VENACV_DA.rda                : HTTP 404 - no object, the immunoassay never ran on vena cava
 METAB_NORM_DATA_FLAT sample columns : 54 | in PHENO.viallabel: 0 | in PHENO.pid: 54
 TRF PROT     HEART    693 features,   693 feature-platform pairs,   5544 rows, [8] rows each
 TRF TRNSCRPT OVARY    896 features,   896 feature-platform pairs,   3584 rows, [4] rows each
 TRF METAB    VENACV    23 features,    23 feature-platform pairs,    138 rows, [6] rows each
 TRF IMMUNO   HEART      4 features,     5 feature-platform pairs,     40 rows, [8] rows each
-METAB/HEART: TRF pairs / meta-reg FDR<0.05 / redundant FDR<0.05 : 568 568 603
+TRF vs object at FDR<0.05 — PROT/HEART features : 693 vs 693
+                            METAB/HEART features: 561 vs 561 (pairs 568: 60 meta-reg + 508 per-platform)
+                            IMMUNO/HEART pairs  : 5 vs 5
 
 age groups in the open omics release: ['6 months']
 ```
@@ -1338,39 +1221,43 @@ not that upstream moved:
   these objects, and on metabolomics it does not even produce a whole number.
 - `n_timepoints_present` is not always four and `n_sexes` is not always two. Ovary and
   testes are single-sex; vena cava has no female 1w or 2w. Count them, never assume them.
-- `selection_fdr` in the `_DA` table equals `adj_p_value` in the matching bucket table for
-  every row **when joined on the full key** — and the matching table for plain
-  `METAB_*_DA` is `METAB/redundant/…`, not the meta-regression file. Joined on
-  `feature_ID` alone, metabolomics returns *more* rows than the bucket table has, with
-  max |Δ FDR| near 1 rather than near zero. That inflation is the assertion here.
-- `TRAINING_REGULATED_FEATURES` for a tissue and assay contains exactly the
-  `(feature_ID, platform)` pairs at `adj_p_value < 0.05` in the matching bucket table —
-  the **meta-regression** one for metabolomics — at `n_sexes × n_timepoints` rows each.
-  For heart proteomics that collapses to features at eight rows each; nowhere else is it
-  safe to assume either.
-- The immunoassay's pooled file answers **200 with zero rows** for a tissue it never ran
-  on. Every other assay answers 404. Assert on the row count.
+- `METAB_{TISSUE}_DA` and `METAB_{TISSUE}_DA_METAREG` are **different analyses of the
+  same tissue**, not two copies of one. Joining them on `feature_ID` alone pairs a
+  per-platform FDR with a meta-regression FDR; the assertion here is that the worst
+  disagreement it produces is larger than 0.5, which is the size of error that silently
+  survives into a results table.
+- The immunoassay is a per-tissue object like every other assay. For a tissue it never ran
+  on there is **no object**, so the fetch returns 404 — assert on that, not on a row count.
 - Sample columns in `METAB_NORM_DATA_FLAT` and `IMMUNO_NORM_DATA_FLAT` are `pid`, and are
   **disjoint from `PHENO$viallabel`**. A `viallabel` merge on them returns a full-size
   frame with every phenotype column `NA`.
+- `TRAINING_REGULATED_FEATURES` for a tissue and assay holds the `(feature_ID, platform)`
+  pairs selected at 5% FDR, at `n_sexes × n_timepoints` rows each. Counted as **features**
+  it equals the count below 5% FDR in the matching object — `selection_fdr` in the `_DA`
+  object for a single-platform assay, and in the **`_DA_METAREG`** object for metabolomics.
+  Counted as **pairs** it does not, because a metabolite appears once per platform it was
+  selected on plus a `meta-reg` row.
 - pyreadr returns a truthy dict for every object here. The assertion inside `rda()` is
   what stops an empty dict from becoming a confusing `IndexError` later.
 
-Observed 2026-10-16 against tag **v2.1.0** — these move when the consortium re-releases,
+Observed 2026-12-12 against tag **v2.1.0** — these move when the consortium re-releases,
 so a mismatch is drift to investigate rather than a failure:
 
 - `PHENO` 6,156 rows · age groups `['6 months']` · protocols `['phase 1b']`
-- `PROT_HEART_DA` 73,472 rows = 9,184 features × 2 sexes × 4 timepoints; 9,184 matched to
-  the bucket table, max |Δ FDR| 1.1e-16
-- `METAB_HEART_DA` 1,430 feature-platform keys, 1,309 distinct `feature_ID`; the naive
-  join returns 1,724 rows against a 1,430-row bucket table
+- `PROT_HEART_DA` 73,472 rows = 9,184 features × 2 sexes × 4 timepoints
+- `METAB_HEART_DA` 1,430 feature-platform keys over 1,309 distinct `feature_ID`;
+  `METAB_HEART_DA_METAREG` 1,210 features; the cross-join on `feature_ID` returns 1,229
+  rows with a worst FDR disagreement of 8.8e-01
 - `METAB_VENACV_DA` 1,278 rows, female `4w 8w` only
-- immunoassay 720 rows over 17 tissues; ovary 46 analytes, none at 5% FDR
+- `IMMUNO_HEART_DA` 312 rows = 39 analyte-panel keys over 37 analytes on 2 panels, and
+  `IMMUNO_VENACV_DA.rda` is a 404
 - `METAB_NORM_DATA_FLAT` 54 `pid` columns, none of them a vial label
-- training-regulated: heart proteins 693 / 5,544 rows · ovary transcripts 896 / 3,584 ·
-  vena cava metabolites 23 / 138 · heart immunoassay 4 features but 5 feature-panel pairs
-  / 40 rows · heart metabolites 568 pairs, matching the 568 at FDR < 0.05 in the
-  meta-regression file and not the 603 in the redundant one
+- training-regulated: heart proteins 693 features / 5,544 rows · ovary transcripts 896 /
+  3,584 · vena cava metabolites 23 / 138 · heart immunoassay 4 features but 5
+  feature-panel pairs / 40 rows
+- the selection matches its source object at 5% FDR: heart proteins 693 = 693, heart
+  metabolites 561 features = 561 in the meta-regression object (568 pairs, being 60
+  `meta-reg` plus 508 per-platform), heart immunoassay 5 pairs = 5
 
 ## Sources
 
