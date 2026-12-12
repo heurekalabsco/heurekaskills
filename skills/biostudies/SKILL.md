@@ -4,7 +4,7 @@ description: Search and retrieve studies from EBI BioStudies, the archive holdin
 category: data
 license: CC-BY-4.0
 author: Heureka Labs
-version: 1.1.0
+version: 1.2.0
 tags: [arrayexpress, rna-seq, transcriptomics, public-data, microarray]
 covers: [arrayexpress, biostudies, E-MTAB, E-GEOD, E-MEXP, S-BIAD, S-BSST, EMPIAR, rna-seq, scRNA-seq, single cell, microarray, functional genomics, transcriptomics, gene expression, differential expression, MAGE-TAB, SDRF, h5ad, ENA, fastq, EMBL-EBI, bioimages, cryo-EM, heart, lymphatic endothelial cells, human, mouse, cardiac inflammation, EFO]
 papers: [PMID:33211879, PMID:42167442, PMID:29069414, PMID:26700850, PMID:30357387, PMID:25361974, PMID:12519949, PMID:17087822]
@@ -12,8 +12,8 @@ access: [open]
 datasets: [https://www.ebi.ac.uk/biostudies/api/v1/studies/E-MTAB-17485, https://www.ebi.ac.uk/biostudies/api/v1/studies/S-BIAD1500]
 allowed-tools: Read, Write, Edit, Bash
 verified:
-  date: 2026-08-19
-  against: BioStudies API v1 / ENA Portal API / Python 3.12.8 / curl 8.7.1
+  date: 2026-11-29
+  against: BioStudies API v1 / ENA Portal API / Python 3.11.18 / curl 8.5.0
   executed: 7
   unverified: 0
   records: 20 accessions across ArrayExpress, BioImages, BioImages-EMPIAR, JCB,
@@ -361,7 +361,7 @@ def search_all(query, collection=None, limit=None, **params):
 
     No default ceiling, and the second return value says whether you got the
     whole set. A ceiling that stops short and returns a bare list is how a
-    caller reports 20,000 records as the whole of an 80,763-record collection.
+    caller reports 20,000 records as the whole of an 81,137-record collection.
     Search itself has no deep-page cap — page 3,303 of EuropePMC works.
     """
     out, page = [], 1
@@ -451,26 +451,26 @@ for gse in ("GSE16908", "GSE115989", "GSE250000"):
     print(f"  {gse:12} -> {[x['accession'] for x in h] or 'not imported'}")
 ```
 
-Printed 2026-08-19:
+Printed 2026-11-29:
 
 ```
 space-separated terms are OR, not AND — ranking hides it
-  cardiac                    1224  exact=False top=['E-GEOD-64403', 'E-GEOD-50221', 'E-GEOD-30076']
-  lymphatic                   139  exact=True  top=['E-GEOD-16908', 'E-GEOD-6257', 'E-GEOD-84551']
-  cardiac lymphatic          1386  exact=False top=['E-MTAB-17485', 'E-MTAB-17510', 'E-GEOD-16908']
-  cardiac OR lymphatic       1386  exact=False top=['E-MTAB-17485', 'E-MTAB-17510', 'E-GEOD-16908']
+  cardiac                    1262  exact=False top=['E-GEOD-64403', 'E-GEOD-50221', 'E-GEOD-30076']
+  lymphatic                   142  exact=True  top=['E-GEOD-16908', 'E-GEOD-6257', 'E-GEOD-84551']
+  cardiac lymphatic          1411  exact=False top=['E-MTAB-17485', 'E-MTAB-17510', 'E-GEOD-16908']
+  cardiac OR lymphatic       1411  exact=False top=['E-MTAB-17485', 'E-MTAB-17510', 'E-GEOD-16908']
   cardiac AND lymphatic        10  exact=True  top=['E-MTAB-17485', 'E-MTAB-17510', 'E-MTAB-12742']
   "cardiac lymphatic"           2  exact=True  top=['E-MTAB-17485', 'E-MTAB-17510']
 
 scope — the same query, whole archive vs one collection
-  ALL BioStudies      375  ['S-EPMC8756423', 'S-SCDT-10_1038-S44321-025-00345-W', 'S-EPMC11376687', 'S-EPMC8478352']
+  ALL BioStudies      401  ['S-EPMC8756423', 'S-SCDT-10_1038-S44321-025-00345-W', 'S-EPMC11376687', 'S-EPMC8478352']
   arrayexpress         10  ['E-MTAB-17485', 'E-MTAB-17510', 'E-MTAB-12742', 'E-GEOD-26328']
 
 two ways to express the collection filter — same result set
-  /arrayexpress/search        1390 records
-  /search?collection=…        1390 records
+  /arrayexpress/search        1412 records
+  /search?collection=…        1412 records
   symmetric difference       0
-  reported totalHits         1385  <- estimate, under the truth
+  reported totalHits         1411  <- estimate, under the truth
 
 an unknown collection is HTTP 200 with zero hits, never an error
   /arrayexpress      10 hits
@@ -480,22 +480,22 @@ an unknown collection is HTTP 200 with zero hits, never an error
   /pride              0 hits
 
 collections NEST — a scope returns its sub-collections too
-  /bioimages/search?query=*:*   5007 records = {'S-BIAD': 1384, 'EMPIAR': 3003, 'S-JCBD': 424, 'S-BSST': 192}
-  /BioImages-EMPIAR/search      3003   <- addressable on its own
+  /bioimages/search?query=*:*   5364 records = {'S-BIAD': 1557, 'EMPIAR': 3187, 'S-JCBD': 424, 'S-BSST': 192}
+  /BioImages-EMPIAR/search      3187   <- addressable on its own
   /JCB/search                   424   <- and counted inside bioimages as well
 
 field-scoped queries, which also make the count exact
   accession:E-MTAB-17485                                     1 exact=True  ['E-MTAB-17485']
   organism:"Mus musculus" AND cardiac AND lymphatic          2 exact=True  ['E-MTAB-17510', 'E-MTAB-62']
-  accession:E-MTAB* AND lymphatic                           29 exact=True  ['E-MTAB-17485', 'E-MTAB-8950', 'E-MTAB-17510']
+  accession:E-MTAB* AND lymphatic                           32 exact=True  ['E-MTAB-17485', 'E-MTAB-8950', 'E-MTAB-17510']
   accession:E-GEOD* AND lymphatic                           97 exact=True  ['E-GEOD-16908', 'E-GEOD-6257', 'E-GEOD-84551']
-  study_type:"RNA-seq of coding RNA from single cells" A     8 exact=True  ['E-MTAB-17510', 'E-MTAB-11524', 'E-MTAB-10434']
+  study_type:"RNA-seq of coding RNA from single cells" A     9 exact=True  ['E-MTAB-17510', 'E-MTAB-11524', 'E-MTAB-10434']
   author:"David John" AND lymphatic                          2 exact=True  ['E-MTAB-17485', 'E-MTAB-17510']
 
 newest first
-  E-MTAB-17510   2026-08-14  files=3   links=4   Age-Associated Loss of Lymphatic Vessels Promo
-  E-MTAB-17485   2026-08-03  files=3   links=1   Age-Associated Loss of Lymphatic Vessels Promo
-  E-MTAB-14722   2026-04-24  files=8   links=1   Single-cell RNA-sequencing data from developin
+  E-MTAB-15930   2026-10-01  files=3   links=0   Impact of the Postpartum Period and Lymphatic 
+  E-MTAB-16939   2026-09-28  files=3   links=1   Distinct topologically associated domains unde
+  E-MTAB-16797   2026-09-28  files=2   links=1   Single-cell RNA sequencing data of zebrafish l
 
 a GEO series number resolves to its ArrayExpress import, if there was one
   GSE16908     -> ['E-GEOD-16908']
@@ -506,7 +506,7 @@ a GEO series number resolves to its ArrayExpress import, if there was one
 Five things that determine whether a search is usable:
 
 **Space is OR, and ranking disguises it.** `cardiac lymphatic` returns byte-identical
-counts to `cardiac OR lymphatic` — 1,386 apparent, 1,390 real. It *looks* like AND
+counts to `cardiac OR lymphatic` — 1,411 apparent, 1,412 real. It *looks* like AND
 because relevance ranking floats the both-terms records to the top, so a caller reading
 only page one never notices, and a caller counting hits reports a number two orders of
 magnitude too large. Write `AND` explicitly, or quote the phrase. `cardiac AND
@@ -514,17 +514,17 @@ lymphatic` is 10; `"cardiac lymphatic"` is 2.
 
 **`totalHits` is an estimate unless `isTotalHitsExact` is true.** Multi-term free-text
 queries return an approximation that *under*-reports and climbs with `pageSize` — for
-`cardiac lymphatic` inside ArrayExpress on 2026-08-19: 1,385 at `pageSize=1`, 1,386 at
-100, 1,388 at 1,000, and 1,390 when paged out. Single-term and field-scoped queries come
+`cardiac lymphatic` inside ArrayExpress on 2026-11-29: 1,411 at `pageSize=1`, 1,411 at
+100, 1,412 at 1,000, and 1,412 when paged out. Single-term and field-scoped queries come
 back exact. Never report `totalHits` as "N studies exist" without checking the flag;
 page to exhaustion when the number matters, and note that `search_all` above returns a
 completeness flag alongside the hits for exactly that reason.
 
 **Both collection-filter forms work and agree.** The path prefix
 `/api/v1/arrayexpress/search?query=…` and the query parameter
-`/api/v1/search?query=…&collection=ArrayExpress` returned the identical 1,390
+`/api/v1/search?query=…&collection=ArrayExpress` returned the identical 1,412
 accessions when each was paged to exhaustion — symmetric difference zero — and on
-2026-08-19 the same estimates at every `pageSize` tried. An earlier check on 2026-08-17
+2026-11-29 the same estimates at every `pageSize` tried. An earlier check on 2026-08-17
 saw the parameter form estimate 1,040 against the prefix form's 1,386 for that same set;
 that gap has closed, which is one more reason not to compare estimates. Collection names
 are case-insensitive.
@@ -535,11 +535,11 @@ Any pipeline that scopes by collection needs a positive control, or a typo becom
 "there is no public data for this".
 
 **A right collection name returns more than you asked for, because collections nest.**
-`/bioimages/search?query=*:*` is 5,007 records: 1,384 `S-BIAD*` image deposits, **3,003
+`/bioimages/search?query=*:*` is 5,364 records: 1,557 `S-BIAD*` image deposits, **3,187
 `EMPIAR-*`** cryo-EM entries in the `BioImages-EMPIAR` sub-collection, 424 `S-JCBD-*`
-in `JCB`, and 192 `S-BSST*` attached to BioImages. Every one of the 3,003 EMPIAR records
+in `JCB`, and 192 `S-BSST*` attached to BioImages. Every one of the 3,187 EMPIAR records
 declares **zero files** — their data lives in EMPIAR's own archive, and BioStudies holds
-only the metadata stub — so "BioImages has 5,007 studies" and "BioImages has 5,007
+only the metadata stub — so "BioImages has 5,364 studies" and "BioImages has 5,364
 studies with images in it" differ by a factor of three. `BioImages-EMPIAR` and `JCB` are
 addressable on their own, and the same records are counted under both scopes. Filter on
 `accession:S-BIAD*` when you mean the image deposits.
@@ -551,32 +551,32 @@ phrases. Useful parameters alongside `query`: `pageSize` (caps at 1000), `page`,
 `organism=Mus musculus` and `release_date=[2026-01-01 TO 2026-12-31]`. The `facet.*`
 parameters match the metadata value **literally and case-sensitively** —
 on `query=cardiac lymphatic` inside ArrayExpress, `facet.organism=Mus musculus` returns
-725 hits and `facet.organism=mus musculus` returns zero. Prefer `organism:"…"` inside
+735 hits and `facet.organism=mus musculus` returns zero. Prefer `organism:"…"` inside
 `query`, which is not case-fragile.
 
 `query=*` returns zero. Use `query=*:*` for a whole-collection sweep. Measured
-2026-08-19 with `*:*`, and these do **not** partition the archive — BioImages contains
-the other two: ArrayExpress 80,763, EuropePMC 3,302,748, BioImages 5,007 (of which
-`BioImages-EMPIAR` 3,003 and `JCB` 424, leaving 1,384 `S-BIAD*`), SourceData 3,719,
+2026-11-29 with `*:*`, and these do **not** partition the archive — BioImages contains
+the other two: ArrayExpress 81,137, EuropePMC 3,392,864, BioImages 5,364 (of which
+`BioImages-EMPIAR` 3,187 and `JCB` 424, leaving 1,557 `S-BIAD*`), SourceData 3,950,
 BioModels 3,578.
 
 ## How much of ArrayExpress is not in GEO
 
 The point of this archive for a "is there public data for X" question is the part GEO
 does not have, so be precise about the overlap. Exact counts inside the ArrayExpress
-collection, 2026-08-19:
+collection, 2026-11-29:
 
 | family | records | released | what it is |
 |---|---|---|---|
 | `E-GEOD-*` | 59,378 | 2001–2023 | historic imports of GEO series |
-| `E-MTAB-*` | 15,127 | 2008–today | direct submissions to ArrayExpress |
+| `E-MTAB-*` | 15,501 | 2008–today | direct submissions to ArrayExpress |
 | `E-MEXP-*` | 3,665 | 2002–2024 | MIAMExpress-era direct submissions |
 | `E-TABM-*` | 1,128 | 2004–2022 | early MAGE-TAB direct submissions |
 | `E-SMDB-*` | 338 | 2003–2013 | Stanford Microarray Database imports |
 | `E-ERAD-*` | 304 | 2011–2026 | ENA/Sanger-routed submissions |
 | ~34 more | 823 | 2002–2025 | `E-TIGR-` 125, `E-BUGS-` 111, `E-CAGE-` 60, `E-NASC-` 59, `E-PROT-` 5, … |
 
-**`E-GEOD` + `E-MTAB` is 74,505 of 80,763 — 6,258 records sit in families neither name
+**`E-GEOD` + `E-MTAB` is 74,879 of 81,137 — 6,258 records sit in families neither name
 covers**, and `E-MEXP-*` and `E-TABM-*` in particular are direct deposits, not GEO
 mirrors. Each of those counts is an exact `accession:{family}*` field query, and the
 `E-MTAB-*` figure moves within a day.
@@ -588,9 +588,9 @@ with a single 2023 outlier, while `E-MTAB-*` accessions were released on the day
 checking. `GSE250000` has no ArrayExpress import.
 
 The consequence for triage: everything that is not `E-GEOD-*` is the genuinely
-non-overlapping part — 21,385 records, of which `E-MTAB-*` is the actively growing
+non-overlapping part — 21,759 records, of which `E-MTAB-*` is the actively growing
 three quarters. `accession:E-MTAB* AND <your terms>` is the query for what GEO does not
-have *and is still receiving* — 29 records for `lymphatic`, against 97 for the
+have *and is still receiving* — 32 records for `lymphatic`, against 97 for the
 `E-GEOD-*` imports — while `*:* NOT accession:E-GEOD*` is the query for the whole of
 it. Note the `*:*`: a bare `NOT accession:E-GEOD*` returns **zero**, because the parser
 needs a positive clause to subtract from and does not say so. The older families are
@@ -632,9 +632,9 @@ def file_list(accession, cap=None):
 
     /files answers 200 with total 0 for an accession that does not exist, so a
     typo or an embargo reads as a study with no files — go through /info, which
-    at least returns {}. The default page is 25. And an offset past the end
-    returns the LAST page again rather than an empty one, so a loop that stops
-    on an empty page never stops.
+    at least returns {}. The default page is 25. And `offset` is floored to a
+    multiple of `limit`, so an offset that is not page-aligned silently re-serves
+    the page it falls inside — step by a full `limit` and dedupe on `path`.
     """
     total = study_info(accession)["files"]
     items, seen = [], set()
@@ -655,9 +655,13 @@ for limit in (25, 1000, 2000):
     d = file_page("S-BIAD2193", limit=limit)
     note = "   <- over the cap, silently empty" if limit > PAGE else ""
     print(f"  limit={limit:<5} -> {len(d['items'])} of {d['pagination']['total']}{note}")
-d = file_page("S-BIAD1069", offset=4_715_142)
-print(f"  offset past the end -> {len(d['items'])} items, not 0"
-      "   <- the last page, repeated")
+big = study_info("S-BIAD1069")["files"]
+aligned = file_page("S-BIAD1069", offset=big)             # floored INTO the last page
+past = file_page("S-BIAD1069", offset=big + PAGE)         # genuinely past the end
+print(f"  offset={big:,} floors to {big // PAGE * PAGE:,} -> "
+      f"{len(aligned['items'])} items   <- the final partial page, not a repeat")
+print(f"  offset past the end -> {len(past['items'])} items"
+      "   <- an empty page IS the terminator")
 print()
 
 print("a nonexistent accession is 200 and an empty list, not a 404")
@@ -685,14 +689,15 @@ for acc in ("E-MTAB-17485", "S-BIAD2193", "S-BIAD1500", "EMPIAR-13332", "S-BIAD4
     print(f"    mirror {info['httpLink']}")
 ```
 
-Printed 2026-08-19:
+Printed 2026-11-29:
 
 ```
 the default is 25 items — always check pagination.total
   limit=25    -> 25 of 549
   limit=1000  -> 549 of 549
   limit=2000  -> 0 of 0   <- over the cap, silently empty
-  offset past the end -> 142 items, not 0   <- the last page, repeated
+  offset=2,357,571 floors to 2,357,000 -> 571 items   <- the final partial page, not a repeat
+  offset past the end -> 0 items   <- an empty page IS the terminator
 
 a nonexistent accession is 200 and an empty list, not a 404
   E-MTAB-17485       /files total=3    /info -> 3
@@ -733,15 +738,18 @@ S-BIAD4        info.files=19988  listed=19988/19988  1.78 GB  zipped-folder entr
   not at 500. Any window that is not page-aligned silently returns a different slice than
   you asked for, with HTTP 200. This skill's pagers always step by a full `limit`, so they
   are safe; resuming from a partial count is not.
-- **An offset past the end returns the last page again, not an empty page.** `S-BIAD1069`
-  declares 4,715,142 files, and `offset=4715142` answers with 142 items — the same tail
-  `offset=4715000` returns. That is the flooring rule at the boundary.
+- **An offset that is genuinely past the end returns an empty page; an offset equal to
+  the total does not.** `S-BIAD1069` declares 2,357,571 files, and `offset=2357571` answers
+  with 571 items — not a repeat of the last page but the last page itself, because flooring
+  moves the window back to 2,357,000. Push one page further, to `offset=2358571`, and the
+  reply is empty. So an empty page is a sound terminator; it is the *unaligned* offset that
+  misleads, by silently re-serving the page it lands inside.
   A naive `while True: ... if not page: break` pager does **not** hang here: advancing by
   `len(page)` walks off the aligned grid and it terminates after 8 extra requests, having
   appended 994 duplicate rows. The damage is silent duplication, not a hang — and the
   pathological case is the *smallest* deposits, not the largest: `S-BIAD1500` holds one
   file and that pager issues roughly a thousand requests before stopping. Terminate on
-  `pagination.total`, not on an empty response, and dedupe on `path`.
+  `pagination.total`, and dedupe on `path`.
 - **A suppressed record answers 403 on `/studies` and `/info` while `/files` still answers
   200.** `S-BIAD1499` is one. The helpers special-case 404 only, so a 403 propagates as a
   raw `HTTPError` and kills a loop over a list of accessions instead of raising the
@@ -788,8 +796,9 @@ def study_info(accession):
 
 
 def all_files(accession):
-    """Page against the declared count. An offset past the end repeats the LAST
-    page instead of returning nothing, so dedupe on path and stop on `total`."""
+    """Page against the declared count. `offset` is floored to a multiple of
+    `limit`, so a non-aligned offset re-serves the page it falls inside; step by a
+    full page, dedupe on path and stop on `total`."""
     total = study_info(accession)["files"]
     items, seen = [], set()
     while len(items) < total:
@@ -813,8 +822,9 @@ def attr(node, name):
 
 
 def fetch(accession, path, dest, mirror):
-    """`/biostudies/files/` 404s on paths with non-ASCII characters, under every
-    encoding. The FTP mirror serves the same bytes. Try it before giving up."""
+    """`/biostudies/files/` used to 404 on paths with non-ASCII characters under
+    every encoding; as of 2026-11-29 it serves them. The FTP mirror is kept as a
+    fallback because it is the route that never broke. Try both."""
     quoted = urllib.parse.quote(path)     # subdirectories and spaces both occur
     last = None
     for url in (f"{FILES}/{accession}/{quoted}", f"{mirror}/Files/{quoted}"):
@@ -889,7 +899,7 @@ for ACC in ("E-MTAB-17485", "S-BSST717", "S-BIAD1500"):
     print()
 ```
 
-Run 2026-08-19, two long paths wrapped:
+Run 2026-11-29, two long paths wrapped:
 
 ```
   ok         2,480,580 B  Processed Data  Data/biostudies/E-MTAB-17485/DESeq2_DEG_analysis_filter50Reads.tsv
@@ -905,7 +915,7 @@ E-MTAB-17485: 3 of 3 declared, 2,504,429 B, sizes match = True, failed = []
 S-BSST717: 1 of 1 declared, 1,531,202 B, sizes match = True, failed = []
   collection None · released 2014-01-01
   title  Efeitos do tratamento do extrato metanólico de Baccharis dracuncul
-  via    ['ftp.ebi.ac.uk']
+  via    ['www.ebi.ac.uk']
 
   FAIL         329,519 B  S-BIAD1500: README.zip unfetchable — HTTP 404 on
     https://ftp.ebi.ac.uk/biostudies/fire/S-BIAD/500/S-BIAD1500/Files/README.zip
@@ -937,15 +947,18 @@ FTP mirror, and a redirect not followed writes a plausible-looking short file. T
 bytes are also at `{httpLink}/Files/{path}` on `ftp.ebi.ac.uk`, which is the route to
 prefer for bulk work; note the `/Files/` segment, which `httpLink` itself omits.
 
-**The two routes are not interchangeable, and the API one is the weaker.** Checked on
-the smallest file of each of 13 studies, they returned identical byte counts everywhere
+**The two routes are not interchangeable, and the API one has been the weaker.** Checked
+on the smallest file of each of 13 studies, they returned identical byte counts everywhere
 except `S-BSST717`, whose only file is a PDF with a Portuguese title — accents and a
-comma. `https://www.ebi.ac.uk/biostudies/files/S-BSST717/…` answers **404 with a 14 KB
-HTML page** under every encoding tried (`quote`, `quote_plus`, NFC, NFD, raw), while
-`{httpLink}/Files/…` serves the 1,531,202 bytes correctly from NFC plus
-percent-encoding. Two consequences: `urlretrieve` raises and takes the whole harvest
-with it unless you catch it and fall through to the mirror, and `curl -sSL -o` without
-`-f` writes that HTML page into a file named like the data. Use `curl -fsSL`.
+comma. On 2026-08-19 `https://www.ebi.ac.uk/biostudies/files/S-BSST717/…` answered **404
+with a 14 KB HTML page** under every encoding tried (`quote`, `quote_plus`, NFC, NFD,
+raw), while `{httpLink}/Files/…` served the 1,531,202 bytes correctly. **Re-checked
+2026-11-29: the API route now serves that file**, 200 and the same 1,531,202 bytes, so
+this particular deposit no longer needs the mirror. Keep the fallback anyway — it is the
+route that never broke, it costs one `except` clause, and nothing upstream announced
+either the break or the repair. The second consequence has not changed and does not
+depend on the first: `curl -sSL -o` without `-f` writes a 404's HTML page into a file
+named like the data, so use `curl -fsSL`.
 
 ## The MAGE-TAB pair, and where the raw reads are
 
@@ -958,7 +971,7 @@ per-sample design exists in full. The JSON `Samples` section is a summary of it.
 `Comment[ENA_RUN]` in one deposit is `Comment [ENA_RUN]` in the next, `Factor Value[x]`
 is `FactorValue [x]`, `Characteristics[organism]` is `Characteristics [Organism]` — and
 `E-GEOD-129166` uses `Comment[Sample_title]` and `Comment [ArrayExpress FTP file]` in
-the same header row. Normalise before matching. Then remember that 59,378 of the 80,763
+the same header row. Normalise before matching. Then remember that 59,378 of the 81,137
 records are microarray-era: there is no run column at all, and no ENA link.
 
 ```python
@@ -1157,7 +1170,7 @@ both accessions.
   will be; go to GEO. Proteomics goes to PRIDE and metabolomics to MetaboLights —
   neither is a BioStudies collection, and asking for them by that name returns a silent
   zero. EM is the exception that looks like the rule: `BioImages-EMPIAR` *is* a
-  collection here and its 3,003 `EMPIAR-*` records resolve, but every one of them
+  collection here and its 3,187 `EMPIAR-*` records resolve, but every one of them
   declares **zero files**, because it is a metadata stub and the image stacks live in
   EMPIAR proper. The `/empiar/search` path returns zero — the collection is spelled
   `BioImages-EMPIAR`.
@@ -1184,7 +1197,7 @@ acceptance; individual submissions carry the submitter's terms, and both of thes
 public. `E-MTAB-17485` is here because it exercises every structural trap at once —
 nested subsection lists, a repeated attribute name, protocols as sibling sections, and
 raw data held in ENA rather than here. The rest of the accessions below are here because
-each one broke a technique that worked on it. Last confirmed reachable 2026-08-19.
+each one broke a technique that worked on it. Last confirmed reachable 2026-11-29.
 
 ```python
 import csv, json, re, urllib.error, urllib.parse, urllib.request
@@ -1284,11 +1297,18 @@ assert one["pagination"]["total"] == 1
 assert one["items"][0]["isDirectory"] == "true" and one["items"][0]["Size"] > 0
 assert [i for i in one["items"] if i["isDirectory"] == "false"] == []
 
-# 9. An offset past the end repeats the LAST page. A pager that stops on an
-#    empty page never stops.
+# 9. `offset` is floored to a multiple of `limit`. So offset == total is NOT past
+#    the end — flooring moves it back into the final partial page — while an offset
+#    a full page beyond really is, and answers empty. An empty page is a sound
+#    terminator; an unaligned offset is the thing that silently re-serves a page.
 big = j(f"{API}/studies/S-BIAD1069/info")["files"]
 assert big > 1_000_000
-assert j(f"{API}/studies/S-BIAD1069/files?limit=1000&offset={big}")["items"]
+tail = j(f"{API}/studies/S-BIAD1069/files?limit=1000&offset={big}")["items"]
+assert len(tail) == big % 1000, "offset==total should floor into the final page"
+assert j(f"{API}/studies/S-BIAD1069/files?limit=1000&offset={big + 1000}")["items"] == []
+# unaligned offsets re-serve the page they fall inside, with HTTP 200
+first = j(f"{API}/studies/S-BIAD1069/files?limit=1000&offset=0")["items"]
+assert j(f"{API}/studies/S-BIAD1069/files?limit=1000&offset=999")["items"] == first
 
 # 10. MAGE-TAB column names are not stable, and most of ArrayExpress has no runs.
 def sdrf(acc):
@@ -1367,8 +1387,8 @@ print("dead accession /files total  :", j(f"{API}/studies/E-MTAB-99999999/files"
       "with /info", j(f"{API}/studies/E-MTAB-99999999/info"))
 print("S-BIAD1500 declares          :", one["pagination"]["total"], "file, isDirectory =",
       one["items"][0]["isDirectory"], f'({one["items"][0]["Size"]:,} B)')
-print("S-BIAD1069 files             :", f"{big:,}", "| offset past the end returns",
-      len(j(f"{API}/studies/S-BIAD1069/files?limit=1000&offset={big}")["items"]), "items")
+print("S-BIAD1069 files             :", f"{big:,}", "| offset=total floors into the"
+      f" final page ({len(tail)} items); one page further is empty")
 print("E-ERAD-0 run column          : 'Comment [ENA_RUN]'  (spaced, and no bare form)")
 print("E-GEOD-129166 run column     : absent — array study, no ENA link")
 print("ERP203682 fastq_bytes        :", {r["fastq_bytes"] for r in mouse},
@@ -1418,9 +1438,10 @@ passes. They are assertions so the simplification cannot come back:
 - **`isDirectory: "true"` is a zipped folder holding the deposit.** `S-BIAD1500` declares
   one file and that file is one, so filtering the flag out harvests the study to nothing
   and reports success.
-- **An offset past the end repeats the last page.** `S-BIAD1069` declares 4,715,142
-  files and `offset=4715142` returns 142 of them. A pager that stops on an empty page
-  does not stop.
+- **`offset` is floored to a multiple of `limit`.** `S-BIAD1069` declares 2,357,571 files
+  and `offset=2357571` returns 571 of them — the final partial page, arrived at by
+  flooring, not a repeat of it. One page further is empty, so an empty page is a sound
+  terminator; the unaligned offset is what silently re-serves a page.
 - **MAGE-TAB column names are not stable and most of ArrayExpress has no runs.**
   `E-ERAD-0` spells it `Comment [ENA_RUN]`, `FactorValue [phenotype]` and
   `Characteristics[Organism]`; `E-GEOD-129166` has no run column and no ENA link.
@@ -1430,7 +1451,7 @@ passes. They are assertions so the simplification cannot come back:
 - **Collections nest.** `/bioimages` is a strict superset of the `S-BIAD*` deposits, and
   the `EMPIAR-*` sub-collection alone outnumbers them.
 
-Observed 2026-08-19 — these move as studies are released, so a mismatch is drift to
+Observed 2026-11-29 — these move as studies are released, so a mismatch is drift to
 investigate, not a bug:
 
 ```
@@ -1448,14 +1469,14 @@ ena link       : ['ERP203237']
 S-BSST1 title on envelope    : Longitudinal assessment of sputum microbiome
 dead accession /files total  : 0 with /info {}
 S-BIAD1500 declares          : 1 file, isDirectory = true (329,519 B)
-S-BIAD1069 files             : 4,715,142 | offset past the end returns 142 items
+S-BIAD1069 files             : 2,357,571 | offset=total floors into the final page (571 items); one page further is empty
 E-ERAD-0 run column          : 'Comment [ENA_RUN]'  (spaced, and no bare form)
 E-GEOD-129166 run column     : absent — array study, no ENA link
 ERP203682 fastq_bytes        : {''} -> reads only under submitted_*
 ERP000486 runs               : 0 (200, header row only)
 
-bioimages scope              : 5007 = 1384 S-BIAD + 3003 EMPIAR + 424 JCB + others
-search 'cardiac lymphatic'   : 1390 records (OR); totalHits said 1390 exact = True
+bioimages scope              : 5364 = 1557 S-BIAD + 3187 EMPIAR + 424 JCB + others
+search 'cardiac lymphatic'   : 1412 records (OR); totalHits said 1412 exact = True
 search 'cardiac AND …'       : 10 records; totalHits said 10 exact = True
 search '"cardiac lymphatic"' : 2 records -> ['E-MTAB-17485', 'E-MTAB-17510']
 bad collection name          : 0 records, HTTP 200
