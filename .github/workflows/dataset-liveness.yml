@@ -311,11 +311,38 @@ jobs:
       contents: read
       issues: write
     steps:
+      # The probe's own report, uploaded by the check job above. Without it a comment can only
+      # say "still failing" and link the run, and a reader of an issue titled for one dataset
+      # takes it to mean that dataset — #462 found four such comments on #278, none of them about
+      # the skill in its title. Absent (a publish-only failure, an upload that failed) is fine:
+      # the script falls back to the run link alone.
+      - uses: actions/download-artifact@v4
+        continue-on-error: true
+        with:
+          name: ci-liveness-report
+          path: /tmp/report
       - uses: actions/github-script@v7
         with:
           script: |
             const url = `${context.serverUrl}/${context.repo.owner}/${context.repo.repo}/actions/runs/${context.runId}`;
             const publishFailed = '${{ needs.check.outputs.publish_failed }}' === 'true';
+            // Name what failed, from the probe's JSON: dead and unprobed entries, which are the
+            // two the probe counts as failures. Inconclusive ones are not failures and stay out.
+            const fs = require('fs');
+            let findings = [];
+            try {
+              const r = JSON.parse(fs.readFileSync('/tmp/report/ci-liveness.json', 'utf8'));
+              findings = [...(r.dead || []), ...(r.unprobed || [])];
+            } catch (e) {
+              core.info(`no liveness report to read (${e.message}); the comment will carry the run link only`);
+            }
+            const MAX = 25;
+            const listed = findings.slice(0, MAX)
+              .map((f) => `- \`${f.slug}\`: ${f.url || f.value} — ${f.reason || f.status || 'failed'}`);
+            if (findings.length > MAX) listed.push(`- …and ${findings.length - MAX} more in the run log`);
+            const what = !publishFailed && listed.length
+              ? `\n\n${findings.length} failing in this run:\n${listed.join('\n')}`
+              : '';
             const title = publishFailed
               ? 'Merged skills are not reaching the published registry'
               : 'Dataset liveness check is failing';
@@ -340,7 +367,7 @@ jobs:
               'dataset (say in the PR that you substituted it and why), or — if none exists — falling back to',
               'an inline generator and stating plainly that the real dataset is gone. Never swap in synthetic',
               'data quietly to make this go green; that turns a visible failure into a silent one.',
-            ].join('\n');
+            ].join('\n') + what;
             const existing = await github.rest.issues.listForRepo({
               owner: context.repo.owner, repo: context.repo.repo,
               state: 'open', labels: publishFailed ? 'publish-liveness' : 'dataset-liveness',
@@ -361,7 +388,7 @@ jobs:
               await github.rest.issues.createComment({
                 owner: context.repo.owner, repo: context.repo.repo,
                 issue_number: existing.data[0].number,
-                body: `Still failing as of ${today} — ${url}`,
+                body: `Still failing as of ${today} — ${url}${what}`,
               });
             } else {
               await github.rest.issues.create({
