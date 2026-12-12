@@ -9,7 +9,7 @@ import {
   listSkillDirs, listSkillFiles, listSkillSymlinks, parseFrontmatterNaive, runnableBlocks,
   CATEGORIES, SLUG_RE, VERSION_RE, ALLOWED_EXTENSIONS,
   MAX_COVERS, MAX_PAPERS, ACCESS_LEVELS, PAPER_ID_RE, CLIENT_READ_KEYS,
-  hasSection, sectionBody,
+  hasSection, sectionBody, rawSection,
 } from './lib.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -573,7 +573,10 @@ for (const slug of slugs) {
     // `hasTryIt` (a different extraction) reported the section present. 13 of 32 skills
     // with a `## Try it` were affected and 18 of 40 blocks were never scanned, including
     // every block in the five most recently added skills.
-    const tryBody = (raw.match(/^##\s+Try it\s*$([\s\S]*?)(?=^##\s|$(?![\s\S]))/m) || [])[1] || '';
+    // The regex this used to be was also fence-blind: a `## ` line inside a fenced block
+    // ended the section there, and everything after it went unscanned (#222). rawSection
+    // finds both boundaries with the fences blanked out.
+    const tryBody = rawSection(raw, 'Try it');
     for (const code of runnableBlocks(tryBody)) {
       // A block that clones a repository provisions that repository's scripts — but only
       // those. This used to be a whole-block exemption: any `git clone` switched the check
