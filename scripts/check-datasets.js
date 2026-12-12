@@ -58,9 +58,12 @@ const JSON_OUT_PATH = (() => {
 // newest skills became uncheckable. A URL in the file that no skill declares is reported, not
 // probed: this flag narrows the sweep and never widens what the checker fetches.
 const ONLY_URLS = (() => {
+  // Both spellings. `--only-urls=FILE` used to fall through to a full sweep, the one outcome
+  // this flag exists to prevent, and nothing said so.
+  const eq = process.argv.find((a) => a.startsWith('--only-urls='));
   const i = process.argv.indexOf('--only-urls');
-  if (i === -1) return null;
-  const file = process.argv[i + 1];
+  if (i === -1 && !eq) return null;
+  const file = eq ? eq.slice('--only-urls='.length) : process.argv[i + 1];
   if (!file || file.startsWith('-')) {
     console.error(`--only-urls needs a file of URLs, and "${file ?? ''}" is not one. Refusing to start.`);
     process.exit(2);
@@ -71,7 +74,14 @@ const ONLY_URLS = (() => {
     console.error(`--only-urls: cannot read ${file}: ${e.message}. Refusing to start.`);
     process.exit(2);
   }
-  return new Set(text.split('\n').map((l) => l.trim()).filter((l) => l && !l.startsWith('#')));
+  // Lines come from another system's report, so bound them: no line longer than a URL can
+  // usefully be, and no more lines than the registry declares datasets several times over.
+  const lines = text.split('\n').map((l) => l.trim()).filter((l) => l && !l.startsWith('#'));
+  if (lines.length > 5000 || lines.some((l) => l.length > 2048)) {
+    console.error(`--only-urls: ${file} has ${lines.length} line(s), some possibly over 2,048 characters — not a list of dead URLs. Refusing to start.`);
+    process.exit(2);
+  }
+  return new Set(lines);
 })();
 const MAX_REDIRECTS = 5;
 // A skill verified long enough ago has quietly become a claim about the past. This does not
@@ -493,7 +503,8 @@ if (JSON_OUT) {
   console.log(`Probed ${jobs.length} dataset(s) declared by ${declaring} of ${skills.length} skill(s).`);
   if (ONLY_URLS) {
     console.log(`  (--only-urls: ${jobs.length} of ${ONLY_URLS.size} listed URL(s) are declared by a skill; this is a subset, not a sweep)`);
-    for (const u of notDeclared) console.log(`  ? ${u} — listed but declared by no skill, so not probed`);
+    // Printed with control characters stripped: the text came from outside this repo.
+    for (const u of notDeclared) console.log(`  ? ${u.replace(/[\u0000-\u001f\u007f-\u009f]/g, '?')} — listed but declared by no skill, so not probed`);
   }
   for (const d of dead) {
     // Name the host that actually refused. Without this a refusal three hops downstream reads
