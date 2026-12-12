@@ -4,7 +4,7 @@ description: Search UK Biobank's openly published field catalogue — 11,821 var
 category: data
 license: CC-BY-4.0
 author: Heureka Labs
-version: 1.1.1
+version: 1.1.2
 tags: [uk-biobank, cohort, epidemiology, controlled-access, public-data]
 covers: [uk biobank, biobank, cohort, nmr metabolomics, plasma proteomics, olink, ukb-ppp, gwas, imaging, brain mri, cardiac mri, abdominal mri, liver fat, dxa, accelerometer, spirometry, blood biochemistry, whole exome sequencing, whole genome sequencing, polygenic risk score, icd10, hospital inpatient records, cancer registry, death registry, type 2 diabetes, dementia, coronary artery disease, breast cancer, aging, data dictionary]
 papers: [PMID:25826379, PMID:30305743, PMID:32457287, PMID:34662886, PMID:36737450, PMID:37794186, PMID:38057571]
@@ -12,8 +12,8 @@ access: [open, controlled]
 datasets: ['https://biobank.ndph.ox.ac.uk/showcase/scdown.cgi?fmt=txt&id=1']
 allowed-tools: Read, Write, Edit, Bash
 verified:
-  date: 2026-08-18
-  against: Showcase schema 1 (field catalogue) max version 2025-09-20, 11,821 fields, 4,164,390 bytes / schema 3 (categories) 410 rows / schema 9 (instancing) 12 rows / coding 143 (Olink assays) 2,923 rows / shape arithmetic checked against the Showcase's own declared Instances, Array, Participants and Item count on 19 fields (23400 41270 30069 40000 40006 4079 6138 3166 30098 189 22201 33 1020204 2020204 30900 41001 21015 4229 5990) plus absent id 99999999 / retired-vs-listed checked against label.cgi on all 22 categories holding a retired field, by parsing the listing table (a field.cgi link scrape fails on categories 149 and 150) / Access Procedures v2.1 July 2022 PDF / fees and apply-for-access pages read 2026-08-18 in a browser, both Cloudflare-blocked to plain HTTP clients / Python 3.12.8, standard library only / curl 8.7.1
+  date: 2026-12-04
+  against: Showcase schema 1 (field catalogue) max version 2025-09-20, 11,821 fields, 4,164,390 bytes, sha256 unchanged since 2026-08-18 / schema 3 (categories) 410 rows / schema 9 (instancing) 12 rows / coding 143 (Olink assays) 2,923 rows / re-run 2026-12-04 — every documented output reproduced value for value, including the 19-field shape arithmetic, the retired-vs-listed check via the listing table, the 517-row filtered extract at 187,261 bytes with 76 sentinel counts, and the hospital-inpatient, c-reactive-protein and no-match error paths / Python 3.11.18, standard library only / curl 8.5.0 / the retired Showcase mirror (biobank.ctsu.ox.ac.uk) re-checked 2026-12-12, byte-identical to the primary at the same sha256 / the three UK Biobank access-policy hosts are Cloudflare-blocked to plain HTTP clients, so the access and fees text still rests on its 2026-08-18 browser reading; application status (paused, reopening aimed for late 2026) re-checked 2026-12-12 against the UK Biobank Researcher Community and AMS notices
   executed: 7
   unverified: 0
 ---
