@@ -1,0 +1,70 @@
+#!/usr/bin/env node
+// Exercise rawSection, the extractor the `## Try it` cold-run gate scans (validate.js 4g).
+//
+// The gate fails open: if the extractor returns a fragment, the blocks it dropped are never
+// checked and the gate reports success. So each case asserts the EXACT extracted body. An
+// earlier version asserted only a block count and the last line, and an extractor that kept
+// the fence markers but dropped every command inside them still passed all of it.
+//
+// Run with LEGACY=1 to swap in the regex rawSection replaced. The fence cases must fail there,
+// which shows they can tell the two apart.
+//
+// Usage:  node scripts/section-selftest.js
+import { rawSection } from './lib.js';
+
+const legacy = (md) => ((md.match(/^##\s+Try it\s*$([\s\S]*?)(?=^##\s|$(?![\s\S]))/m) || [])[1] || '').replace(/^\n/, '');
+const extract = process.env.LEGACY ? legacy : (md) => rawSection(md, 'Try it');
+
+const T = '```';
+const L = (...lines) => lines.join('\n');
+const cases = [
+  {
+    name: '#222: a "## " line inside a fence does not end the section',
+    md: L('# s', '## Try it', `${T}bash`, "cat > r.md <<'EOF'", '## Results', 'EOF', T, '', `${T}python`, 'print(1)', T, '## Limits', 'x'),
+    want: L(`${T}bash`, "cat > r.md <<'EOF'", '## Results', 'EOF', T, '', `${T}python`, 'print(1)', T),
+  },
+  {
+    name: 'tilde fences are fences too',
+    md: L('## Try it', '~~~bash', '## not a heading', 'echo hi', '~~~', '## Next'),
+    want: L('~~~bash', '## not a heading', 'echo hi', '~~~'),
+  },
+  {
+    name: 'a "## Try it" line inside a fence is not the section',
+    md: L('## Usage', `${T}md`, '## Try it', T, '## Try it', `${T}bash`, 'echo real', T),
+    want: L(`${T}bash`, 'echo real', T),
+  },
+  {
+    name: 'a fence-like line in YAML frontmatter does not hide the heading',
+    md: L('---', 'name: s', 'note: |', '  ~~~', '  not a fence', '---', '## Try it', `${T}bash`, 'python run.py', T),
+    want: L(`${T}bash`, 'python run.py', T),
+  },
+  {
+    name: 'a list-item fence closed at four spaces still closes',
+    md: L('## Try it', `${T}bash`, 'echo a', T, '- Expected output:', '  ~~~text', '  a', '    ~~~', '## Advanced', `${T}bash`, 'python other.py', T),
+    want: L(`${T}bash`, 'echo a', T, '- Expected output:', '  ~~~text', '  a', '    ~~~'),
+  },
+  {
+    name: 'the last section runs to end of file',
+    md: L('## Intro', 'a', '## Try it', `${T}bash`, 'echo end', T),
+    want: L(`${T}bash`, 'echo end', T),
+  },
+  {
+    name: 'no section gives empty',
+    md: L('## Intro', `${T}bash`, 'echo x', T),
+    want: '',
+  },
+];
+
+let failed = 0;
+for (const c of cases) {
+  const got = extract(c.md).replace(/\s+$/, '');
+  const ok = got === c.want;
+  if (!ok) failed++;
+  console.log(`  ${ok ? 'ok  ' : 'FAIL'} ${c.name}`);
+  if (!ok) console.log(`       want: ${JSON.stringify(c.want)}\n       got:  ${JSON.stringify(got)}`);
+}
+if (failed) {
+  console.error(`${failed} of ${cases.length} case(s) failed`);
+  process.exit(1);
+}
+console.log(`all ${cases.length} cases passed`);
