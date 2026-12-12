@@ -198,6 +198,25 @@ export function sectionBody(md, name) {
 
 export const hasSection = (md, name) => sectionBody(md, name) !== null;
 
+// The raw text under an exact `## <name>` heading, fenced blocks INCLUDED, or '' when the
+// section is absent. sectionBody above returns prose with the code taken out; a gate that
+// scans the section's code needs the code. Both boundaries, the heading and the next `## `,
+// are found on blankFences(md), which keeps one line per line, so a `## ` line inside a fence
+// (a heredoc writing Markdown, a printed report) cannot start or end the section. The regex
+// this replaced was fence-blind: such a line cut the section short and the cold-run gate
+// scanned the fragment, so whatever followed it was never checked (#222).
+export function rawSection(md, name) {
+  const lines = md.split('\n');
+  const blank = blankFences(md).split('\n');
+  const esc = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const head = new RegExp(`^##\\s+${esc}\\s*$`);
+  const start = blank.findIndex((l) => head.test(l));
+  if (start === -1) return '';
+  let end = blank.findIndex((l, i) => i > start && /^##\s/.test(l));
+  if (end === -1) end = lines.length;
+  return lines.slice(start + 1, end).join('\n');
+}
+
 // List immediate skill slugs (directories) under skills/.
 export function listSkillDirs(skillsRoot) {
   if (!fs.existsSync(skillsRoot)) return [];
