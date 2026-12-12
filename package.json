@@ -17,7 +17,8 @@
     "corroborate": "node scripts/corroborate.js",
     "corroborate-selftest": "./scripts/corroborate-selftest.sh",
     "refresh-gate": "node scripts/is-verification-refresh.js",
-    "refresh-gate-selftest": "node scripts/refresh-gate-selftest.js"
+    "refresh-gate-selftest": "node scripts/refresh-gate-selftest.js",
+    "section-selftest": "node scripts/section-selftest.js"
   },
   "dependencies": {
     "js-yaml": "^4.1.0"
