@@ -135,9 +135,16 @@ if (gapHours > MAX_GAP_HOURS) {
 // Same test check-egress.js --classify applies within a run, and the same threshold: three or more
 // unrelated hosts failing on one status is past coincidence. Unrelated operators do not fail in
 // lockstep.
+//
+// 404 and 410 are left out. Each is a host answering about one path, which a blocked network path
+// cannot produce, so independent datasets disappearing at once (a removed beta release, a
+// renamed table, a retired API option) is ordinary decay and not a signature. On 2026-12-12
+// three real removals on three unrelated hosts, all 404, refused corroboration for the night.
+const PATH_LEVEL_STATUSES = new Set([404, 410]);
 function blanketFailureSignature(report) {
   const byStatus = new Map();
   for (const d of report.dead || []) {
+    if (PATH_LEVEL_STATUSES.has(Number(d.status))) continue;
     const status = d.status ? `HTTP ${d.status}` : (d.reason || 'unknown');
     let host;
     try { host = new URL(d.url).host; } catch { host = String(d.url); }

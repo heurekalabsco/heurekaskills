@@ -41,6 +41,9 @@ echo "corroborate selftest"
 expect 1 "both vantages saw it die -> stays dead"            agree-ours.json    agree-theirs.json
 expect 0 "only one vantage saw it -> downgraded"             disagree-ours.json disagree-theirs.json
 expect 2 "corroborator failed across 3 hosts -> refused"     agree-ours.json    blanket-theirs.json
+# A 404 or 410 is a host answering about one path; three of them on unrelated hosts are three
+# removals, not a blocked network. Both vantages agreeing must confirm them, not refuse.
+expect 1 "3 unrelated hosts, all 404, both agree -> dead"   path404-ours.json  path404-theirs.json
 expect 2 "corroborator has wrong-typed inconclusive"         agree-ours.json    badtype-theirs.json
 # The gap bound is a measured constant, not a chosen one: the liveness workflow's cron said 07:00
 # and it fired five to seven hours late on eight consecutive days, so a six-hour bound refused

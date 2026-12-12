@@ -50,6 +50,29 @@ const JSON_OUT_PATH = (() => {
   }
   return value;
 })();
+// `--only-urls <file>` probes only the declared datasets whose URL is listed, one per line.
+// This is how the nightly routine corroborates the scheduled CI sweep without re-probing the
+// whole registry: it takes the URLs CI found dead and checks just those from its own network.
+// A full sweep from the routine's sandbox needed every declared host on an egress allowlist
+// that only a human can update, so the list went stale as the registry grew and most of the
+// newest skills became uncheckable. A URL in the file that no skill declares is reported, not
+// probed: this flag narrows the sweep and never widens what the checker fetches.
+const ONLY_URLS = (() => {
+  const i = process.argv.indexOf('--only-urls');
+  if (i === -1) return null;
+  const file = process.argv[i + 1];
+  if (!file || file.startsWith('-')) {
+    console.error(`--only-urls needs a file of URLs, and "${file ?? ''}" is not one. Refusing to start.`);
+    process.exit(2);
+  }
+  let text;
+  try { text = fs.readFileSync(file, 'utf8'); }
+  catch (e) {
+    console.error(`--only-urls: cannot read ${file}: ${e.message}. Refusing to start.`);
+    process.exit(2);
+  }
+  return new Set(text.split('\n').map((l) => l.trim()).filter((l) => l && !l.startsWith('#')));
+})();
 const MAX_REDIRECTS = 5;
 // A skill verified long enough ago has quietly become a claim about the past. This does not
 // fail the build — staleness is a queue, not a break — but it must be visible, or "verified"
@@ -389,7 +412,9 @@ async function pool(items, n, fn) {
 }
 
 const skills = collect();
-const jobs = skills.flatMap((s) => s.urls.map((url) => ({ slug: s.slug, url })));
+const allJobs = skills.flatMap((s) => s.urls.map((url) => ({ slug: s.slug, url })));
+const jobs = ONLY_URLS ? allJobs.filter((j) => ONLY_URLS.has(j.url)) : allJobs;
+const notDeclared = ONLY_URLS ? [...ONLY_URLS].filter((u) => !allJobs.some((j) => j.url === u)) : [];
 const probed = await pool(jobs, CONCURRENCY, async (j) => ({ ...j, ...(await probe(j.url)) }));
 
 const dead = probed.filter((r) => r.state === 'dead');
@@ -425,6 +450,8 @@ const report = {
     checkedAt: new Date().toISOString(),
     skills: skills.length,
     datasets: jobs.length,
+    // Present only on an --only-urls run, so a subset report can never pass for a full sweep.
+    ...(ONLY_URLS ? { onlyUrls: { requested: ONLY_URLS.size, probed: jobs.length, notDeclared } } : {}),
     dead,
     unprobed,
     inconclusive,
@@ -464,6 +491,10 @@ if (JSON_OUT) {
 } else {
   const declaring = skills.filter((s) => s.urls.length).length;
   console.log(`Probed ${jobs.length} dataset(s) declared by ${declaring} of ${skills.length} skill(s).`);
+  if (ONLY_URLS) {
+    console.log(`  (--only-urls: ${jobs.length} of ${ONLY_URLS.size} listed URL(s) are declared by a skill; this is a subset, not a sweep)`);
+    for (const u of notDeclared) console.log(`  ? ${u} — listed but declared by no skill, so not probed`);
+  }
   for (const d of dead) {
     // Name the host that actually refused. Without this a refusal three hops downstream reads
     // as the declared host going dark, which is a different problem with a different owner.
