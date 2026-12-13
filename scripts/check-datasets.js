@@ -232,11 +232,26 @@ const provenance = (startUrl, finalHref) => {
   }
 };
 
+// CI passes its GITHUB_TOKEN so a shared runner IP that has used up GitHub's anonymous
+// allowance still gets a verdict on GitHub API URLs (#482). The token goes ONLY to a request
+// whose own URL is https://api.github.com. Redirects are followed by hand (redirect: 'manual'),
+// one call to once() per hop, so a hop to any other host is a fresh request without it. Never
+// widen this to contributor-declared hosts: `datasets:` is written by outside contributors.
+const ghAuthHeader = (url) => {
+  const token = process.env.GITHUB_TOKEN;
+  if (!token) return {};
+  let u;
+  try { u = new URL(url); } catch { return {}; }
+  return u.protocol === 'https:' && u.host === 'api.github.com' && !u.username && !u.password
+    ? { Authorization: `Bearer ${token}` }
+    : {};
+};
+
 async function once(url, method) {
   const ctl = new AbortController();
   const timer = setTimeout(() => ctl.abort(), TIMEOUT_MS);
   try {
-    const headers = { 'User-Agent': UA, Accept: '*/*' };
+    const headers = { 'User-Agent': UA, Accept: '*/*', ...ghAuthHeader(url) };
     if (method === 'GET') headers.Range = 'bytes=0-0';
     return await fetch(url, { method, redirect: 'manual', signal: ctl.signal, headers });
   } finally {

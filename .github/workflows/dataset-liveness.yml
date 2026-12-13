@@ -74,6 +74,10 @@ jobs:
         continue-on-error: true
         # --json-out writes the machine-readable report alongside the human log, in ONE pass.
         # Probing 220 datasets twice to get both would be slow and discourteous to the hosts.
+        # The token is sent only to api.github.com (see ghAuthHeader in the script), which
+        # lifts the runner's shared 60/hour anonymous limit to 1,000/hour (#482).
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
         run: node scripts/check-datasets.js --json-out /tmp/ci-liveness.json
 
       - name: Keep the report for corroboration
