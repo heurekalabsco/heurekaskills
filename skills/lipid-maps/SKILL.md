@@ -9,7 +9,7 @@ tags: [public-data, lipids, lipidomics, metabolites, mass-spectrometry]
 covers: [lipid maps, lmsd, lm_id, lipid classification, lipid category, fatty acyls, glycerolipids, glycerophospholipids, sphingolipids, sterol lipids, prenol lipids, saccharolipids, polyketides, lipid shorthand, lipid nomenclature, sum composition, molecular species, precursor ion search, m/z search, lipid annotation, exact mass, inchikey, pubchem cid, chebi, hmdb, kegg, lipidomics, lipid structure, phosphatidylcholine, retired identifiers]
 papers: [PMID:15722563, PMID:19098281, PMID:33037133, PMID:17098933, PMID:37855672]
 access: [open]
-datasets: [https://lipidmaps.org/rest/compound/lm_id/LMFA01010001/all, https://lipidmaps.org/rest/compound/pubchem_cid/985/lm_id, "https://lipidmaps.org/rest/compound/abbrev_chains/PC(16:0_18:1)/all", https://lipidmaps.org/rest/compound/abbrev/PC%2034:1/lm_id, https://lipidmaps.org/rest/compound/lm_id/LMGL07010010/all, https://lipidmaps.org/download/files/lipidmaps_ids_cc0.tsv, https://lipidmaps.org/rest/compound/lm_id/LMST/all/download]
+datasets: [https://lipidmaps.org/rest/compound/lm_id/LMFA01010001/all, https://lipidmaps.org/rest/compound/pubchem_cid/985/lm_id, "https://lipidmaps.org/rest/compound/abbrev_chains/PC(16:0_18:1)/lm_id,abbrev_chains", "https://lipidmaps.org/rest/compound/abbrev_chains/PC(16:0/18:1)/lm_id,abbrev_chains", "https://lipidmaps.org/rest/compound/abbrev/PC%2034:1/lm_id,abbrev", https://lipidmaps.org/rest/compound/lm_id/LMGL07010010/all, https://lipidmaps.org/download/files/lipidmaps_ids_cc0.tsv, https://lipidmaps.org/rest/compound/lm_id/LMST/all/download]
 allowed-tools: Read, Write, Edit, Bash
 verified:
   date: 2026-12-13
@@ -57,21 +57,33 @@ account. Nothing here needs one, and a token should never go into a shared scrip
 
 | field | meaning |
 |---|---|
-| `lm_id` | LMSD identifier: `LM`, a two-letter category, then main class, sub class and serial digits |
+| `lm_id` | LMSD identifier: `LM`, a two-letter category, then main class and sub class digits and an alphanumeric serial (`LMFA01010001`, `LMSP0601GH00`) |
 | `core`, `main_class`, `sub_class` | classification levels, each written `Name [CODE]`; the download table adds `class_level4` |
 | `name`, `sys_name`, `synonyms` | common name, systematic name, `; `-separated synonyms |
 | `abbrev` | sum-composition shorthand, e.g. `PC 34:1`, `FA 16:0` |
 | `abbrev_chains` | chain-level shorthand, e.g. `PC 16:0_18:1` (`_`: chain positions unknown) |
-| `exactmass`, `formula`, `smiles`, `inchi`, `inchi_key` | structure; numbers come back as strings |
+| `exactmass`, `formula`, `smiles`, `inchi`, `inchi_key` | structure; numbers come back as strings. A few records have none of these (e.g. the class-level entry `LMST01020000`): REST leaves the fields out, the table leaves them blank, and the code below gives `None` |
 | `pubchem_cid`, `chebi_id`, `hmdb_id`, `kegg_id`, `lipidbank_id` | cross-references, absent when there is none |
 
 Two behaviours of the REST service matter for code:
 
 - **The shape depends on the number of hits.** One hit is a bare object; several are an object
   keyed `Row1`, `Row2`, …; none is `[]`. Fields with no value are left out, not sent empty.
-- **`[]` covers both "never issued" and "retired".** 971 LM_IDs have been retired and merged
-  into current ones; the CC0 ID table maps them (see Get the files). A retired id gives `[]`
-  from the REST service, so check the ID table before concluding a lipid is not in LMSD.
+- **`[]` covers both "never issued" and "retired".** 970 LM_IDs have been retired and merged
+  into current ones; the CC0 ID table maps them (see Get the files; one more row maps a current
+  id to itself and is dropped). A retired id gives `[]` from the REST service, so check the ID
+  table before concluding a lipid is not in LMSD.
+- **A `/` in a shorthand name goes into the URL as it is.** The service reads
+  `abbrev_chains/PC(16:0/18:1)/…` as one name, and answers an encoded slash (`%2F`) with an
+  HTML 404. `PC(16:0/18:1)` (positions known) matches entries recorded as `PC 16:0_18:1`.
+
+`compound()` checks identity where it can: an LM_ID lookup must return that LM_ID, a
+sum-composition `abbrev` lookup must return records with that `abbrev`, and an `abbrev_chains`
+lookup records with that chain composition (`PC(16:0_18:1)` and `PC 16:0_18:1` are the same
+name; `/` matches `_`). Shorthand is case-sensitive: `pc 16:0_18:1` finds nothing. A structure-
+level name given to `abbrev` (e.g. `PC(16:0/20:4(5Z,8Z,11Z,14Z))`) returns the entry it
+describes with its sum-composition `abbrev` (`PC 36:4`), so there only the echoed input is
+checked. Duplicate LM_IDs in one answer are refused.
 
 ## Look up lipids
 
@@ -95,12 +107,14 @@ class RequestFailed(Exception):
 
 
 def fetch(url, tries=3):
-    """Return (status, body text). Retries timeouts and 5xx; raises RequestFailed when out of tries."""
+    """Return the body of a 200 response. Retries timeouts and 5xx; anything else raises RequestFailed."""
     last = None
     for attempt in range(tries):
         try:
             with urllib.request.urlopen(urllib.request.Request(url, headers=UA), timeout=60) as r:
-                return r.status, r.read().decode("utf-8")
+                if r.status != 200:                          # e.g. 206: a partial body is not an answer
+                    raise RequestFailed(f"HTTP {r.status} for {url}")
+                return r.read().decode("utf-8")
         except urllib.error.HTTPError as e:
             body = e.read().decode("utf-8", "replace")[:200]
             if e.code < 500:
@@ -112,19 +126,29 @@ def fetch(url, tries=3):
     raise RequestFailed(f"{url}: {last}")
 
 
+def shorthand(name):
+    """'PC(34:1)' and 'PC 34:1' are the same name: drop the outer brackets, collapse spaces."""
+    m = re.fullmatch(r"\s*([A-Za-z][\w-]*)\s*\((.*)\)\s*", name)
+    s = f"{m.group(1)} {m.group(2)}" if m else name
+    return " ".join(s.split())
+
+
 def compound(item, value, output="all"):
     """Records for /compound/<item>/<value>/<output> as a list of dicts.
 
-    The service returns one record as a bare object, several as {"Row1": {...}, "Row2": ...},
-    and none as []. [] raises NotFound; anything else that is not one of those shapes raises
-    RequestFailed. Every record must echo the input and carry an lm_id.
+    One record comes back as a bare object, several as {"Row1": {...}, "Row2": ...}, none as [].
+    [] raises NotFound; any other shape raises RequestFailed. Every record must echo the input
+    and carry an lm_id, and for lm_id and same-level shorthand lookups it must be the thing asked
+    for (see the text). The value goes into the path unencoded except for spaces: the service
+    reads a '/' inside a shorthand name as part of the name, and rejects an encoded one (%2F).
     """
-    if output != "all" and "lm_id" not in output.split(","):
-        output = "lm_id," + output                          # always ask for the id, to check identity
-    path = "/compound/%s/%s/%s" % (item, urllib.parse.quote(str(value), safe="():;_/,+-"), output)
-    status, text = fetch(REST + path)
-    if status != 200:
-        raise RequestFailed(f"HTTP {status} for {path}")
+    want = [] if output == "all" else output.split(",")
+    for f in ("lm_id",) + ((item,) if item in ("abbrev", "abbrev_chains") else ()):   # what identity is checked on
+        if output != "all" and f not in want:
+            want.insert(0, f)
+    path = "/compound/%s/%s/%s" % (item, urllib.parse.quote(str(value), safe="():;_/,+-"),
+                                   output if output == "all" else ",".join(want))
+    text = fetch(REST + path)
     try:
         data = json.loads(text)
     except json.JSONDecodeError:
@@ -140,16 +164,30 @@ def compound(item, value, output="all"):
     for r in rows:
         if not isinstance(r, dict) or not r.get("lm_id") or str(r.get("input")) != str(value):
             raise RequestFailed(f"malformed record for {path}: {str(r)[:80]}")
+    ids = [r["lm_id"] for r in rows]
+    if len(set(ids)) != len(ids):
+        raise RequestFailed(f"duplicate LM_IDs for {path}: {ids}")
+    asked = shorthand(str(value))
+    if item == "lm_id":
+        check = lambda r: r["lm_id"] == str(value).strip().upper()
+    elif item == "abbrev" and not re.search(r"[_/]", asked):          # a sum-composition name
+        check = lambda r: shorthand(r.get("abbrev") or "") == asked
+    elif item == "abbrev_chains":                    # '/' (positions known) matches '_' (unknown)
+        check = lambda r: shorthand(r.get("abbrev_chains") or "").replace("/", "_") == asked.replace("/", "_")
+    else:
+        return rows
+    bad = [r["lm_id"] for r in rows if not check(r)]
+    if bad:
+        raise RequestFailed(f"{item}={value} returned records that are not it: {bad}")
     return rows
 
 
 def by_lm_id(lm_id):
-    """The one LMSD record for an LM_ID. NotFound covers both never-issued and obsolete ids."""
+    """The one LMSD record for an LM_ID. NotFound covers both never-issued and retired ids."""
     rows = compound("lm_id", lm_id)
-    hits = [r for r in rows if r["lm_id"] == lm_id]
-    if len(hits) != 1:
+    if len(rows) != 1:
         raise RequestFailed(f"asked for {lm_id}, got {[r['lm_id'] for r in rows]}")
-    return hits[0]
+    return rows[0]
 
 
 def classification(rec):
@@ -158,8 +196,23 @@ def classification(rec):
     for key in ("core", "main_class", "sub_class", "class_level4"):
         v = rec.get(key)
         if v:
-            name, _, code = v.rpartition(" [")
-            out.append((name, code.rstrip("]")) if code else (v, None))
+            m = re.fullmatch(r"(.*\S)\s*\[(\w+)\]", v)
+            out.append((m.group(1), m.group(2)) if m else (v, None))
+    return out
+
+
+def retired_map(id_rows):
+    """{retired LM_ID: current LM_ID} from the CC0 ID table. Self-mappings are dropped;
+    a retired id pointing at two different current ids raises, rather than the last row winning."""
+    out, conflicts = {}, {}
+    for r in id_rows:
+        old, new = r["obsolete_id"], r["lm_id"]
+        if not old or old == new:
+            continue
+        if out.setdefault(old, new) != new:
+            conflicts.setdefault(old, {out[old]}).add(new)
+    if conflicts:
+        raise RequestFailed(f"retired ids with more than one current id: {conflicts}")
     return out
 
 
@@ -168,26 +221,41 @@ ION_TYPES = {"M+H", "M+2H", "M+3H", "M+4H", "M+NH4", "M+Ag", "M+Na", "M+2Na", "M
 MZ_HEADER = ["Input m/z", "Matched m/z", "Delta", "Name", "Formula", "Ion"]
 
 
-def moverz(mz, ion, tol, db="LIPIDS"):
-    """Precursor-ion search. Returns a list of dicts (possibly empty: header with no rows).
+def ion_label(ion):
+    """How the result table writes an ion type: 'M.Cl' -> '[M+Cl]-', 'M-2H' -> '[M-2H]2-'."""
+    if ion == "Neutral":
+        return re.compile(r"Neutral")
+    return re.compile(r"\[" + re.escape(ion.replace(".", "+")) + r"\]\d*[+-]")
 
-    The service answers in a <pre> text table; a missing header is a failure, never 'no match'.
+
+def moverz(mz, ion, tol, db="LIPIDS"):
+    """Precursor-ion search. Returns a list of dicts, possibly empty (a complete table with no rows).
+
+    The service answers with an HTML <pre> table. A body without the closing </pre> or the header
+    is a failure, never 'no match'; every row must be the asked-for ion within tolerance.
     """
     if ion not in ION_TYPES:
         raise ValueError(f"ion {ion!r} is not one the service accepts: {sorted(ION_TYPES)}")
     path = "/moverz/%s/%s/%s/%s/txt" % (db, mz, ion, tol)
-    status, text = fetch(REST + path)
-    body = text.replace("<pre>", "").replace("</pre>", "").strip("\n")
-    lines = [ln for ln in body.splitlines() if ln.strip()]
+    text = fetch(REST + path)
+    m = re.search(r"<pre>(.*)</pre>", text, re.S)
+    lines = [ln for ln in (m.group(1) if m else "").splitlines() if ln.strip()]
     if not lines or [c.strip() for c in lines[0].split("\t")][:6] != MZ_HEADER:
-        raise RequestFailed(f"no result table for {path}: {text[:80]!r}")
-    rows = []
+        raise RequestFailed(f"no complete result table for {path}: {text[:80]!r}")
+    label, rows = ion_label(ion), []
     for ln in lines[1:]:
         cells = [c.strip() for c in ln.split("\t")]
-        if len(cells) < 6:
-            raise RequestFailed(f"short row for {path}: {ln!r}")
-        rows.append({"input_mz": float(cells[0]), "matched_mz": float(cells[1]),
-                     "delta": float(cells[2]), "name": cells[3], "formula": cells[4], "ion": cells[5]})
+        try:
+            row = {"input_mz": float(cells[0]), "matched_mz": float(cells[1]), "delta": float(cells[2]),
+                   "name": cells[3], "formula": cells[4], "ion": cells[5]}
+        except (ValueError, IndexError):
+            raise RequestFailed(f"unreadable row for {path}: {ln!r}")
+        # written as 'not (all good)', so a NaN, which fails every comparison, is rejected
+        if not (row["input_mz"] == float(mz) and label.fullmatch(row["ion"])
+                and abs(row["matched_mz"] - float(mz)) <= float(tol) + 1e-6
+                and abs(abs(row["matched_mz"] - float(mz)) - abs(row["delta"])) <= 1e-3):
+            raise RequestFailed(f"row does not answer {mz} {ion} +/-{tol}: {ln!r}")
+        rows.append(row)
     return rows
 PYEOF
 python3 -c "import lipidmaps; print('lipidmaps.py ready')"
@@ -208,13 +276,13 @@ print(len(lm.compound("formula", "C20H34O", "lm_id,name")), "entries with formul
 
 # sum composition goes to 'abbrev', chain composition to 'abbrev_chains'
 species = lm.compound("abbrev", "PC 34:1", "abbrev,abbrev_chains")
-print(len(species), "PC 34:1 entries, e.g.", species[0]["lm_id"], species[0].get("abbrev_chains"))
+print(len(species), "PC 34:1 entries:", sorted(x["lm_id"] for x in species)[:3], "...")
 try:
     lm.compound("abbrev", "PC(16:0_18:1)")
 except lm.NotFound:
     print("PC(16:0_18:1) as abbrev: no record -- it is a chain-level name")
 chains = lm.compound("abbrev_chains", "PC(16:0_18:1)", "name,abbrev_chains")
-print(len(chains), "entries for PC 16:0_18:1, e.g.", chains[0]["name"])
+print(len(chains), "entries for PC 16:0_18:1:", sorted(x["name"] for x in chains))
 ```
 
 On 2026-12-13 this printed palmitic acid as `C16H32O2`, exact mass 256.240231, ChEBI 15756,
@@ -236,7 +304,9 @@ print(len(lm.moverz(635.52, "M+H", 0.01)), "hits for 635.52 [M+H]+")
 
 On 2026-12-13, 760.585 `[M+H]+` within 0.005 Da matched six names sharing the formula
 `C42H83NO8P` (760.5851): PC 34:1, PE 37:1, their ether forms, an oxidised LPC and a CerP. 635.52
-gave 6 hits. The m/z search matches computed masses of species-level names, not LMSD entries: a
+gave 6 hits. Each row is checked to answer the query (the same input mass, the requested ion, a finite
+matched m/z within tolerance), and a table cut off before its closing `</pre>` raises rather
+than reading as "no hits". The m/z search matches computed masses of species-level names, not LMSD entries: a
 hit is a candidate class and composition, not an identification, and it carries no LM_ID.
 The endpoint answers with an HTML page holding a `<pre>` table, which the registry's dataset
 probe reads as a login wall, so it is not listed in `datasets:`; `## Try it` exercises it.
@@ -246,68 +316,83 @@ probe reads as a login wall, so it is not listed in `datasets:`; `## Try it` exe
 Bulk exports come as tab-separated tables from the REST service
 (`https://lipidmaps.org/rest/compound/lm_id/<prefix>/all/download`, where the prefix is an
 LM_ID stem such as `LMST`, `LMGP0101`, or `LM` for everything) and as the CC0 ID table with its
-retired-id mapping. Each file is written to `.part`, checked, then renamed; a cached file that
-fails the check is fetched again. The SDF with structure molfiles (`LMSD_sdf.zip`, CC BY 4.0,
+retired-id mapping. Only a complete 200 response is kept: the whole file is parsed (header,
+every row's column count and LM_ID, a floor on the row count) before it is written to a unique
+temporary file and moved into place, and a cached file that fails the same check is deleted and
+fetched again. The SDF with structure molfiles (`LMSD_sdf.zip`, CC BY 4.0,
 about 21 MB) is on the download page, https://lipidmaps.org/databases/lmsd/download.
 
 ```python
-import csv, os, re
-from lipidmaps import fetch, RequestFailed
+import csv, os, re, tempfile
+from lipidmaps import fetch, retired_map, RequestFailed
 
 IDS_URL = "https://lipidmaps.org/download/files/lipidmaps_ids_cc0.tsv"
 TABLE_URL = "https://lipidmaps.org/rest/compound/lm_id/%s/all/download"
-IDS_HEADER = "lm_id\tinchi_key\tsmiles\tobsolete_id"
+IDS_HEADER = ["lm_id", "inchi_key", "smiles", "obsolete_id"]
+LM_ID = re.compile(r"LM[A-Z]{2}[0-9A-Z]{4,}")
 
 
-def ids_ok(path):
-    with open(path, encoding="utf-8") as f:
-        return f.readline().rstrip("\n") == IDS_HEADER and bool(f.readline().strip())
+def parse_ids(text, floor=40000):
+    """Rows of the CC0 ID table, or None if the text is not a complete one."""
+    rows = list(csv.reader(text.splitlines(), delimiter="\t"))
+    if not rows or rows[0] != IDS_HEADER or len(rows) - 1 < floor:
+        return None
+    if any(len(r) != 4 or not LM_ID.fullmatch(r[0]) for r in rows[1:]):
+        return None
+    return [dict(zip(IDS_HEADER, r)) for r in rows[1:]]
 
 
-def table_ok(path, prefix):
-    with open(path, encoding="utf-8") as f:
-        date, header = f.readline().strip(), f.readline().rstrip("\n").split("\t")
-        rows = list(csv.DictReader(f, fieldnames=header, delimiter="\t"))
-    return (re.fullmatch(r"\d\d/\d\d/\d\d", date) is not None and header[:2] == ["regno", "lm_id"]
-            and bool(rows) and all(r["lm_id"].startswith(prefix) for r in rows))
+def parse_table(text, prefix, floor=1):
+    """(export date, rows) of a REST table download, or None if the text is not a complete one.
+    Blank cells become None: some records carry no mass, formula or structure (e.g. LMST01020000)."""
+    lines = text.splitlines()
+    if len(lines) < 3 or not re.fullmatch(r"\d\d/\d\d/\d\d", lines[0].strip()):
+        return None
+    rows = list(csv.reader(lines[1:], delimiter="\t"))
+    header = rows[0]
+    if header[:2] != ["regno", "lm_id"] or len(rows) - 1 < floor:
+        return None
+    if any(len(r) != len(header) or not r[1].startswith(prefix) or not LM_ID.fullmatch(r[1]) for r in rows[1:]):
+        return None
+    return lines[0].strip(), [{k: (v or None) for k, v in zip(header, r)} for r in rows[1:]]
 
 
-def get_file(url, path, ok):
-    """Download to path.part, check it, then rename. A cached file that fails the check is fetched again."""
-    if os.path.exists(path) and ok(path):
-        return path
-    status, text = fetch(url)
-    with open(path + ".part", "w", encoding="utf-8") as f:
+def cached(url, path, parse):
+    """Parsed content of path, fetched again if missing or invalid. A new download goes to a
+    unique temp file in the same folder and replaces path only after it parses."""
+    if os.path.exists(path):
+        with open(path, encoding="utf-8", errors="replace") as f:
+            got = parse(f.read())
+        if got is not None:
+            return got
+        os.remove(path)                                       # cut short or not the right file
+    text = fetch(url)
+    got = parse(text)
+    if got is None:
+        raise RequestFailed(f"{url} did not give a complete file of the expected kind")
+    fd, tmp = tempfile.mkstemp(dir=os.path.dirname(os.path.abspath(path)), suffix=".part")
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
         f.write(text)
-    if not ok(path + ".part"):
-        raise RequestFailed(f"{url} did not give the expected file (kept as {path}.part)")
-    os.replace(path + ".part", path)
-    return path
+    os.replace(tmp, path)
+    return got
 
 
-def read_table(path):
-    with open(path, encoding="utf-8") as f:
-        release = f.readline().strip()                       # first line: export date, MM/DD/YY
-        return release, list(csv.DictReader(f, delimiter="\t"))
-
-
-get_file(IDS_URL, "lipidmaps_ids_cc0.tsv", ids_ok)
-with open("lipidmaps_ids_cc0.tsv", encoding="utf-8") as f:
-    ids = list(csv.DictReader(f, delimiter="\t"))
-current = {r["lm_id"] for r in ids}
-moved = {r["obsolete_id"]: r["lm_id"] for r in ids if r["obsolete_id"]}
-print("ID table rows", len(ids), "| current LM_IDs", len(current), "| retired LM_IDs mapped", len(moved))
+ids = cached(IDS_URL, "lipidmaps_ids_cc0.tsv", parse_ids)
+moved = retired_map(ids)
+print("ID table rows", len(ids), "| current LM_IDs", len({r["lm_id"] for r in ids}),
+      "| retired LM_IDs mapped", len(moved))
 print("LMGL00000128 now", moved.get("LMGL00000128"))
 
-get_file(TABLE_URL % "LMST", "lmsd_LMST.tsv", lambda p: table_ok(p, "LMST"))
-release, st = read_table("lmsd_LMST.tsv")
-print("sterol lipids exported", release, "| rows", len(st), "| with ChEBI", sum(bool(r["chebi_id"]) for r in st))
+release, st = cached(TABLE_URL % "LMST", "lmsd_LMST.tsv", lambda t: parse_table(t, "LMST", floor=3000))
+print("sterol lipids exported", release, "| rows", len(st), "| with ChEBI", sum(bool(r["chebi_id"]) for r in st),
+      "| without a structure", sum(r["inchi_key"] is None for r in st))
 print(st[0]["lm_id"], "|", st[0]["name"], "|", st[0]["main_class"])
 ```
 
 On 2026-12-13: 50,850 ID-table rows for 50,651 current LM_IDs (a current id that absorbed
-several retired ones appears once per retired id), 971 retired ids mapped, `LMGL00000128` now
-`LMGL07010010`; the sterol-lipid table, exported `12/13/26`, had 4,141 rows, 1,721 with a ChEBI id. The table's first line is the export date, not a header.
+several retired ones appears once per retired id), 970 retired ids mapped (one self-mapping
+dropped), `LMGL00000128` now `LMGL07010010`; the sterol-lipid table, exported `12/13/26`, had
+4,141 rows, 1,721 with a ChEBI id and one with no structure. The table's first line is the export date, not a header.
 
 ## Joining to other skills
 
@@ -344,12 +429,14 @@ class RequestFailed(Exception):
 
 
 def fetch(url, tries=3):
-    """Return (status, body text). Retries timeouts and 5xx; raises RequestFailed when out of tries."""
+    """Return the body of a 200 response. Retries timeouts and 5xx; anything else raises RequestFailed."""
     last = None
     for attempt in range(tries):
         try:
             with urllib.request.urlopen(urllib.request.Request(url, headers=UA), timeout=60) as r:
-                return r.status, r.read().decode("utf-8")
+                if r.status != 200:                          # e.g. 206: a partial body is not an answer
+                    raise RequestFailed(f"HTTP {r.status} for {url}")
+                return r.read().decode("utf-8")
         except urllib.error.HTTPError as e:
             body = e.read().decode("utf-8", "replace")[:200]
             if e.code < 500:
@@ -361,19 +448,29 @@ def fetch(url, tries=3):
     raise RequestFailed(f"{url}: {last}")
 
 
+def shorthand(name):
+    """'PC(34:1)' and 'PC 34:1' are the same name: drop the outer brackets, collapse spaces."""
+    m = re.fullmatch(r"\s*([A-Za-z][\w-]*)\s*\((.*)\)\s*", name)
+    s = f"{m.group(1)} {m.group(2)}" if m else name
+    return " ".join(s.split())
+
+
 def compound(item, value, output="all"):
     """Records for /compound/<item>/<value>/<output> as a list of dicts.
 
-    The service returns one record as a bare object, several as {"Row1": {...}, "Row2": ...},
-    and none as []. [] raises NotFound; anything else that is not one of those shapes raises
-    RequestFailed. Every record must echo the input and carry an lm_id.
+    One record comes back as a bare object, several as {"Row1": {...}, "Row2": ...}, none as [].
+    [] raises NotFound; any other shape raises RequestFailed. Every record must echo the input
+    and carry an lm_id, and for lm_id and same-level shorthand lookups it must be the thing asked
+    for (see the text). The value goes into the path unencoded except for spaces: the service
+    reads a '/' inside a shorthand name as part of the name, and rejects an encoded one (%2F).
     """
-    if output != "all" and "lm_id" not in output.split(","):
-        output = "lm_id," + output                          # always ask for the id, to check identity
-    path = "/compound/%s/%s/%s" % (item, urllib.parse.quote(str(value), safe="():;_/,+-"), output)
-    status, text = fetch(REST + path)
-    if status != 200:
-        raise RequestFailed(f"HTTP {status} for {path}")
+    want = [] if output == "all" else output.split(",")
+    for f in ("lm_id",) + ((item,) if item in ("abbrev", "abbrev_chains") else ()):   # what identity is checked on
+        if output != "all" and f not in want:
+            want.insert(0, f)
+    path = "/compound/%s/%s/%s" % (item, urllib.parse.quote(str(value), safe="():;_/,+-"),
+                                   output if output == "all" else ",".join(want))
+    text = fetch(REST + path)
     try:
         data = json.loads(text)
     except json.JSONDecodeError:
@@ -389,16 +486,30 @@ def compound(item, value, output="all"):
     for r in rows:
         if not isinstance(r, dict) or not r.get("lm_id") or str(r.get("input")) != str(value):
             raise RequestFailed(f"malformed record for {path}: {str(r)[:80]}")
+    ids = [r["lm_id"] for r in rows]
+    if len(set(ids)) != len(ids):
+        raise RequestFailed(f"duplicate LM_IDs for {path}: {ids}")
+    asked = shorthand(str(value))
+    if item == "lm_id":
+        check = lambda r: r["lm_id"] == str(value).strip().upper()
+    elif item == "abbrev" and not re.search(r"[_/]", asked):          # a sum-composition name
+        check = lambda r: shorthand(r.get("abbrev") or "") == asked
+    elif item == "abbrev_chains":                    # '/' (positions known) matches '_' (unknown)
+        check = lambda r: shorthand(r.get("abbrev_chains") or "").replace("/", "_") == asked.replace("/", "_")
+    else:
+        return rows
+    bad = [r["lm_id"] for r in rows if not check(r)]
+    if bad:
+        raise RequestFailed(f"{item}={value} returned records that are not it: {bad}")
     return rows
 
 
 def by_lm_id(lm_id):
-    """The one LMSD record for an LM_ID. NotFound covers both never-issued and obsolete ids."""
+    """The one LMSD record for an LM_ID. NotFound covers both never-issued and retired ids."""
     rows = compound("lm_id", lm_id)
-    hits = [r for r in rows if r["lm_id"] == lm_id]
-    if len(hits) != 1:
+    if len(rows) != 1:
         raise RequestFailed(f"asked for {lm_id}, got {[r['lm_id'] for r in rows]}")
-    return hits[0]
+    return rows[0]
 
 
 def classification(rec):
@@ -407,8 +518,23 @@ def classification(rec):
     for key in ("core", "main_class", "sub_class", "class_level4"):
         v = rec.get(key)
         if v:
-            name, _, code = v.rpartition(" [")
-            out.append((name, code.rstrip("]")) if code else (v, None))
+            m = re.fullmatch(r"(.*\S)\s*\[(\w+)\]", v)
+            out.append((m.group(1), m.group(2)) if m else (v, None))
+    return out
+
+
+def retired_map(id_rows):
+    """{retired LM_ID: current LM_ID} from the CC0 ID table. Self-mappings are dropped;
+    a retired id pointing at two different current ids raises, rather than the last row winning."""
+    out, conflicts = {}, {}
+    for r in id_rows:
+        old, new = r["obsolete_id"], r["lm_id"]
+        if not old or old == new:
+            continue
+        if out.setdefault(old, new) != new:
+            conflicts.setdefault(old, {out[old]}).add(new)
+    if conflicts:
+        raise RequestFailed(f"retired ids with more than one current id: {conflicts}")
     return out
 
 
@@ -417,30 +543,45 @@ ION_TYPES = {"M+H", "M+2H", "M+3H", "M+4H", "M+NH4", "M+Ag", "M+Na", "M+2Na", "M
 MZ_HEADER = ["Input m/z", "Matched m/z", "Delta", "Name", "Formula", "Ion"]
 
 
-def moverz(mz, ion, tol, db="LIPIDS"):
-    """Precursor-ion search. Returns a list of dicts (possibly empty: header with no rows).
+def ion_label(ion):
+    """How the result table writes an ion type: 'M.Cl' -> '[M+Cl]-', 'M-2H' -> '[M-2H]2-'."""
+    if ion == "Neutral":
+        return re.compile(r"Neutral")
+    return re.compile(r"\[" + re.escape(ion.replace(".", "+")) + r"\]\d*[+-]")
 
-    The service answers in a <pre> text table; a missing header is a failure, never 'no match'.
+
+def moverz(mz, ion, tol, db="LIPIDS"):
+    """Precursor-ion search. Returns a list of dicts, possibly empty (a complete table with no rows).
+
+    The service answers with an HTML <pre> table. A body without the closing </pre> or the header
+    is a failure, never 'no match'; every row must be the asked-for ion within tolerance.
     """
     if ion not in ION_TYPES:
         raise ValueError(f"ion {ion!r} is not one the service accepts: {sorted(ION_TYPES)}")
     path = "/moverz/%s/%s/%s/%s/txt" % (db, mz, ion, tol)
-    status, text = fetch(REST + path)
-    body = text.replace("<pre>", "").replace("</pre>", "").strip("\n")
-    lines = [ln for ln in body.splitlines() if ln.strip()]
+    text = fetch(REST + path)
+    m = re.search(r"<pre>(.*)</pre>", text, re.S)
+    lines = [ln for ln in (m.group(1) if m else "").splitlines() if ln.strip()]
     if not lines or [c.strip() for c in lines[0].split("\t")][:6] != MZ_HEADER:
-        raise RequestFailed(f"no result table for {path}: {text[:80]!r}")
-    rows = []
+        raise RequestFailed(f"no complete result table for {path}: {text[:80]!r}")
+    label, rows = ion_label(ion), []
     for ln in lines[1:]:
         cells = [c.strip() for c in ln.split("\t")]
-        if len(cells) < 6:
-            raise RequestFailed(f"short row for {path}: {ln!r}")
-        rows.append({"input_mz": float(cells[0]), "matched_mz": float(cells[1]),
-                     "delta": float(cells[2]), "name": cells[3], "formula": cells[4], "ion": cells[5]})
+        try:
+            row = {"input_mz": float(cells[0]), "matched_mz": float(cells[1]), "delta": float(cells[2]),
+                   "name": cells[3], "formula": cells[4], "ion": cells[5]}
+        except (ValueError, IndexError):
+            raise RequestFailed(f"unreadable row for {path}: {ln!r}")
+        # written as 'not (all good)', so a NaN, which fails every comparison, is rejected
+        if not (row["input_mz"] == float(mz) and label.fullmatch(row["ion"])
+                and abs(row["matched_mz"] - float(mz)) <= float(tol) + 1e-6
+                and abs(abs(row["matched_mz"] - float(mz)) - abs(row["delta"])) <= 1e-3):
+            raise RequestFailed(f"row does not answer {mz} {ion} +/-{tol}: {ln!r}")
+        rows.append(row)
     return rows
 PYEOF
 python3 - <<'PYEOF'
-import csv, lipidmaps as lm
+import csv, urllib.request, lipidmaps as lm
 
 ok = lambda msg: print("ok  ", msg)
 
@@ -449,8 +590,11 @@ r = lm.by_lm_id("LMFA01010001")
 if (r["lm_id"], r["name"], r["formula"], r["inchi_key"], r.get("pubchem_cid")) != (
         "LMFA01010001", "Palmitic acid", "C16H32O2", "IPCSVZSSVZVIGE-UHFFFAOYSA-N", "985"):
     raise SystemExit(f"palmitic acid record wrong: {r}")
-if [c for _, c in lm.classification(r)] != ["FA", "FA01", "FA0101"]:
+if lm.classification(r) != [("Fatty Acyls", "FA"), ("Fatty Acids and Conjugates", "FA01"),
+                            ("Straight chain fatty acids", "FA0101")]:
     raise SystemExit(f"classification wrong: {lm.classification(r)}")
+if lm.classification({"core": "Unbracketed label"}) != [("Unbracketed label", None)]:
+    raise SystemExit("an unbracketed class label lost its name")
 ok("LMFA01010001 is palmitic acid, FA > FA01 > FA0101, PubChem CID 985")
 
 # 2. cross-identifier round trip
@@ -458,20 +602,23 @@ if [x["lm_id"] for x in lm.compound("pubchem_cid", 985, "lm_id")] != ["LMFA01010
     raise SystemExit("PubChem CID 985 does not map back to LMFA01010001")
 ok("PubChem CID 985 -> LMFA01010001")
 
-# 3. the trap: a chain-level name is not an 'abbrev'
+# 3. the trap: a chain-level name is not an 'abbrev'; a '/' stays inside the name
 try:
     lm.compound("abbrev", "PC(16:0_18:1)")
     raise SystemExit("PC(16:0_18:1) under abbrev should be NotFound")
 except lm.NotFound:
     pass
-chains = lm.compound("abbrev_chains", "PC(16:0_18:1)")
-if not chains or {x.get("abbrev_chains") for x in chains} != {"PC 16:0_18:1"} \
-        or "LMGP01012146" not in {x["lm_id"] for x in chains}:
+chains = lm.compound("abbrev_chains", "PC(16:0_18:1)", "abbrev_chains")
+if {x["abbrev_chains"] for x in chains} != {"PC 16:0_18:1"} or "LMGP01012146" not in {x["lm_id"] for x in chains}:
     raise SystemExit(f"abbrev_chains lookup wrong: {[(x['lm_id'], x.get('abbrev_chains')) for x in chains]}")
+slash = lm.compound("abbrev_chains", "PC(16:0/18:1)", "abbrev_chains")
+if not slash or {x["abbrev_chains"] for x in slash} != {"PC 16:0_18:1"}:
+    raise SystemExit(f"PC(16:0/18:1) was not read as one name: {slash[:2]}")
 bulk = lm.compound("abbrev", "PC 34:1", "abbrev")
-if len(bulk) < 2 or {x.get("abbrev") for x in bulk} != {"PC 34:1"}:
+if len(bulk) < 2 or {x["abbrev"] for x in bulk} != {"PC 34:1"}:
     raise SystemExit(f"bulk abbreviation lookup wrong: {bulk[:3]}")
-ok(f"PC(16:0_18:1): NotFound as abbrev, {len(chains)} species as abbrev_chains; PC 34:1: {len(bulk)} species")
+ok(f"PC(16:0_18:1): NotFound as abbrev, {len(chains)} entries as abbrev_chains; "
+   f"PC(16:0/18:1): {len(slash)} entries; PC 34:1: {len(bulk)} entries, no duplicate LM_IDs")
 
 # 4. a retired LM_ID: [] from the service, mapped by the CC0 ID table
 try:
@@ -479,56 +626,93 @@ try:
     raise SystemExit("retired LMGL00000128 should be NotFound")
 except lm.NotFound:
     pass
-status, text = lm.fetch("https://lipidmaps.org/download/files/lipidmaps_ids_cc0.tsv")
-rows = list(csv.DictReader(text.splitlines(), delimiter="\t"))
+rows = list(csv.DictReader(lm.fetch("https://lipidmaps.org/download/files/lipidmaps_ids_cc0.tsv").splitlines(),
+                           delimiter="\t"))
 if not rows or list(rows[0]) != ["lm_id", "inchi_key", "smiles", "obsolete_id"]:
     raise SystemExit("ID table header changed")
-moved = {x["obsolete_id"]: x["lm_id"] for x in rows if x["obsolete_id"]}
+moved = lm.retired_map(rows)
 if moved.get("LMGL00000128") != "LMGL07010010" or lm.by_lm_id("LMGL07010010")["lm_id"] != "LMGL07010010":
     raise SystemExit(f"retired-id mapping wrong: {moved.get('LMGL00000128')}")
-ok("LMGL00000128 is retired; the ID table maps it to LMGL07010010, which resolves")
+if any(old == new for old, new in moved.items()):
+    raise SystemExit("a self-mapping was counted as retired")
+try:
+    lm.retired_map([{"lm_id": "LMA", "obsolete_id": "LMX"}, {"lm_id": "LMB", "obsolete_id": "LMX"}])
+    raise SystemExit("a retired id with two targets was accepted")
+except lm.RequestFailed:
+    pass
+ok(f"LMGL00000128 is retired and maps to LMGL07010010, which resolves; {len(moved)} retired ids, "
+   "no self-mappings; conflicting targets raise")
 
-# 5. m/z search: every hit within tolerance, the right ion, a bad ion refused, no hit = empty
+# 5. m/z search: every hit is the asked-for ion, within tolerance; no hit = empty; a bad ion refused
 hits = lm.moverz(635.52, "M+H", 0.01)
-if not hits or any(abs(h["matched_mz"] - 635.52) > 0.01 + 1e-9 or h["ion"] != "[M+H]+" for h in hits):
+if not hits or any(h["input_mz"] != 635.52 or h["ion"] != "[M+H]+" or not abs(h["matched_mz"] - 635.52) <= 0.01
+                   for h in hits):
     raise SystemExit(f"m/z hits wrong: {hits}")
 if lm.moverz(1.0, "M+H", 0.001) != []:
     raise SystemExit("m/z 1.0 should match nothing")
+cl = lm.moverz(500.3, "M.Cl", 0.05)
+if not cl or {h["ion"] for h in cl} != {"[M+Cl]-"}:
+    raise SystemExit(f"M.Cl hits wrong: {cl[:2]}")
 try:
     lm.moverz(635.52, "M+XX", 0.01)
     raise SystemExit("an unknown ion type should be refused")
 except ValueError:
     pass
-ok(f"m/z 635.52 [M+H]+ +/-0.01: {len(hits)} hits, all in tolerance; m/z 1.0: none; M+XX refused")
+ok(f"m/z 635.52 [M+H]+ +/-0.01: {len(hits)} hits; M.Cl answers [M+Cl]-; m/z 1.0: none; M+XX refused")
 
 # 6. failures never read as 'none found' (stubbed responses)
 real = lm.fetch
-for body, want in [("<html>Service unavailable</html>", lm.RequestFailed), ("{}", lm.RequestFailed),
-                   ('{"Row1": {"input": "LMFA01010001"}}', lm.RequestFailed),
-                   ('{"input": "LMFA01010001", "lm_id": "LMFA01010002"}', lm.RequestFailed),
-                   ('{"input": "LMFA01010002", "lm_id": "LMFA01010001"}', lm.RequestFailed),
-                   ("[]", lm.NotFound)]:
-    lm.fetch = lambda url, tries=3, b=body: (200, b)
+HDR = "<pre>\nInput m/z\tMatched m/z\tDelta\tName\tFormula\tIon\n"
+cases = [  # (call, body, expected exception)
+    (lambda: lm.by_lm_id("LMFA01010001"), "<html>Service unavailable</html>", lm.RequestFailed),
+    (lambda: lm.by_lm_id("LMFA01010001"), "{}", lm.RequestFailed),
+    (lambda: lm.by_lm_id("LMFA01010001"), '{"Row1": {"input": "LMFA01010001"}}', lm.RequestFailed),
+    (lambda: lm.by_lm_id("LMFA01010001"), '{"input": "LMFA01010001", "lm_id": "LMFA01010002"}', lm.RequestFailed),
+    (lambda: lm.by_lm_id("LMFA01010001"), '{"input": "LMFA01010002", "lm_id": "LMFA01010001"}', lm.RequestFailed),
+    (lambda: lm.by_lm_id("LMFA01010001"), "[]", lm.NotFound),
+    (lambda: lm.compound("formula", "C16H32O2"), "{}", lm.RequestFailed),
+    (lambda: lm.compound("abbrev", "PC 34:1", "abbrev"),
+     '{"input": "PC 34:1", "lm_id": "LMGP01010001", "abbrev": "PC 36:2"}', lm.RequestFailed),
+    (lambda: lm.compound("abbrev", "PC 34:1", "abbrev"), '{"Row1": {"input": "PC 34:1", "lm_id": "LMGP1", '
+     '"abbrev": "PC 34:1"}, "Row2": {"input": "PC 34:1", "lm_id": "LMGP1", "abbrev": "PC 34:1"}}', lm.RequestFailed),
+    (lambda: lm.moverz(635.52, "M+H", 0.01), "<html>maintenance</html>", lm.RequestFailed),
+    (lambda: lm.moverz(635.52, "M+H", 0.01), HDR, lm.RequestFailed),                     # cut off: no </pre>
+    (lambda: lm.moverz(635.52, "M+H", 0.01), "<pre>\nm/z\tname\n</pre>", lm.RequestFailed),          # wrong table
+    (lambda: lm.moverz(635.52, "M+H", 0.01), HDR + "635.52\t635.5245\t.0045\tX\tC\t[M-H]-\n</pre>", lm.RequestFailed),
+    (lambda: lm.moverz(635.52, "M+H", 0.01), HDR + "635.52\t635.5345\t.0145\tX\tC\t[M+H]+\n</pre>", lm.RequestFailed),
+    (lambda: lm.moverz(635.52, "M+H", 0.01), HDR + "600.00\t635.5245\t.0045\tX\tC\t[M+H]+\n</pre>", lm.RequestFailed),
+    (lambda: lm.moverz(635.52, "M+H", 0.01), HDR + "635.52\tnan\tnan\tX\tC\t[M+H]+\n</pre>", lm.RequestFailed),
+    (lambda: lm.moverz(635.52, "M+H", 0.01), HDR + "635.52\t635.5245\t999\tX\tC\t[M+H]+\n</pre>", lm.RequestFailed),
+]
+for call, body, want in cases:
+    lm.fetch = lambda url, tries=3, b=body: b
     try:
-        lm.by_lm_id("LMFA01010001")
-        raise SystemExit(f"stub {body!r} was accepted")
+        call()
+        raise SystemExit(f"stub {body[:60]!r} was accepted")
     except want:
         pass
-lm.fetch = lambda url, tries=3: (200, "{}")
-try:
-    lm.compound("formula", "C16H32O2")
-    raise SystemExit("an empty object was read as a result list")
-except lm.RequestFailed:
-    pass
-lm.fetch = lambda url, tries=3: (200, "<html>maintenance</html>")
-try:
-    lm.moverz(635.52, "M+H", 0.01)
-    raise SystemExit("an HTML page was read as an m/z result")
-except lm.RequestFailed:
-    pass
 lm.fetch = real
-ok("stubs: HTML, {}, a record without lm_id, the wrong LM_ID and the wrong input echo raise RequestFailed, also for a list query; [] raises NotFound")
-print("observed 2026-12-13: 8 species for PC 16:0_18:1, 22 for PC 34:1, 6 m/z hits")
+
+
+class Partial:                                       # a 206 must not be taken as an answer
+    status = 206
+    def __enter__(self): return self
+    def __exit__(self, *a): return False
+    def read(self): return b'{"input": "LMFA01010001", "lm_id": "LMFA01010001"}'
+
+
+real_open = urllib.request.urlopen
+urllib.request.urlopen = lambda *a, **k: Partial()
+try:
+    lm.by_lm_id("LMFA01010001")
+    raise SystemExit("an HTTP 206 was accepted")
+except lm.RequestFailed:
+    pass
+finally:
+    urllib.request.urlopen = real_open
+ok(f"{len(cases) + 1} stubs: HTML, {{}}, wrong or duplicate records, cut-off or wrong m/z tables and a 206 raise "
+   "RequestFailed; [] raises NotFound")
+print("observed 2026-12-13: 8 entries for PC 16:0_18:1, 22 for PC 34:1, 6 m/z hits, 970 retired ids")
 print("all checks passed")
 PYEOF
 ```
@@ -539,11 +723,14 @@ is not found as an `abbrev` but is found as an `abbrev_chains`, every hit carryi
 `PC 16:0_18:1` and including `LMGP01012146`; every `PC 34:1` hit carries that `abbrev`; the
 retired `LMGL00000128` is not found and the ID table maps it to `LMGL07010010`, which resolves;
 every m/z hit is within tolerance with ion `[M+H]+`, m/z 1.0 matches nothing, and an unknown ion
-type is refused before any request; stubbed responses (an HTML page, `{}` for a single and a
-list query, a record without `lm_id`, the wrong LM_ID, the wrong input echo) raise
-`RequestFailed`, and `[]` raises `NotFound`. Each check was confirmed to fail when the helper was
-broken in the corresponding way (nine mutations, 2026-12-13). Observed 2026-12-13: 8 entries for
-`PC 16:0_18:1`, 22 for `PC 34:1`, 6 m/z hits.
+type is refused before any request; `PC(16:0/18:1)` is read as one name; the retired-id map has
+no self-mappings and refuses a retired id with two targets; `M.Cl` answers `[M+Cl]-`; stubbed
+responses (an HTML page, `{}`, a record without `lm_id`, the wrong LM_ID or `abbrev`, the wrong
+input echo, duplicate LM_IDs, an m/z table that is cut off, has the wrong header, or holds a row
+with the wrong ion, input, tolerance, delta or a NaN, and an HTTP 206) raise `RequestFailed`, and
+`[]` raises `NotFound`. Each check was confirmed to fail when the helper was broken in the
+corresponding way (nineteen mutations, 2026-12-13). Observed 2026-12-13: 8 entries for
+`PC 16:0_18:1`, 6 for `PC(16:0/18:1)`, 22 for `PC 34:1`, 6 m/z hits, 970 retired ids.
 
 ## Sources
 
