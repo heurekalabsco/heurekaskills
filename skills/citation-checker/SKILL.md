@@ -147,16 +147,19 @@ def fetch(provider, url, accept="application/json", tries=4):
                 continue
     raise ProviderError(f"{provider}: {last} after {tries} attempts")
 
+def parse_json(provider, status, body):
+    try:
+        return json.loads(body)
+    except ValueError:
+        raise ProviderError(f"{provider}: HTTP {status} body is not JSON")
+
 def get_json(provider, url, json_404=False):
     """-> (status, parsed JSON). A 404/410 body is parsed only when json_404 (the Handle API
     answers 'not found' in JSON); otherwise it is just 'no such record'."""
     status, body = fetch(provider, url)
     if status in (404, 410) and not json_404:
         return status, None
-    try:
-        return status, json.loads(body) if body.strip() else None
-    except ValueError:
-        raise ProviderError(f"{provider}: HTTP {status} body is not JSON")
+    return status, parse_json(provider, status, body)
 
 def with_params(base, params):
     return base + ("?" + urllib.parse.urlencode(params) if params else "")
@@ -187,7 +190,11 @@ year comes from `year`, or from BibLaTeX `date`. A non-numeric year (`forthcomin
 Citations are read from Markdown, Quarto and R Markdown (`[@key]`, `[@a; @b]`, `@key` in
 text) and from LaTeX (`\cite`, `\citep`, `\citet`, `\parencite`, `\textcite`, `\autocite`,
 with up to two `[...]` arguments and several keys). In LaTeX input, comments are stripped
-first; a `%` in Markdown is left alone. For a
+first; a `%` in Markdown is left alone. Call `find_citations(text, latex=True)` for `.tex` files only. In Markdown and Quarto a `%`
+is text, even when the file also holds raw LaTeX. Pandoc keys follow the Pandoc rules: letters
+in any script, digits and `_`, internal punctuation, and braced `@{key}`. The natbib and
+biblatex families are covered, including `\citeauthor`, `\citealp`, `\citet*` and the
+multi-cite `\parencites[..][..]{a}{b}`. For a
 Word or PDF manuscript, export the reference list to `.bib` from the reference manager, or
 convert the document to Markdown first (pandoc reads `.docx`).
 
@@ -244,25 +251,38 @@ def parse_bib(text):
                      "doi": e.get("doi", "")}
     return refs, dups
 
-CITE_TEX = re.compile(r"\\(?:cite|citep|citet|parencite|textcite|autocite|footcite)\*?"
-                      r"(?:\s*\[[^\]]*\]){0,2}\s*\{([^}]+)\}")
-CITE_MD = re.compile(r"(?<![\w@.])-?@([A-Za-z0-9_](?:[\w:.#$%&+?<>~/-]*\w)?)")
+# natbib and biblatex families: \cite, \citep, \citet*, \citeauthor, \citealp, \citeyear,
+# \parencite, \textcite, \autocite, \footcite, \smartcite, \supercite, and multicite forms
+# such as \parencites[see][]{a}{b}. Optional [..] or (..) arguments may precede each {keys}.
+CITE_TEX = re.compile(r"\\(?:[Cc]ite[a-zA-Z]*|[Pp]arencites?|[Tt]extcites?|[Aa]utocites?|[Ff]ootcites?"
+                      r"|[Ss]martcites?|[Ss]upercites?)\*?((?:\s*(?:\[[^\]]*\]|\([^)]*\)))*\s*\{[^}]*\}"
+                      r"(?:(?:\s*(?:\[[^\]]*\]|\([^)]*\)))*\s*\{[^}]*\})*)")
+# Pandoc: @key (letters in any script, digits, _; internal :.#$%&-+?<>~/ followed by a word
+# character) or a braced @{key with any characters}.
+CITE_MD = re.compile(r"(?<![\w@.])-?@(?:\{([^{}]+)\}|(\w(?:\w|[:.#$%&+?<>~/-](?=\w))*))")
 
-def find_citations(text):
-    """-> [{key, sentence}] in document order, one row per key per citation. Citations are
-    matched on the whole text, so "Fig. S2" inside an optional argument cannot split one."""
-    if re.search(r"\\(?:documentclass|begin|section|\w*cite\w*)\b", text):
-        # LaTeX comment: a % preceded by an even number of backslashes (\\% is a line break, then a comment)
+def tex_keys(arg):
+    return [k.strip() for g in re.findall(r"\{([^}]*)\}", re.sub(r"\[[^\]]*\]|\([^)]*\)", "", arg))
+            for k in g.split(",") if k.strip() and k.strip() != "*"]
+
+def find_citations(text, latex=False):
+    """-> [{key, sentence}] in document order, one row per key per citation. Pass latex=True
+    for .tex input only: then % starts a comment. In Markdown and Quarto, % is text, even
+    when the file also holds raw LaTeX. Citations are matched on the whole text, so "Fig. S2"
+    inside an optional argument cannot split one."""
+    if latex:   # a % after an even number of backslashes is a comment (\\% is a line break, then a comment)
         text = re.sub(r"(?m)((?:^|[^\\])(?:\\\\)*)%.*$", r"\1", text)
-    text = re.sub(r"(?s)\A---\n.*?\n---\n", "", text)            # YAML front matter
+    else:
+        text = re.sub(r"(?s)\A---\n.*?\n---\n", "", text)        # YAML front matter
     text = re.sub(r"\s+", " ", text)
     masked = CITE_TEX.sub(lambda m: "x" * len(m.group(0)), text)
     bounds = [0] + [m.end() for m in re.finditer(r"(?<=[.!?])\s+(?=[A-Z\\])", masked)] + [len(text)]
     def sentence(pos):
         k = max(i for i, b in enumerate(bounds) if b <= pos)
         return text[bounds[k]:bounds[min(k + 1, len(bounds) - 1)]].strip()
-    hits = [(m.start(), k.strip()) for m in CITE_TEX.finditer(text) for k in m.group(1).split(",") if k.strip()]
-    hits += [(m.start(), m.group(1)) for m in CITE_MD.finditer(CITE_TEX.sub(lambda m: " " * len(m.group(0)), text))]
+    hits = [(m.start(), k) for m in CITE_TEX.finditer(text) for k in tex_keys(m.group(1))]
+    hits += [(m.start(), m.group(1) or m.group(2))
+             for m in CITE_MD.finditer(CITE_TEX.sub(lambda m: " " * len(m.group(0)), text))]
     return [{"key": k, "sentence": sentence(pos)} for pos, k in sorted(hits, key=lambda h: h[0])]
 
 def finding(severity, code, msg, ref=""):
@@ -295,7 +315,11 @@ One function per provider turns a response into normalised records or raises
 - a mistyped field;
 - an HTML or other non-JSON body.
 
-Only a well-formed empty result counts toward `not_found`. OpenAlex's `is_retracted` must be
+Only a well-formed empty result counts toward `not_found`. On the Crossref DOI route, a clean
+miss must carry Crossref's own plain-text `Resource not found.` body; any other 404 is a
+failure. A DOI that the Handle API reports as registered exists, so a reference citing it is
+never "possibly fabricated". Each provider that failed adds an info `provider_unavailable`
+finding to the report. OpenAlex's `is_retracted` must be
 a real boolean. A missing value means "unknown", never `False`. Each call is wrapped
 separately, so one provider's malformed answer is recorded against that provider alone, and
 evidence already gathered from the others is kept.
@@ -330,7 +354,12 @@ def crossref_record(m, via):
              if (((m.get(k) or {}).get("date-parts") or [[None]])[0] or [None])[0]}
     ups = m.get("updated-by", [])                       # Crossref omits the key when there are none
     need(isinstance(ups, list), "updated-by")
-    return {"source": "crossref", "via": via, "title": m["title"][0], "doi": clean_doi(m["DOI"]), "years": years,
+    subs = [x for x in m.get("subtitle") or [] if isinstance(x, str) and x.strip()]
+    titles = [t for t in m["title"] if isinstance(t, str) and t.strip()]
+    titles += [f"{titles[0]}: {s}" for s in subs]
+    titles += [t for k in ("original-title", "translated-title") for t in m.get(k) or [] if isinstance(t, str) and t.strip()]
+    return {"source": "crossref", "via": via, "title": m["title"][0], "titles": titles,
+            "doi": clean_doi(m["DOI"]), "years": years,
             "authors": [(a.get("family") or a.get("name", ""), True) for a in m.get("author") or []],
             "updates": sorted({u["type"] for u in ups}), "retracted": "retraction" in {u["type"] for u in ups}}
 
@@ -341,7 +370,7 @@ def openalex_record(w, via):
     need(flag is None or isinstance(flag, bool), "is_retracted")
     py = w.get("publication_year")
     need(py is None or isinstance(py, int), "publication_year")
-    return {"source": "openalex", "via": via, "title": w["title"], "doi": clean_doi(w.get("doi")),
+    return {"source": "openalex", "via": via, "title": w["title"], "titles": [w["title"]], "doi": clean_doi(w.get("doi")),
             "years": {py} if py else set(), "updates": None, "retracted": flag,
             "authors": [((a.get("author") or {})["display_name"], False) for a in w.get("authorships") or []]}
 
@@ -351,13 +380,17 @@ def datacite_record(d, via):
     need(a["titles"] and isinstance(a["titles"][0]["title"], str) and a["titles"][0]["title"].strip(), "title")
     py = a.get("publicationYear")
     return {"source": "datacite", "via": via, "title": a["titles"][0]["title"], "doi": clean_doi(a["doi"]),
+            "titles": [t["title"] for t in a["titles"] if isinstance(t.get("title"), str) and t["title"].strip()],
             "years": {int(py)} if py else set(), "updates": None, "retracted": None,
             "authors": [(c.get("familyName") or c["name"], bool(c.get("familyName"))) for c in a.get("creators") or []]}
 
 def crossref_by_doi(doi):
-    st, j = get_json("crossref", crossref_url("works/" + q(doi)))
-    if st == 404:
-        return None
+    st, body = fetch("crossref", crossref_url("works/" + q(doi)))
+    if st in (404, 410):                                # a clean miss has Crossref's own plain-text body
+        if body.strip() == "Resource not found.":
+            return None
+        raise ProviderError(f"crossref: HTTP {st} without Crossref's not-found body")
+    j = parse_json("crossref", st, body)
     return strict("crossref", lambda j: (need(j["status"] == "ok", "status"), crossref_record(j["message"], "doi"))[1], j)
 
 def openalex_by_doi(doi):
@@ -396,10 +429,19 @@ def openalex_search(ref):
 
 ### Part 4: judging a reference
 
-The title is judged first, and candidates are ranked in this order:
-1. A whole normalised title equal to the cited one. An extra " 2" is not equal.
-2. A near-exact title: similarity ≥ 0.9, also tried with any subtitle after `:` removed.
-3. Agreement of authors and year.
+The title is judged first. Each candidate title falls into one class:
+- **exact**: the same normalised words.
+- **near**: similarity ≥ 0.9, with no words only added or dropped.
+- **main**: the same main title, but words only added or dropped (a subtitle left off, or a
+  trailing " 2"). This is at most `probable_match`, with a `subtitle` finding.
+- **diffsub**: the same main title with two different subtitles, as with companion papers.
+  This counts as a different work.
+
+Every title a Crossref record carries is tried, including `subtitle`, `original-title` and
+`translated-title`. Candidates are ranked by class, then by how well authors and year agree.
+When a DOI endpoint returns the exact cited DOI and the authors and year agree but the title
+matches in no class, the title is taken as being in another language. That is a minor
+`title_language` note, never a different work.
 
 The ranked winner is the record reported. Authors and year are then separate findings, so a
 missing author field never hides an exact title. Between 0.75 and 0.9 is `probable_match`. A
@@ -410,7 +452,8 @@ the Handle check, or OpenAlex) has to return that same DOI with the cited title.
 endpoint that answers with a different DOI is noted (`doi_alias`) and does not count. When
 the work is found only by title search, the reference is at best `probable_match`, with a
 `doi_unconfirmed` finding. Years are compared only across records for the winning
-identifier, and a cited year no provider gives is major. A reference that cites a DOI but no
+identifier. A cited year no provider gives is major. If no provider gives any year, the
+finding is `year_unchecked`, so a missing date is never silently accepted. A reference that cites a DOI but no
 title is verified on the DOI alone.
 
 **Status comes from finding codes, never from text.** Every finding has a `severity` and a
@@ -420,7 +463,8 @@ two stay in the report at their own severity.
 
 Retraction status comes from **every** provider that holds the matched DOI: Crossref
 `updated-by` (which carries Retraction Watch data) and OpenAlex `is_retracted`. If either
-says retracted, it is reported. A provider that failed is named in a
+says retracted, it is reported. That includes a record filed under a canonical or alias DOI,
+if its title and first author match. A provider that failed is named in a
 `retraction_unchecked` finding. When no provider holding the work reports a status, the
 finding is `retraction_unknown`.
 
@@ -429,16 +473,38 @@ finding is `retraction_unknown`.
 def tkey(t):
     return " ".join(norm_text(t))
 
-def title_sim(a, b):
-    x, y = tkey(a), tkey(b)
+def ratio(a, b):
+    return difflib.SequenceMatcher(None, a, b).ratio()
+
+CLASS = {"exact": 3, "near": 2, "main": 1, "other": 0, "diffsub": -1}
+
+def title_class(cited, found):
+    """'exact' (same normalised words), 'near' (>= 0.9), 'main' (same main title, one side has
+    no subtitle: at most probable), 'diffsub' (same main title, two different subtitles: a
+    different work, such as a companion paper), or 'other'."""
+    x, y = tkey(cited), tkey(found)
     if not x or not y:
-        return 0.0                                      # never equate two empty titles
-    main = lambda t: tkey(re.split(r"\s*[:—]\s+", t, maxsplit=1)[0])   # without a subtitle
-    return max(difflib.SequenceMatcher(None, p, r).ratio() for p in (x, main(a)) for r in (y, main(b)) if p and r)
+        return "other", 0.0                             # never equate two empty titles
+    if x == y:
+        return "exact", 1.0
+    r = ratio(x, y)
+    (ma, *sa), (mb, *sb) = (re.split(r"\s*[:—]\s+", t, maxsplit=1) for t in (cited, found))
+    same_main = bool(tkey(ma) and tkey(mb)) and ratio(tkey(ma), tkey(mb)) >= 0.9
+    if same_main and sa and sb and ratio(tkey(sa[0]), tkey(sb[0])) < 0.9:
+        return "diffsub", r                             # e.g. companion papers "...: part A" / "...: part B"
+    if set(x.split()) < set(y.split()) or set(y.split()) < set(x.split()):
+        return "main", r                                # words only added or dropped ("... 2", a subtitle)
+    if r >= 0.9:
+        return "near", r
+    return ("main" if same_main else "other"), r
+
+def tmatch(ref, rec):
+    """Best class of the cited title against every title the record carries (translations too)."""
+    return max((title_class(ref["title"], t) for t in rec.get("titles") or [rec["title"]]),
+               key=lambda c: (CLASS[c[0]], c[1]))
 
 def author_match(cited, name, is_family):
-    ck = name_words(cited)
-    words = name_words(name)
+    ck, words = name_words(cited), name_words(name)
     if not ck or not words:
         return True                                     # nothing comparable; not a finding
     return words == ck if is_family else words[-len(ck):] == ck   # display names: surname at the end
@@ -454,24 +520,29 @@ def author_findings(key, ref, rec):
         out.append(finding("major", "author_missing", f"cited author(s) not on the record: {', '.join(missing)}", key))
     return out
 
+def same_people_and_year(ref, rec):
+    return bool(ref["authors"] and rec["authors"] and ref["year"] in rec["years"]) and not author_findings("", ref, rec)
+
 def year_findings(key, ref, group):
     """group: records for one identifier only. A cited year no provider gives is major."""
     years = set().union(*[r["years"] for r in group])
-    if ref["year"] is None or not years:
+    if ref["year"] is None:
         return []
+    if not years:
+        return [finding("minor", "year_unchecked", f"no provider gave a year, so {ref['year']} is unchecked", key)]
     if ref["year"] in years:
         near = sorted(y for y in years if 0 < abs(y - ref["year"]) <= 2)
         return [finding("info", "year_versions", f"providers also give {near} (online vs print)", key)] if near else []
     return [finding("major", "year", f"year is {'/'.join(map(str, sorted(years)))}, cited as {ref['year']}", key)]
 
 def rank(ref, recs):
-    """Whole-title equality first, then near-exact (>= 0.9), then author/year agreement."""
+    """Title class first (exact, near, main), then author/year agreement, then similarity."""
     def agree(r):
         a = sum(any(author_match(c, *x) for x in r["authors"]) for c in ref["authors"]) / max(1, len(ref["authors"]))
         return a + (ref["year"] in r["years"])
     def k(r):
-        s = title_sim(ref["title"], r["title"])
-        return (tkey(ref["title"]) == tkey(r["title"]), s >= 0.9, agree(r) if s >= 0.9 else 0, s)
+        cls, s = tmatch(ref, r)
+        return (CLASS[cls], agree(r) if CLASS[cls] > 0 else 0, s)
     return sorted(recs, key=k, reverse=True)
 
 def call(ev, provider, fn, *args):
@@ -485,13 +556,15 @@ def call(ev, provider, fn, *args):
 NOT_METADATA = {"retracted", "concern"}                 # about the work, not the citation's accuracy
 
 def lookup(key, ref):
-    ev = {"queried": set(), "errors": {}, "handle": None}
+    ev = {"queried": set(), "errors": {}, "handle": None, "missed": set()}
     out = {"ref": key, "status": None, "matched": None, "confirmed_by": [], "problems": [], "evidence": ev}
     add = lambda sev, code, msg: out["problems"].append(finding(sev, code, msg, key))
     doi, titled = clean_doi(ref["doi"]), bool(tkey(ref["title"]))
-    confirmed, pool = [], []
+    confirmed, pool, seen, probable_only = [], [], [], False
     if doi:
         cr = call(ev, "crossref", crossref_by_doi, doi)
+        if cr is None and "crossref" not in ev["errors"]:
+            ev["missed"].add("crossref")
         dc = None
         if cr is None and "crossref" not in ev["errors"]:
             ev["handle"] = call(ev, "handle", handle_registered, doi)
@@ -500,21 +573,42 @@ def lookup(key, ref):
             elif ev["handle"]:
                 dc = call(ev, "datacite", datacite_by_doi, doi)
         oa = call(ev, "openalex", openalex_by_doi, doi)
-        for r in (x for x in (cr, dc, oa) if x and x["doi"] != doi):
+        if oa is None and "openalex" not in ev["errors"]:
+            ev["missed"].add("openalex")
+        got = [x for x in (cr, dc, oa) if x]
+        seen += got
+        for r in (x for x in got if x["doi"] != doi):
             add("minor", "doi_alias", f"{r['source']} returned DOI {r['doi']} for {doi}")
-        same = [x for x in (cr, dc, oa) if x and x["doi"] == doi]
-        confirmed = [r for r in same if not titled or title_sim(ref["title"], r["title"]) >= 0.9]
+        same = [x for x in got if x["doi"] == doi]
+        confirmed = [r for r in same if not titled or CLASS[tmatch(ref, r)[0]] >= 2]
         if same and not confirmed:
-            add("major", "doi_other_work", f"DOI {doi} resolves to a different work: \"{same[0]['title']}\"")
+            lang = [r for r in same if tmatch(ref, r)[0] == "other" and same_people_and_year(ref, r)]
+            main = [r for r in same if tmatch(ref, r)[0] == "main"]
+            if main:
+                confirmed, probable_only = main, True
+                add("minor", "subtitle", f"title matches \"{main[0]['title']}\" only without a subtitle; confirm by hand")
+            elif lang:
+                confirmed = lang
+                add("minor", "title_language", f"DOI, authors and year agree; the record's title is \"{lang[0]['title']}\" (another language or translation?)")
+            else:
+                add("major", "doi_other_work", f"DOI {doi} resolves to a different work: \"{same[0]['title']}\"")
         pool = confirmed
     if not confirmed and titled:
-        pool = (call(ev, "crossref", crossref_search, ref) or []) + (call(ev, "openalex", openalex_search, ref) or [])
+        pool = []
+        for p, fn in (("crossref", crossref_search), ("openalex", openalex_search)):
+            found = call(ev, p, fn, ref)
+            if found is not None:
+                pool += found
+                ev["missed"].add(p)
+        seen += pool
     ranked = rank(ref, pool)
     top = ranked[0] if ranked else None
-    t = 1.0 if (top and not titled) else (title_sim(ref["title"], top["title"]) if top else 0.0)
-    if top and t >= 0.9:
-        group = [r for r in ranked if r is top or (top["doi"] and r["doi"] == top["doi"]
-                                                  and title_sim(ref["title"], r["title"]) >= 0.9)]
+    cls, t = (("exact", 1.0) if (top and not titled) else (tmatch(ref, top) if top else ("other", 0.0)))
+    if top and (CLASS[cls] >= 1 or top in confirmed):
+        probable_only = probable_only or (CLASS[cls] == 1 and top not in confirmed)
+        if probable_only and top not in confirmed:
+            add("minor", "subtitle", f"title matches \"{top['title']}\" only without a subtitle; confirm by hand")
+        group = [r for r in ranked if r is top or (top["doi"] and r["doi"] == top["doi"] and CLASS[tmatch(ref, r)[0]] >= 1)]
         out["matched"] = top
         out["confirmed_by"] = sorted({f"{r['source']} ({r['via']})" for r in group})
         out["problems"] += author_findings(key, ref, top) + year_findings(key, ref, group)
@@ -525,37 +619,48 @@ def lookup(key, ref):
                 add("minor", "doi_unconfirmed", f"DOI {doi} was not confirmed by a DOI endpoint; matched by title search only")
         elif not doi and top["doi"]:
             add("info", "doi_missing", f"DOI available but not given: {top['doi']}")
-        holders = {r["source"]: r for r in group if r["doi"] == top["doi"]} if top["doi"] else {top["source"]: top}
+        # Retraction and concern: every record that is the same work (title class >= near, or the
+        # confirmed DOI records, and the same first author), whatever DOI it is filed under.
+        holders = [r for r in seen + group if (r in confirmed or r in group or CLASS[tmatch(ref, r)[0]] >= 2)
+                   and (not ref["authors"] or not r["authors"] or author_match(ref["authors"][0], *r["authors"][0]))]
         for p, fn in (("crossref", crossref_by_doi), ("openalex", openalex_by_doi)):
-            if top["doi"] and p not in holders and p not in ev["errors"]:
+            if (top["doi"] and top["doi"] != doi and p not in ev["errors"]       # the cited DOI was asked already
+                    and not any(r["source"] == p and r["doi"] == top["doi"] for r in holders)):
                 r = call(ev, p, fn, top["doi"])
                 if r and r["doi"] == top["doi"]:
-                    holders[p] = r
-        said = sorted(s for s, r in holders.items() if r["retracted"] is True)
+                    holders.append(r)
+        said = sorted({f"{r['source']}" + ("" if r["doi"] in (top["doi"], doi) else f" via {r['doi']}")
+                       for r in holders if r["retracted"] is True})
         failed = [p for p in ("crossref", "openalex") if p in ev["errors"]]
         if said:
             add("critical", "retracted", f"the cited work has been RETRACTED (per {', '.join(said)})")
         if failed:
             add("minor", "retraction_unchecked", f"retraction status unchecked by {', '.join(failed)}: provider failed")
-        elif not said and not any(r["retracted"] is not None for r in holders.values()):
+        elif not said and not any(r["retracted"] is not None for r in holders):
             add("minor", "retraction_unknown", "retraction status unknown: no provider holding this work reports it")
-        ups = set((holders.get("crossref") or {}).get("updates") or [])
+        ups = set().union(*[set(r["updates"] or []) for r in holders]) if holders else set()
         if "expression_of_concern" in ups:
             add("major", "concern", "an expression of concern has been issued (per crossref)")
         if "correction" in ups:
             add("info", "correction", "a correction has been published (per crossref)")
         blocking = [p for p in out["problems"] if p["severity"] in ("major", "critical") and p["code"] not in NOT_METADATA]
-        out["status"] = "metadata_mismatch" if blocking else ("probable_match" if doi and not confirmed else "verified")
-    elif top and t >= 0.75:
+        out["status"] = ("metadata_mismatch" if blocking else
+                         "probable_match" if probable_only or (doi and not confirmed) else "verified")
+    elif top and t >= 0.75 and cls != "diffsub":
         out.update(status="probable_match", matched=top)
         add("minor", "probable", f"closest record is \"{top['title']}\" ({top['source']}); confirm by hand")
-    elif ev["errors"]:
+    elif any(p["code"] == "doi_other_work" for p in out["problems"]):
+        out["status"] = "metadata_mismatch"                # the DOI is real but names another work
+    elif ev["errors"] or ev["handle"]:
         out["status"] = "unverifiable"
-        add("minor", "provider_failed", "could not be verified — " + "; ".join(ev["errors"].values()))
+        why = "; ".join(ev["errors"].values()) or f"DOI {doi} is registered, but no provider returned its metadata"
+        add("minor", "provider_failed", "could not be verified — " + why)
     else:
         out["status"] = "not_found"
-        add("critical", "not_found", f"not found in {', '.join(sorted(ev['queried']))} — possibly fabricated; "
+        add("critical", "not_found", f"not found in {', '.join(sorted(ev['missed']))} — possibly fabricated; "
             "escalate by hand before treating it as fabricated")
+    for p, msg in sorted(ev["errors"].items()):
+        add("info", "provider_unavailable", f"{p} was unavailable for this reference: {msg}")
     return out
 
 def lookup_all(refs):
@@ -566,7 +671,7 @@ def lookup_all(refs):
         except Exception as e:                          # a bug in one reference never stops the batch
             res[k] = {"ref": k, "status": "unverifiable", "matched": None, "confirmed_by": [],
                       "problems": [finding("minor", "checker_error", f"{type(e).__name__}: {e}", k)],
-                      "evidence": {"queried": set(), "errors": {"checker": str(e)}, "handle": None}}
+                      "evidence": {"queried": set(), "errors": {"checker": str(e)}, "handle": None, "missed": set()}}
     return res
 ```
 
@@ -744,8 +849,8 @@ findings a reader acts on.
 |---|---|
 | critical | `not_found` (possibly fabricated, everywhere asked); `retracted`; claim contradicted |
 | major | `doi_unregistered`, `doi_other_work`, `doi_wrong`, `year` (no provider gives the cited year), `author_first`, `author_missing`, `missing_entry`, `concern`; claim not supported |
-| minor | `doi_unconfirmed`, `doi_alias`, `probable`, `provider_failed` (status `unverifiable`), `retraction_unchecked`, `retraction_unknown`, `uncited`, `duplicate_key`; claim partly supported |
-| info | `doi_missing`, `correction`, `year_versions` (online and print years differ), `year_text` (non-numeric year) |
+| minor | `doi_unconfirmed`, `doi_alias`, `subtitle`, `title_language`, `year_unchecked`, `probable`, `provider_failed` (status `unverifiable`), `retraction_unchecked`, `retraction_unknown`, `uncited`, `duplicate_key`; claim partly supported |
+| info | `provider_unavailable`, `doi_missing`, `correction`, `year_versions` (online and print years differ), `year_text` (non-numeric year) |
 
 ## What to hand back
 
@@ -770,6 +875,23 @@ PDFs.
 - Step 3 sees only open-access papers in Europe PMC, and ranks passages by shared words. A
   claim paraphrased with none of the source's vocabulary can rank its best passage low.
 - Word and PDF manuscripts are handled by conversion, not parsed directly.
+
+### Known limits
+
+- **Title language** is inferred, not detected. A wrong DOI whose record shares the cited
+  authors and year, and whose title shares no words with the cited one, would be read as a
+  translation (`title_language`, minor) rather than a different work. Check every
+  `title_language` note by hand.
+- **Subtitles** are split at `:` and `—` only. A subtitle introduced by a full stop or by
+  parentheses is compared as part of the title.
+- **Author order** is checked for the first author only. Authors cited past an `and others`
+  truncation are not checked.
+- **Retraction coverage** is Crossref (with Retraction Watch data) and OpenAlex. A
+  retraction neither has recorded is not seen.
+- **Citation syntax** outside Pandoc, natbib and biblatex is not read: numeric `[1]` styles in
+  converted Word files, `\nocite`, and custom citation macros.
+- **Step 3** finds open-access papers in Europe PMC only, and its passage ranking is
+  word overlap. It can miss a paraphrased claim.
 
 ## Try it
 
@@ -839,11 +961,21 @@ discovery rate across all tests \citep[Fig.~S2]{benjamini1995}. Sequences were a
 Lactate shuttling predicts response to chemotherapy \parencite{henderson2021,fakedoi2020}. % \cite{commented}
 An early report linked vaccination to developmental disorder \citet{wakefield1998, smith2020}.\\ % \cite{alsocommented}
 Credible sets came from the eQTL Catalogue \cite{eqtl2026} and the model was a transformer \cite{vaswani2017}.
+As \citeauthor{eqtl2026} note \citealp[p.~3]{benjamini1995}; see \parencites[see][]{altschul1990}{ioannidis2005} and \citet*{vaswani2017}.
+EOF
+cat > notes.qmd <<'EOF'
+---
+title: "Quarto notes"
+---
+$$\frac{a}{b} \quad \text{raw LaTeX}$$ About 50% activity [@vaswani2017]. Braced @{love2014} and
+Unicode keys [@müller2020; @çelik_2019]. Mail lab@uni.edu, then @benjamini1995 says so.
 EOF
 python3 - <<'EOF'
 from citecheck import *
 refs, dups = parse_bib(open("refs.bib").read())
-cites = find_citations(open("paper.tex").read())
+cites = find_citations(open("paper.tex").read(), latex=True)
+qmd = [c["key"] for c in find_citations(open("notes.qmd").read())]
+assert qmd == ["vaswani2017", "love2014", "müller2020", "çelik_2019", "benjamini1995"], qmd
 issues = consistency(refs, dups, cites)
 lk = lookup_all(refs)
 md, rows = build_report("paper", refs, issues, lk)
@@ -852,7 +984,8 @@ assert not any(r["evidence"]["errors"] for r in lk.values()), \
     f"a provider failed; rerun before reading the result: {[r['evidence']['errors'] for r in lk.values()]}"
 
 assert [c["key"] for c in cites] == ["ioannidis2005", "benjamini1995", "altschul1990", "henderson2021",
-    "fakedoi2020", "wakefield1998", "smith2020", "eqtl2026", "vaswani2017"], [c["key"] for c in cites]
+    "fakedoi2020", "wakefield1998", "smith2020", "eqtl2026", "vaswani2017", "eqtl2026", "benjamini1995",
+    "altschul1990", "ioannidis2005", "vaswani2017"], [c["key"] for c in cites]
 assert {(x["ref"], x["code"], x["severity"]) for x in issues} == {("smith2020", "missing_entry", "major"),
                                                                     ("love2014", "uncited", "minor")}
 EXPECT = {
@@ -907,17 +1040,23 @@ EOF
 - **The first assertion fails on purpose if any provider errored.** A run during an outage is
   not a result. Rerun it.
 - *Observed 2026-12-13* (drift to investigate, not a bug):
-  - Counts: 9 references; 3 critical, 5 major, 3 minor and 3 info findings.
-  - `eqtl2026` draws two of the minors: OpenAlex files the Zenodo record under another version
-    DOI (`doi_alias`), and no provider reports its retraction status (`retraction_unknown`).
+  - Counts: 9 references; 3 critical, 5 major, 2 minor and 3 info findings.
+  - `eqtl2026` draws one of the minors: OpenAlex files the Zenodo record under another version
+    DOI (`doi_alias`).
   - The claim check's top passage is the paper's summary sentence on smaller studies and
     smaller effect sizes.
 
 **Stubbed failures.** The boundary rules, run with no network. Each must hold:
 - Every unusable answer gives `unverifiable`, never `not_found`: a 404 on search, 202, 429,
   503, timeouts, an error envelope with empty items, `{}` items, an HTML body, an empty body,
-  and a non-JSON Handle 404.
-- A Crossref retraction survives a malformed OpenAlex record.
+  a non-JSON Handle 404, an HTML 404 on the Crossref DOI route, and a registered DOI whose
+  DataCite record is unavailable.
+- Retractions survive: one from Crossref despite a malformed OpenAlex record, and one OpenAlex
+  files under an alias DOI.
+- A companion paper with a different subtitle is a different work. A dropped subtitle is
+  `probable_match`. A title in another language, with DOI, authors and year agreeing, is
+  `verified` with a `title_language` note.
+- A missing year gives `year_unchecked`, and each failed provider gives `provider_unavailable`.
 - `Retry-After` is honoured as seconds and as an HTTP-date.
 
 ```bash
@@ -951,20 +1090,43 @@ for name, crossref in cases.items():
     r = cc.lookup("x", ref)
     assert r["status"] == "unverifiable" and not [p for p in r["problems"] if p["severity"] == "critical"], (name, r)
     print(f"{name:15s} -> unverifiable")
-# Handle answers a DOI with an HTML 404: unverifiable, never "code 100".
-plan(404, (404, "<html>Not Found</html>"), 404, (200, '{"status":"ok","message":{"items":[]}}'), ok_oa)
-r = cc.lookup("x", dict(ref, doi="10.1/abc"))
-assert r["status"] == "unverifiable" and not any(p["code"] == "doi_unregistered" for p in r["problems"]), r
-print("Handle HTML 404  -> unverifiable")
-# Crossref holds the DOI and says retracted; OpenAlex sends is_retracted as a string.
-work = {"title": ["Serine synthesis buffers redox stress"], "author": [{"family": "Okafor"}],
-        "issued": {"date-parts": [[2020]]}, "DOI": "10.1/x", "updated-by": [{"type": "retraction"}]}
-bad_oa = {"id": "W1", "title": "Serine synthesis buffers redox stress", "is_retracted": "false"}
-plan((200, json.dumps({"status": "ok", "message": work})), (200, json.dumps(bad_oa)))
-r = cc.lookup("x", dict(ref, doi="10.1/x"))
-codes = {p["code"] for p in r["problems"]}
-assert {"retracted", "retraction_unchecked"} <= codes and r["status"] == "verified", r["problems"]
-print("Crossref retraction kept; malformed OpenAlex named as unchecked")
+NF = (404, "Resource not found.")                   # Crossref's own clean miss
+EMPTY_CR = (200, '{"status":"ok","message":{"items":[]}}')
+def cr_work(title, doi="10.1/x", year=2020, **extra):
+    m = {"title": [title], "author": [{"family": "Okafor"}], "DOI": doi, **extra}
+    if year: m["issued"] = {"date-parts": [[year]]}
+    return (200, json.dumps({"status": "ok", "message": m}))
+def oa_work(title, doi="10.1/x", retracted=False):
+    return (200, json.dumps({"id": "W1", "title": title, "doi": f"https://doi.org/{doi}", "publication_year": 2020,
+                             "is_retracted": retracted, "authorships": [{"author": {"display_name": "Ngozi Okafor"}}]}))
+def check(name, cited, responses, status, must=(), must_not=()):
+    plan(*responses)
+    r = cc.lookup("x", dict(ref, **cited))
+    codes = {p["code"] for p in r["problems"]}
+    assert r["status"] == status and set(must) <= codes and not codes & set(must_not), (name, r["status"], r["problems"])
+    print(f"{name:34s} -> {status} {sorted(set(must))}")
+T = "Serine synthesis buffers redox stress"
+check("Handle HTML 404", {"doi": "10.1/abc"}, [NF, (404, "<html>Not Found</html>"), 404, EMPTY_CR, ok_oa],
+      "unverifiable", must_not={"doi_unregistered", "not_found"})
+check("Crossref DOI route HTML 404", {"doi": "10.1/abc"}, [(404, "<html>gateway</html>"), 404, EMPTY_CR, ok_oa],
+      "unverifiable", must={"provider_unavailable"}, must_not={"not_found"})
+check("Handle registered, DataCite down", {"doi": "10.1/abc"}, [NF, (200, '{"responseCode":1}'), *[503] * 4, 404, EMPTY_CR, ok_oa],
+      "unverifiable", must={"provider_unavailable"}, must_not={"not_found"})
+check("retraction via Crossref; OpenAlex malformed", {"doi": "10.1/x"},
+      [cr_work(T, **{"updated-by": [{"type": "retraction"}]}), (200, json.dumps({"id": "W1", "title": T, "is_retracted": "false"}))],
+      "verified", must={"retracted", "retraction_unchecked", "provider_unavailable"})
+check("retraction from an OpenAlex alias DOI", {"doi": "10.1/x"}, [cr_work(T), oa_work(T, doi="10.1/canonical", retracted=True)],
+      "verified", must={"retracted", "doi_alias"})
+check("companion paper: different subtitle", {"doi": "10.1/x", "title": T + ": part A"},
+      [cr_work(T + ": part B"), 404, (200, json.dumps({"status": "ok", "message": {"items": [
+          json.loads(cr_work(T + ": part B")[1])["message"]]}})), ok_oa],
+      "metadata_mismatch", must={"doi_other_work"}, must_not={"not_found"})
+check("subtitle dropped in the citation", {"doi": "10.1/x"}, [cr_work(T + ": a cohort study"), 404],
+      "probable_match", must={"subtitle"})
+check("title in another language", {"doi": "10.1/x"}, [cr_work("La synthese de la serine tamponne le stress"), 404],
+      "verified", must={"title_language"}, must_not={"doi_other_work", "not_found"})
+check("no year from any provider", {"doi": "10.1/x"}, [cr_work(T, year=None), *[503] * 4],
+      "verified", must={"year_unchecked", "provider_unavailable"})
 # Retry-After: seconds, then an HTTP-date two minutes out.
 when = email.utils.formatdate(time.time() + 120, usegmt=True)
 waits.clear(); plan((429, {"Retry-After": "90"}), (429, {"Retry-After": when}), (200, '{"status":"ok","message":{"items":[]}}'), ok_oa)
