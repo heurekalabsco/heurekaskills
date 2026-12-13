@@ -106,7 +106,8 @@ rules are derived from the original. Its bundled scripts were not ported
 (this registry publishes documentation only); the inline code was written
 for this registry against the live Crossref, OpenAlex, DataCite, DOI Handle
 and Europe PMC APIs. Only the skill's own folder was used, under the MIT
-licence file it carries:
+licence file it carries. That licence text ships with the skill as
+skills/citation-checker/LICENSE.txt:
 
   skills/citation-checker
 
