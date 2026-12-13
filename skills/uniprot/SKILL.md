@@ -1,20 +1,20 @@
 ---
 name: uniprot
-description: Look up proteins in UniProtKB — fetch an entry, search by gene and organism, map identifiers, and stream a proteome to disk — with merged, demerged and deleted accessions, synonym collisions and release drift handled rather than silently passed through.
+description: Look up UniProtKB proteins — fetch entries, search by gene, map IDs, stream proteomes, read catalytic activity with its Rhea reaction and physiological direction — handling merged, demerged and deleted accessions, synonym clashes and release drift.
 category: data
 license: CC-BY-4.0
 author: Heureka Labs
-version: 1.0.0
+version: 1.1.0
 tags: [public-data, uniprot, proteomics, sequences, fasta]
-covers: [uniprot, uniprotkb, swiss-prot, trembl, reviewed, protein sequence, protein annotation, accession, isoform, gene symbol, gene name, id mapping, identifier mapping, ensembl, pdb cross-reference, alphafold cross-reference, proteome, reference proteome, human, mouse, e. coli, all organisms, fasta, tsv, post-translational modification, phosphorylation, subcellular location, protein function, embl-ebi, sib]
+covers: [uniprot, uniprotkb, swiss-prot, trembl, reviewed, protein sequence, protein annotation, accession, isoform, gene symbol, gene name, id mapping, identifier mapping, ensembl, pdb cross-reference, alphafold cross-reference, proteome, reference proteome, human, mouse, e. coli, fasta, tsv, post-translational modification, phosphorylation, catalytic activity, rhea, physiological direction, subcellular location, protein function]
 papers: [PMID:39552041]
 access: [open]
-datasets: ["https://rest.uniprot.org/uniprotkb/P04637.json", "https://rest.uniprot.org/uniprotkb/search?query=organism_id:9606%20AND%20reviewed:true&size=0"]
+datasets: ["https://rest.uniprot.org/uniprotkb/P04637.json", "https://rest.uniprot.org/uniprotkb/P00338.json?fields=accession,cc_catalytic_activity", "https://rest.uniprot.org/uniprotkb/P51668.json?fields=accession,cc_catalytic_activity", "https://rest.uniprot.org/uniprotkb/search?query=organism_id:9606%20AND%20reviewed:true&size=0"]
 allowed-tools: Read, Write, Edit, Bash
 verified:
-  date: 2026-11-06
-  against: UniProt REST release 2026_04 (04-November-2026, API deployment 05-November-2026); FTP current_release 2026_03 / Python 3.12.9 standard library only / curl 8 / macOS arm64
-  executed: 7
+  date: 2026-12-13
+  against: UniProt REST release 2026_04 (04-November-2026); FTP current_release 2026_04 / Python 3.14 standard library only / curl 8 / macOS arm64
+  executed: 8
   unverified: 0
 ---
 
@@ -431,6 +431,119 @@ features 1394 {'DNA binding': 1, 'Modified residue': 30, 'Natural variant': 1363
 DNA binding 102 - 292 | modified residues checked 19
 ```
 
+## Catalytic activity — which reaction, and which way it runs
+
+The catalytic-activity comment says what an enzyme does: the reaction, its Rhea id, its EC
+number, the evidence, and — where curators have it — the **physiological direction**. Without
+the direction you can't tell whether an enzyme makes a metabolite or consumes it. Request it
+with the field `cc_catalytic_activity`. It's a free-text comment, so it's absent from the
+default TSV columns and from most `fields=` lists you'll copy elsewhere.
+
+**Use JSON.** Each activity is one `CATALYTIC ACTIVITY` comment with a `reaction` (`name`,
+`reactionCrossReferences` holding one Rhea id and the participants' ChEBI ids, `ecNumber`,
+`evidences`) and, when known, a `physiologicalReactions` list. Each entry in that list has a
+`directionType` (`left-to-right` or `right-to-left`), its **own** Rhea id and its own
+evidence. The TSV packs the same content into one cell
+(`Reaction=…; Xref=Rhea:RHEA:23444, ChEBI:…; EC=1.1.1.27; Evidence={…}; PhysiologicalDirection=left-to-right; Xref=Rhea:RHEA:23445; …`),
+with several activities joined by `CATALYTIC ACTIVITY:`. You can parse it, but every
+separator also appears inside reaction names.
+
+How to read the result:
+
+- **No direction means UniProt doesn't say.** An activity without `physiologicalReactions`
+  isn't annotated as reversible. It's unannotated. Don't infer a direction from it, and don't
+  treat the enzyme as running both ways.
+- **Two directions means both are stated as physiological.** LDHA (`P00338`) lists
+  lactate → pyruvate and pyruvate → lactate, each with its own evidence. This is an
+  annotation that both occur in vivo, which is a stronger statement than "no direction".
+- **Each direction carries a different Rhea id from the reaction.** Rhea gives every
+  reaction four ids: the undirected master (`RHEA:23444`), left-to-right (`+1`), right-to-left
+  (`+2`) and bidirectional (`+3`). The reaction cross-reference is the master, and each
+  direction points at its directed id (`RHEA:23445`, `RHEA:23446`). Join on the id that matches
+  the question you're asking. `chebi-rhea` explains the four ids under "Reactions — four ids
+  each, and which way they run".
+- **Some activities have no Rhea id at all.** Ubiquitin transfers between E1, E2 and E3
+  enzymes are written as free text with an EC number only (UBE2D1, `P51668`). Code that
+  indexes `reactionCrossReferences[0]` will crash on these or pick up a ChEBI id. Select
+  by `database == "Rhea"` and allow none.
+- **Left and right are as written in the equation, not substrate and product.** LDHA's
+  2-hydroxyglutarate activity is written `(S)-2-hydroxyglutarate + NAD(+) = 2-oxoglutarate + …`
+  and annotated `right-to-left`: the enzyme makes (S)-2-hydroxyglutarate from 2-oxoglutarate.
+
+The block parses each activity into one record and summarises a whole reviewed proteome:
+
+```python
+import json
+import urllib.parse
+from uniprot_rest import REST, call, get_entry
+
+
+def activities(entry):
+    """One dict per CATALYTIC ACTIVITY comment: reaction, Rhea master id, EC, evidence, directions."""
+    out = []
+    for c in entry.get("comments", []):
+        if c["commentType"] != "CATALYTIC ACTIVITY":
+            continue
+        rx = c["reaction"]
+        rhea = [x["id"] for x in rx.get("reactionCrossReferences", []) if x["database"] == "Rhea"]
+        out.append({
+            "reaction": rx["name"],
+            "rhea": rhea[0] if rhea else None,                       # None is common: see UBE2D1
+            "ec": rx.get("ecNumber"),
+            "evidence": sorted({e["evidenceCode"] for e in rx.get("evidences", [])}),
+            "directions": [(p["directionType"], p["reactionCrossReference"]["id"],
+                            sorted({e["evidenceCode"] for e in p.get("evidences", [])}))
+                           for p in c.get("physiologicalReactions", [])],   # [] = not stated
+        })
+    return out
+
+
+for acc in ("P00338", "P51668"):
+    e = get_entry(acc, fields=["accession", "gene_primary", "cc_catalytic_activity"])
+    for a in activities(e):
+        print(acc, a["rhea"], a["ec"], a["directions"] or "direction not stated", "|", a["reaction"][:60])
+
+# a whole proteome: how many activities carry a direction (rat: 10116; human 9606 is ~2x larger)
+q = "reviewed:true AND organism_id:10116 AND cc_catalytic_activity:*"
+status, headers, body = call("uniprotkb/stream", {"query": q, "fields": "accession,cc_catalytic_activity", "format": "json"})
+entries = json.loads(body)["results"]
+acts = [a for e in entries for a in activities(e)]
+print("release", headers["X-UniProt-Release"], "| enzymes", len(entries),
+      "| with a directed activity", sum(any(a["directions"] for a in activities(e)) for e in entries))
+print("activities", len(acts), "| with Rhea", sum(a["rhea"] is not None for a in acts),
+      "| directed", sum(bool(a["directions"]) for a in acts),
+      "| both directions", sum(len(a["directions"]) == 2 for a in acts),
+      "| directed without Rhea", sum(bool(a["directions"]) and a["rhea"] is None for a in acts))
+```
+
+On 2026-12-13, release 2026_04:
+
+```
+P00338 RHEA:23444 1.1.1.27 [('left-to-right', 'RHEA:23445', ['ECO:0000269']), ('right-to-left', 'RHEA:23446', ['ECO:0000269'])] | (S)-lactate + NAD(+) = pyruvate + NADH + H(+)
+P00338 RHEA:57172 None [('right-to-left', 'RHEA:57174', ['ECO:0000269'])] | (S)-2-hydroxyglutarate + NAD(+) = 2-oxoglutarate + NADH + H(
+P51668 None 2.3.2.23 direction not stated | S-ubiquitinyl-[E1 ubiquitin-activating enzyme]-L-cysteine + 
+P51668 None 2.3.2.24 direction not stated | S-ubiquitinyl-[E1 ubiquitin-activating enzyme]-L-cysteine + 
+release 2026_04 | enzymes 2762 | with a directed activity 1140
+activities 9119 | with Rhea 8721 | directed 5386 | both directions 140 | directed without Rhea 0
+```
+
+Reviewed entries with a catalytic activity, release 2026_04, counted on 2026-12-13 with the
+same query and organism ids 9606, 10090 and 10116:
+
+| organism | enzymes | with ≥1 directed activity | activities | with Rhea | directed |
+|---|---|---|---|---|---|
+| human | 4,872 | 1,936 | 14,735 | 13,867 | 8,504 |
+| mouse | 4,709 | 1,792 | 13,570 | 12,757 | 7,477 |
+| rat | 2,762 | 1,140 | 9,119 | 8,721 | 5,386 |
+
+So about 60% of human activities that have a Rhea id state a direction, and about 40% don't.
+Every directed activity has a Rhea id.
+
+**In bulk, use Rhea's file instead.** For every Swiss-Prot protein at once, Rhea's
+`rhea2uniprot_sprot.tsv` lists each protein–reaction pair with its direction (`LR`, `RL`, or
+`UN` for unstated). The `chebi-rhea` skill reads it (`rhea_by_uniprot`), so use that skill
+rather than streaming every proteome from UniProt.
+
 ## Get the files
 
 **A set of entries, through the API.** `/uniprotkb/stream` returns every row of a query in one
@@ -527,7 +640,8 @@ the same source. The FTP site also serves `previous_releases/` for pinning an ex
 ## Try it
 
 **Data.** UniProtKB entry `P04637` (cellular tumour antigen p53, human) and the reviewed human
-set, read live from `https://rest.uniprot.org`. CC BY 4.0, no account. Reachable on 2026-11-06.
+set, plus LDHA (`P00338`) and UBE2D1 (`P51668`) for catalytic activity, read live from
+`https://rest.uniprot.org`. CC BY 4.0, no account. Reachable on 2026-12-13.
 
 **Run.** Self-contained; Python 3.9+ standard library only. It walks through each trap above
 and asserts the behaviour.
@@ -611,6 +725,28 @@ for acc, want in (("TP53", 400), ("Q00000", 404)):
     code, _, body = get(f"uniprotkb/{acc}.json")
     assert code == want, (acc, code)
     print(f"{acc:15}: {code}", json.loads(body)["messages"][0])
+
+# 8. catalytic activity: each direction has its own Rhea id; some activities have no Rhea id
+def catalytic(acc):
+    _, _, body = get(f"uniprotkb/{acc}.json", fields="accession,cc_catalytic_activity")
+    return [c for c in json.loads(body)["comments"] if c["commentType"] == "CATALYTIC ACTIVITY"]
+
+
+def rhea_of(c):
+    ids = [x["id"] for x in c["reaction"].get("reactionCrossReferences", []) if x["database"] == "Rhea"]
+    return ids[0] if ids else None
+
+
+ldha = {rhea_of(c): c for c in catalytic("P00338")}
+for master, c in ldha.items():
+    for p in c.get("physiologicalReactions", []) if master else []:            # LR is master+1, RL is master+2
+        step = {"left-to-right": 1, "right-to-left": 2}[p["directionType"]]
+        assert int(p["reactionCrossReference"]["id"].split(":")[1]) == int(master.split(":")[1]) + step
+hg = [(p["directionType"], p["reactionCrossReference"]["id"]) for p in ldha["RHEA:57172"]["physiologicalReactions"]]
+assert hg == [("right-to-left", "RHEA:57174")]               # LDHA makes (S)-2-hydroxyglutarate
+ub = catalytic("P51668")
+assert ub and all(rhea_of(c) is None and not c.get("physiologicalReactions") and c["reaction"].get("ecNumber") for c in ub)
+print("P00338 activities:", len(ldha), "| 2-HG direction", hg, "| P51668 activities without Rhea:", len(ub))
 ```
 
 **Expect**
@@ -626,8 +762,12 @@ Invariants — these hold across releases, and a failure means the skill is wron
 - The FASTA stream for reviewed human TP53 with isoforms has the canonical record first and
   only `P04637` accessions; the search count is 1.
 - A gene symbol in the accession slot is a **400**; a well-formed absent accession is a **404**.
+- Every physiological direction on LDHA (`P00338`) points at its reaction's master Rhea id
+  plus 1 (left-to-right) or plus 2 (right-to-left). Its 2-hydroxyglutarate activity
+  (`RHEA:57172`) is annotated right-to-left only, as `RHEA:57174`.
+- UBE2D1 (`P51668`) has catalytic activities with an EC number, no Rhea id and no direction.
 
-Observed on 2026-11-06 against release 2026_04 — these move with releases, so a mismatch is
+Observed on 2026-11-06 (steps 1–7) and 2026-12-13 (step 8) against release 2026_04 — these move with releases, so a mismatch is
 drift to investigate:
 
 ```
@@ -641,6 +781,7 @@ gene_exact:ARP1: ['ANGPTL1', 'ARFRP1', 'NR2F2', 'PITX2']
 TP53 + isoforms: 9 FASTA records: ['P04637', 'P04637-2', 'P04637-3', 'P04637-4'] ...
 TP53           : 400 The 'accession' value has invalid format. It should be a valid UniProtKB accession
 Q00000         : 404 Resource not found
+P00338 activities: 2 | 2-HG direction [('right-to-left', 'RHEA:57174')] | P51668 activities without Rhea: 2
 ```
 
 ## Sources
