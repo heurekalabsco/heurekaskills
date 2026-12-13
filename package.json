@@ -18,7 +18,8 @@
     "corroborate-selftest": "./scripts/corroborate-selftest.sh",
     "refresh-gate": "node scripts/is-verification-refresh.js",
     "refresh-gate-selftest": "node scripts/refresh-gate-selftest.js",
-    "section-selftest": "node scripts/section-selftest.js"
+    "section-selftest": "node scripts/section-selftest.js",
+    "gh-token-selftest": "node scripts/gh-token-selftest.mjs"
   },
   "dependencies": {
     "js-yaml": "^4.1.0"

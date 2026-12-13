@@ -232,11 +232,45 @@ const provenance = (startUrl, finalHref) => {
   }
 };
 
-async function once(url, method) {
+// CI passes its GITHUB_TOKEN so a shared runner IP that has used up GitHub's anonymous
+// allowance still gets a verdict on GitHub API URLs (#482). Three limits, each a control:
+//
+// 1. Only to a request whose own URL is https://api.github.com. Redirects are followed by hand
+//    (redirect: 'manual'), one call to once() per hop, so a hop to any other host is a fresh
+//    request without it. Never widen this to contributor-declared hosts: `datasets:` is
+//    written by outside contributors.
+// 2. Only as a retry after GitHub has answered the ANONYMOUS request with a rate limit. The
+//    question this script answers is whether a reader with no account can fetch the URL, and
+//    an authenticated 200 does not answer it: an endpoint that needs any login (a 401 to an
+//    anonymous caller) would read as live. Anonymous first keeps every verdict anonymous
+//    except the ones a rate limit would otherwise have left with no verdict at all, and those
+//    are marked `authenticated: true` in the report.
+// 3. Only a token of visible ASCII. fetch rejects a header value with a newline and quotes it
+//    in the error, which this script copies into the report.
+const ghToken = () => {
+  const t = process.env.GITHUB_TOKEN;
+  return t && /^[\x21-\x7e]+$/.test(t) ? t : null;
+};
+// Belt and braces for limit 3: never let the token's text reach a report or a log.
+const redactToken = (text) => {
+  const t = process.env.GITHUB_TOKEN;
+  return t ? text.split(t).join('[redacted]') : text;
+};
+const ghAuthHeader = (url) => {
+  const token = ghToken();
+  if (!token) return {};
+  let u;
+  try { u = new URL(url); } catch { return {}; }
+  return u.protocol === 'https:' && u.host === 'api.github.com' && !u.username && !u.password
+    ? { Authorization: `Bearer ${token}` }
+    : {};
+};
+
+async function once(url, method, { auth = false } = {}) {
   const ctl = new AbortController();
   const timer = setTimeout(() => ctl.abort(), TIMEOUT_MS);
   try {
-    const headers = { 'User-Agent': UA, Accept: '*/*' };
+    const headers = { 'User-Agent': UA, Accept: '*/*', ...(auth ? ghAuthHeader(url) : {}) };
     if (method === 'GET') headers.Range = 'bytes=0-0';
     return await fetch(url, { method, redirect: 'manual', signal: ctl.signal, headers });
   } finally {
@@ -246,6 +280,7 @@ async function once(url, method) {
 
 async function probeOnce(startUrl) {
   let url = startUrl;
+  let authenticated = false; // sticky across hops: any authenticated hop marks the verdict
   for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
     let u;
     try { u = new URL(url); } catch { return { state: 'dead', reason: `not a valid URL: ${url}` }; }
@@ -274,11 +309,16 @@ async function probeOnce(startUrl) {
       // both verbs and is still reported dead. What it costs is one extra ranged GET on a
       // truly-404 URL, which is the cheap direction to be wrong in.
       if ([400, 403, 404, 405, 406, 501].includes(res.status)) res = await once(u.href, 'GET');
+      // Limit 2 above: the token only ever answers a rate limit, never a first request.
+      if (isRateLimited(u, res) && ghAuthHeader(u.href).Authorization) {
+        res = await once(u.href, 'GET', { auth: true });
+        authenticated = true;
+      }
     } catch (e) {
       return {
         state: 'transient',
         status: 0,
-        reason: e.name === 'AbortError' ? `timeout after ${TIMEOUT_MS}ms` : String(e.message || e),
+        reason: e.name === 'AbortError' ? `timeout after ${TIMEOUT_MS}ms` : redactToken(String(e.message || e)),
       };
     }
 
@@ -291,7 +331,7 @@ async function probeOnce(startUrl) {
       continue;
     }
 
-    const where = provenance(startUrl, u.href);
+    const where = { ...provenance(startUrl, u.href), ...(authenticated ? { authenticated: true } : {}) };
 
     // Transient BEFORE gated, and the order is the whole point. A 429 or 5xx says nothing
     // about whether a host has added a login — it says the host would not answer this time.

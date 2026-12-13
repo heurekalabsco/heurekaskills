@@ -1,0 +1,28 @@
+// Self-test for the GitHub token rules in check-datasets.js (#482): the token goes only to
+// api.github.com, only as a retry after an anonymous rate limit, and never into a report.
+// Run: node scripts/gh-token-selftest.mjs   (no network; fetch is stubbed)
+import assert from 'node:assert/strict'; import fs from 'node:fs';
+const source = fs.readFileSync(new URL("./check-datasets.js", import.meta.url), 'utf8');
+const impl = source.slice(source.indexOf('function looksLikeLogin('), source.indexOf('async function probe(url)'));
+const probeOnce = new Function('rejectIfInternal', impl + 'const TIMEOUT_MS=100;const MAX_REDIRECTS=5;const UA="t";const LOGIN_RE=/(?:login)/i;const LOGIN_QUERY_RE=/(?:login)/i;return probeOnce;')(async () => null);
+let sent = [];
+const run = async (url, responder) => { sent = []; globalThis.fetch = async (u, o) => { const h = new Headers(o.headers); sent.push({ u, auth: h.get('authorization') }); return responder(u, h); }; return probeOnce(url); };
+const J = { 'content-type': 'application/json' };
+const GH = 'https://api.github.com/repos/a/b/tags';
+process.env.GITHUB_TOKEN = 'tok123';
+let r, bad = 0; const check = (name, cond) => { if (!cond) { bad++; console.log('FAIL', name, JSON.stringify(r), JSON.stringify(sent)); } };
+r = await run(GH, () => new Response('[]', { status: 200, headers: J }));
+check('A anon 200 ok, no auth', r.state === 'ok' && sent.every(s => !s.auth) && !r.authenticated);
+r = await run(GH, (u, h) => new Response('{}', { status: h.get('authorization') ? 200 : 401, headers: J }));
+check('B login-gated endpoint stays dead, token never sent', r.state === 'dead' && sent.every(s => !s.auth));
+r = await run(GH, (u, h) => h.get('authorization') ? new Response('[]', { status: 200, headers: J }) : new Response('{}', { status: 403, headers: { ...J, 'x-ratelimit-remaining': '0' } }));
+check('C rate limit -> authenticated retry ok, marked', r.state === 'ok' && r.authenticated === true && sent.filter(s => s.auth).length === 1 && sent.at(-1).auth === 'Bearer tok123');
+r = await run('https://example.org/x', (u, h) => new Response('{}', { status: 403, headers: { ...J, 'x-ratelimit-remaining': '0' } }));
+check('D other host rate-limit-shaped 403: no token', sent.every(s => !s.auth));
+r = await run(GH, (u, h) => h.get('authorization') ? Response.redirect('https://example.org/elsewhere', 302) : new Response('{}', { status: 403, headers: { ...J, 'retry-after': '60' } }));
+check('E authenticated retry redirects off-host: next hop anonymous', sent.length >= 3 && sent.filter(s => !s.u.startsWith('https://api.github.com')).every(s => !s.auth));
+process.env.GITHUB_TOKEN = 'bad\ntoken';
+r = await run(GH, () => { throw new TypeError('Invalid header value: "Bearer bad\ntoken"'); });
+check('F malformed token: no header, redacted', sent.every(s => !s.auth) && !JSON.stringify(r).includes('bad\\ntoken') && !JSON.stringify(r).includes('bad\ntoken'));
+console.log(bad ? `${bad} FAILED` : 'all 6 cases pass');
+process.exit(bad ? 1 : 0);
