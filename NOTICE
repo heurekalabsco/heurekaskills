@@ -94,3 +94,25 @@ project:
   Copyright (c) 2024, Pachter Lab
   Licensed under the BSD 2-Clause License
   Source: https://github.com/pachterlab/paperpush
+
+-----------------------------------------------------------------------
+sciwrite (Lorena A. Barba)
+-----------------------------------------------------------------------
+
+The following skill is adapted from the sciwrite Agent Skill and is
+redistributed under CC-BY-4.0. Frontmatter has been rewritten for this
+registry and the instructional text rewritten and condensed; its review
+modes, the five passes, the severity scale and the section guidance are
+derived from that project. The Try it block reuses two cases from the
+project's CC BY test passages: the "45 of 48 (92%)" planted error and
+the "39 of 44 (89%)" decoy. The method credits Kristin Sainani, Writing
+in the Sciences (Stanford; CC BY lectures). The pre-scan tool and the
+rest of the Try it checks were written for this registry; the upstream
+evaluation harness (BSD-3-Clause) is not included:
+
+  skills/sciwrite
+
+  sciwrite
+  Copyright (c) 2026 Lorena A. Barba
+  Licensed under CC-BY-4.0 (https://creativecommons.org/licenses/by/4.0/)
+  Source: https://github.com/labarba/sciwrite
