@@ -29,10 +29,9 @@ the NDC package codes and RxNorm concepts each label covers.
 **What you need: nothing.** No account, key or click-through. The code here uses only the
 Python standard library.
 
-**This skill retrieves and quotes labels. It gives no clinical, dosing or prescribing
-advice, and nothing it prints should be read as such.** A label is the manufacturer's
-regulated text at one moment; for any decision about a patient, the current label read by a
-qualified person is the source.
+**This skill retrieves the label text that manufacturers submitted, as DailyMed publishes
+it.** It does not establish a product's FDA approval status, or whether a label applies to
+any particular patient, and it gives no clinical, dosing or prescribing advice.
 
 ## DailyMed or `openfda`?
 
@@ -94,8 +93,11 @@ was measured on 2026-12-13.
   which is a real empty result. An unknown set id on `history` or `ndcs` is also a 200, with
   empty strings in `setid` and `title`, so it reads as a label with no versions unless you
   check. The same set id on `spls/{setid}.xml` is a 404 with an empty body. The helper turns
-  both unknown-set-id shapes into `NotFound`, and any HTTP error, timeout or non-JSON body
-  into `DailyMedError`. Neither is ever returned as "nothing found".
+  both unknown-set-id shapes into `NotFound`. Everything else that is not a well-formed
+  answer raises `DailyMedError`: an HTTP error (including a 404 on a JSON route, which
+  answers unknown ids with 200), a timeout or interrupted read, a non-JSON body, a `data`
+  field of the wrong type, a record missing its documented fields, or an XML document for a
+  different set id or with no sections. None of these is ever returned as "nothing found".
 - **An unknown path redirects to an HTML page** (HTTP 302, then 200). Parsing it as JSON
   fails, and the helper reports that as an error.
 - **`drug_name` is a case-insensitive prefix match on brand and generic names.**
@@ -104,13 +106,17 @@ was measured on 2026-12-13.
   KEYTRUDA QLEX. Join on set id, NDC or RxCUI once you have them, never on a title string.
 - **NDCs must be in the labeller's 10-digit dashed form.** `ndc=78206-180-01` finds the
   ZOCOR label. The 11-digit form `78206-0180-01` and the undashed `7820618001` both return
-  an empty list, with no error.
+  an empty list, with no error. A 10-digit NDC comes in three layouts (4-4-2, 5-3-2,
+  5-4-1), and the 11-digit form pads the short segment with a leading zero. Other sources
+  (claims data, RxNorm) often use the 11-digit form, so convert back before searching here.
 - **An RxCUI search finds only the labels mapped to that exact concept.** The branded
   concept 104490 (simvastatin 10 MG Oral Tablet [Zocor]) returns one label. The clinical
   concept 312961 (simvastatin 20 MG Oral Tablet) returns 77 labels.
 - **`pagesize` is capped at 100.** Larger values return 100 records without comment. A page
-  past the end is an empty list with the real `total_elements`. The helper pages until it
-  has `total_elements` records and fails if it ends with a different number.
+  past the end is an empty list with the real `total_elements`. The helper keeps the total
+  from page 1 and raises if it changes while paging, if a record repeats, if paging runs
+  past the last page, or if the count collected differs from the total. A search that
+  returns while DailyMed is publishing an update can fail this way; run it again.
 - **Only the current version is served.** `spls/{setid}.xml` has no version parameter.
   `history` lists the versions DailyMed published, newest first, which is not every number:
   ZOCOR lists 8 versions up to 11, and KEYTRUDA lists 105 up to 229. Save the XML you read if
@@ -127,7 +133,9 @@ The helper module (save as `dailymed.py`):
 ```python
 """DailyMed v2 web services and SPL documents. Python standard library only."""
 import csv
+import http.client
 import io
+import math
 import json
 import re
 import socket
@@ -141,6 +149,7 @@ import zipfile
 BASE = "https://dailymed.nlm.nih.gov/dailymed/services/v2"
 UA = {"User-Agent": "heurekaskills-dailymed/1.0"}
 V3 = "{urn:hl7-org:v3}"
+LOINC = "2.16.840.1.113883.6.1"   # the code system SPL section and document codes use
 # The documented /spls filters. DailyMed ignores any other parameter and answers with
 # the whole database, so a misspelled filter must be refused here, not sent.
 SPLS_FILTERS = {
@@ -170,7 +179,8 @@ def fetch(url, tries=3):
                 return 404, b""
             if e.code not in (429, 500, 502, 503, 504) or attempt == tries - 1:
                 raise DailyMedError(f"HTTP {e.code} from {url}") from e
-        except (urllib.error.URLError, socket.timeout, TimeoutError, ConnectionError) as e:
+        except (urllib.error.URLError, http.client.HTTPException, socket.timeout,
+                TimeoutError, ConnectionError) as e:
             if attempt == tries - 1:
                 raise DailyMedError(f"request failed for {url}: {e}") from e
         time.sleep(2 * 2 ** attempt)
@@ -179,8 +189,8 @@ def fetch(url, tries=3):
 def get_json(path, **params):
     url = f"{BASE}/{path}.json" + ("?" + urllib.parse.urlencode(params) if params else "")
     status, body = fetch(url)
-    if status == 404:
-        raise NotFound(url)
+    if status == 404:   # these routes answer an unknown id with 200; a 404 means the route failed
+        raise DailyMedError(f"HTTP 404 from {url}")
     try:
         j = json.loads(body)
     except ValueError:
@@ -190,18 +200,39 @@ def get_json(path, **params):
     return j
 
 
-def _pages(path, key, **params):
-    """Every record across pages, checked against total_elements."""
-    rows, page = [], 1
+def _fields(rec, names, where):
+    if not isinstance(rec, dict) or any(n not in rec for n in names):
+        raise DailyMedError(f"malformed record from {where}: {rec!r:.120}")
+    return rec
+
+
+def _pages(path, key, unique, fields, **params):
+    """Every record across pages. The page-1 total must hold, and no record may repeat."""
+    rows, seen, page, total = [], set(), 1, None
     while True:
         j = get_json(path, pagesize=100, page=page, **params)
-        md = j["metadata"]
-        data = j["data"][key] if key else j["data"]
-        total = int(md["total_elements"])
-        rows += data
+        md, data = j["metadata"], (j["data"] if key is None else j["data"].get(key))
+        if not isinstance(data, list):
+            raise DailyMedError(f"{path}: 'data' is not a list")
+        try:
+            t = int(md["total_elements"])
+        except (KeyError, TypeError, ValueError):
+            raise DailyMedError(f"{path}: no usable total_elements")
+        if total is None:
+            total, last = t, math.ceil(t / 100) + 1
+        elif t != total:
+            raise DailyMedError(f"{path}: total changed from {total} to {t} while paging; retry")
+        for rec in data:
+            k = _fields(rec, fields, path)[unique]
+            if k in seen:
+                raise DailyMedError(f"{path}: record {k} repeated on page {page}")
+            seen.add(k)
+            rows.append(rec)
         if len(rows) >= total or not data:
             break
         page += 1
+        if page > last:
+            raise DailyMedError(f"{path}: still paging past page {last}")
     if len(rows) != total:
         raise DailyMedError(f"{path}: got {len(rows)} records, metadata says {total}")
     return rows, md["db_published_date"]
@@ -214,24 +245,39 @@ def search(**filters):
         raise ValueError(f"not a documented /spls filter: {sorted(bad)}")
     if not filters:
         raise ValueError("no filter given: that pages through every label in DailyMed")
-    return _pages("spls", None, **filters)
+    return _pages("spls", None, "setid", ("setid", "spl_version", "title", "published_date"),
+                  **filters)
+
+
+def _setid_or_missing(spl, where):
+    """The record's set id; NotFound when DailyMed answers an unknown id (empty string)."""
+    _fields(spl, ("setid", "title"), where)
+    if spl["setid"] == "":
+        raise NotFound(where)
+    return spl["setid"]
 
 
 def history(setid):
     """(versions newest first, title). An unknown set id is a 200 with empty fields."""
     j = get_json(f"spls/{setid}/history", pagesize=1)
-    if not j["data"]["spl"].get("setid"):
-        raise NotFound(setid)
-    rows, _ = _pages(f"spls/{setid}/history", "history")
+    if not isinstance(j["data"], dict):
+        raise DailyMedError(f"history {setid}: 'data' is not an object")
+    if _setid_or_missing(j["data"].get("spl"), setid) != setid:
+        raise DailyMedError(f"history {setid}: answered for a different set id")
+    rows, _ = _pages(f"spls/{setid}/history", "history", "spl_version",
+                     ("spl_version", "published_date"))
     return rows, j["data"]["spl"]["title"]
 
 
 def ndcs(setid):
     """(package NDCs, spl_version) for the current version of a label."""
     d = get_json(f"spls/{setid}/ndcs")["data"]
-    if not d.get("setid"):
-        raise NotFound(setid)
-    return [x["ndc"] for x in d["ndcs"]], int(d["spl_version"])
+    if _setid_or_missing(d, setid) != setid:
+        raise DailyMedError(f"ndcs {setid}: answered for a different set id")
+    _fields(d, ("spl_version", "ndcs"), setid)
+    if not isinstance(d["ndcs"], list):
+        raise DailyMedError(f"ndcs {setid}: 'ndcs' is not a list")
+    return [_fields(x, ("ndc",), setid)["ndc"] for x in d["ndcs"]], int(d["spl_version"])
 
 
 def spl_xml(setid):
@@ -246,6 +292,11 @@ def spl_xml(setid):
         raise DailyMedError(f"not XML from {url}")
     if root.tag != V3 + "document":
         raise DailyMedError(f"not an SPL document from {url}: root is {root.tag}")
+    got = root.find(V3 + "setId")
+    if got is None or got.get("root") != setid:
+        raise DailyMedError(f"{url} returned set id {got.get('root') if got is not None else None}")
+    if root.find(f".//{V3}section") is None:
+        raise DailyMedError(f"{url} returned a document with no sections")
     return body
 
 
@@ -269,39 +320,87 @@ def header(root):
     }
 
 
+def loinc_of(section):
+    """The section's LOINC code, or None when it is uncoded or coded in another system."""
+    c = section.find(V3 + "code")
+    return c.get("code") if c is not None and c.get("codeSystem") == LOINC else None
+
+
 def sections(root, loinc):
     """Every section coded with this LOINC, at any depth (subsections nest)."""
-    return [s for s in root.iter(V3 + "section")
-            if (c := s.find(V3 + "code")) is not None and c.get("code") == loinc]
+    return [s for s in root.iter(V3 + "section") if loinc_of(s) == loinc]
 
 
-BLOCK = {V3 + t for t in ("section", "title", "text", "paragraph", "list", "item",
-                           "table", "tr", "td", "th", "caption", "br")}
+def text(section, highlights=False):
+    """Readable text of a section and its subsections, with its structure kept.
 
-
-def text(section):
-    """Plain text of a section and its subsections; block elements are kept apart."""
-    parts = []
-    def walk(el):
-        gap = el.tag in BLOCK
-        parts.append(" " if gap else "")
-        parts.append(el.text or "")
+    One line per paragraph, list item or table row; table cells are tab-separated; list
+    items carry "1." or "-"; footnotes are kept inline as [footnote: ...] and references to
+    them as [footnote ref]. Highlights excerpts (the summary at the top of a current-format
+    label) are left out unless highlights=True, when they are marked [highlights]. This is
+    a reading view and still lossy (column spans, images, styling): quote from
+    ET.tostring(section) when the layout matters.
+    """
+    lines, cur = [], []
+    def flush():
+        line = re.sub(r" *\t *", "\t", re.sub(r"[^\S\t]+", " ", "".join(cur))).strip(" ")
+        if line:
+            lines.append(line)
+        cur.clear()
+    def walk(el, prefix=""):
+        tag = el.tag.replace(V3, "")
+        if tag == "excerpt" and not highlights:
+            return
+        if tag == "footnote":
+            cur.append(" [footnote: " + " ".join("".join(el.itertext()).split()) + "] ")
+            return
+        if tag == "footnoteRef":
+            cur.append(" [footnote ref] ")
+            return
+        if tag in ("paragraph", "title", "caption", "tr", "item", "excerpt"):
+            flush()
+            if tag == "excerpt":
+                cur.append("[highlights] ")
+            cur.append(prefix)
+        cur.append(el.text or "")
+        if tag == "list":
+            ordered = el.get("listType") == "ordered"
+            n = 0
+            for child in el:
+                if child.tag == V3 + "item":
+                    n += 1
+                    walk(child, f"{n}. " if ordered else "- ")
+                else:
+                    walk(child)
+                cur.append(child.tail or "")
+            flush()
+            return
+        cells = 0
         for child in el:
+            if tag == "tr" and child.tag in (V3 + "td", V3 + "th"):
+                if cells:
+                    cur.append("\t")
+                cells += 1
             walk(child)
-            parts.append(child.tail or "")
-        parts.append(" " if gap else "")
+            cur.append(child.tail or "")
+        if tag in ("paragraph", "title", "caption", "tr", "item", "br", "excerpt"):
+            flush()
     walk(section)
-    return re.sub(r"\s+", " ", "".join(parts)).strip()
+    flush()
+    return "\n".join(lines)
 
 
 def outline(root):
-    """(depth, LOINC, display name, printed title) for every section; LOINC is None if uncoded."""
+    """(depth, LOINC, display name, printed title) for every section.
+
+    LOINC is None for an uncoded section or one coded in another system.
+    """
     out = []
     def walk(el, depth):
         for s in el.findall(f"./{V3}component/{V3}section"):
             c, t = s.find(V3 + "code"), s.find(V3 + "title")
-            out.append((depth, c.get("code") if c is not None else None,
-                        c.get("displayName") if c is not None else None,
+            out.append((depth, loinc_of(s),
+                        c.get("displayName") if c is not None and loinc_of(s) else None,
                         " ".join("".join(t.itertext()).split()) if t is not None else ""))
             walk(s, depth + 1)
     walk(root.find(f"./{V3}component/{V3}structuredBody"), 0)
@@ -326,7 +425,11 @@ def rxnorm_rows(zip_path, setids):
             rows = csv.DictReader(io.TextIOWrapper(f, encoding="utf-8"), delimiter="|")
             if rows.fieldnames != ["SETID", "SPL_VERSION", "RXCUI", "RXSTRING", "RXTTY"]:
                 raise DailyMedError(f"unexpected header: {rows.fieldnames}")
-            out = [r for r in rows if r["SETID"] in want]
+            for r in rows:
+                if None in r or any(v is None or v == "" for v in r.values()):
+                    raise DailyMedError(f"malformed mapping row at line {rows.line_num}: {r}")
+                if r["SETID"] in want:
+                    out.append(r)
     return out
 ```
 
@@ -363,9 +466,10 @@ from version 1 (Jun 01, 2021) to version 11 (Apr 03, 2025), followed by `[]`, `n
 
 ## Sections by LOINC code
 
-Every section of an SPL carries a LOINC code in `section/code/@code`. Look sections up by
-code, not by their printed titles, which vary by labeller and by format. Three things to
-know:
+Sections carry a code in `section/code/@code`, and a LOINC code has `codeSystem`
+`2.16.840.1.113883.6.1`. The helper matches both, so the same code in another system is not
+taken for a LOINC section. Look sections up by code, not by their printed titles, which vary
+by labeller and by format. Four things to know:
 
 - **Numbered subsections are mostly coded `42229-5` (SPL UNCLASSIFIED SECTION).** On the
   ZOCOR label, 2.1 to 2.5 and 5.1 to 5.4 all carry that code. A few subsections have their
@@ -379,6 +483,12 @@ know:
 - **Some sections have no code.** An older-format generic metformin label had five
   uncoded sections. `outline()` lists them with LOINC `None`, and a lookup by code misses
   their text.
+- **`text()` is a reading view, not the label.** It keeps one line per paragraph, list item
+  or table row, numbers ordered list items, separates table cells with tabs, and keeps
+  footnotes inline as `[footnote: …]`. It leaves out the Highlights excerpt at the top of a
+  current-format section unless asked (`highlights=True`, marked `[highlights]`). Column
+  spans, images and styling are lost. When layout matters, quote the section's XML
+  (`ET.tostring(section)`) instead.
 
 | LOINC | section |
 |---|---|
@@ -428,7 +538,8 @@ label (`50578-4`), and KEYTRUDA (history paged past 100 versions).
 - **RxCUI to labels:** `search(rxcui="104490")`.
 - **Label to RxCUIs:** DailyMed publishes a daily mapping file,
   `https://dailymed-data.nlm.nih.gov/public-release-files/rxnorm_mappings.zip` (7.1 MB; one
-  pipe-separated table `SETID|SPL_VERSION|RXCUI|RXSTRING|RXTTY`). On 2026-12-11 it mapped
+  pipe-separated table `SETID|SPL_VERSION|RXCUI|RXSTRING|RXTTY`). The helper refuses a row with
+missing fields. On 2026-12-11 it mapped
   the ZOCOR label (version 11) to 15 rows: branded SBD concepts 104490, 104491 and 152923, and
   clinical SCD concepts 314231, 312961 and 198211. The file names the label version it
   mapped. When it differs from the version you hold, the mapping may lag the label.
@@ -437,9 +548,10 @@ label (`50578-4`), and KEYTRUDA (history paged past 100 versions).
 
 This writes the current SPL XML under `<setid>_v<version>.xml`, a table of its sections, the
 RxNorm rows for the label, and a provenance record with the SHA-256 of the XML, the
-database date, the package NDCs and the label version each source reported. It stops if
-`history` and the document disagree about the current version, which would mean the label
-changed between the two calls.
+database date and the package NDCs. Every file describes one version. It stops if `history`,
+the NDC list or the RxNorm mapping file names a different version from the document, rather
+than writing a mix: a mismatch means the label changed between calls, or the daily mapping
+file has not caught up.
 
 ```python
 import csv, datetime, hashlib, json, pathlib
@@ -462,15 +574,22 @@ stem = f"{setid}_v{h['version']}"
 
 with open(out / f"{stem}_sections.csv", "w", newline="", encoding="utf-8") as f:
     w = csv.writer(f)
-    w.writerow(["depth", "loinc", "loinc_name", "title"])
+    w.writerow(["depth", "loinc", "loinc_name", "title"])   # loinc empty: uncoded or another system
     w.writerows(dm.outline(root))
 
+# One version per export: every source must describe the version saved above.
 package_ndcs, ndc_version = dm.ndcs(setid)
+if ndc_version != h["version"]:
+    raise SystemExit(f"NDC list is for v{ndc_version}, the document is v{h['version']}: fetch again")
 st, z = dm.fetch(dm.RXNORM_ZIP)
 if st != 200:
     raise SystemExit(f"RxNorm mapping file: HTTP {st}")
 (out / "rxnorm_mappings.zip").write_bytes(z)
 rx = dm.rxnorm_rows(out / "rxnorm_mappings.zip", [setid])
+mapped = {r["SPL_VERSION"] for r in rx}
+if mapped != {str(h["version"])}:
+    raise SystemExit(f"the mapping file maps version(s) {sorted(mapped) or 'none'} of this label, "
+                     f"the document is v{h['version']}: the file lags the label; try tomorrow")
 with open(out / f"{stem}_rxnorm.csv", "w", newline="", encoding="utf-8") as f:
     w = csv.DictWriter(f, fieldnames=["SETID", "SPL_VERSION", "RXCUI", "RXSTRING", "RXTTY"])
     w.writeheader()
@@ -484,17 +603,15 @@ prov = {
     "doc_type": list(h["doc_type"]),
     "sha256": hashlib.sha256(body).hexdigest(),
     "package_ndcs": package_ndcs,
-    "ndcs_version": ndc_version,
     "rxnorm_rows": len(rx),
-    "rxnorm_versions": sorted({r["SPL_VERSION"] for r in rx}),
 }
 (out / f"{stem}_provenance.json").write_text(json.dumps(prov, indent=2))
 print(json.dumps(prov, indent=2))
 ```
 
 On 2026-12-13 it wrote five files to `dailymed_out/`: the 222,351-byte XML (SHA-256
-`20a97640…13bedb`), a 47-row table of sections, 15 RxNorm rows, the provenance JSON and the mapping
-zip. NDC list, mapping file and document all reported version 11.
+`20a97640…13bedb`), a 47-row table of sections, 15 RxNorm rows (all for version 11), the
+provenance JSON and the mapping zip.
 
 **At scale:** DailyMed also publishes full and incremental SPL archives, monthly and daily,
 at <https://dailymed.nlm.nih.gov/dailymed/spl-resources-all-drug-labels.cfm>. Those were not
@@ -516,7 +633,9 @@ d=$(mktemp -d) || exit 1; cd "$d" || exit 1
 cat > dailymed.py <<'PYEOF'
 """DailyMed v2 web services and SPL documents. Python standard library only."""
 import csv
+import http.client
 import io
+import math
 import json
 import re
 import socket
@@ -530,6 +649,7 @@ import zipfile
 BASE = "https://dailymed.nlm.nih.gov/dailymed/services/v2"
 UA = {"User-Agent": "heurekaskills-dailymed/1.0"}
 V3 = "{urn:hl7-org:v3}"
+LOINC = "2.16.840.1.113883.6.1"   # the code system SPL section and document codes use
 # The documented /spls filters. DailyMed ignores any other parameter and answers with
 # the whole database, so a misspelled filter must be refused here, not sent.
 SPLS_FILTERS = {
@@ -559,7 +679,8 @@ def fetch(url, tries=3):
                 return 404, b""
             if e.code not in (429, 500, 502, 503, 504) or attempt == tries - 1:
                 raise DailyMedError(f"HTTP {e.code} from {url}") from e
-        except (urllib.error.URLError, socket.timeout, TimeoutError, ConnectionError) as e:
+        except (urllib.error.URLError, http.client.HTTPException, socket.timeout,
+                TimeoutError, ConnectionError) as e:
             if attempt == tries - 1:
                 raise DailyMedError(f"request failed for {url}: {e}") from e
         time.sleep(2 * 2 ** attempt)
@@ -568,8 +689,8 @@ def fetch(url, tries=3):
 def get_json(path, **params):
     url = f"{BASE}/{path}.json" + ("?" + urllib.parse.urlencode(params) if params else "")
     status, body = fetch(url)
-    if status == 404:
-        raise NotFound(url)
+    if status == 404:   # these routes answer an unknown id with 200; a 404 means the route failed
+        raise DailyMedError(f"HTTP 404 from {url}")
     try:
         j = json.loads(body)
     except ValueError:
@@ -579,18 +700,39 @@ def get_json(path, **params):
     return j
 
 
-def _pages(path, key, **params):
-    """Every record across pages, checked against total_elements."""
-    rows, page = [], 1
+def _fields(rec, names, where):
+    if not isinstance(rec, dict) or any(n not in rec for n in names):
+        raise DailyMedError(f"malformed record from {where}: {rec!r:.120}")
+    return rec
+
+
+def _pages(path, key, unique, fields, **params):
+    """Every record across pages. The page-1 total must hold, and no record may repeat."""
+    rows, seen, page, total = [], set(), 1, None
     while True:
         j = get_json(path, pagesize=100, page=page, **params)
-        md = j["metadata"]
-        data = j["data"][key] if key else j["data"]
-        total = int(md["total_elements"])
-        rows += data
+        md, data = j["metadata"], (j["data"] if key is None else j["data"].get(key))
+        if not isinstance(data, list):
+            raise DailyMedError(f"{path}: 'data' is not a list")
+        try:
+            t = int(md["total_elements"])
+        except (KeyError, TypeError, ValueError):
+            raise DailyMedError(f"{path}: no usable total_elements")
+        if total is None:
+            total, last = t, math.ceil(t / 100) + 1
+        elif t != total:
+            raise DailyMedError(f"{path}: total changed from {total} to {t} while paging; retry")
+        for rec in data:
+            k = _fields(rec, fields, path)[unique]
+            if k in seen:
+                raise DailyMedError(f"{path}: record {k} repeated on page {page}")
+            seen.add(k)
+            rows.append(rec)
         if len(rows) >= total or not data:
             break
         page += 1
+        if page > last:
+            raise DailyMedError(f"{path}: still paging past page {last}")
     if len(rows) != total:
         raise DailyMedError(f"{path}: got {len(rows)} records, metadata says {total}")
     return rows, md["db_published_date"]
@@ -603,24 +745,39 @@ def search(**filters):
         raise ValueError(f"not a documented /spls filter: {sorted(bad)}")
     if not filters:
         raise ValueError("no filter given: that pages through every label in DailyMed")
-    return _pages("spls", None, **filters)
+    return _pages("spls", None, "setid", ("setid", "spl_version", "title", "published_date"),
+                  **filters)
+
+
+def _setid_or_missing(spl, where):
+    """The record's set id; NotFound when DailyMed answers an unknown id (empty string)."""
+    _fields(spl, ("setid", "title"), where)
+    if spl["setid"] == "":
+        raise NotFound(where)
+    return spl["setid"]
 
 
 def history(setid):
     """(versions newest first, title). An unknown set id is a 200 with empty fields."""
     j = get_json(f"spls/{setid}/history", pagesize=1)
-    if not j["data"]["spl"].get("setid"):
-        raise NotFound(setid)
-    rows, _ = _pages(f"spls/{setid}/history", "history")
+    if not isinstance(j["data"], dict):
+        raise DailyMedError(f"history {setid}: 'data' is not an object")
+    if _setid_or_missing(j["data"].get("spl"), setid) != setid:
+        raise DailyMedError(f"history {setid}: answered for a different set id")
+    rows, _ = _pages(f"spls/{setid}/history", "history", "spl_version",
+                     ("spl_version", "published_date"))
     return rows, j["data"]["spl"]["title"]
 
 
 def ndcs(setid):
     """(package NDCs, spl_version) for the current version of a label."""
     d = get_json(f"spls/{setid}/ndcs")["data"]
-    if not d.get("setid"):
-        raise NotFound(setid)
-    return [x["ndc"] for x in d["ndcs"]], int(d["spl_version"])
+    if _setid_or_missing(d, setid) != setid:
+        raise DailyMedError(f"ndcs {setid}: answered for a different set id")
+    _fields(d, ("spl_version", "ndcs"), setid)
+    if not isinstance(d["ndcs"], list):
+        raise DailyMedError(f"ndcs {setid}: 'ndcs' is not a list")
+    return [_fields(x, ("ndc",), setid)["ndc"] for x in d["ndcs"]], int(d["spl_version"])
 
 
 def spl_xml(setid):
@@ -635,6 +792,11 @@ def spl_xml(setid):
         raise DailyMedError(f"not XML from {url}")
     if root.tag != V3 + "document":
         raise DailyMedError(f"not an SPL document from {url}: root is {root.tag}")
+    got = root.find(V3 + "setId")
+    if got is None or got.get("root") != setid:
+        raise DailyMedError(f"{url} returned set id {got.get('root') if got is not None else None}")
+    if root.find(f".//{V3}section") is None:
+        raise DailyMedError(f"{url} returned a document with no sections")
     return body
 
 
@@ -658,39 +820,87 @@ def header(root):
     }
 
 
+def loinc_of(section):
+    """The section's LOINC code, or None when it is uncoded or coded in another system."""
+    c = section.find(V3 + "code")
+    return c.get("code") if c is not None and c.get("codeSystem") == LOINC else None
+
+
 def sections(root, loinc):
     """Every section coded with this LOINC, at any depth (subsections nest)."""
-    return [s for s in root.iter(V3 + "section")
-            if (c := s.find(V3 + "code")) is not None and c.get("code") == loinc]
+    return [s for s in root.iter(V3 + "section") if loinc_of(s) == loinc]
 
 
-BLOCK = {V3 + t for t in ("section", "title", "text", "paragraph", "list", "item",
-                           "table", "tr", "td", "th", "caption", "br")}
+def text(section, highlights=False):
+    """Readable text of a section and its subsections, with its structure kept.
 
-
-def text(section):
-    """Plain text of a section and its subsections; block elements are kept apart."""
-    parts = []
-    def walk(el):
-        gap = el.tag in BLOCK
-        parts.append(" " if gap else "")
-        parts.append(el.text or "")
+    One line per paragraph, list item or table row; table cells are tab-separated; list
+    items carry "1." or "-"; footnotes are kept inline as [footnote: ...] and references to
+    them as [footnote ref]. Highlights excerpts (the summary at the top of a current-format
+    label) are left out unless highlights=True, when they are marked [highlights]. This is
+    a reading view and still lossy (column spans, images, styling): quote from
+    ET.tostring(section) when the layout matters.
+    """
+    lines, cur = [], []
+    def flush():
+        line = re.sub(r" *\t *", "\t", re.sub(r"[^\S\t]+", " ", "".join(cur))).strip(" ")
+        if line:
+            lines.append(line)
+        cur.clear()
+    def walk(el, prefix=""):
+        tag = el.tag.replace(V3, "")
+        if tag == "excerpt" and not highlights:
+            return
+        if tag == "footnote":
+            cur.append(" [footnote: " + " ".join("".join(el.itertext()).split()) + "] ")
+            return
+        if tag == "footnoteRef":
+            cur.append(" [footnote ref] ")
+            return
+        if tag in ("paragraph", "title", "caption", "tr", "item", "excerpt"):
+            flush()
+            if tag == "excerpt":
+                cur.append("[highlights] ")
+            cur.append(prefix)
+        cur.append(el.text or "")
+        if tag == "list":
+            ordered = el.get("listType") == "ordered"
+            n = 0
+            for child in el:
+                if child.tag == V3 + "item":
+                    n += 1
+                    walk(child, f"{n}. " if ordered else "- ")
+                else:
+                    walk(child)
+                cur.append(child.tail or "")
+            flush()
+            return
+        cells = 0
         for child in el:
+            if tag == "tr" and child.tag in (V3 + "td", V3 + "th"):
+                if cells:
+                    cur.append("\t")
+                cells += 1
             walk(child)
-            parts.append(child.tail or "")
-        parts.append(" " if gap else "")
+            cur.append(child.tail or "")
+        if tag in ("paragraph", "title", "caption", "tr", "item", "br", "excerpt"):
+            flush()
     walk(section)
-    return re.sub(r"\s+", " ", "".join(parts)).strip()
+    flush()
+    return "\n".join(lines)
 
 
 def outline(root):
-    """(depth, LOINC, display name, printed title) for every section; LOINC is None if uncoded."""
+    """(depth, LOINC, display name, printed title) for every section.
+
+    LOINC is None for an uncoded section or one coded in another system.
+    """
     out = []
     def walk(el, depth):
         for s in el.findall(f"./{V3}component/{V3}section"):
             c, t = s.find(V3 + "code"), s.find(V3 + "title")
-            out.append((depth, c.get("code") if c is not None else None,
-                        c.get("displayName") if c is not None else None,
+            out.append((depth, loinc_of(s),
+                        c.get("displayName") if c is not None and loinc_of(s) else None,
                         " ".join("".join(t.itertext()).split()) if t is not None else ""))
             walk(s, depth + 1)
     walk(root.find(f"./{V3}component/{V3}structuredBody"), 0)
@@ -715,7 +925,11 @@ def rxnorm_rows(zip_path, setids):
             rows = csv.DictReader(io.TextIOWrapper(f, encoding="utf-8"), delimiter="|")
             if rows.fieldnames != ["SETID", "SPL_VERSION", "RXCUI", "RXSTRING", "RXTTY"]:
                 raise DailyMedError(f"unexpected header: {rows.fieldnames}")
-            out = [r for r in rows if r["SETID"] in want]
+            for r in rows:
+                if None in r or any(v is None or v == "" for v in r.values()):
+                    raise DailyMedError(f"malformed mapping row at line {rows.line_num}: {r}")
+                if r["SETID"] in want:
+                    out.append(r)
     return out
 PYEOF
 cat > check.py <<'PYEOF'
@@ -730,24 +944,38 @@ def check(ok, what):
     if not ok:
         fail.append(what)
 
-# 1. The parser on a document whose answer is known, nested subsection included.
+# 1. The parser on a document whose answer is known.
+L = 'codeSystem="2.16.840.1.113883.6.1"'
 doc = ET.fromstring(
-    '<document xmlns="urn:hl7-org:v3"><id root="d-1"/><code code="34391-3" displayName="X"/>'
+    f'<document xmlns="urn:hl7-org:v3"><id root="d-1"/><code code="34391-3" {L} displayName="X"/>'
     '<title>T</title><effectiveTime value="20250101"/><setId root="s-1"/><versionNumber value="7"/>'
     '<component><structuredBody>'
-    '<component><section><code code="34067-9"/><title>1 IND</title><text>Use A.</text>'
-    '<component><section><code code="42229-5"/><title>1.1 Sub</title><text>Sub B.</text></section></component>'
+    f'<component><section><code code="34067-9" {L}/><title>1 IND</title>'
+    '<excerpt><highlight><text><paragraph>Highlights only.</paragraph></text></highlight></excerpt>'
+    '<text><paragraph>Use A.</paragraph><list listType="ordered"><item>First</item><item>Second</item></list>'
+    '<table><tr><th>Dose</th><th>Note</th></tr><tr><td>10 mg<footnoteRef IDREF="f1"/></td>'
+    '<td>A<footnote ID="f1">under X</footnote></td></tr></table></text>'
+    f'<component><section><code code="42229-5" {L}/><title>1.1 Sub</title><text>Sub B.</text></section></component>'
     '</section></component>'
+    '<component><section><code code="42229-5" codeSystem="9.9.9"/><title>Other system</title></section></component>'
     '<component><section><title>Uncoded</title><text>C.</text></section></component>'
     '</structuredBody></component></document>')
 h = dm.header(doc)
 check((h["setid"], h["version"], h["document_id"]) == ("s-1", 7, "d-1"), "header reads set id, version, document id")
-check(len(dm.sections(doc, "42229-5")) == 1, "a nested subsection is found by its LOINC")
-check(dm.text(dm.sections(doc, "34067-9")[0]) == "1 IND Use A. 1.1 Sub Sub B.", "section text includes its subsections")
-check([(d, c) for d, c, _, _ in dm.outline(doc)] == [(0, "34067-9"), (1, "42229-5"), (0, None)], "outline keeps depth and uncoded sections")
+check([dm.loinc_of(x) for x in dm.sections(doc, "42229-5")] == ["42229-5"],
+      "only the LOINC-coded 42229-5 is found; the same code in another system is not")
+check(dm.text(dm.sections(doc, "34067-9")[0]) ==
+      "1 IND\nUse A.\n1. First\n2. Second\nDose\tNote\n10 mg [footnote ref]\tA [footnote: under X]\n1.1 Sub\nSub B.",
+      "text keeps list numbers, table rows and cells, footnotes, subsections; leaves out highlights")
+check("[highlights]\nHighlights only." in dm.text(dm.sections(doc, "34067-9")[0], highlights=True),
+      "highlights are included and marked on request")
+check([(d, c) for d, c, _, _ in dm.outline(doc)] == [(0, "34067-9"), (1, "42229-5"), (0, None), (0, None)],
+      "outline keeps depth; other-system and uncoded sections have no LOINC")
 
 # 2. Live: find the label, and agree on which version is current.
 labels, db = dm.search(drug_name="zocor", name_type="brand")
+advertised = dm.get_json("spls", drug_name="zocor", name_type="brand", pagesize=1)["metadata"]["total_elements"]
+check(len(labels) == int(advertised), "the search returns exactly the advertised number of labels")
 check(SETID in {l["setid"] for l in labels}, "brand search finds the ZOCOR set id")
 versions, _ = dm.history(SETID)
 nums = [v["spl_version"] for v in versions]
@@ -761,7 +989,9 @@ check(h["version"] == nums[0] == ndc_version, "XML, history and NDC list name th
 # A label with more than one page (100) of versions: every page is fetched.
 long_versions, _ = dm.history("9333c79b-d487-4538-a9f0-71b91a02b287")   # KEYTRUDA
 long_nums = [v["spl_version"] for v in long_versions]
-check(len(long_nums) > 100 and len(set(long_nums)) == len(long_nums), "a history longer than one page is read in full")
+long_total = dm.get_json("spls/9333c79b-d487-4538-a9f0-71b91a02b287/history", pagesize=1)["metadata"]["total_elements"]
+check(int(long_total) > 100 and len(long_nums) == int(long_total) and len(set(long_nums)) == len(long_nums),
+      "a history longer than one page is read in full: exactly the advertised count, no repeats")
 
 # 3. Sections by LOINC on the real label.
 ind, ci = dm.sections(root, "34067-9"), dm.sections(root, "34070-3")
@@ -773,13 +1003,24 @@ check(len(dm.sections(root, "42229-5")) >= 2, "numbered subsections are coded 42
 check(bool(package_ndcs) and all(re.fullmatch(r"\d{4,5}-\d{3,4}-\d{1,2}", n) and len(n) == 12 for n in package_ndcs),
       "package NDCs are 10-digit, dashed")
 check([l["setid"] for l in dm.search(ndc=package_ndcs[0])[0]] == [SETID], "an NDC finds exactly this label")
-padded = re.sub(r"^(\d{5})-(\d{3})-", r"\1-0\2-", package_ndcs[0])
+def eleven(ndc):
+    """The 11-digit 5-4-2 form of a 10-digit NDC, padding whichever segment is short."""
+    a, b, c = ndc.split("-")
+    layout = (len(a), len(b), len(c))
+    if layout == (4, 4, 2): return f"0{a}-{b}-{c}"
+    if layout == (5, 3, 2): return f"{a}-0{b}-{c}"
+    if layout == (5, 4, 1): return f"{a}-{b}-0{c}"
+    raise ValueError(f"not a 10-digit NDC: {ndc}")
+check([eleven(x) for x in ("1234-5678-90", "12345-678-90", "12345-6789-0")] ==
+      ["01234-5678-90", "12345-0678-90", "12345-6789-00"], "11-digit padding is right for all three layouts")
+padded = eleven(package_ndcs[0])
 check(dm.search(ndc=padded)[0] == [], "the 11-digit form of the same NDC finds nothing (the trap)")
 st, z = dm.fetch(dm.RXNORM_ZIP)
 open("rxnorm_mappings.zip", "wb").write(z)
 rx = dm.rxnorm_rows("rxnorm_mappings.zip", [SETID])
 sbd = sorted({r["RXCUI"] for r in rx if r["RXTTY"] == "SBD" and "[Zocor]" in r["RXSTRING"]})
 check(st == 200 and bool(sbd), "the RxNorm mapping file gives branded [Zocor] RxCUIs")
+check({r["SPL_VERSION"] for r in rx} == {str(h["version"])}, "the mapping rows are for the version the document carries")
 check(SETID in {l["setid"] for l in dm.search(rxcui=sbd[0])[0]}, "searching by that RxCUI finds the label again")
 
 # 5. The three answers that look alike.
@@ -796,6 +1037,56 @@ try:
 except ValueError:
     check(True, "a misspelled filter is refused before it is sent")
 
+# 6. Failure shapes, with DailyMed stubbed: each must raise DailyMedError, never return.
+import http.client, io, json as _json, zipfile
+real_fetch = dm.fetch
+def page(data, total):
+    return 200, _json.dumps({"data": data, "metadata": {"total_elements": total,
+                                                         "db_published_date": "x"}}).encode()
+rec = lambda i: {"setid": f"s{i}", "spl_version": 1, "title": "t", "published_date": "d"}
+cases = {
+    "total changes while paging": [page([rec(i) for i in range(100)], 105), page([rec(100)], 101)],
+    "a page repeats": [page([rec(i) for i in range(100)], 200), page([rec(i) for i in range(100)], 200)],
+    "data is an object, not a list": [page({}, 0)],
+    "a record lacks setid": [page([{"title": "t"}], 1)],
+    "the search route answers 404": [(404, b"")],
+}
+for name, answers in cases.items():
+    it = iter(answers)
+    dm.fetch = lambda url, tries=3: next(it)
+    try:
+        dm.search(drug_name="x")
+        check(False, f"stub: {name} raises DailyMedError")
+    except dm.DailyMedError:
+        check(True, f"stub: {name} raises DailyMedError")
+dm.fetch = real_fetch
+dm.urllib.request.urlopen, real_open = (lambda *a, **k: (_ for _ in ()).throw(http.client.IncompleteRead(b"x"))), dm.urllib.request.urlopen
+dm.time.sleep, real_sleep = (lambda s: None), dm.time.sleep
+try:
+    dm.search(drug_name="x")
+    check(False, "stub: an interrupted read raises DailyMedError")
+except dm.DailyMedError:
+    check(True, "stub: an interrupted read raises DailyMedError")
+dm.urllib.request.urlopen, dm.time.sleep = real_open, real_sleep
+for name, body in [("another set id", b'<document xmlns="urn:hl7-org:v3"><setId root="other"/><component><section/></component></document>'),
+                   ("an empty document", f'<document xmlns="urn:hl7-org:v3"><setId root="{SETID}"/></document>'.encode())]:
+    dm.fetch = lambda url, tries=3, b=body: (200, b)
+    try:
+        dm.spl_xml(SETID)
+        check(False, f"stub: XML with {name} raises DailyMedError")
+    except dm.DailyMedError:
+        check(True, f"stub: XML with {name} raises DailyMedError")
+dm.fetch = real_fetch
+buf = io.BytesIO()
+with zipfile.ZipFile(buf, "w") as z:
+    z.writestr("rxnorm_mappings.txt", "SETID|SPL_VERSION|RXCUI|RXSTRING|RXTTY\ns1|1|123\n")
+open("short.zip", "wb").write(buf.getvalue())
+try:
+    dm.rxnorm_rows("short.zip", ["s1"])
+    check(False, "stub: a short mapping row raises DailyMedError")
+except dm.DailyMedError:
+    check(True, "stub: a short mapping row raises DailyMedError")
+
 print(f"DailyMed {db} | ZOCOR v{h['version']} effective {h['effective_time']} | "
       f"{len(versions)} versions listed | {len(package_ndcs)} NDCs | SBD {sbd}")
 if fail:
@@ -807,29 +1098,39 @@ python3 -B check.py
 
 **Expect.** Invariants, which should hold for any future version of this label:
 
-- the inline document reads back its set id, version and document id; a nested subsection is
-  found by LOINC; section text includes subsections; uncoded sections stay in the outline;
-- the brand search finds the set id; `history` is newest first; the XML, `history` and the NDC
+- the inline document reads back its set id, version and document id; only the
+  LOINC-system `42229-5` is found, not the same code in another system; `text()` keeps list
+  numbers, table rows and cells, footnotes and subsections, and leaves out Highlights unless
+  asked; uncoded and other-system sections stay in the outline without a LOINC;
+- the brand search returns exactly its advertised total and finds the set id; `history` is
+  newest first; the XML, `history` and the NDC
   list name the same current version; KEYTRUDA's history, longer than one page, is read in
-  full;
+  full, exactly the advertised count with no repeats;
 - one Indications (`34067-9`) section naming ZOCOR, one Contraindications (`34070-3`), and
   at least two `42229-5` subsections;
-- package NDCs are 10-digit and dashed; the first finds exactly this label; its 11-digit form
-  finds nothing; the mapping file gives branded `[Zocor]` RxCUIs, and searching by one finds
-  the label again;
+- package NDCs are 10-digit and dashed; the first finds exactly this label; 11-digit padding
+  is right for all three layouts, and the padded form finds nothing; the mapping file gives
+  branded `[Zocor]` RxCUIs, all for the document's version, and searching by one finds the
+  label again;
 - a nonsense name gives `[]`; an unknown set id raises `NotFound` on history, XML and NDCs; a
-  misspelled filter raises before any request.
+  misspelled filter raises before any request;
+- with DailyMed stubbed, each failure shape raises `DailyMedError`: a total that changes
+  while paging, a repeated page, `data` of the wrong type, a record missing `setid`, a 404 on
+  the search route, an interrupted read, XML for another set id, an XML document with no
+  sections, and a short mapping row.
 
 Observed on 2026-12-13, which will drift: `ZOCOR v11 effective 20250328 | 8 versions listed |
 6 NDCs | SBD ['104490', '104491', '152923']`, then `all checks passed`. If the label is
 updated, the version and dates change and the invariants should still pass. If the set id
 stops resolving, the label was withdrawn or replaced, and the skill needs a new example.
 
-Each check was also run against a broken copy of the helper, one fault at a time. Checks
-failed when subsections were not searched, when an unknown set id was not raised as
-`NotFound`, when the header's version was misread, when a misspelled filter was sent, when a 404 for
-the XML was read as an empty document, when paging stopped after the first page, and when
-block elements ran together in section text.
+Each check was also run against a broken copy of the helper, one fault at a time, and the
+block failed every time: subsections not searched, an unknown set id not raised as
+`NotFound`, the header's version misread, a misspelled filter sent, an XML 404 read as an
+empty document, paging stopped after the first page, the code system ignored, repeated pages
+or a changing total accepted, XML for another set id or with no sections accepted, table
+cells run together, Highlights left in, short mapping rows accepted, a 404 on a JSON route
+read as `NotFound`, and an interrupted read let through.
 
 ## Limits worth stating in a write-up
 
