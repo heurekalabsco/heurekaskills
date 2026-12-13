@@ -48,3 +48,6 @@ jobs:
       # passes silently (#222). Runs here for the same reason as the step above.
       - name: Selftest the Try it section extractor
         run: npm run section-selftest
+
+      - name: GitHub token rules self-test (#482)
+        run: npm run gh-token-selftest
