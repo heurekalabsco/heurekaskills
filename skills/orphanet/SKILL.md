@@ -118,8 +118,11 @@ The helper below encodes all three. It distinguishes **`NotFound`** (Orphadata a
 no such record) from **`RequestFailed`** (HTTP error, timeout, truncated body, or a body that
 isn't the documented shape — a missing list field, a record for a different ORPHAcode, a
 non-integer status flag). Every code-level lookup first confirms the code is active, so data for
-a retired code is never returned as current, and only a not-found on a confirmed, active code
-becomes an empty list.
+a retired code is never returned as current. Only Orphadata's documented not-found 404 on a
+confirmed, active code becomes an empty list: a 200 whose list is empty is not how Orphadata
+says "none" (none was seen in testing), so it is treated as a failed request. The reverse gene
+lookup marks each disease's current status, so a retired code arrives flagged with its
+replacement.
 
 ## Look up a disease, its genes and its epidemiology
 
@@ -182,10 +185,11 @@ def get(path, tries=3):
 
 
 def _list(record, field, path):
-    """A field that must be a list of records; a missing field or another shape is a failed request."""
+    """A field that must be a non-empty list of records. Orphadata says 'none recorded' with its 404,
+    never with a 200 carrying an empty list, so an empty, missing or misshapen field is a failed request."""
     value = record.get(field)
-    if not isinstance(value, list) or not all(isinstance(x, dict) for x in value):
-        raise RequestFailed(f"{path}: field {field!r} missing or not a list")
+    if not isinstance(value, list) or not value or not all(isinstance(x, dict) for x in value):
+        raise RequestFailed(f"{path}: field {field!r} missing, empty or not a list of records")
     return value
 
 
@@ -250,7 +254,9 @@ def genes(code):
 
 def diseases_for_gene(symbol):
     """Every ORPHAcode associated with this gene symbol. The endpoint matches lower-case symbols only
-    and returns each disease with all of its genes; rows for other genes are dropped here."""
+    and returns each disease with all of its genes; rows for other genes are dropped here. Each row
+    carries the disease's current status from the nomenclature (one extra request per disease), so a
+    retired code is marked with its replacement rather than returned as current."""
     path = f"/rd-associated-genes/genes/symbols/{symbol.lower()}"
     try:
         records = get(path)
@@ -260,7 +266,9 @@ def diseases_for_gene(symbol):
     for r in records:
         for a in _list(r, "DisorderGeneAssociation", path):
             if a.get("Gene", {}).get("Symbol", "").upper() == symbol.upper():
-                out.append({"orphacode": r["ORPHAcode"], "name": r["Preferred term"], **_assoc(a)})
+                d = disorder(r["ORPHAcode"])
+                out.append({"orphacode": r["ORPHAcode"], "name": r["Preferred term"], "active": d["active"],
+                            "redirects": d["redirects"], **_assoc(a)})
     if not out:      # a well-formed answer for this symbol must contain it at least once
         raise RequestFailed(f"{path}: answered, but no association names {symbol}")
     return out
@@ -343,7 +351,8 @@ for g in orpha.genes(586):
 print("modifier genes:", sorted(g["symbol"] for g in orpha.genes(586) if g["type"].startswith("Modifying")))
 
 for h in orpha.diseases_for_gene("CFTR"):     # lower-cased for you; other genes filtered out
-    print(f'  ORPHA:{h["orphacode"]:<7} {h["name"][:55]:55} {h["type"]}')
+    status = "" if h["active"] else f"  [inactive -> {h['redirects']}]"
+    print(f'  ORPHA:{h["orphacode"]:<7} {h["name"][:55]:55} {h["type"]}{status}')
 ```
 
 ```text
@@ -488,9 +497,11 @@ ambiguous — report every match rather than picking one.
 - **gnomAD (`gnomad`)** — its gene queries key on the unversioned Ensembl gene id
   (`ENSG00000001626`); the helper returns it as `ensembl`, from Orphanet's own gene
   cross-references. Where it is missing, map HGNC to Ensembl with `ncbi-gene` or `ensembl`.
-- **Open Targets (`open-targets`)** — accepts Orphanet disease ids directly as `Orphanet_<code>`
-  (`Orphanet_586`), alongside MONDO and EFO, so no MONDO detour is needed; if you do go through
-  MONDO, expect NTBT/BTNT rows to widen or narrow the match.
+- **Open Targets (`open-targets`)** — try the Orphanet id directly as `Orphanet_<code>`
+  (`Orphanet_586`) first, but not every ORPHAcode is indexed: the `open-targets` skill records
+  `Orphanet_524` returning null while `MONDO_0018875` resolves to the same disease. So fall back
+  to the MONDO id from Orphanet's own cross-references (relation `E` keeps the concept; NTBT/BTNT
+  widen or narrow it), and never read a null from Open Targets as evidence that nothing exists.
 
 ## Try it
 
@@ -558,10 +569,11 @@ def get(path, tries=3):
 
 
 def _list(record, field, path):
-    """A field that must be a list of records; a missing field or another shape is a failed request."""
+    """A field that must be a non-empty list of records. Orphadata says 'none recorded' with its 404,
+    never with a 200 carrying an empty list, so an empty, missing or misshapen field is a failed request."""
     value = record.get(field)
-    if not isinstance(value, list) or not all(isinstance(x, dict) for x in value):
-        raise RequestFailed(f"{path}: field {field!r} missing or not a list")
+    if not isinstance(value, list) or not value or not all(isinstance(x, dict) for x in value):
+        raise RequestFailed(f"{path}: field {field!r} missing, empty or not a list of records")
     return value
 
 
@@ -626,7 +638,9 @@ def genes(code):
 
 def diseases_for_gene(symbol):
     """Every ORPHAcode associated with this gene symbol. The endpoint matches lower-case symbols only
-    and returns each disease with all of its genes; rows for other genes are dropped here."""
+    and returns each disease with all of its genes; rows for other genes are dropped here. Each row
+    carries the disease's current status from the nomenclature (one extra request per disease), so a
+    retired code is marked with its replacement rather than returned as current."""
     path = f"/rd-associated-genes/genes/symbols/{symbol.lower()}"
     try:
         records = get(path)
@@ -636,7 +650,9 @@ def diseases_for_gene(symbol):
     for r in records:
         for a in _list(r, "DisorderGeneAssociation", path):
             if a.get("Gene", {}).get("Symbol", "").upper() == symbol.upper():
-                out.append({"orphacode": r["ORPHAcode"], "name": r["Preferred term"], **_assoc(a)})
+                d = disorder(r["ORPHAcode"])
+                out.append({"orphacode": r["ORPHAcode"], "name": r["Preferred term"], "active": d["active"],
+                            "redirects": d["redirects"], **_assoc(a)})
     if not out:      # a well-formed answer for this symbol must contain it at least once
         raise RequestFailed(f"{path}: answered, but no association names {symbol}")
     return out
@@ -704,6 +720,8 @@ except o.NotFound:
 hits = o.diseases_for_gene("CFTR")
 if 586 not in {h["orphacode"] for h in hits} or any(h["symbol"] != "CFTR" for h in hits):
     fail(f"diseases_for_gene('CFTR') should include 586 and only CFTR rows, got {hits}")
+if not all(isinstance(h["active"], bool) for h in hits) or not [h for h in hits if h["orphacode"] == 586][0]["active"]:
+    fail("diseases_for_gene rows must carry each disease's status, and ORPHA:586 is active")
 
 prev = o.prevalence(586)
 types = {"Point prevalence", "Prevalence at birth", "Annual incidence", "Lifetime Prevalence", "Cases/families"}
@@ -761,13 +779,13 @@ all checks passed
 Invariants checked: the direct lookup returns ORPHA:586 itself, active Cystic fibrosis, with an
 exact (`E`) mapping to OMIM 219700; every association status is one of `Assessed` / `Not yet
 assessed`, and CFTR (HGNC 1884) is a disease-causing gene for 586; the lower-cased gene lookup
-finds 586 and returns only CFTR rows; every epidemiology record has a known type, a class and a
+finds 586, returns only CFTR rows, and carries each disease's status; every epidemiology record has a known type, a class and a
 geography, class-only records carry no value or unit, and value-and-class records are labelled
 with the inferred unit; an active code with no epidemiology (ORPHA:284963) returns `[]`;
 ORPHA:166068 is inactive and moved to 166063, and asking for its genes or epidemiology raises;
 a never-issued code raises `NotFound`, and a malformed path raises `RequestFailed` for exactly
 the bare-404 reason. Each check was confirmed to fail when the helper was deliberately broken
-in the corresponding way (thirteen mutations, 2026-12-13).
+in the corresponding way (fifteen mutations, 2026-12-13).
 
 ## Sources
 
