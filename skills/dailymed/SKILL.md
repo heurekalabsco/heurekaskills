@@ -92,7 +92,8 @@ was measured on 2026-12-13.
 - **Three answers that look alike.** A search with no match is a 200 with `"data": []`,
   which is a real empty result. An unknown set id on `history` or `ndcs` is also a 200, with
   empty strings in `setid` and `title`, so it reads as a label with no versions unless you
-  check. The same set id on `spls/{setid}.xml` is a 404 with an empty body. The helper turns
+  check. The same set id on `spls/{setid}.xml` is a 404 with an empty body; a 404 with any
+  other body is a route failure and raises `DailyMedError`. The helper turns
   both unknown-set-id shapes into `NotFound`. Everything else that is not a well-formed
   answer raises `DailyMedError`: an HTTP error (including a 404 on a JSON route, which
   answers unknown ids with 200), a timeout or interrupted read, a non-JSON body, a `data`
@@ -115,8 +116,10 @@ was measured on 2026-12-13.
 - **`pagesize` is capped at 100.** Larger values return 100 records without comment. A page
   past the end is an empty list with the real `total_elements`. The helper keeps the total
   from page 1 and raises if it changes while paging, if a record repeats, if paging runs
-  past the last page, or if the count collected differs from the total. A search that
-  returns while DailyMed is publishing an update can fail this way; run it again.
+  past the last page, or if the count collected differs from the total. Every page must
+  also carry the same `db_published_date`, and `history` checks that each page still
+  describes the same label under the same title. A call made while DailyMed is publishing
+  an update raises "DailyMed updated during the call"; run it again.
 - **Only the current version is served.** `spls/{setid}.xml` has no version parameter.
   `history` lists the versions DailyMed published, newest first, which is not every number:
   ZOCOR lists 8 versions up to 11, and KEYTRUDA lists 105 up to 229. Save the XML you read if
@@ -176,7 +179,7 @@ def fetch(url, tries=3):
                 return r.status, r.read()
         except urllib.error.HTTPError as e:
             if e.code == 404:
-                return 404, b""
+                return 404, e.read()
             if e.code not in (429, 500, 502, 503, 504) or attempt == tries - 1:
                 raise DailyMedError(f"HTTP {e.code} from {url}") from e
         except (urllib.error.URLError, http.client.HTTPException, socket.timeout,
@@ -206,12 +209,24 @@ def _fields(rec, names, where):
     return rec
 
 
-def _pages(path, key, unique, fields, **params):
-    """Every record across pages. The page-1 total must hold, and no record may repeat."""
-    rows, seen, page, total = [], set(), 1, None
+def _pages(path, key, unique, fields, since=None, guard=None, **params):
+    """Every record across pages, from one DailyMed release.
+
+    The page-1 total must hold, no record may repeat, and every page must carry the same
+    database date (and `since`, when the caller already has one).
+    """
+    rows, seen, page, total, db = [], set(), 1, None, since
     while True:
         j = get_json(path, pagesize=100, page=page, **params)
-        md, data = j["metadata"], (j["data"] if key is None else j["data"].get(key))
+        md = j["metadata"]
+        if db is None:
+            db = md.get("db_published_date")
+        elif md.get("db_published_date") != db:
+            raise DailyMedError(f"{path}: DailyMed updated during the call "
+                                f"({db} -> {md.get('db_published_date')}); retry")
+        if guard:
+            guard(j["data"])
+        data = j["data"] if key is None else j["data"].get(key)
         if not isinstance(data, list):
             raise DailyMedError(f"{path}: 'data' is not a list")
         try:
@@ -235,7 +250,7 @@ def _pages(path, key, unique, fields, **params):
             raise DailyMedError(f"{path}: still paging past page {last}")
     if len(rows) != total:
         raise DailyMedError(f"{path}: got {len(rows)} records, metadata says {total}")
-    return rows, md["db_published_date"]
+    return rows, db
 
 
 def search(**filters):
@@ -264,9 +279,17 @@ def history(setid):
         raise DailyMedError(f"history {setid}: 'data' is not an object")
     if _setid_or_missing(j["data"].get("spl"), setid) != setid:
         raise DailyMedError(f"history {setid}: answered for a different set id")
+    title = j["data"]["spl"]["title"]
+
+    def same_label(data):   # every page must still describe this label, under the same title
+        spl = data.get("spl") if isinstance(data, dict) else None
+        if not isinstance(spl, dict) or spl.get("setid") != setid or spl.get("title") != title:
+            raise DailyMedError(f"history {setid}: the label changed or vanished during the call; retry")
+
     rows, _ = _pages(f"spls/{setid}/history", "history", "spl_version",
-                     ("spl_version", "published_date"))
-    return rows, j["data"]["spl"]["title"]
+                     ("spl_version", "published_date"),
+                     since=j["metadata"].get("db_published_date"), guard=same_label)
+    return rows, title
 
 
 def ndcs(setid):
@@ -285,6 +308,8 @@ def spl_xml(setid):
     url = f"{BASE}/spls/{setid}.xml"
     status, body = fetch(url)
     if status == 404:
+        if body.strip():   # DailyMed answers a missing label with an empty 404
+            raise DailyMedError(f"HTTP 404 with a body from {url}: the route failed")
         raise NotFound(setid)
     try:
         root = ET.fromstring(body)
@@ -335,45 +360,65 @@ def text(section, highlights=False):
     """Readable text of a section and its subsections, with its structure kept.
 
     One line per paragraph, list item or table row; table cells are tab-separated; list
-    items carry "1." or "-"; footnotes are kept inline as [footnote: ...] and references to
-    them as [footnote ref]. Highlights excerpts (the summary at the top of a current-format
-    label) are left out unless highlights=True, when they are marked [highlights]. This is
-    a reading view and still lossy (column spans, images, styling): quote from
-    ET.tostring(section) when the layout matters.
+    items carry "1." or "-"; superscripts and subscripts are written ^x and _x (^(...) and
+    _(...) when longer than one character); footnotes are kept inline as
+    [footnote ID: ...] and references to them as [footnote ref ID]. Highlights excerpts (the
+    summary at the top of a current-format label) are left out unless highlights=True, when
+    they are marked [highlights]. This is a reading view and still lossy (column spans,
+    images, styling): quote from ET.tostring(section) when the layout matters.
     """
     lines, cur = [], []
-    def flush():
+    def flush(keep_marker=False):
         line = re.sub(r" *\t *", "\t", re.sub(r"[^\S\t]+", " ", "".join(cur))).strip(" ")
+        if keep_marker and re.fullmatch(r"(\d+\.|-)", line):
+            return   # an item's number waits for the paragraph inside it
         if line:
             lines.append(line)
         cur.clear()
-    def walk(el, prefix=""):
+    def walk(el, prefix="", in_cell=False):
         tag = el.tag.replace(V3, "")
         if tag == "excerpt" and not highlights:
             return
+        if tag in ("sup", "sub"):
+            inner = " ".join("".join(el.itertext()).split())
+            mark = "^" if tag == "sup" else "_"
+            cur.append(mark + (inner if len(inner) <= 1 else f"({inner})"))
+            return
         if tag == "footnote":
-            cur.append(" [footnote: " + " ".join("".join(el.itertext()).split()) + "] ")
+            body = " ".join("".join(el.itertext()).split())
+            cur.append(f" [footnote {el.get('ID') or ''}: {body}] ".replace(" :", ":"))
             return
         if tag == "footnoteRef":
-            cur.append(" [footnote ref] ")
+            cur.append(f" [footnote ref {el.get('IDREF') or ''}] ".replace(" ]", "]"))
             return
-        if tag in ("paragraph", "title", "caption", "tr", "item", "excerpt"):
-            flush()
+        if tag == "br":
+            if in_cell:
+                cur.append(" ")
+            else:
+                flush()
+            return
+        block = tag in ("paragraph", "title", "caption", "tr", "item", "excerpt")
+        if block and not in_cell:
+            flush(keep_marker=tag == "paragraph")
             if tag == "excerpt":
                 cur.append("[highlights] ")
             cur.append(prefix)
+        elif block:
+            cur.append(" ")
         cur.append(el.text or "")
+        cell = in_cell or tag in ("td", "th")
         if tag == "list":
             ordered = el.get("listType") == "ordered"
             n = 0
             for child in el:
                 if child.tag == V3 + "item":
                     n += 1
-                    walk(child, f"{n}. " if ordered else "- ")
+                    walk(child, f"{n}. " if ordered else "- ", cell)
                 else:
-                    walk(child)
+                    walk(child, in_cell=cell)
                 cur.append(child.tail or "")
-            flush()
+            if not in_cell:
+                flush()
             return
         cells = 0
         for child in el:
@@ -381,9 +426,9 @@ def text(section, highlights=False):
                 if cells:
                     cur.append("\t")
                 cells += 1
-            walk(child)
+            walk(child, in_cell=cell)
             cur.append(child.tail or "")
-        if tag in ("paragraph", "title", "caption", "tr", "item", "br", "excerpt"):
+        if block and not in_cell:
             flush()
     walk(section)
     flush()
@@ -484,8 +529,10 @@ by labeller and by format. Four things to know:
   uncoded sections. `outline()` lists them with LOINC `None`, and a lookup by code misses
   their text.
 - **`text()` is a reading view, not the label.** It keeps one line per paragraph, list item
-  or table row, numbers ordered list items, separates table cells with tabs, and keeps
-  footnotes inline as `[footnote: …]`. It leaves out the Highlights excerpt at the top of a
+  or table row, numbers ordered list items (keeping a paragraph inside an item on its
+  number), separates table cells with tabs (a line break inside a cell stays in the cell),
+  writes superscripts and subscripts as `^` and `_` (`10<sup>9</sup>/L` becomes `10^9/L`),
+  and keeps footnotes inline as `[footnote ID: …]` and references as `[footnote ref ID]`. It leaves out the Highlights excerpt at the top of a
   current-format section unless asked (`highlights=True`, marked `[highlights]`). Column
   spans, images and styling are lost. When layout matters, quote the section's XML
   (`ET.tostring(section)`) instead.
@@ -548,7 +595,10 @@ missing fields. On 2026-12-11 it mapped
 
 This writes the current SPL XML under `<setid>_v<version>.xml`, a table of its sections, the
 RxNorm rows for the label, and a provenance record with the SHA-256 of the XML, the
-database date and the package NDCs. Every file describes one version. It stops if `history`,
+database date and the package NDCs. Every file describes one version and one DailyMed
+release: the database date is read at the start and checked unchanged at the end, and the
+mapping ZIP is saved under the export's own name, so a later export cannot overwrite the
+evidence for an earlier one. It stops if `history`,
 the NDC list or the RxNorm mapping file names a different version from the document, rather
 than writing a mix: a mismatch means the label changed between calls, or the daily mapping
 file has not caught up.
@@ -562,6 +612,10 @@ setid = "8f55d5de-5a4f-4a39-8c84-c53976dd6af9"
 out = pathlib.Path("dailymed_out")
 out.mkdir(exist_ok=True)
 
+def db_date():
+    return dm.get_json("spls", setid=setid, pagesize=1)["metadata"]["db_published_date"]
+
+db_start = db_date()          # the DailyMed release this export describes
 body = dm.spl_xml(setid)
 root = ET.fromstring(body)
 h = dm.header(root)
@@ -584,8 +638,9 @@ if ndc_version != h["version"]:
 st, z = dm.fetch(dm.RXNORM_ZIP)
 if st != 200:
     raise SystemExit(f"RxNorm mapping file: HTTP {st}")
-(out / "rxnorm_mappings.zip").write_bytes(z)
-rx = dm.rxnorm_rows(out / "rxnorm_mappings.zip", [setid])
+zip_path = out / f"{stem}_rxnorm_mappings.zip"   # kept with this export, never shared
+zip_path.write_bytes(z)
+rx = dm.rxnorm_rows(zip_path, [setid])
 mapped = {r["SPL_VERSION"] for r in rx}
 if mapped != {str(h["version"])}:
     raise SystemExit(f"the mapping file maps version(s) {sorted(mapped) or 'none'} of this label, "
@@ -595,10 +650,13 @@ with open(out / f"{stem}_rxnorm.csv", "w", newline="", encoding="utf-8") as f:
     w.writeheader()
     w.writerows(rx)
 
+if db_date() != db_start:
+    raise SystemExit("DailyMed updated during the export; run it again")
 prov = {
     "source": f"{dm.BASE}/spls/{setid}.xml",
     "fetched_utc": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds"),
-    "db_published_date": dm.get_json("spls", setid=setid)["metadata"]["db_published_date"],
+    "db_published_date": db_start,   # checked unchanged at the end
+    "rxnorm_zip": zip_path.name,
     **{k: h[k] for k in ("setid", "version", "document_id", "effective_time")},
     "doc_type": list(h["doc_type"]),
     "sha256": hashlib.sha256(body).hexdigest(),
@@ -611,7 +669,7 @@ print(json.dumps(prov, indent=2))
 
 On 2026-12-13 it wrote five files to `dailymed_out/`: the 222,351-byte XML (SHA-256
 `20a97640…13bedb`), a 47-row table of sections, 15 RxNorm rows (all for version 11), the
-provenance JSON and the mapping zip.
+provenance JSON and `<setid>_v11_rxnorm_mappings.zip`.
 
 **At scale:** DailyMed also publishes full and incremental SPL archives, monthly and daily,
 at <https://dailymed.nlm.nih.gov/dailymed/spl-resources-all-drug-labels.cfm>. Those were not
@@ -676,7 +734,7 @@ def fetch(url, tries=3):
                 return r.status, r.read()
         except urllib.error.HTTPError as e:
             if e.code == 404:
-                return 404, b""
+                return 404, e.read()
             if e.code not in (429, 500, 502, 503, 504) or attempt == tries - 1:
                 raise DailyMedError(f"HTTP {e.code} from {url}") from e
         except (urllib.error.URLError, http.client.HTTPException, socket.timeout,
@@ -706,12 +764,24 @@ def _fields(rec, names, where):
     return rec
 
 
-def _pages(path, key, unique, fields, **params):
-    """Every record across pages. The page-1 total must hold, and no record may repeat."""
-    rows, seen, page, total = [], set(), 1, None
+def _pages(path, key, unique, fields, since=None, guard=None, **params):
+    """Every record across pages, from one DailyMed release.
+
+    The page-1 total must hold, no record may repeat, and every page must carry the same
+    database date (and `since`, when the caller already has one).
+    """
+    rows, seen, page, total, db = [], set(), 1, None, since
     while True:
         j = get_json(path, pagesize=100, page=page, **params)
-        md, data = j["metadata"], (j["data"] if key is None else j["data"].get(key))
+        md = j["metadata"]
+        if db is None:
+            db = md.get("db_published_date")
+        elif md.get("db_published_date") != db:
+            raise DailyMedError(f"{path}: DailyMed updated during the call "
+                                f"({db} -> {md.get('db_published_date')}); retry")
+        if guard:
+            guard(j["data"])
+        data = j["data"] if key is None else j["data"].get(key)
         if not isinstance(data, list):
             raise DailyMedError(f"{path}: 'data' is not a list")
         try:
@@ -735,7 +805,7 @@ def _pages(path, key, unique, fields, **params):
             raise DailyMedError(f"{path}: still paging past page {last}")
     if len(rows) != total:
         raise DailyMedError(f"{path}: got {len(rows)} records, metadata says {total}")
-    return rows, md["db_published_date"]
+    return rows, db
 
 
 def search(**filters):
@@ -764,9 +834,17 @@ def history(setid):
         raise DailyMedError(f"history {setid}: 'data' is not an object")
     if _setid_or_missing(j["data"].get("spl"), setid) != setid:
         raise DailyMedError(f"history {setid}: answered for a different set id")
+    title = j["data"]["spl"]["title"]
+
+    def same_label(data):   # every page must still describe this label, under the same title
+        spl = data.get("spl") if isinstance(data, dict) else None
+        if not isinstance(spl, dict) or spl.get("setid") != setid or spl.get("title") != title:
+            raise DailyMedError(f"history {setid}: the label changed or vanished during the call; retry")
+
     rows, _ = _pages(f"spls/{setid}/history", "history", "spl_version",
-                     ("spl_version", "published_date"))
-    return rows, j["data"]["spl"]["title"]
+                     ("spl_version", "published_date"),
+                     since=j["metadata"].get("db_published_date"), guard=same_label)
+    return rows, title
 
 
 def ndcs(setid):
@@ -785,6 +863,8 @@ def spl_xml(setid):
     url = f"{BASE}/spls/{setid}.xml"
     status, body = fetch(url)
     if status == 404:
+        if body.strip():   # DailyMed answers a missing label with an empty 404
+            raise DailyMedError(f"HTTP 404 with a body from {url}: the route failed")
         raise NotFound(setid)
     try:
         root = ET.fromstring(body)
@@ -835,45 +915,65 @@ def text(section, highlights=False):
     """Readable text of a section and its subsections, with its structure kept.
 
     One line per paragraph, list item or table row; table cells are tab-separated; list
-    items carry "1." or "-"; footnotes are kept inline as [footnote: ...] and references to
-    them as [footnote ref]. Highlights excerpts (the summary at the top of a current-format
-    label) are left out unless highlights=True, when they are marked [highlights]. This is
-    a reading view and still lossy (column spans, images, styling): quote from
-    ET.tostring(section) when the layout matters.
+    items carry "1." or "-"; superscripts and subscripts are written ^x and _x (^(...) and
+    _(...) when longer than one character); footnotes are kept inline as
+    [footnote ID: ...] and references to them as [footnote ref ID]. Highlights excerpts (the
+    summary at the top of a current-format label) are left out unless highlights=True, when
+    they are marked [highlights]. This is a reading view and still lossy (column spans,
+    images, styling): quote from ET.tostring(section) when the layout matters.
     """
     lines, cur = [], []
-    def flush():
+    def flush(keep_marker=False):
         line = re.sub(r" *\t *", "\t", re.sub(r"[^\S\t]+", " ", "".join(cur))).strip(" ")
+        if keep_marker and re.fullmatch(r"(\d+\.|-)", line):
+            return   # an item's number waits for the paragraph inside it
         if line:
             lines.append(line)
         cur.clear()
-    def walk(el, prefix=""):
+    def walk(el, prefix="", in_cell=False):
         tag = el.tag.replace(V3, "")
         if tag == "excerpt" and not highlights:
             return
+        if tag in ("sup", "sub"):
+            inner = " ".join("".join(el.itertext()).split())
+            mark = "^" if tag == "sup" else "_"
+            cur.append(mark + (inner if len(inner) <= 1 else f"({inner})"))
+            return
         if tag == "footnote":
-            cur.append(" [footnote: " + " ".join("".join(el.itertext()).split()) + "] ")
+            body = " ".join("".join(el.itertext()).split())
+            cur.append(f" [footnote {el.get('ID') or ''}: {body}] ".replace(" :", ":"))
             return
         if tag == "footnoteRef":
-            cur.append(" [footnote ref] ")
+            cur.append(f" [footnote ref {el.get('IDREF') or ''}] ".replace(" ]", "]"))
             return
-        if tag in ("paragraph", "title", "caption", "tr", "item", "excerpt"):
-            flush()
+        if tag == "br":
+            if in_cell:
+                cur.append(" ")
+            else:
+                flush()
+            return
+        block = tag in ("paragraph", "title", "caption", "tr", "item", "excerpt")
+        if block and not in_cell:
+            flush(keep_marker=tag == "paragraph")
             if tag == "excerpt":
                 cur.append("[highlights] ")
             cur.append(prefix)
+        elif block:
+            cur.append(" ")
         cur.append(el.text or "")
+        cell = in_cell or tag in ("td", "th")
         if tag == "list":
             ordered = el.get("listType") == "ordered"
             n = 0
             for child in el:
                 if child.tag == V3 + "item":
                     n += 1
-                    walk(child, f"{n}. " if ordered else "- ")
+                    walk(child, f"{n}. " if ordered else "- ", cell)
                 else:
-                    walk(child)
+                    walk(child, in_cell=cell)
                 cur.append(child.tail or "")
-            flush()
+            if not in_cell:
+                flush()
             return
         cells = 0
         for child in el:
@@ -881,9 +981,9 @@ def text(section, highlights=False):
                 if cells:
                     cur.append("\t")
                 cells += 1
-            walk(child)
+            walk(child, in_cell=cell)
             cur.append(child.tail or "")
-        if tag in ("paragraph", "title", "caption", "tr", "item", "br", "excerpt"):
+        if block and not in_cell:
             flush()
     walk(section)
     flush()
@@ -965,8 +1065,18 @@ check((h["setid"], h["version"], h["document_id"]) == ("s-1", 7, "d-1"), "header
 check([dm.loinc_of(x) for x in dm.sections(doc, "42229-5")] == ["42229-5"],
       "only the LOINC-coded 42229-5 is found; the same code in another system is not")
 check(dm.text(dm.sections(doc, "34067-9")[0]) ==
-      "1 IND\nUse A.\n1. First\n2. Second\nDose\tNote\n10 mg [footnote ref]\tA [footnote: under X]\n1.1 Sub\nSub B.",
+      "1 IND\nUse A.\n1. First\n2. Second\nDose\tNote\n10 mg [footnote ref f1]\tA [footnote f1: under X]\n1.1 Sub\nSub B.",
       "text keeps list numbers, table rows and cells, footnotes, subsections; leaves out highlights")
+frag = ET.fromstring(
+    '<section xmlns="urn:hl7-org:v3"><text><paragraph>Below 50 x 10<sup>9</sup>/L; H<sub>2</sub>O</paragraph>'
+    '<list listType="ordered"><item><paragraph>Take with food.</paragraph></item></list>'
+    '<table><tr><td>Line one<br/>line two</td><td>X<footnoteRef IDREF="a"/></td><td>Y<footnoteRef IDREF="b"/></td></tr></table>'
+    '</text></section>')
+got = dm.text(frag).split("\n")
+check(got[0] == "Below 50 x 10^9/L; H_2O", "superscripts and subscripts are kept as ^ and _")
+check(got[1] == "1. Take with food.", "a paragraph inside an ordered item stays on its number")
+check(got[2] == "Line one line two\tX [footnote ref a]\tY [footnote ref b]",
+      "a <br/> inside a cell stays in the cell; footnote references keep their ids")
 check("[highlights]\nHighlights only." in dm.text(dm.sections(doc, "34067-9")[0], highlights=True),
       "highlights are included and marked on request")
 check([(d, c) for d, c, _, _ in dm.outline(doc)] == [(0, "34067-9"), (1, "42229-5"), (0, None), (0, None)],
@@ -1040,9 +1150,9 @@ except ValueError:
 # 6. Failure shapes, with DailyMed stubbed: each must raise DailyMedError, never return.
 import http.client, io, json as _json, zipfile
 real_fetch = dm.fetch
-def page(data, total):
+def page(data, total, db="x"):
     return 200, _json.dumps({"data": data, "metadata": {"total_elements": total,
-                                                         "db_published_date": "x"}}).encode()
+                                                         "db_published_date": db}}).encode()
 rec = lambda i: {"setid": f"s{i}", "spl_version": 1, "title": "t", "published_date": "d"}
 cases = {
     "total changes while paging": [page([rec(i) for i in range(100)], 105), page([rec(100)], 101)],
@@ -1050,6 +1160,8 @@ cases = {
     "data is an object, not a list": [page({}, 0)],
     "a record lacks setid": [page([{"title": "t"}], 1)],
     "the search route answers 404": [(404, b"")],
+    "DailyMed updates between pages": [page([rec(i) for i in range(100)], 105, "Dec 11"),
+                                       page([rec(i) for i in range(100, 105)], 105, "Dec 12")],
 }
 for name, answers in cases.items():
     it = iter(answers)
@@ -1068,6 +1180,24 @@ try:
 except dm.DailyMedError:
     check(True, "stub: an interrupted read raises DailyMedError")
 dm.urllib.request.urlopen, dm.time.sleep = real_open, real_sleep
+hist_spl = {"setid": SETID, "title": "ZOCOR"}
+it = iter([page({"spl": hist_spl, "history": []}, 8),
+           page({"spl": {"setid": "", "title": ""}, "history": []}, 0)])
+dm.fetch = lambda url, tries=3: next(it)
+try:
+    dm.history(SETID)
+    check(False, "stub: a label that vanishes mid-history raises DailyMedError")
+except dm.DailyMedError:
+    check(True, "stub: a label that vanishes mid-history raises DailyMedError")
+dm.fetch = lambda url, tries=3: (404, b"<html>Service unavailable</html>")
+try:
+    dm.spl_xml(SETID)
+    check(False, "stub: a 404 with an HTML body raises DailyMedError, not NotFound")
+except dm.DailyMedError:
+    check(True, "stub: a 404 with an HTML body raises DailyMedError, not NotFound")
+except dm.NotFound:
+    check(False, "stub: a 404 with an HTML body raises DailyMedError, not NotFound")
+dm.fetch = real_fetch
 for name, body in [("another set id", b'<document xmlns="urn:hl7-org:v3"><setId root="other"/><component><section/></component></document>'),
                    ("an empty document", f'<document xmlns="urn:hl7-org:v3"><setId root="{SETID}"/></document>'.encode())]:
     dm.fetch = lambda url, tries=3, b=body: (200, b)
@@ -1100,8 +1230,9 @@ python3 -B check.py
 
 - the inline document reads back its set id, version and document id; only the
   LOINC-system `42229-5` is found, not the same code in another system; `text()` keeps list
-  numbers, table rows and cells, footnotes and subsections, and leaves out Highlights unless
-  asked; uncoded and other-system sections stay in the outline without a LOINC;
+  numbers (with a paragraph inside an item on its number), table rows and cells (a `<br/>`
+  in a cell stays in the cell), superscripts and subscripts, footnotes and their ids, and
+  subsections, and leaves out Highlights unless asked; uncoded and other-system sections stay in the outline without a LOINC;
 - the brand search returns exactly its advertised total and finds the set id; `history` is
   newest first; the XML, `history` and the NDC
   list name the same current version; KEYTRUDA's history, longer than one page, is read in
@@ -1115,7 +1246,8 @@ python3 -B check.py
 - a nonsense name gives `[]`; an unknown set id raises `NotFound` on history, XML and NDCs; a
   misspelled filter raises before any request;
 - with DailyMed stubbed, each failure shape raises `DailyMedError`: a total that changes
-  while paging, a repeated page, `data` of the wrong type, a record missing `setid`, a 404 on
+  while paging, a repeated page, a database update between pages, a label that vanishes
+  during `history`, an XML 404 with an HTML body, `data` of the wrong type, a record missing `setid`, a 404 on
   the search route, an interrupted read, XML for another set id, an XML document with no
   sections, and a short mapping row.
 
@@ -1130,7 +1262,11 @@ block failed every time: subsections not searched, an unknown set id not raised 
 empty document, paging stopped after the first page, the code system ignored, repeated pages
 or a changing total accepted, XML for another set id or with no sections accepted, table
 cells run together, Highlights left in, short mapping rows accepted, a 404 on a JSON route
-read as `NotFound`, and an interrupted read let through.
+read as `NotFound`, and an interrupted read let through. The previous version of the
+helper fails this round's new checks: superscripts flattened, a `<br/>` splitting a table
+row, a paragraph detached from its item number, footnote ids lost, a database update
+between pages accepted, a vanished label returning an empty history, and an HTML 404 read
+as `NotFound`.
 
 ## Limits worth stating in a write-up
 
