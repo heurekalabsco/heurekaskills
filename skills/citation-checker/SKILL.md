@@ -439,9 +439,11 @@ The title is judged first. Each candidate title falls into one class:
 
 Every title a Crossref record carries is tried, including `subtitle`, `original-title` and
 `translated-title`. Candidates are ranked by class, then by how well authors and year agree.
-When a DOI endpoint returns the exact cited DOI and the authors and year agree but the title
-matches in no class, the title is taken as being in another language. That is a minor
-`title_language` note, never a different work.
+When a DOI endpoint returns the exact cited DOI and the authors and year agree, but the title
+matches in no class, the checker cannot tell a translated title from another paper by the
+same group in the same year. That is common, and the second case is a wrong DOI. The result is
+a minor `title_language` finding that caps the status at `probable_match`. It is never
+`verified`, never a different work, and never `not_found`.
 
 The ranked winner is the record reported. Authors and year are then separate findings, so a
 missing author field never hides an exact title. Between 0.75 and 0.9 is `probable_match`. A
@@ -588,8 +590,9 @@ def lookup(key, ref):
                 confirmed, probable_only = main, True
                 add("minor", "subtitle", f"title matches \"{main[0]['title']}\" only without a subtitle; confirm by hand")
             elif lang:
-                confirmed = lang
-                add("minor", "title_language", f"DOI, authors and year agree; the record's title is \"{lang[0]['title']}\" (another language or translation?)")
+                confirmed, probable_only = lang, True
+                add("minor", "title_language", "title differs: possibly a translation or a different paper by the "
+                    f"same authors; check by hand (record title: \"{lang[0]['title']}\")")
             else:
                 add("major", "doi_other_work", f"DOI {doi} resolves to a different work: \"{same[0]['title']}\"")
         pool = confirmed
@@ -878,10 +881,9 @@ PDFs.
 
 ### Known limits
 
-- **Title language** is inferred, not detected. A wrong DOI whose record shares the cited
-  authors and year, and whose title shares no words with the cited one, would be read as a
-  translation (`title_language`, minor) rather than a different work. Check every
-  `title_language` note by hand.
+- **Title language** is not detected. A translated title and a different paper by the same
+  authors in the same year look identical to the checker, so both end `probable_match` with a
+  `title_language` finding. A person settles which.
 - **Subtitles** are split at `:` and `—` only. A subtitle introduced by a full stop or by
   parentheses is compared as part of the title.
 - **Author order** is checked for the first author only. Authors cited past an `and others`
@@ -1054,8 +1056,9 @@ EOF
 - Retractions survive: one from Crossref despite a malformed OpenAlex record, and one OpenAlex
   files under an alias DOI.
 - A companion paper with a different subtitle is a different work. A dropped subtitle is
-  `probable_match`. A title in another language, with DOI, authors and year agreeing, is
-  `verified` with a `title_language` note.
+  `probable_match`. A title that matches in no class, with DOI, authors and year agreeing, is
+  `probable_match` with a `title_language` finding. That holds for a translation and for an
+  unrelated English title by the same authors.
 - A missing year gives `year_unchecked`, and each failed provider gives `provider_unavailable`.
 - `Retry-After` is honoured as seconds and as an HTTP-date.
 
@@ -1124,7 +1127,9 @@ check("companion paper: different subtitle", {"doi": "10.1/x", "title": T + ": p
 check("subtitle dropped in the citation", {"doi": "10.1/x"}, [cr_work(T + ": a cohort study"), 404],
       "probable_match", must={"subtitle"})
 check("title in another language", {"doi": "10.1/x"}, [cr_work("La synthese de la serine tamponne le stress"), 404],
-      "verified", must={"title_language"}, must_not={"doi_other_work", "not_found"})
+      "probable_match", must={"title_language"}, must_not={"doi_other_work", "not_found"})
+check("same authors and year, unrelated title", {"doi": "10.1/x"}, [cr_work("Glycogen turnover in the fasting kidney"), 404],
+      "probable_match", must={"title_language"}, must_not={"doi_other_work", "not_found"})
 check("no year from any provider", {"doi": "10.1/x"}, [cr_work(T, year=None), *[503] * 4],
       "verified", must={"year_unchecked", "provider_unavailable"})
 # Retry-After: seconds, then an HTTP-date two minutes out.
