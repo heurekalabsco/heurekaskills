@@ -4,16 +4,16 @@ description: Find metagenome studies, samples and analyses in EBI MGnify by biom
 category: data
 license: CC-BY-4.0
 author: Heureka Labs
-version: 1.0.1
+version: 1.1.0
 tags: [public-data, microbiome, metagenomics, ena, pfam]
 covers: [mgnify, ebi metagenomics, metagenome, metatranscriptomics, microbiome, amplicon, 16s, 18s, its, ssu rrna, lsu rrna, silva, motus, taxonomic profile, otu, asv, interpro, pfam, go terms, kegg modules, kegg orthologs, mag, metagenome-assembled genome, species representative, uhgg, human gut, soil, marine, rumen, biome]
 papers: [PMID:36477304, PMID:31696235, PMID:36806692, PMID:32690973]
 access: [open]
-datasets: [https://www.ebi.ac.uk/metagenomics/api/v2/runs/SRR7760815/analyses/, https://www.ebi.ac.uk/metagenomics/api/v2/analyses/MGYA00363409/annotations/taxonomies__ssu, https://www.ebi.ac.uk/metagenomics/api/v2/analyses/MGYA00779426/annotations/taxonomies__ssu, https://www.ebi.ac.uk/metagenomics/api/v2/analyses/MGYA01030663, https://www.ebi.ac.uk/metagenomics/api/v2/biomes/, https://www.ebi.ac.uk/metagenomics/api/v2/genomes/MGYG000000001, https://ftp.ebi.ac.uk/pub/databases/metagenomics/mgnify_genomes/human-gut/v3.0/replaced_species_reps.tsv, "https://www.ebi.ac.uk/metagenomics/api/v1/analyses/MGYA00592887/go-terms?page_size=2"]
+datasets: [https://www.ebi.ac.uk/metagenomics/api/v2/runs/SRR7760815/analyses/, https://www.ebi.ac.uk/metagenomics/api/v2/runs/SRR4070111/analyses/, https://www.ebi.ac.uk/metagenomics/api/v2/analyses/MGYA00363409/annotations/taxonomies__ssu, https://www.ebi.ac.uk/metagenomics/api/v2/analyses/MGYA00779426/annotations/taxonomies__ssu, https://www.ebi.ac.uk/metagenomics/api/v2/analyses/MGYA01030663, https://www.ebi.ac.uk/metagenomics/api/v2/biomes/, https://www.ebi.ac.uk/metagenomics/api/v2/genomes/MGYG000000001, https://ftp.ebi.ac.uk/pub/databases/metagenomics/mgnify_genomes/human-gut/v3.0/replaced_species_reps.tsv, "https://www.ebi.ac.uk/metagenomics/api/v1/analyses/MGYA00592887/go-terms?page_size=2"]
 allowed-tools: Read, Write, Edit, Bash
 verified:
-  date: 2026-11-15
-  against: MGnify API v2.0.0 (OpenAPI spec live 2026-11-15) and frozen API v1 / MGnify pipelines V4.1, V5 and V6 / human-gut genome catalogue v3.0 / Python 3.12 standard library only / curl 8
+  date: 2026-12-13
+  against: MGnify API v2.0.0 (OpenAPI spec live 2026-12-13) and frozen API v1 / MGnify pipelines V4.1, V5, V6, V6.1 and V6.2 / human-gut genome catalogue v3.0 / Python 3.13 standard library only / curl 8.5
   executed: 11
   unverified: 0
 ---
@@ -50,12 +50,13 @@ services to others".
 
 | | v2 — `https://www.ebi.ac.uk/metagenomics/api/v2/` | v1 — `https://www.ebi.ac.uk/metagenomics/api/v1/` |
 |---|---|---|
-| status | current; OpenAPI spec at `/api/v2/openapi.json` | deprecated June 2026, frozen; still answering on 2026-11-15 |
+| status | current; OpenAPI spec at `/api/v2/openapi.json` | deprecated June 2026, frozen; still answering on 2026-12-13 |
 | pipeline V6 analyses | yes | **no** — 404 |
 | response shape | `{"count": N, "items": [...]}` | JSON:API — `data`, `links.next`, `meta.pagination` |
 | page size cap | 100 (larger values silently clamp to 100) | 250 (larger values silently clamp to 250) |
 | typical latency, 2026-11-15 | 0.6 – 4 s | 3 – 18 s per call; one reverse lookup returned 502 after 32 s |
 | per-analysis InterPro/GO/KEGG as JSON with accessions | **no** — see *Functional annotations* | yes, for V5 and earlier |
+| `pipeline_version=` on an analyses route | **silently ignored** | honoured, dotted (`4.0`, `5.0`) |
 
 MGnify's own documentation (https://docs.mgnify.org/src/docs/api.html) says v1 "will be turned
 off no earlier than September 1st 2026, but will serve frozen data that does not include MGnify
@@ -195,9 +196,24 @@ print(collections.Counter(s["biome"]["lineage"].removeprefix(LINEAGE) or "(itsel
 print(studies[0]["accession"], studies[0]["ena_accessions"], studies[0]["title"][:60])
 ```
 
-`has_analyses_from_pipeline` on `studies/` is **not a reliable filter**. On 2026-11-15, `V1`,
-`V2`, `V3`, `V4` and `V4.1` each returned all 5,749 studies, `V5` returned 59, and `V6`, `V6.1`
-and `V6.2` each returned the same 173. Read `pipeline_version` on each analysis instead.
+**The version filter works on `studies/` and is ignored on `analyses/`.** On 2026-12-13,
+`studies/?has_analyses_from_pipeline=` returned a distinct count per version out of 5,824 studies
+(`V1` 148, `V4.1` 2,414, `V5` 1,554, `V6` 211, `V6.1` 8, `V6.2` 13), and every study in the `V6.1`
+and `V6.2` results did hold an analysis of that version — 21 of 21 checked. It was broken until
+recently: on 2026-11-15 `V1` to `V4.1` each returned all 5,749 studies, so treat an older note
+saying so as fixed rather than as a trap.
+
+`pipeline_version=` on an analyses route is the one to avoid, and it is a porting trap rather
+than a plain bug: **v1 honours it and v2 ignores it.** On v1,
+`studies/ERP009703/analyses?pipeline_version=4.0` narrows 934 analyses to 467, and `5.0` to 317.
+On v2 the same parameter does nothing at all — `analyses/` returns all 622,314 for `V5`, `5.0`,
+`v5`, `4.0`, an empty string and a value that is not a version at all, the first page comes back
+mixing `V2`, `V5` and `V6`, and `studies/{MGYS}/analyses/?pipeline_version=` is ignored the same
+way. There is no error and no empty result to warn you, so a v1 call that worked silently stops
+filtering when you move it. Filter `studies/`, then read `pipeline_version` off each analysis
+yourself. The download block below does that: it filters `studies/` by biome on the server and
+checks each analysis's `pipeline_version` locally. The other blocks start from a known run or
+analysis and read the version off what comes back.
 
 ## One analysis: what it is and what it holds
 
@@ -344,7 +360,15 @@ real data — the same run, `SRR7760815`, analysed twice:
 |---|---|---|
 | SSU reads assigned | 317,350 | 275,867 |
 | SSU taxa | 394 | 407 |
-| second most abundant label | `Chloroplast|4.1`, 73,474 reads | not present — those reads are reassigned under `Cyanobacteria` |
+| second most abundant label | `Chloroplast\|4.1`, 73,474 reads | not present — V5 has no `Chloroplast` label at all |
+
+Where those reads went is not a question these profiles can answer. They report totals per
+taxon, not assignments per read, so the honest statement is the arithmetic: summed over every
+label, V4.1 puts 93,373 reads under `Chloroplast` and 749 under `Cyanobacteria`, while V5 puts
+none under `Chloroplast` and 64,636 under `Cyanobacteria`, against 41,483 fewer SSU reads
+assigned overall. That is consistent with the label being folded into `Cyanobacteria` and it is
+not a read-for-read account of one — the gain and the loss do not balance. To claim reads were
+reassigned you need the read-level output, not these tables.
 
 It is not one unlucky run. `SRR4070111` (marine sediment amplicon) has three analyses — V4.1
 assigns 606,962 SSU reads across 348 taxa, V5 assigns 164,467 across 162, V6 assigns 255,140
@@ -386,7 +410,7 @@ naive outer join of the two profiles produces two disjoint halves rather than a 
 
 ## MGnify Genomes — catalogues of MAGs and isolates
 
-`genomes/catalogues/` lists the biome catalogues (20 on 2026-11-15: human gut, oral, skin and
+`genomes/catalogues/` lists the biome catalogues (20 on 2026-12-13: human gut, oral, skin and
 vaginal; mouse, pig, chicken, honeybee and two fish gut catalogues; cow and sheep rumen; soil,
 marine and marine sediment; three rhizospheres; and two eukaryote catalogues). For each, `genome_count` is the number of **species
 representatives** and `unclustered_genome_count` the number of genomes clustered into them.
@@ -438,12 +462,16 @@ soil v1.0). Take every URL from `downloads`.
 From a biome to files on disk, one pipeline version per directory, with a manifest that
 records which version every file came from. Set `LINEAGE`, `VERSION` and `WANT`. A kind in
 `WANT` that an analysis does not have is a warning naming the analysis, never a silent skip, and
-an analysis that matches nothing at all stops the run. The defaults
-take the summary tables (taxonomy and function) from the first three human-gut V5 assembly
-analyses found, which is a few MB.
+an analysis that matches nothing at all stops the run. A listed file the server does not serve,
+or that times out or arrives short, is recorded under `gaps` in the manifest and warned about,
+not substituted, and the manifest is written even if a later analysis raises — otherwise one
+dead url throws away every file that already landed. Each file downloads to a `.part` name and
+is renamed only once it is complete, so a failed re-run never deletes or truncates a file an
+earlier run finished. The defaults take the summary tables (taxonomy and function) from the first
+three human-gut V5 assembly analyses found, which is a few MB.
 
 ```python
-import os, json, urllib.parse, urllib.request, warnings
+import http.client, os, json, shutil, urllib.error, urllib.parse, urllib.request, warnings
 
 LINEAGE = "root:Host-associated:Human:Digestive system"
 VERSION = "V5"            # exact pipeline_version; never mix two in one table
@@ -461,7 +489,14 @@ WANT = {   # kind -> file-name endings, every spelling V1 to V6
 OUT = os.path.join("Data", "mgnify", VERSION)
 os.makedirs(OUT, exist_ok=True)
 
-manifest, chosen = [], []
+manifest, chosen, gaps = [], [], []
+
+def write_manifest():
+    """Always leave a manifest behind, even if a later analysis fails."""
+    with open(os.path.join(OUT, "manifest.json"), "w") as fh:
+        json.dump({"api": API, "biome": LINEAGE, "pipeline_version": VERSION,
+                   "files": manifest, "gaps": gaps}, fh, indent=1)
+
 for study in pages("studies/", biome_lineage=LINEAGE):
     for a in pages(f"studies/{study['accession']}/analyses/"):
         if a["pipeline_version"] == VERSION and a["experiment_type"] == EXPERIMENT:
@@ -470,39 +505,63 @@ for study in pages("studies/", biome_lineage=LINEAGE):
     if len(chosen) == N_ANALYSES:
         break
 
-for study, a in chosen:
-    detail = mg(f"analyses/{a['accession']}")
-    assert detail["pipeline_version"] == VERSION
-    d = os.path.join(OUT, a["accession"])
-    os.makedirs(d, exist_ok=True)
-    found = set()
-    for f in detail["downloads"]:
-        name = f["url"].rsplit("/", 1)[1]        # the alias is not the file name
-        kind = next((k for k, ends in WANT.items() if name.endswith(ends)), None)
-        if kind is None:
-            continue
-        found.add(kind)
-        path = os.path.join(d, name)
-        urllib.request.urlretrieve(f["url"], path)
-        manifest.append({"study": study["accession"], "ena_study": study["ena_accessions"],
-                         "analysis": a["accession"], "pipeline_version": VERSION,
-                         "experiment_type": EXPERIMENT,
-                         "run": (detail.get("run") or {}).get("accession"),
-                         "assembly": (detail.get("assembly") or {}).get("accession"),
-                         "sample": (detail.get("sample") or {}).get("accession"),
-                         "kind": kind, "group": f["download_group"], "url": f["url"], "path": path,
-                         "bytes": os.path.getsize(path)})
-        print(f"{a['accession']}  {os.path.getsize(path):>9,}  {name}")
-    if not found:
-        raise RuntimeError(f"{a['accession']}: no download matched WANT — check the file names")
-    missing = sorted(set(WANT) - found)
-    if missing:                                  # e.g. V4.1 has no InterPro, Pfam or KO summary
-        warnings.warn(f"{a['accession']} ({VERSION}): no {', '.join(missing)} file")
+try:
+    for study, a in chosen:
+        detail = mg(f"analyses/{a['accession']}")
+        assert detail["pipeline_version"] == VERSION
+        d = os.path.join(OUT, a["accession"])
+        os.makedirs(d, exist_ok=True)
+        found, names = set(), set()
+        for f in detail["downloads"]:
+            name = f["url"].rsplit("/", 1)[1]    # the alias is not the file name
+            kind = next((k for k, ends in WANT.items() if name.endswith(ends)), None)
+            if kind is None:
+                continue
+            found.add(kind)                      # the file was offered, dead or not
+            if name in names:                    # two urls, one file name: keep the first
+                warnings.warn(f"{a['accession']}: {name} listed twice; kept the first")
+                continue
+            names.add(name)
+            path = os.path.join(d, name)
+            part = path + ".part"                # renamed to path only when complete
+            try:
+                with urllib.request.urlopen(f["url"], timeout=300) as r, open(part, "wb") as out:
+                    shutil.copyfileobj(r, out)
+                    want = r.headers.get("Content-Length")
+                if want is not None and os.path.getsize(part) != int(want):
+                    raise http.client.IncompleteRead(b"", int(want) - os.path.getsize(part))
+            except (urllib.error.URLError, TimeoutError, ConnectionError,
+                    http.client.HTTPException) as e:
+                # A listed url can be dead — all 32 for MGYA00139099 are 404 — or time out.
+                # Record the gap and keep going; never substitute another file for it.
+                why = getattr(e, "code", None) or getattr(e, "reason", None) or repr(e)
+                gaps.append({"analysis": a["accession"], "kind": kind,
+                             "url": f["url"], "error": str(why)})
+                warnings.warn(f"{a['accession']}: {name} is listed but not served ({why})")
+                if os.path.exists(part):
+                    os.remove(part)              # only this attempt's bytes; path is untouched
+                continue
+            os.replace(part, path)
+            manifest.append({"study": study["accession"], "ena_study": study["ena_accessions"],
+                             "analysis": a["accession"], "pipeline_version": VERSION,
+                             "experiment_type": EXPERIMENT,
+                             "run": (detail.get("run") or {}).get("accession"),
+                             "assembly": (detail.get("assembly") or {}).get("accession"),
+                             "sample": (detail.get("sample") or {}).get("accession"),
+                             "kind": kind, "group": f["download_group"], "url": f["url"],
+                             "path": path, "bytes": os.path.getsize(path)})
+            print(f"{a['accession']}  {os.path.getsize(path):>9,}  {name}")
+        if not found:
+            raise RuntimeError(f"{a['accession']}: no download matched WANT — check the file names")
+        missing = sorted(set(WANT) - found)
+        if missing:                              # e.g. V4.1 has no InterPro, Pfam or KO summary
+            warnings.warn(f"{a['accession']} ({VERSION}): no {', '.join(missing)} file")
+finally:
+    write_manifest()                             # a failure mid-run must not discard what landed
 
-with open(os.path.join(OUT, "manifest.json"), "w") as fh:
-    json.dump({"api": API, "biome": LINEAGE, "pipeline_version": VERSION,
-               "files": manifest}, fh, indent=1)
 print(len(manifest), "files from", len(chosen), "analyses ->", OUT)
+if gaps:
+    print(len(gaps), "listed file(s) were not served — see 'gaps' in manifest.json")
 ```
 
 For whole-study tables MGnify also publishes per-study summaries in each study's own
@@ -519,9 +578,25 @@ accessions — `interpro-identifiers`, `go-terms`, `go-slim`, `pfam-entries`,
 `kegg-orthologs`, `kegg-modules` — paged JSON:API style. It is slow, deprecated, and has no V6.
 Prefer the files above; this is a fallback, not a route to build on.
 
+**Check the status code.** v1 answers a missing analysis with a `200`-shaped body on a `404`
+status — `{"errors": [{"detail": "Not found.", "status": "404"}]}` — so reading `meta` straight
+off the JSON turns every V6 accession, and every typo, into `KeyError: 'meta'` instead of
+saying what went wrong. `curl -s` alone hides the status; ask for it.
+
 ```bash
-curl -s "https://www.ebi.ac.uk/metagenomics/api/v1/analyses/MGYA00592887/go-terms?page_size=2" \
-  | python3 -c 'import json,sys; j=json.load(sys.stdin)
+curl -s -w '\n%{http_code}' \
+  "https://www.ebi.ac.uk/metagenomics/api/v1/analyses/MGYA00592887/go-terms?page_size=2" \
+  | python3 -c 'import json,sys
+*body, code = sys.stdin.read().rsplit("\n", 1)
+body = "\n".join(body)
+if code != "200":                       # status first: an error body may not be JSON at all
+    try:
+        j = json.loads(body)
+        why = json.dumps(j.get("errors", j) if isinstance(j, dict) else j)
+    except ValueError:
+        why = body.strip() or ("no response" if code == "000" else "empty body")
+    raise SystemExit("v1 says " + code + ": " + why[:200])
+j = json.loads(body)
 print(j["meta"]["pagination"], j["links"]["next"])
 for d in j["data"]: print(d["id"], d["attributes"]["count"], d["attributes"]["description"])'
 ```
@@ -531,14 +606,15 @@ for d in j["data"]: print(d["id"], d["attributes"]["count"], d["attributes"]["de
 | what | what happens | do instead |
 |---|---|---|
 | API v1 for anything V6 or added after mid-2026 | `404` | v2 |
-| `studies/?has_analyses_from_pipeline=V4.1` (and V1–V4) | ignored — returns every study | filter on each analysis's `pipeline_version` |
+| `pipeline_version=` on any **v2** analyses route | **silently ignored** — every value, even a non-version, returns every analysis; v1 honours the same parameter | filter `studies/`, then read `pipeline_version` off each analysis |
 | `samples/?biome_lineage=...` | misses most samples — their `biome` is `null` | filter studies, then walk their samples |
 | an unknown biome lineage | `200`, `count: 0` | validate against `biomes/` first |
 | `results_dir + alias` | `404` for V5 and earlier | use each download's `url` |
 | `annotations/pfams`, or `interpros` in the `annotations` record, as a profile | descriptions only, no accession; duplicates collide | per-analysis summary files |
 | `annotations` functional groups for V5 / V6 raw reads | empty lists | summary files; for V6, the assembly analysis |
 | `runs/{run}/analyses/` for assembly results | empty | `runs/{run}/assemblies/`, then `assemblies/{ERZ}/analyses` |
-| a listed download `url` | occasionally dead — all 32 for the V4 assembly analysis `MGYA00139099` 404, in v1 too (directory and file names disagree) | check status per file; record the gap, do not substitute |
+| a listed download `url` | occasionally dead — all 32 for the V4 assembly analysis `MGYA00139099` 404, in v1 too (directory and file names disagree) | check status per file; record the gap, do not substitute, and write the manifest anyway |
+| v1 read without its status code | a `404` body parses, then `KeyError: 'meta'` | `curl -w '%{http_code}'` and check it before reading `meta` |
 | `annotations/taxonomies__ssu` on a V1 analysis | empty | the V1 QIIME `otu_table.biom` download |
 | `analyses/{MGYA}/`, `assemblies/{ERZ}/analyses/` (a slash the spec lacks) | HTML 404 page | paths exactly as in `openapi.json` |
 | `genomes/catalogues` (missing slash) | JSON 404 — read as a genome accession | `genomes/catalogues/` |
@@ -554,7 +630,7 @@ for d in j["data"]: print(d["id"], d["attributes"]["count"], d["attributes"]["de
 run `SRR7760815` (marine 16S amplicon, analysed as `MGYA00363409` under V4.1 and
 `MGYA00779426` under V5), the V6 assembly analysis `MGYA01030663`, the human digestive system
 biome, and human gut catalogue genomes `MGYG000000001` and `MGYG000000032`. Last confirmed
-reachable 2026-11-15. The block routes through the traps above — two pipeline versions on one
+reachable 2026-12-13. The block routes through the traps above — two pipeline versions on one
 run, two Pfam families with one description, an unknown biome, a replaced genome — and asserts
 each, so a later simplification fails here first.
 
@@ -593,20 +669,30 @@ assert mg("studies/", biome_lineage="root:Host-associated:Human:Gut")["count"] =
 print("human digestive studies:", len(studies))
 
 # 2. one run, two pipeline versions: never pooled
-runs = {a["pipeline_version"]: a["accession"] for a in pages("runs/SRR7760815/analyses/")}
-assert {"V4.1": "MGYA00363409", "V5": "MGYA00779426"}.items() <= runs.items(), runs
+by_v = collections.defaultdict(list)       # every analysis of each version: a rerun may add one
+for a in pages("runs/SRR7760815/analyses/"):
+    by_v[a["pipeline_version"]].append(a["accession"])
+runs = {"V4.1": "MGYA00363409", "V5": "MGYA00779426"}
+assert all(acc in by_v[v] for v, acc in runs.items()), dict(by_v)
 ssu = {v: {r["organism"]: r["count"]
            for r in pages(f"analyses/{runs[v]}/annotations/taxonomies__ssu")}
        for v in ("V4.1", "V5")}
+# floors first: every assertion below is vacuously true on an empty profile
+assert all(len(t) > 100 and sum(t.values()) > 100_000 for t in ssu.values()), \
+    {v: (len(t), sum(t.values())) for v, t in ssu.items()}
 assert all(k.endswith("|4.1") for k in ssu["V4.1"]) and all(k.endswith("|5.0") for k in ssu["V5"])
 assert not set(ssu["V4.1"]) & set(ssu["V5"])          # no label is shared verbatim
 assert "Chloroplast|4.1" in ssu["V4.1"] and "Chloroplast|5.0" not in ssu["V5"]
 for v, t in ssu.items():
     print(f"SRR7760815 {v}: {sum(t.values())} SSU reads, {len(t)} taxa")
-three = {a["pipeline_version"]: a["accession"] for a in pages("runs/SRR4070111/analyses/")}
-assert {"V4.1", "V5", "V6"} <= set(three), three
+by_v = collections.defaultdict(list)
+for a in pages("runs/SRR4070111/analyses/"):
+    by_v[a["pipeline_version"]].append(a["accession"])
+assert {"V4.1", "V5", "V6"} <= set(by_v), dict(by_v)
+three = {v: sorted(by_v[v])[0] for v in ("V4.1", "V5", "V6")}   # any one of a version will do
 labels = {v: set(r["organism"] for r in pages(f"analyses/{three[v]}/annotations/taxonomies__ssu"))
           for v in ("V4.1", "V5", "V6")}
+assert all(len(l) > 50 for l in labels.values()), {v: len(l) for v, l in labels.items()}
 assert not (labels["V4.1"] & labels["V5"] or labels["V5"] & labels["V6"] or labels["V4.1"] & labels["V6"])
 print("SRR4070111:", {v: len(l) for v, l in labels.items()}, "taxa; 0 labels shared")
 
@@ -656,17 +742,21 @@ Invariants — these hold whatever MGnify adds or reruns, and a failure means th
 - `SRR7760815` has a V4.1 and a V5 analysis (a later rerun may add more), their SSU labels end in
   `|4.1` and `|5.0`, no label is shared verbatim, and `Chloroplast` exists only under V4.1.
   `SRR4070111` has V4.1, V5 and V6 analyses and no SSU label is shared by any two.
+- Each of those profiles is substantial — over 100 taxa and 100,000 SSU reads for `SRR7760815`,
+  over 50 taxa for each `SRR4070111` analysis. The floors are checked first and deliberately:
+  an empty profile satisfies every "no label is shared" and "ends in `|5.0`" test above it
+  vacuously, so without them a silently emptied endpoint reads as a pass.
 - The JSON Pfam rows have no accession; the summary file has a header, as many families as the
   JSON has rows, and two distinct accessions behind one description.
 - A V5 download's alias differs from its file name.
 - `MGYG000000032` is `404` in v2 and resolves through `replaced_species_reps.tsv` to a genome
   that is served.
 
-Observed 2026-11-15 against API v2.0.0 — these move as MGnify adds studies and reruns
+Observed 2026-12-13 against API v2.0.0 — these move as MGnify adds studies and reruns
 analyses, so a mismatch is drift to investigate, not a failure:
 
 ```
-human digestive studies: 707
+human digestive studies: 713
 SRR7760815 V4.1: 317350 SSU reads, 394 taxa
 SRR7760815 V5: 275867 SSU reads, 407 taxa
 SRR4070111: {'V4.1': 348, 'V5': 162, 'V6': 218} taxa; 0 labels shared
