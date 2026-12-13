@@ -94,3 +94,23 @@ project:
   Copyright (c) 2024, Pachter Lab
   Licensed under the BSD 2-Clause License
   Source: https://github.com/pachterlab/paperpush
+
+-----------------------------------------------------------------------
+citation-checker (Stephen D. Turner)
+-----------------------------------------------------------------------
+
+The following skill is adapted from Stephen D. Turner's citation-checker
+Agent Skill and is redistributed under that skill's licence. Its three-layer
+design, severity scheme, not-found escalation order and confidentiality
+rules are derived from the original. Its bundled scripts were not ported
+(this registry publishes documentation only); the inline code was written
+for this registry against the live Crossref, OpenAlex, DataCite, DOI Handle
+and Europe PMC APIs. Only the skill's own folder was used, under the MIT
+licence file it carries:
+
+  skills/citation-checker
+
+  citation-checker
+  Copyright (c) 2026 Stephen D. Turner
+  Licensed under the MIT License
+  Source: https://github.com/UVADS/skills-agents/tree/main/skills/citation-checker
