@@ -10,12 +10,12 @@ covers: [eqtl, sqtl, molqtl, expression quantitative trait locus, splicing qtl, 
 papers: [PMID:34493866, PMID:37721944, PMID:26708335, PMID:29379200, PMID:27863251, PMID:32913098]
 access: [open]
 platform: ebi-ftp
-datasets: [https://raw.githubusercontent.com/eQTL-Catalogue/eQTL-Catalogue-resources/master/data_tables/dataset_metadata_r7.tsv, https://raw.githubusercontent.com/eQTL-Catalogue/eQTL-Catalogue-resources/master/data_tables/dataset_metadata_r8.tsv, https://raw.githubusercontent.com/eQTL-Catalogue/eQTL-Catalogue-resources/master/tabix/Columns.md, https://ftp.ebi.ac.uk/pub/databases/spot/eQTL/sumstats/QTS000002/QTD000021/QTD000021.all.tsv.gz, https://ftp.ebi.ac.uk/pub/databases/spot/eQTL/sumstats/QTS000002/QTD000021/QTD000021.all.tsv.gz.tbi, https://ftp.ebi.ac.uk/pub/databases/spot/eQTL/sumstats/QTS000002/QTD000021/QTD000021.permuted.tsv.gz, https://ftp.ebi.ac.uk/pub/databases/spot/eQTL/sumstats/QTS000015/QTD000116/QTD000116.all.tsv.gz, https://ftp.ebi.ac.uk/pub/databases/spot/eQTL/susie/QTS000002/QTD000021/QTD000021.credible_sets.tsv.gz, https://ftp.ebi.ac.uk/pub/databases/spot/eQTL/r8/sumstats/QTS000015/QTD000116/QTD000116.permuted.parquet, https://ftp.ebi.ac.uk/pub/databases/spot/eQTL/r8/susie/QTS000015/QTD000116/QTD000116.credible_sets.parquet]
+datasets: [https://raw.githubusercontent.com/eQTL-Catalogue/eQTL-Catalogue-resources/master/data_tables/dataset_metadata_r7.tsv, https://raw.githubusercontent.com/eQTL-Catalogue/eQTL-Catalogue-resources/master/data_tables/dataset_metadata_r8.tsv, https://raw.githubusercontent.com/eQTL-Catalogue/eQTL-Catalogue-resources/master/tabix/Columns.md, https://ftp.ebi.ac.uk/pub/databases/spot/eQTL/sumstats/QTS000002/QTD000021/QTD000021.all.tsv.gz, https://ftp.ebi.ac.uk/pub/databases/spot/eQTL/sumstats/QTS000002/QTD000021/QTD000021.all.tsv.gz.tbi, https://ftp.ebi.ac.uk/pub/databases/spot/eQTL/sumstats/QTS000002/QTD000021/QTD000021.permuted.tsv.gz, https://ftp.ebi.ac.uk/pub/databases/spot/eQTL/sumstats/QTS000015/QTD000116/QTD000116.all.tsv.gz, https://ftp.ebi.ac.uk/pub/databases/spot/eQTL/sumstats/QTS000015/QTD000116/QTD000116.all.tsv.gz.tbi, https://ftp.ebi.ac.uk/pub/databases/spot/eQTL/susie/QTS000002/QTD000021/QTD000021.credible_sets.tsv.gz, https://ftp.ebi.ac.uk/pub/databases/spot/eQTL/r8/sumstats/QTS000015/QTD000116/QTD000116.permuted.parquet, https://ftp.ebi.ac.uk/pub/databases/spot/eQTL/r8/susie/QTS000002/QTD000021/QTD000021.credible_sets.parquet, https://ftp.ebi.ac.uk/pub/databases/spot/eQTL/r8/sumstats/QTS000002/QTD000021/QTD000021.all.parquet]
 allowed-tools: Read, Write, Edit, Bash
 verified:
   date: 2026-12-12
-  against: eQTL Catalogue release 7 (758 datasets, 42 studies, files dated 2023-04-06) and final release 8 (1,210 datasets, 59 studies, announced December 2026, files dated 2026-09-09 to 2026-11-14) read over https from the EMBL-EBI public FTP / dataset metadata tables at eQTL-Catalogue-resources master (r8_beta table removed 2026-12-07) / pysam 0.24.1 (htslib 1.24) / pyarrow 26.0.1 / Python 3.14.6 / curl 8.7.1
-  executed: 12
+  against: eQTL Catalogue release 7 (758 datasets, 42 studies, files dated 2023-04-06) and final release 8 (1,210 datasets, 59 studies, announced December 2026, files read dated 2026-09-09 to 2026-11-15) read over https from the EMBL-EBI public FTP / dataset metadata tables at eQTL-Catalogue-resources master (r8_beta table removed 2026-12-07) / pysam 0.24.1 (htslib 1.24) / pyarrow 26.0.1 / duckdb 2.0.1 / Python 3.14.6 / curl 8.7.1
+  executed: 13
   unverified: 0
 ---
 # eQTL Catalogue — uniformly processed molQTL summary statistics
@@ -38,8 +38,9 @@ is read, so this page is mostly about those.
 **What you need:** nothing to register for and no key. The data is distributed under
 CC-BY-4.0 (<https://www.ebi.ac.uk/eqtl/License/>) over anonymous HTTPS. For the region
 queries below you need `pysam` (`pip install pysam`, bundles htslib — the `tabix` CLI from
-htslib works equally well), and for release 8 a parquet reader (`pip install pyarrow`).
-Both come from PyPI with no system packages.
+htslib works equally well), and for release 8 a parquet reader (`pip install pyarrow`) and,
+for remote queries on the large nominal files, DuckDB (`pip install duckdb`). All three
+come from PyPI with no system packages.
 
 ## Start here — the REST API is retired, and it says so with 410
 
@@ -87,15 +88,15 @@ datasets:
 - **All 42 release-7 `study_id`s are in release 8.** Forty-one keep their label;
   `QTS000015` changes from `GTEx` (v8) to `GTEx_v10`, new data under the old id (Trap 1).
 - **17 studies are new** (`QTS000043`–`QTS000062`, with gaps; release 7 stops at
-  `QTS000042`): new cohorts such as `MAGE`, `AFR_LCL`, `MacroMap`, `GAinS` and `DICE`, and
-  five `*_reannotated` versions of single-cell studies that are also present in their
-  original form.
+  `QTS000042`): eleven new cohorts such as `MAGE`, `AFR_LCL`, `MacroMap`, `GAinS` and
+  `DICE`, and six `*_reannotated` versions of single-cell studies that are also present in
+  their original form.
 - **34 release-7 dataset ids are not in release 8**, all from single-cell studies plus
   five `Quach_2016` `tx` datasets (Cytoimmgen 15, OneK1K 7, Jerber_2021 5, Quach_2016 5,
   Nathan_2022 1, Perez_2022 1).
 
 So release 8 is the default, and release 7 is the source only for GTEx v8, those 34
-datasets, or reproducing a 2023 analysis. Where a dataset is in both, say which release you
+datasets, or reproducing an analysis done on release 7. Where a dataset is in both, say which release you
 used: the numbers differ even where the id and label do not (Trap 1).
 
 ```python
@@ -141,8 +142,10 @@ in release 8) with the same nineteen columns. The project's column reference def
 the nominal statistics restricted to molecular traits with at least one fine-mapped
 credible set. Only `ge`, `microarray` and `aptamer` datasets have an `*.all` file at all;
 `exon`, `tx`, `txrev`, `leafcutter` and `majiq` datasets ship only `*.cc` and `*.permuted`
-(checked on Alasoo_2018: `QTD000002`, `QTD000005`, `QTD001026`). So "every tested variant"
-is available for gene-level datasets only.
+(checked on Alasoo_2018: `QTD000002`, `QTD000005`, `QTD001026`). In release 7 that is 306 of
+758 datasets with an `*.all` file (280 `ge`, 25 `microarray`, one `aptamer`, counted in
+`tabix/tabix_ftp_paths.tsv`). So "every tested variant" exists only for those three
+quantification methods.
 
 ## Trap 1 — a `QTD` id is not a stable key across releases
 
@@ -265,8 +268,8 @@ query and htslib raises `ValueError: could not create iterator for region 'chr20
 And **the X chromosome is present in some datasets and not others.** In release 7,
 `QTD000116` (GTEx adipose) indexes 23 contigs including `X`; `QTD000021` (BLUEPRINT
 monocyte) indexes 22 and has no X at all. Checking `tb.contigs` costs one round trip and is
-the only reliable answer — "the 2023 release added X chromosome QTLs" is true of the project
-and not of every dataset in it.
+the only reliable answer — "X chromosome QTLs were added in release 5" (Data access page) is
+true of the project and not of every dataset in it.
 
 One more coordinate convention: `TabixFile.fetch(contig, start, stop)` is **0-based and
 half-open**, like the rest of pysam, while the `tabix` CLI takes 1-based inclusive regions.
@@ -353,8 +356,9 @@ assert len(same) == 3
 assert len({(r["pvalue"], r["beta"], r["se"]) for r in same}) == 1, \
     "duplicated rows carry identical statistics -- the rsid is the only difference"
 
-# an/2 is the per-dataset sample size for an autosomal variant; the metadata table's
-# sample_size is study-level and can differ from the variant's actual allele count.
+# an/2 is the sample size behind this one autosomal variant. The metadata table's
+# sample_size is per dataset (BLUEPRINT ge: 191 monocyte, 196 neutrophil, 167 T-cell) and
+# can differ from the allele count at a given variant.
 print("  an/2 at this variant:", int(same[0]["an"]) / 2)
 ```
 
@@ -365,19 +369,26 @@ Treat every one of those as a string until you have decided what `NA` should bec
 
 ## Trap 5 — `p_beta`, not `pvalue`, is what makes a gene significant
 
-`*.permuted.tsv.gz` has one row per molecular trait: the trait's single best variant plus
-two empirical p-values from 1,000 permutations. `pvalue` on that row is the *nominal*
+`*.permuted.tsv.gz` has one row per `molecular_trait_object_id`: the object's single best
+variant–trait pair plus two empirical p-values from 1,000 permutations. For `ge` the object
+is the gene and the trait is the gene, so that is one row per gene. For `exon`, `tx`, `txrev`
+and `leafcutter` the object groups many traits and only the winning one appears (Alasoo_2018
+exon, `QTD000002`: 13,615 rows, one per object, out of objects holding up to 232 exons). `pvalue` on that row is the *nominal*
 p-value of the lead variant, uncorrected for the thousands of variants tested in the cis
 window, so filtering on it declares most of the genome significant. `p_perm` is the raw
 permutation p-value and floors at `1/1001 ≈ 0.000999` — it cannot distinguish the strongest
 signals from each other. `p_beta`, the beta-approximation of the permutation p-value, is the
-column to filter and to rank on (FastQTL, PMID:26708335).
+column to filter and to rank on (FastQTL, PMID:26708335). It corrects for the search over
+one object's cis window, not for the thousands of objects in a dataset: to call eGenes,
+control the false discovery rate across rows (Storey's q-value or Benjamini–Hochberg on
+`p_beta`). The `p_beta < 0.01` count below is a description of the file, not a list of
+significant genes.
 
 The permuted file is small — under a megabyte per dataset — so this is the one file to
 download whole.
 
 ```python
-"""Permutation results: one row per trait, ranked on p_beta."""
+"""Permutation results: one row per molecular trait object, ranked on p_beta."""
 import gzip
 import urllib.request
 
@@ -389,8 +400,8 @@ with urllib.request.urlopen(URL, timeout=300) as fh:
 cols = lines[0].rstrip("\r").split("\t")
 rows = [dict(zip(cols, ln.rstrip("\r").split("\t"))) for ln in lines[1:] if ln.strip()]
 print(len(cols), cols)
-print(f"{len(rows)} rows / {len({r['molecular_trait_id'] for r in rows})} traits")
-assert len(rows) == len({r["molecular_trait_id"] for r in rows}), "one row per trait"
+print(f"{len(rows)} rows / {len({r['molecular_trait_object_id'] for r in rows})} objects")
+assert len(rows) == len({r["molecular_trait_object_id"] for r in rows}), "one row per object"
 
 lead = sorted(rows, key=lambda r: float(r["p_beta"]))[0]
 print("top eGene:", {k: lead[k] for k in
@@ -399,12 +410,12 @@ print("top eGene:", {k: lead[k] for k in
 
 floor = min(float(r["p_perm"]) for r in rows)
 tied = sum(1 for r in rows if float(r["p_perm"]) == floor)
-print(f"p_perm floors at {floor:.6f}; {tied} traits are tied there")
+print(f"p_perm floors at {floor:.6f}; {tied} rows are tied there")
 assert abs(floor - 1 / 1001) < 1e-6, "p_perm cannot resolve below 1/(permutations+1)"
 assert float(lead["p_beta"]) < float(lead["p_perm"]), "p_beta resolves past that floor"
 
 sig = [r for r in rows if float(r["p_beta"]) < 0.01]
-print(f"traits with p_beta < 0.01: {len(sig)} of {len(rows)}")
+print(f"rows with p_beta < 0.01: {len(sig)} of {len(rows)}")
 ```
 
 `n_traits` is how many alternatives were permuted together under one
@@ -429,7 +440,8 @@ and 284 distinct `sample_group` values, so neither is a key: `CD4+ T cell` alone
 datasets spanning different studies, quantification methods and conditions.
 `tissue_id` is an ontology CURIE drawn from four vocabularies — 375 Cell Ontology (`CL_`),
 337 Uber-anatomy (`UBERON_`), 45 EFO and one BTO term in release 7 — so code that parses
-`UBERON_` out of it drops a third of the registry. `condition_label` carries the treatment
+`UBERON_` out of it keeps 337 of 758 rows and drops the other 421. Release 8 adds one row
+whose `tissue_id` is `NA`. `condition_label` carries the treatment
 arm (`naive`, `IFNg`, `LPS_24h`, …) and two rows differing only there are different
 experiments, not replicates.
 
@@ -466,10 +478,12 @@ SuSiE credible sets live under `susie/<QTS>/<QTD>/<QTD>.credible_sets.tsv.gz` in
 (about 10 MB per dataset) and `r8/susie/<QTS>/<QTD>/<QTD>.credible_sets.parquet` in
 release 8 (21 MB for `QTD000021`). Neither has an index, so download the one you want.
 These are the files to use for colocalisation: a credible set is the set of variants that
-could be causal, with a posterior inclusion probability each.
+could be causal. Each row's `pip` is SuSiE's posterior probability that the variant is the
+causal variant of that set's single effect (the alpha of effect `L<n>` in `cs_id`), not a
+variant's overall inclusion probability across every effect.
 
 The two releases do not share a schema. Release 7's file has thirteen columns. Release 8's
-has twenty-four: the same thirteen plus the remaining nominal columns (`chromosome`,
+has twenty-four: the same thirteen plus every nominal column except `an` (`chromosome`,
 `position`, `ref`, `alt`, `maf`, `ac`, `r2` and so on), so a credible set can be filtered by
 position without a join. `Columns.md` documents the release 8 set exactly since its
 2026-12-07 rewrite. An earlier version documented seventeen columns, including
@@ -498,9 +512,12 @@ DOCS = ("https://raw.githubusercontent.com/eQTL-Catalogue/"
 
 
 def fetch(url, byte_range=None):
+    """GET, and with a range insist on 206: a server that ignores Range sends the whole file."""
     headers = {"Range": byte_range} if byte_range else {}
     with urllib.request.urlopen(urllib.request.Request(url, headers=headers),
                                 timeout=180) as fh:
+        if byte_range and (fh.status != 206 or not fh.headers.get("Content-Range")):
+            raise RuntimeError(f"{url}: Range ignored (HTTP {fh.status}); refusing to read on")
         return fh.read()
 
 
@@ -512,7 +529,9 @@ print("first row:", first)
 
 # A parquet file ends with <footer><4-byte footer length>PAR1. Prefixing the magic
 # bytes makes the footer alone a file pyarrow can read the schema from.
-footer_len = struct.unpack("<I", fetch(R8, "bytes=-8")[:4])[0]
+trailer = fetch(R8, "bytes=-8")
+assert len(trailer) == 8 and trailer[4:] == b"PAR1", "not a parquet trailer"
+footer_len = struct.unpack("<I", trailer[:4])[0]
 meta = pq.read_metadata(io.BytesIO(b"PAR1" + fetch(R8, f"bytes=-{footer_len + 8}")))
 cols8 = meta.schema.to_arrow_schema().names
 print("release 8:", len(cols8), cols8, f"({meta.num_rows} rows)")
@@ -537,10 +556,12 @@ top-`pip` variant as causal. `cs_min_r2` is the floor on pairwise LD within the 
 the quickest check that a set is one signal rather than two merged.
 
 Release 8 serves the same credible sets per dataset as `r8/susie/<QTS>/<QTD>/<QTD>.credible_sets.parquet`,
-next to a `lbf_variable.parquet` of per-variant log Bayes factors. Merged credible sets for
-release 8, one parquet per quantification method plus a `dataset_metadata.tsv`, are on
-Zenodo under CC-BY-4.0 at <https://doi.org/10.5281/zenodo.24940333> (published 2026-12-07)
-— convenient if you want every dataset at once rather than one at a time. The earlier
+next to a `<QTD>.lbf_variable.parquet` of per-variant log Bayes factors. Merged credible
+sets for release 8 are on Zenodo under CC-BY-4.0 at <https://doi.org/10.5281/zenodo.24940333>
+(published 2026-12-07): one parquet each for `ge`, `exon`, `tx`, `txrev`, `leafcutter` and
+`majiq`, plus a `dataset_metadata.tsv` of all 1,210 datasets. There is no separate file for
+the 25 `microarray` datasets or the one `aptamer` dataset; take those from the per-dataset
+files. The earlier
 version of the same record, <https://doi.org/10.5281/zenodo.22846842>, holds the September
 pre-release (`r8-beta` in its file names); the concept DOI
 <https://doi.org/10.5281/zenodo.22846841> always resolves to the newest version.
@@ -679,22 +700,29 @@ and when you do, fetch the `.tbi` alongside it so later queries are local.
 
 The licence is CC-BY-4.0, which requires attribution of the source. Separately, the
 Catalogue's Studies page (Acknowledgements, <https://www.ebi.ac.uk/eqtl/Studies/>) asks you
-to cite the eQTL Catalogue paper — Kerimov *et al.* 2021 (PMID:34493866); 2023
-(PMID:37721944) describes the current release — plus the original publication behind every
+to cite the eQTL Catalogue paper — Kerimov *et al.* 2021 (PMID:34493866); the 2023 paper
+(PMID:37721944) was published with release 6 — plus the original publication behind every
 dataset you used, and to acknowledge their funding. `pmid` is a column in the metadata
 table, which makes the per-dataset citation mechanical.
 
 ## Release 8: parquet, and the X chromosome
 
 Release 8 carries no tabix index, so region selection happens in the parquet reader.
-The permuted files are small enough to read whole; for the 4–5 GB nominal files use
-`pyarrow.dataset` with a filter so only the matching row groups are fetched.
+The permuted files are small enough to read whole (about 1 MB). The nominal files are
+several gigabytes (3.4 GB for `QTD000021`, 4.8 GB for `QTD000116`, 5.5 GB for the
+upstream tutorial's `QTD000414`), so query them remotely instead of downloading them.
+`pyarrow.dataset` cannot do that on its own: given an `https://` URL, pyarrow 26.0.1 raises
+`ArrowInvalid: Unrecognized filesystem type in URI`. DuckDB's `httpfs` extension can, and it
+is what the project's own tutorial uses (`tutorials/querying_parquet_files_remotely.md` in
+the resources repository); the second block below does it.
 
-Two things differ beyond the format. The schema is typed — `position` is `int32` and
-`pvalue` a `double`, so no string parsing and no `NA` sentinels — and datasets whose
-genotypes cover chromosome X include X-chromosome QTLs. Which studies have X genotypes, and why the
-rest do not, is in `data_tables/chrX_genotypes.tsv` in the resources repository: BLUEPRINT
-is listed as "chrX missing", and its release 8 permuted file covers the 22 autosomes only.
+Two more things differ beyond the format. The schema is typed for most columns —
+`position` is `int32`, `pvalue` a `double` — but not all: `r2` is still a string, and it is
+`NA` on every row of `QTD000021` in the region below, as in release 7. And datasets whose
+genotypes cover chromosome X include X-chromosome QTLs. `data_tables/chrX_genotypes.tsv` in
+the resources repository records X genotype status for 31 studies, not all 59 in release 8,
+so for any other study check the data itself. BLUEPRINT is listed as "chrX missing", and
+its release 8 permuted file covers the 22 autosomes only.
 
 ```python
 """Release 8 is parquet. Same columns, typed, and X is there for GTEx v10."""
@@ -722,6 +750,34 @@ import pyarrow.compute as pc
 x = tbl.filter(pc.equal(tbl.column("chromosome"), "X"))
 best = x.sort_by([("p_beta", "ascending")]).slice(0, 3).to_pylist()
 print("strongest X-chromosome eGenes:", best)
+```
+
+A remote region query on a nominal file, reading only the row groups that hold the region.
+Needs `pip install duckdb`; the `httpfs` extension downloads on first use.
+
+```python
+"""Release 8 nominal parquet, queried over HTTPS without downloading the 3.4 GB file."""
+import duckdb
+
+URL = ("https://ftp.ebi.ac.uk/pub/databases/spot/eQTL/r8/sumstats/"
+       "QTS000002/QTD000021/QTD000021.all.parquet")
+
+con = duckdb.connect()
+con.execute("INSTALL httpfs; LOAD httpfs;")
+rows = con.execute(
+    "SELECT molecular_trait_id, variant, rsid, pvalue, beta, se, r2 "
+    f"FROM read_parquet('{URL}') "
+    "WHERE chromosome = ? AND position BETWEEN ? AND ?",
+    ["11", 8600000, 8700000],
+).fetchall()
+print(f"{len(rows)} rows in 11:8600000-8700000")
+
+# Trap 4 holds in release 8 too: one indel, three rsids, three identical rows.
+same = [r for r in rows if r[:2] == ("ENSG00000166394", "chr11_8600556_TAA_T")]
+print(same)
+assert sorted(r[2] for r in same) == ["rs397770102", "rs60307962", "rs754402784"]
+assert len({r[3:6] for r in same}) == 1
+print("r2 values in this region:", sorted({r[6] for r in rows}))
 ```
 
 The same column names appear in both releases, so a reader that selects by name rather than
@@ -765,12 +821,20 @@ RES = ("https://raw.githubusercontent.com/eQTL-Catalogue/"
 BLUEPRINT = f"{FTP}/sumstats/QTS000002/QTD000021/QTD000021.all.tsv.gz"
 GTEX = f"{FTP}/sumstats/QTS000015/QTD000116/QTD000116.all.tsv.gz"
 ok = []
+drift = []
 
 
 def check(label, got, want):
     ok.append(got == want)
     print(f"  [{'PASS' if got == want else 'FAIL'}] {label}: {got!r}"
           + ("" if got == want else f"  (expected {want!r})"))
+
+
+def observe(label, got, seen):
+    """Record a value observed on 2026-12-12. A change is drift to report, not a failure."""
+    drift.append(got != seen)
+    print(f"  [{'SAME' if got == seen else 'DRIFT'}] {label}: {got!r}"
+          + ("" if got == seen else f"  (was {seen!r} on 2026-12-12)"))
 
 
 def get(url, timeout=300, byte_range=None):
@@ -853,8 +917,8 @@ perm = gzip.decompress(
 ).decode().splitlines()
 pcols = perm[0].rstrip("\r").split("\t")
 prows = [dict(zip(pcols, ln.rstrip("\r").split("\t"))) for ln in perm[1:] if ln.strip()]
-check("one permuted row per molecular trait",
-      len(prows) == len({r["molecular_trait_id"] for r in prows}), True)
+check("one permuted row per molecular trait object",
+      len(prows) == len({r["molecular_trait_object_id"] for r in prows}), True)
 check("p_perm floor is 1/1001",
       abs(min(float(r["p_perm"]) for r in prows) - 1 / 1001) < 1e-6, True)
 lead = min(prows, key=lambda r: float(r["p_beta"]))
@@ -864,25 +928,26 @@ check("the top eGene's p_beta resolves past that floor",
 print("\n7. OBSERVED 2026-12-12, release 7 (file dates 2023-04-06) -- drift, not failure.")
 print(f"     release 7 {len(r7)} datasets / "
       f"{len({r['study_id'] for r in r7.values()})} studies")
-check("QTD000021 permuted traits", len(prows), 16060)
-check("  top eGene", lead["molecular_trait_id"], "ENSG00000166436")
-check("  its lead variant", lead["variant"], "chr11_8683418_C_T")
-check("  traits with p_beta < 0.01",
+observe("QTD000021 permuted rows", len(prows), 16060)
+observe("  top eGene", lead["molecular_trait_id"], "ENSG00000166436")
+observe("  its lead variant", lead["variant"], "chr11_8683418_C_T")
+observe("  rows with p_beta < 0.01",
       sum(1 for r in prows if float(r["p_beta"]) < 0.01), 6648)
-check("rows in 11:8600000-8700000", len(rows), 6303)
+observe("rows in 11:8600000-8700000", len(rows), 6303)
 s7, s8 = ({r["study_id"] for r in t.values()} for t in (r7, r8))
-check("r8 study ids: carried from r7, new", (len(s8 & s7), len(s8 - s7)), (42, 17))
+observe("r8 study ids: carried from r7, new", (len(s8 & s7), len(s8 - s7)), (42, 17))
 
-print(f"\n{sum(ok)}/{len(ok)} checks passed")
+print(f"\n{sum(ok)}/{len(ok)} checks passed; {sum(drift)} of {len(drift)} observations drifted")
 assert all(ok), "eQTL Catalogue self-check failed"
 ```
 
-**Expect.** All checks `PASS` and a final `28/28 checks passed`. Sections 1–6 are
-invariants: a failure there means this page is wrong about the resource. Section 7 is
-observed on release 7 as of 2026-12-12, plus the study-id overlap between releases 7 and 8.
-Those counts move only when a release is re-processed or the metadata tables are revised,
-so a mismatch there means the dataset ids, counts and file format all need re-checking,
-not that the skill is broken.
+**Expect.** All checks `PASS` and a final `22/22 checks passed; 0 of 6 observations
+drifted`. Sections 1–6 are invariants: a failure there means this page is wrong about the
+resource, and the script exits non-zero. Section 7 is observed on release 7 as of
+2026-12-12, plus the study-id overlap between releases 7 and 8. Those values move only when
+a release is re-processed or the metadata tables are revised, so a `DRIFT` line is
+reported without failing the run: it means the dataset ids and counts on this page need
+re-checking, not that the skill is broken.
 
 ## Limits worth stating in a write-up
 
@@ -897,8 +962,8 @@ not that the skill is broken.
 - **Do not compare `beta` across quantification methods.** `ge` betas are on normalised
   expression, `leafcutter` on intron excision ratios, `txrev` on event usage. The sign and
   the ranking transfer; the magnitude does not.
-- **Release 7 is a 2023 processing.** Its genotypes, Ensembl annotation and dbSNP build
-  (v151 rsids) are those of 2023. Say which release you used and when you pulled it;
+- **Release 7 is an older processing.** It was announced in June 2024, the files this page
+  reads from it are dated 2023-04-06, and its rsids are dbSNP v151. Say which release you used and when you pulled it;
   release 8 carries all 42 studies forward, reprocessed (GTEx as v10 data under the same
   id), so numbers change even for datasets whose metadata did not.
 - **Credible sets are per-dataset, not consensus.** The same locus fine-mapped in two
@@ -913,9 +978,11 @@ not that the skill is broken.
 - Release notes, including the final release 8 — <https://www.ebi.ac.uk/eqtl/Release_notes/>
 - Dataset metadata tables and column documentation —
   <https://github.com/eQTL-Catalogue/eQTL-Catalogue-resources> (`data_tables/`, `tabix/`).
-  `tabix/tabix_ftp_paths.tsv` gives the metadata joined to ready-made paths for the
-  nominal, credible-set and log-Bayes-factor files; its URLs are `ftp://`, so rewrite the
-  scheme to `https://` before handing them to tabix or a range request.
+  `tabix/tabix_ftp_paths.tsv` is a release 7 manifest (758 rows, no `r8/` paths): the
+  metadata joined to ready-made paths for the nominal (`.all` or `.cc`), credible-set and
+  log-Bayes-factor files. Its URLs are `ftp://`, so rewrite the scheme to `https://` before
+  handing them to tabix or a range request. For release 8, build paths from
+  `dataset_metadata_r8.tsv` as in the table above.
 - The `imported/` tree of externally harmonised studies, under the same FTP root and not
   used by this page
 - Merged release 8 credible sets — <https://doi.org/10.5281/zenodo.24940333> (pre-release
