@@ -518,8 +518,10 @@ q = "reviewed:true AND organism_id:10116 AND cc_catalytic_activity:*"
 _, h, _ = call("uniprotkb/search", {"query": q, "size": 0})
 _, hs, body = call("uniprotkb/stream", {"query": q, "fields": "accession,cc_catalytic_activity", "format": "json"})
 entries = json.loads(body)["results"]
-assert len(entries) == int(h["X-Total-Results"]), ("stream incomplete", len(entries), h["X-Total-Results"])
-assert hs["X-UniProt-Release"] == h["X-UniProt-Release"], "search and stream on different releases"
+if len(entries) != int(h["X-Total-Results"]):
+    raise SystemExit(f"stream incomplete: {len(entries)} entries, search total {h['X-Total-Results']}")
+if hs["X-UniProt-Release"] != h["X-UniProt-Release"]:
+    raise SystemExit("search and stream on different releases")
 acts = [a for e in entries for a in activities(e)]
 print("release", hs["X-UniProt-Release"], "| enzymes", len(entries), "(= search total)",
       "| with a directed activity", sum(any(a["directions"] for a in activities(e)) for e in entries))
@@ -775,7 +777,7 @@ def activities(entry):
 def lactate_rl(entry):
     """True when the (S)-lactate reaction has a right-to-left direction with id master + 2."""
     for a in activities(entry):
-        if a["rhea"] and a["reaction"].startswith("(S)-lactate + NAD(+) = pyruvate"):
+        if a["rhea"] and a["rhea"].startswith("RHEA:") and a["reaction"].startswith("(S)-lactate + NAD(+) = pyruvate"):
             want = "RHEA:" + str(int(a["rhea"].split(":")[1]) + 2)
             return any(d["direction"] == "right-to-left" and d["rhea"] == want for d in a["directions"])
     return False
