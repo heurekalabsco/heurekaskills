@@ -79,8 +79,10 @@ and files are versioned only by that date.
     values in the release are whole numbers).
   - `Value and class` — a mean estimate. The documentation gives no unit; read as cases per
     100,000 it falls inside the record's own class in 6,914 of 7,133 records (measured
-    2026-12-13). The other 219 sit outside it — mostly just past a class boundary — so when the
-    two disagree, report both rather than choosing.
+    2026-12-13). The other 219 sit outside it — mostly just past a class boundary — so the
+    helper labels the unit `per 100,000 (inferred)`, and when value and class disagree, report
+    both rather than choosing.
+  - Any other qualification — the helper sets no value and no unit, and keeps the class.
 
 Measured on the release of 2026-06-23 (product files read 2026-12-13): 11,645 ORPHAcodes
 (7,515 disorders, 2,673 groups, 1,457 subtypes), 1,544 of them inactive; 8,503 gene
@@ -113,8 +115,11 @@ Three things about the API decide whether an answer can be trusted:
    ORPHAcodes, never on names.
 
 The helper below encodes all three. It distinguishes **`NotFound`** (Orphadata answered and has
-no such record) from **`RequestFailed`** (HTTP error, timeout or a body that isn't Orphadata
-JSON), and the lookups turn a not-found on a confirmed, active code into an empty list.
+no such record) from **`RequestFailed`** (HTTP error, timeout, truncated body, or a body that
+isn't the documented shape — a missing list field, a record for a different ORPHAcode, a
+non-integer status flag). Every code-level lookup first confirms the code is active, so data for
+a retired code is never returned as current, and only a not-found on a confirmed, active code
+becomes an empty list.
 
 ## Look up a disease, its genes and its epidemiology
 
@@ -123,21 +128,22 @@ Write the helper once (Python standard library only):
 ```bash
 cat > orpha.py <<'PYEOF'
 """Orphadata API client: one request function, four lookups. Standard library only."""
-import json, socket, time, urllib.error, urllib.parse, urllib.request
+import http.client, json, socket, time, urllib.error, urllib.parse, urllib.request
 
 API = "https://api.orphadata.com"
+INACTIVE = 8192
 
 
 class NotFound(Exception):
-    """Orphadata answered, and has no record for this query."""
+    """Orphadata answered with its own 'Query not found': it has no record for this query."""
 
 
 class RequestFailed(Exception):
-    """No usable answer: HTTP error, timeout, or a body that is not Orphadata JSON."""
+    """No usable answer: HTTP error, timeout, truncated body, or a body that is not Orphadata JSON."""
 
 
 def get(path, tries=3):
-    """Return the list of result records for an API path, or raise NotFound / RequestFailed."""
+    """Return the list of result records (dicts) for an API path, or raise NotFound / RequestFailed."""
     url = API + urllib.parse.quote(path)
     for attempt in range(tries):
         try:
@@ -148,107 +154,147 @@ def get(path, tries=3):
         except urllib.error.HTTPError as e:
             if e.code == 404:
                 try:
-                    err = json.loads(e.read()).get("error", {})
-                except (ValueError, AttributeError):
-                    err = {}
-                if err.get("type") == "Query not found":       # Orphadata's own "no such record"
+                    err = json.loads(e.read())["error"]
+                    kind = err.get("type") if isinstance(err, dict) else None
+                except (ValueError, KeyError, TypeError, http.client.HTTPException, OSError):
+                    kind = None
+                if kind == "Query not found":                   # Orphadata's own "no such record"
                     raise NotFound(path) from None
                 raise RequestFailed(f"{path}: HTTP 404 without Orphadata's not-found body") from None
             if e.code in (429, 500, 502, 503, 504) and attempt < tries - 1:
                 time.sleep(2 ** attempt)
                 continue
             raise RequestFailed(f"{path}: HTTP {e.code}") from None
-        except (urllib.error.URLError, socket.timeout, ConnectionError) as e:
+        except (urllib.error.URLError, socket.timeout, OSError, http.client.HTTPException) as e:
             if attempt < tries - 1:
                 time.sleep(2 ** attempt)
                 continue
-            raise RequestFailed(f"{path}: {e}") from None
+            raise RequestFailed(f"{path}: {type(e).__name__}: {e}") from None
     try:
-        data = json.loads(body)["data"]
-        results = data["results"]
+        results = json.loads(body)["data"]["results"]
     except (ValueError, KeyError, TypeError):
         raise RequestFailed(f"{path}: body is not Orphadata JSON") from None
     if isinstance(results, dict):
         results = [results]
-    if not isinstance(results, list) or not results:
-        raise RequestFailed(f"{path}: no results in a 200 response")
+    if not isinstance(results, list) or not results or not all(isinstance(x, dict) for x in results):
+        raise RequestFailed(f"{path}: results missing, empty or not a list of records")
     return results
 
 
+def _list(record, field, path):
+    """A field that must be a list of records; a missing field or another shape is a failed request."""
+    value = record.get(field)
+    if not isinstance(value, list) or not all(isinstance(x, dict) for x in value):
+        raise RequestFailed(f"{path}: field {field!r} missing or not a list")
+    return value
+
+
+def _one(records, code, path):
+    """The record whose ORPHAcode is the one asked for; never just the first one returned."""
+    hits = [r for r in records if r.get("ORPHAcode") == code]
+    if len(hits) != 1:
+        raise RequestFailed(f"{path}: {len(hits)} records for ORPHA:{code} in the response")
+    return hits[0]
+
+
 def disorder(code):
-    """Name, status and cross-references for one ORPHAcode. Call this first: it is what tells
-    'no such code' and 'inactive code' apart from 'no data of that kind' in the other lookups."""
-    r = get(f"/rd-cross-referencing/orphacodes/{int(code)}")[0]
-    flags = {f["Value"] for f in r.get("DisorderFlag") or []}
+    """Name, status and cross-references for one ORPHAcode. A code Orphanet never issued raises
+    NotFound; a retired code comes back with active=False and its redirects."""
+    code = int(code)
+    path = f"/rd-cross-referencing/orphacodes/{code}"
+    r = _one(get(path), code, path)
+    try:
+        flags = {int(f["Value"]) for f in _list(r, "DisorderFlag", path) if isinstance(f["Value"], int)}
+        if len(flags) != len(r["DisorderFlag"]):
+            raise ValueError
+    except (KeyError, ValueError, TypeError):
+        raise RequestFailed(f"{path}: a status flag is missing or not an integer") from None
     moved = [(a["DisorderDisorderAssociationType"], a["TargetDisorder"]["ORPHAcode"])
-             for a in r.get("DisorderDisorderAssociation") or [] if a.get("TargetDisorder")]
+             for a in r.get("DisorderDisorderAssociation") or [] if a and a.get("TargetDisorder")]
     return {
         "orphacode": r["ORPHAcode"], "name": r["Preferred term"], "group": r["DisorderGroup"],
-        "type": r["Typology"], "active": 8192 not in flags, "flags": sorted(flags), "redirects": moved,
+        "type": r["Typology"], "active": INACTIVE not in flags, "flags": sorted(flags), "redirects": moved,
         "xrefs": [{"source": x["Source"], "id": x["Reference"],
                    "relation": (x.get("DisorderMappingRelation") or "").split(" ")[0],   # E, NTBT, BTNT, ND
                    "status": x.get("DisorderMappingValidationStatus")}
-                  for x in r.get("ExternalReference") or []],
+                  for x in r.get("ExternalReference") or [] if x],
     }
 
 
-def _none_recorded(code):
-    """A NotFound from a data endpoint means 'nothing recorded' only for a code that exists and is
-    active; check that, so a typo or a retired code never reads as an empty answer."""
-    d = disorder(code)                       # raises NotFound for a code Orphanet never issued
+def _active(code):
+    """Every code-level lookup starts here, so data for a retired code is never returned as current."""
+    d = disorder(code)
     if not d["active"]:
         raise ValueError(f"ORPHA:{code} is inactive; Orphanet points to {d['redirects']}")
-    return []
 
 
 def _assoc(a):
     g = a["Gene"]
-    ids = {x["Source"]: x["Reference"] for x in g.get("ExternalReference") or []}
+    ids = {x["Source"]: x["Reference"] for x in g.get("ExternalReference") or [] if x}
     return {"symbol": g["Symbol"], "hgnc": ids.get("HGNC"), "ensembl": ids.get("Ensembl"),
             "type": a["DisorderGeneAssociationType"], "status": a["DisorderGeneAssociationStatus"],
             "source": a.get("SourceOfValidation")}
 
 
 def genes(code):
-    """Gene associations recorded for one active ORPHAcode; [] when Orphadata records none."""
+    """Gene associations for one active ORPHAcode; [] only when Orphadata has none recorded."""
+    code = int(code)
+    _active(code)
+    path = f"/rd-associated-genes/orphacodes/{code}"
     try:
-        r = get(f"/rd-associated-genes/orphacodes/{int(code)}")[0]
+        r = _one(get(path), code, path)
     except NotFound:
-        return _none_recorded(code)
-    return [_assoc(a) for a in r.get("DisorderGeneAssociation") or []]
+        return []
+    return [_assoc(a) for a in _list(r, "DisorderGeneAssociation", path)]
 
 
 def diseases_for_gene(symbol):
-    """Every ORPHAcode with an association to this gene symbol, and the association itself.
-    The endpoint matches lower-case symbols only, and returns each disease with *all* its genes."""
+    """Every ORPHAcode associated with this gene symbol. The endpoint matches lower-case symbols only
+    and returns each disease with all of its genes; rows for other genes are dropped here."""
+    path = f"/rd-associated-genes/genes/symbols/{symbol.lower()}"
     try:
-        records = get(f"/rd-associated-genes/genes/symbols/{symbol.lower()}")
+        records = get(path)
     except NotFound:
         return []
     out = []
     for r in records:
-        for a in r.get("DisorderGeneAssociation") or []:
-            if a["Gene"]["Symbol"].upper() == symbol.upper():
+        for a in _list(r, "DisorderGeneAssociation", path):
+            if a.get("Gene", {}).get("Symbol", "").upper() == symbol.upper():
                 out.append({"orphacode": r["ORPHAcode"], "name": r["Preferred term"], **_assoc(a)})
+    if not out:      # a well-formed answer for this symbol must contain it at least once
+        raise RequestFailed(f"{path}: answered, but no association names {symbol}")
     return out
 
 
+UNIT = {"Value and class": "per 100,000 (inferred)", "Case(s)": "cases", "Family(ies)": "families"}
+
+
+def _name(v):
+    return v.get("Name") if isinstance(v, dict) else v
+
+
 def prevalence(code):
-    """Epidemiology records for one active ORPHAcode; [] when Orphadata records none.
-    value is per 100,000 for rates, a count for Cases/families, None when only a class is given."""
+    """Epidemiology records for one active ORPHAcode; [] only when Orphadata has none recorded.
+    value and unit are set only where their meaning is known; otherwise None, and the class stands."""
+    code = int(code)
+    _active(code)
+    path = f"/rd-epidemiology/orphacodes/{code}"
     try:
-        r = get(f"/rd-epidemiology/orphacodes/{int(code)}")[0]
+        r = _one(get(path), code, path)
     except NotFound:
-        return _none_recorded(code)
+        return []
     out = []
-    for p in r.get("Prevalence") or []:
-        qual = p["PrevalenceQualification"]
-        v = float(p["ValMoy"]) if p.get("ValMoy") not in (None, "") else None
-        out.append({"type": p["PrevalenceType"], "qualification": qual, "class": p.get("PrevalenceClass"),
-                    "value": None if qual == "Class only" else v,
-                    "unit": "count" if qual in ("Case(s)", "Family(ies)") else "per 100,000",
-                    "geography": p.get("PrevalenceGeographic"), "status": p.get("PrevalenceValidationStatus"),
-                    "source": p.get("Source")})
+    for p in _list(r, "Prevalence", path):
+        qual = _name(p.get("PrevalenceQualification"))
+        unit = UNIT.get(qual)
+        try:
+            v = float(p["ValMoy"]) if unit else None
+        except (KeyError, TypeError, ValueError):
+            raise RequestFailed(f"{path}: ValMoy missing or not a number in a {qual!r} record") from None
+        out.append({"type": _name(p.get("PrevalenceType")), "qualification": qual,
+                    "class": _name(p.get("PrevalenceClass")), "value": v, "unit": unit,
+                    "geography": _name(p.get("PrevalenceGeographic")),
+                    "status": _name(p.get("PrevalenceValidationStatus")), "source": p.get("Source")})
     return out
 PYEOF
 python3 -c "import orpha; print('orpha.py ready')"
@@ -308,7 +354,7 @@ modifier genes: ['CEACAM3', 'CEACAM6', 'CLCA4', 'DCTN4', 'EDNRA', 'GCLC', 'GSTM3
   ORPHA:700124  Autosomal recessive hereditary chronic pancreatitis     Candidate gene tested in
   ORPHA:60033   Idiopathic bronchiectasis                               Candidate gene tested in
   ORPHA:586     Cystic fibrosis                                         Disease-causing germline mutation(s) (loss of function) in
-  ORPHA:399805  Male infertility with azoospermia or oligozoospermia du Major susceptibility factor in
+  ORPHA:399805  Male infertility with azoospermia or oligozoospermia d… Major susceptibility factor in
 ```
 
 Keep the association type: "candidate gene tested in" is a hypothesis, not a cause, and a
@@ -325,26 +371,28 @@ print(Counter((p["type"], p["qualification"]) for p in prev).most_common())
 for p in prev:
     if p["geography"] in ("Europe", "Worldwide"):
         shown = "class only" if p["value"] is None else f'{p["value"]} {p["unit"]}'
-        print(f'{p["type"]:20} {p["geography"]:9} {p["class"]:16} {shown:24} {p["status"]} | {p["source"]}')
+        print(f'{p["type"]:20} {p["geography"]:9} {p["class"]:16} {shown:35} {p["status"]} | {p["source"]}')
 ```
 
 ```text
 [(('Point prevalence', 'Value and class'), 31), (('Prevalence at birth', 'Value and class'), 25), (('Prevalence at birth', 'Class only'), 5), (('Annual incidence', 'Value and class'), 1)]
-Prevalence at birth  Europe    1-5 / 10 000     19.3912 per 100,000      Validated | ORPHANET
-Point prevalence     Europe    1-5 / 10 000     11.1319 per 100,000      Validated | ORPHANET
+Prevalence at birth  Europe    1-5 / 10 000     19.3912 per 100,000 (inferred)      Validated | ORPHANET
+Point prevalence     Europe    1-5 / 10 000     11.1319 per 100,000 (inferred)      Validated | ORPHANET
 ```
 
 A disease with no epidemiology returns `[]` — after the helper has confirmed the code is real
-and active. A code Orphanet never issued raises `orpha.NotFound`; an inactive one raises
-`ValueError` naming its replacement; a network or server failure raises `orpha.RequestFailed`.
-None of the three is ever reported as "no data".
+and active (ORPHA:284963, Marfan syndrome type 1, is one on 2026-12-13). A code Orphanet never
+issued raises `orpha.NotFound`; an inactive one raises `ValueError` naming its replacement; a
+network or server failure, or a response that isn't the documented shape, raises
+`orpha.RequestFailed`. None of the three is ever reported as "no data".
 
 ## Get the files
 
 The product files are the whole release in one download each. Products 1 (nomenclature and
 cross-references, 54 MB) and 6 (gene associations, 23 MB) cover most bulk work; product 9
 (`en_product9_prev.xml`, 16 MB) holds every epidemiology record and parses the same way. The
-block downloads into the current directory, refuses a file that is not an Orphadata product,
+block downloads into the current directory, checks that each file is the product it should be
+(a truncated download or the wrong product is refused and never cached under the final name),
 and writes two tables plus an exact name lookup:
 
 ```python
@@ -354,24 +402,38 @@ from pathlib import Path
 BASE = "https://www.orphadata.com/data/xml/"
 
 
-def fetch(name):
-    """Download one product file once; refuse to keep a file that isn't Orphadata XML."""
-    path = Path(name)
-    if not path.exists():
-        part = path.with_suffix(".part")
-        urllib.request.urlretrieve(BASE + name, part)
-        with open(part, "rb") as f:
-            head = f.read(400)
-        if b"<JDBOR" not in head:
-            raise SystemExit(f"{name}: download is not an Orphadata product file")
-        part.rename(path)
+def load(path, marker):
+    """Parse a product file and check it is the product we asked for, not just any Orphadata XML:
+    product 1 is the one with mapping relations, product 6 the one with gene associations."""
     root = ET.parse(path).getroot()
+    if root.tag != "JDBOR" or root.find(".//" + marker) is None:
+        raise ValueError(f"{path}: not the Orphadata product that carries {marker}")
+    return root
+
+
+def fetch(name, check):
+    """Use a cached file only if it passes the check; download to .part and rename only after it parses."""
+    path = Path(name)
+    if path.exists():
+        try:
+            root = load(path, check)
+        except (ET.ParseError, ValueError):
+            path.unlink()                       # a truncated or wrong cached file: fetch again
+    if not path.exists():
+        part = Path(name + ".part")
+        urllib.request.urlretrieve(BASE + name, part)
+        try:
+            root = load(part, check)
+        except (ET.ParseError, ValueError) as e:
+            part.unlink()
+            raise SystemExit(f"{name}: download failed the product check ({e})")
+        part.rename(path)
     print(name, "| release", root.get("date"), "| licence", root.findtext("Availability/Licence/ShortIdentifier"))
     return root
 
 
 # Product 1: every ORPHAcode with its names, status and cross-references.
-p1 = fetch("en_product1.xml")
+p1 = fetch("en_product1.xml", "DisorderMappingRelation")
 with open("orphanet_names.tsv", "w", newline="") as f:
     w = csv.writer(f, delimiter="\t")
     w.writerow(["orphacode", "active", "name_kind", "name"])
@@ -383,7 +445,7 @@ with open("orphanet_names.tsv", "w", newline="") as f:
             w.writerow([code, active, "synonym", s.text])
 
 # Product 6: every gene association, one row each.
-p6 = fetch("en_product6.xml")
+p6 = fetch("en_product6.xml", "DisorderGeneAssociation")
 with open("orphanet_gene_disease.tsv", "w", newline="") as f:
     w = csv.writer(f, delimiter="\t")
     w.writerow(["orphacode", "disease", "symbol", "hgnc", "association_type", "association_status"])
@@ -421,10 +483,14 @@ ambiguous — report every match rather than picking one.
 
 - **HPO / Monarch (`hpo-monarch`)** — HPO annotations name diseases as `ORPHA:<code>`; Monarch
   re-keys on MONDO. Use Orphanet's `MONDO` rows with relation `E` to cross between them.
-- **ClinVar (`clinvar`), gnomAD (`gnomad`)** — join on gene: take `HGNC:` from the association,
-  not the symbol, so renamed genes still join.
-- **Open Targets (`open-targets`)** — its disease ids are EFO/MONDO; go through MONDO, and expect
-  NTBT/BTNT rows to widen or narrow the match.
+- **ClinVar (`clinvar`)** — join on gene: take the HGNC id from the association rather than the
+  symbol, so renamed genes still join.
+- **gnomAD (`gnomad`)** — its gene queries key on the unversioned Ensembl gene id
+  (`ENSG00000001626`); the helper returns it as `ensembl`, from Orphanet's own gene
+  cross-references. Where it is missing, map HGNC to Ensembl with `ncbi-gene` or `ensembl`.
+- **Open Targets (`open-targets`)** — accepts Orphanet disease ids directly as `Orphanet_<code>`
+  (`Orphanet_586`), alongside MONDO and EFO, so no MONDO detour is needed; if you do go through
+  MONDO, expect NTBT/BTNT rows to widen or narrow the match.
 
 ## Try it
 
@@ -438,21 +504,22 @@ investigate, not a failure.
 d=$(mktemp -d) || exit 1; cd "$d" || exit 1
 cat > orpha.py <<'PYEOF'
 """Orphadata API client: one request function, four lookups. Standard library only."""
-import json, socket, time, urllib.error, urllib.parse, urllib.request
+import http.client, json, socket, time, urllib.error, urllib.parse, urllib.request
 
 API = "https://api.orphadata.com"
+INACTIVE = 8192
 
 
 class NotFound(Exception):
-    """Orphadata answered, and has no record for this query."""
+    """Orphadata answered with its own 'Query not found': it has no record for this query."""
 
 
 class RequestFailed(Exception):
-    """No usable answer: HTTP error, timeout, or a body that is not Orphadata JSON."""
+    """No usable answer: HTTP error, timeout, truncated body, or a body that is not Orphadata JSON."""
 
 
 def get(path, tries=3):
-    """Return the list of result records for an API path, or raise NotFound / RequestFailed."""
+    """Return the list of result records (dicts) for an API path, or raise NotFound / RequestFailed."""
     url = API + urllib.parse.quote(path)
     for attempt in range(tries):
         try:
@@ -463,123 +530,170 @@ def get(path, tries=3):
         except urllib.error.HTTPError as e:
             if e.code == 404:
                 try:
-                    err = json.loads(e.read()).get("error", {})
-                except (ValueError, AttributeError):
-                    err = {}
-                if err.get("type") == "Query not found":       # Orphadata's own "no such record"
+                    err = json.loads(e.read())["error"]
+                    kind = err.get("type") if isinstance(err, dict) else None
+                except (ValueError, KeyError, TypeError, http.client.HTTPException, OSError):
+                    kind = None
+                if kind == "Query not found":                   # Orphadata's own "no such record"
                     raise NotFound(path) from None
                 raise RequestFailed(f"{path}: HTTP 404 without Orphadata's not-found body") from None
             if e.code in (429, 500, 502, 503, 504) and attempt < tries - 1:
                 time.sleep(2 ** attempt)
                 continue
             raise RequestFailed(f"{path}: HTTP {e.code}") from None
-        except (urllib.error.URLError, socket.timeout, ConnectionError) as e:
+        except (urllib.error.URLError, socket.timeout, OSError, http.client.HTTPException) as e:
             if attempt < tries - 1:
                 time.sleep(2 ** attempt)
                 continue
-            raise RequestFailed(f"{path}: {e}") from None
+            raise RequestFailed(f"{path}: {type(e).__name__}: {e}") from None
     try:
-        data = json.loads(body)["data"]
-        results = data["results"]
+        results = json.loads(body)["data"]["results"]
     except (ValueError, KeyError, TypeError):
         raise RequestFailed(f"{path}: body is not Orphadata JSON") from None
     if isinstance(results, dict):
         results = [results]
-    if not isinstance(results, list) or not results:
-        raise RequestFailed(f"{path}: no results in a 200 response")
+    if not isinstance(results, list) or not results or not all(isinstance(x, dict) for x in results):
+        raise RequestFailed(f"{path}: results missing, empty or not a list of records")
     return results
 
 
+def _list(record, field, path):
+    """A field that must be a list of records; a missing field or another shape is a failed request."""
+    value = record.get(field)
+    if not isinstance(value, list) or not all(isinstance(x, dict) for x in value):
+        raise RequestFailed(f"{path}: field {field!r} missing or not a list")
+    return value
+
+
+def _one(records, code, path):
+    """The record whose ORPHAcode is the one asked for; never just the first one returned."""
+    hits = [r for r in records if r.get("ORPHAcode") == code]
+    if len(hits) != 1:
+        raise RequestFailed(f"{path}: {len(hits)} records for ORPHA:{code} in the response")
+    return hits[0]
+
+
 def disorder(code):
-    """Name, status and cross-references for one ORPHAcode. Call this first: it is what tells
-    'no such code' and 'inactive code' apart from 'no data of that kind' in the other lookups."""
-    r = get(f"/rd-cross-referencing/orphacodes/{int(code)}")[0]
-    flags = {f["Value"] for f in r.get("DisorderFlag") or []}
+    """Name, status and cross-references for one ORPHAcode. A code Orphanet never issued raises
+    NotFound; a retired code comes back with active=False and its redirects."""
+    code = int(code)
+    path = f"/rd-cross-referencing/orphacodes/{code}"
+    r = _one(get(path), code, path)
+    try:
+        flags = {int(f["Value"]) for f in _list(r, "DisorderFlag", path) if isinstance(f["Value"], int)}
+        if len(flags) != len(r["DisorderFlag"]):
+            raise ValueError
+    except (KeyError, ValueError, TypeError):
+        raise RequestFailed(f"{path}: a status flag is missing or not an integer") from None
     moved = [(a["DisorderDisorderAssociationType"], a["TargetDisorder"]["ORPHAcode"])
-             for a in r.get("DisorderDisorderAssociation") or [] if a.get("TargetDisorder")]
+             for a in r.get("DisorderDisorderAssociation") or [] if a and a.get("TargetDisorder")]
     return {
         "orphacode": r["ORPHAcode"], "name": r["Preferred term"], "group": r["DisorderGroup"],
-        "type": r["Typology"], "active": 8192 not in flags, "flags": sorted(flags), "redirects": moved,
+        "type": r["Typology"], "active": INACTIVE not in flags, "flags": sorted(flags), "redirects": moved,
         "xrefs": [{"source": x["Source"], "id": x["Reference"],
                    "relation": (x.get("DisorderMappingRelation") or "").split(" ")[0],   # E, NTBT, BTNT, ND
                    "status": x.get("DisorderMappingValidationStatus")}
-                  for x in r.get("ExternalReference") or []],
+                  for x in r.get("ExternalReference") or [] if x],
     }
 
 
-def _none_recorded(code):
-    """A NotFound from a data endpoint means 'nothing recorded' only for a code that exists and is
-    active; check that, so a typo or a retired code never reads as an empty answer."""
-    d = disorder(code)                       # raises NotFound for a code Orphanet never issued
+def _active(code):
+    """Every code-level lookup starts here, so data for a retired code is never returned as current."""
+    d = disorder(code)
     if not d["active"]:
         raise ValueError(f"ORPHA:{code} is inactive; Orphanet points to {d['redirects']}")
-    return []
 
 
 def _assoc(a):
     g = a["Gene"]
-    ids = {x["Source"]: x["Reference"] for x in g.get("ExternalReference") or []}
+    ids = {x["Source"]: x["Reference"] for x in g.get("ExternalReference") or [] if x}
     return {"symbol": g["Symbol"], "hgnc": ids.get("HGNC"), "ensembl": ids.get("Ensembl"),
             "type": a["DisorderGeneAssociationType"], "status": a["DisorderGeneAssociationStatus"],
             "source": a.get("SourceOfValidation")}
 
 
 def genes(code):
-    """Gene associations recorded for one active ORPHAcode; [] when Orphadata records none."""
+    """Gene associations for one active ORPHAcode; [] only when Orphadata has none recorded."""
+    code = int(code)
+    _active(code)
+    path = f"/rd-associated-genes/orphacodes/{code}"
     try:
-        r = get(f"/rd-associated-genes/orphacodes/{int(code)}")[0]
+        r = _one(get(path), code, path)
     except NotFound:
-        return _none_recorded(code)
-    return [_assoc(a) for a in r.get("DisorderGeneAssociation") or []]
+        return []
+    return [_assoc(a) for a in _list(r, "DisorderGeneAssociation", path)]
 
 
 def diseases_for_gene(symbol):
-    """Every ORPHAcode with an association to this gene symbol, and the association itself.
-    The endpoint matches lower-case symbols only, and returns each disease with *all* its genes."""
+    """Every ORPHAcode associated with this gene symbol. The endpoint matches lower-case symbols only
+    and returns each disease with all of its genes; rows for other genes are dropped here."""
+    path = f"/rd-associated-genes/genes/symbols/{symbol.lower()}"
     try:
-        records = get(f"/rd-associated-genes/genes/symbols/{symbol.lower()}")
+        records = get(path)
     except NotFound:
         return []
     out = []
     for r in records:
-        for a in r.get("DisorderGeneAssociation") or []:
-            if a["Gene"]["Symbol"].upper() == symbol.upper():
+        for a in _list(r, "DisorderGeneAssociation", path):
+            if a.get("Gene", {}).get("Symbol", "").upper() == symbol.upper():
                 out.append({"orphacode": r["ORPHAcode"], "name": r["Preferred term"], **_assoc(a)})
+    if not out:      # a well-formed answer for this symbol must contain it at least once
+        raise RequestFailed(f"{path}: answered, but no association names {symbol}")
     return out
 
 
+UNIT = {"Value and class": "per 100,000 (inferred)", "Case(s)": "cases", "Family(ies)": "families"}
+
+
+def _name(v):
+    return v.get("Name") if isinstance(v, dict) else v
+
+
 def prevalence(code):
-    """Epidemiology records for one active ORPHAcode; [] when Orphadata records none.
-    value is per 100,000 for rates, a count for Cases/families, None when only a class is given."""
+    """Epidemiology records for one active ORPHAcode; [] only when Orphadata has none recorded.
+    value and unit are set only where their meaning is known; otherwise None, and the class stands."""
+    code = int(code)
+    _active(code)
+    path = f"/rd-epidemiology/orphacodes/{code}"
     try:
-        r = get(f"/rd-epidemiology/orphacodes/{int(code)}")[0]
+        r = _one(get(path), code, path)
     except NotFound:
-        return _none_recorded(code)
+        return []
     out = []
-    for p in r.get("Prevalence") or []:
-        qual = p["PrevalenceQualification"]
-        v = float(p["ValMoy"]) if p.get("ValMoy") not in (None, "") else None
-        out.append({"type": p["PrevalenceType"], "qualification": qual, "class": p.get("PrevalenceClass"),
-                    "value": None if qual == "Class only" else v,
-                    "unit": "count" if qual in ("Case(s)", "Family(ies)") else "per 100,000",
-                    "geography": p.get("PrevalenceGeographic"), "status": p.get("PrevalenceValidationStatus"),
-                    "source": p.get("Source")})
+    for p in _list(r, "Prevalence", path):
+        qual = _name(p.get("PrevalenceQualification"))
+        unit = UNIT.get(qual)
+        try:
+            v = float(p["ValMoy"]) if unit else None
+        except (KeyError, TypeError, ValueError):
+            raise RequestFailed(f"{path}: ValMoy missing or not a number in a {qual!r} record") from None
+        out.append({"type": _name(p.get("PrevalenceType")), "qualification": qual,
+                    "class": _name(p.get("PrevalenceClass")), "value": v, "unit": unit,
+                    "geography": _name(p.get("PrevalenceGeographic")),
+                    "status": _name(p.get("PrevalenceValidationStatus")), "source": p.get("Source")})
     return out
 PYEOF
 cat > checks.py <<'PYEOF'
 import orpha as o
 
+def fail(msg):
+    raise SystemExit("FAIL: " + msg)
+
 # Invariants: a failure here means the skill (or its parser) is wrong.
 cf = o.disorder(586)
-if not (cf["name"] == "Cystic fibrosis" and cf["active"]):
-    raise SystemExit(f"ORPHA:586 should be active Cystic fibrosis, got {cf['name']!r} active={cf['active']}")
+if cf["orphacode"] != 586 or cf["name"] != "Cystic fibrosis" or not cf["active"]:
+    fail(f"ORPHA:586 should be active Cystic fibrosis, got {cf['orphacode']} {cf['name']!r} active={cf['active']}")
 omim = [x for x in cf["xrefs"] if x["source"] == "OMIM" and x["id"] == "219700"]
 if not omim or omim[0]["relation"] != "E":
-    raise SystemExit(f"ORPHA:586 should map exactly (E) to OMIM 219700, got {omim}")
+    fail(f"ORPHA:586 should map exactly (E) to OMIM 219700, got {omim}")
 
-cftr = [g for g in o.genes(586) if g["symbol"] == "CFTR"]
+statuses = {"Assessed", "Not yet assessed"}
+assoc = o.genes(586)
+if any(not isinstance(g["status"], str) or g["status"] not in statuses for g in assoc):
+    fail(f"association status outside {statuses}: {sorted({repr(g['status']) for g in assoc})}")
+cftr = [g for g in assoc if g["symbol"] == "CFTR"]
 if not cftr or not cftr[0]["type"].startswith("Disease-causing germline mutation") or cftr[0]["hgnc"] != "1884":
-    raise SystemExit(f"CFTR should be a disease-causing gene for ORPHA:586 with HGNC 1884, got {cftr}")
+    fail(f"CFTR should be a disease-causing gene for ORPHA:586 with HGNC 1884, got {cftr}")
 
 # The trap: the symbol endpoint answers only lower case, and returns every gene of each disease.
 try:
@@ -589,38 +703,49 @@ except o.NotFound:
     print("observed: upper-case CFTR -> NotFound, as on 2026-12-13")
 hits = o.diseases_for_gene("CFTR")
 if 586 not in {h["orphacode"] for h in hits} or any(h["symbol"] != "CFTR" for h in hits):
-    raise SystemExit(f"diseases_for_gene('CFTR') should include 586 and only CFTR rows, got {hits}")
+    fail(f"diseases_for_gene('CFTR') should include 586 and only CFTR rows, got {hits}")
 
 prev = o.prevalence(586)
 types = {"Point prevalence", "Prevalence at birth", "Annual incidence", "Lifetime Prevalence", "Cases/families"}
 if not prev or any(p["type"] not in types for p in prev):
-    raise SystemExit(f"unexpected prevalence types for ORPHA:586: {sorted({p['type'] for p in prev})}")
-if any(p["qualification"] == "Class only" and p["value"] is not None for p in prev):
-    raise SystemExit("a class-only record carries a value; ValMoy 0.0 must not be read as a rate")
+    fail(f"unexpected prevalence types for ORPHA:586: {sorted({str(p['type']) for p in prev})}")
+if any(not p["class"] or not isinstance(p["geography"], str) or not p["geography"] for p in prev):
+    fail("a prevalence record is missing its class or geography")
+if any(p["qualification"] == "Class only" and (p["value"] is not None or p["unit"] is not None) for p in prev):
+    fail("a class-only record carries a value or unit; ValMoy 0.0 must not be read as a rate")
+if not any(p["qualification"] == "Value and class" and p["unit"] == "per 100,000 (inferred)" for p in prev):
+    fail("no value-and-class record labelled with the inferred unit")
+
+# Confirmed active, nothing recorded: the one case where [] is the answer.
+if o.prevalence(284963) != []:
+    fail("ORPHA:284963 (Marfan syndrome type 1) has epidemiology now; pick another active code without it")
 
 old = o.disorder(166068)
-if old["active"] or ("Moved to", 166063) not in old["redirects"]:
-    raise SystemExit(f"ORPHA:166068 should be inactive and moved to 166063, got {old}")
-try:
-    o.genes(166068)
-    raise SystemExit("genes() on an inactive code returned an answer instead of raising")
-except ValueError:
-    pass
+if old["orphacode"] != 166068 or old["active"] or ("Moved to", 166063) not in old["redirects"]:
+    fail(f"ORPHA:166068 should be inactive and moved to 166063, got {old}")
+for lookup in (o.genes, o.prevalence):
+    try:
+        lookup(166068)
+        fail(f"{lookup.__name__}() on an inactive code returned an answer instead of raising")
+    except ValueError:
+        pass
 
-# Failure modes stay distinct: never issued -> NotFound; a malformed path -> RequestFailed.
+# Failure modes stay distinct: never issued -> NotFound; a malformed path -> RequestFailed with
+# exactly the bare-404 reason (a 503 or timeout here would be a different failure, and fails the test).
 try:
     o.disorder(99999999)
-    raise SystemExit("ORPHA:99999999 should not exist")
+    fail("ORPHA:99999999 should not exist")
 except o.NotFound:
     pass
 try:
     o.get("/rd-cross-referencing/orphacodes/not-a-code")
-    raise SystemExit("a malformed path should fail, not answer")
-except o.RequestFailed:
-    pass
+    fail("a malformed path should fail, not answer")
+except o.RequestFailed as e:
+    if "HTTP 404 without Orphadata's not-found body" not in str(e):
+        fail(f"malformed path failed for another reason: {e}")
 
 # Observed values: dated, drift to investigate rather than a bug.
-print(f"observed: ORPHA:586 has {len(o.genes(586))} gene associations and {len(prev)} epidemiology records "
+print(f"observed: ORPHA:586 has {len(assoc)} gene associations and {len(prev)} epidemiology records "
       "(19 and 62 on 2026-12-13, Orphadata release 2026-06-23)")
 print("all checks passed")
 PYEOF
@@ -633,13 +758,16 @@ observed: ORPHA:586 has 19 gene associations and 62 epidemiology records (19 and
 all checks passed
 ```
 
-Invariants checked: ORPHA:586 is active Cystic fibrosis with an exact (`E`) mapping to OMIM
-219700; CFTR (HGNC 1884) is a disease-causing gene for it; the lower-cased gene lookup finds
-586 and returns only CFTR rows; every epidemiology record has a known type and no class-only
-record carries a value; ORPHA:166068 is inactive and moved to 166063, and asking for its genes
-raises rather than returning an empty list; a never-issued code raises `NotFound` and a
-malformed path raises `RequestFailed`. Each check was confirmed to fail when the helper was
-deliberately broken in the corresponding way (seven mutations, 2026-12-13).
+Invariants checked: the direct lookup returns ORPHA:586 itself, active Cystic fibrosis, with an
+exact (`E`) mapping to OMIM 219700; every association status is one of `Assessed` / `Not yet
+assessed`, and CFTR (HGNC 1884) is a disease-causing gene for 586; the lower-cased gene lookup
+finds 586 and returns only CFTR rows; every epidemiology record has a known type, a class and a
+geography, class-only records carry no value or unit, and value-and-class records are labelled
+with the inferred unit; an active code with no epidemiology (ORPHA:284963) returns `[]`;
+ORPHA:166068 is inactive and moved to 166063, and asking for its genes or epidemiology raises;
+a never-issued code raises `NotFound`, and a malformed path raises `RequestFailed` for exactly
+the bare-404 reason. Each check was confirmed to fail when the helper was deliberately broken
+in the corresponding way (thirteen mutations, 2026-12-13).
 
 ## Sources
 
