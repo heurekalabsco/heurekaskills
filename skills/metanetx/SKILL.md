@@ -13,7 +13,7 @@ datasets: ['https://rdf.metanetx.org/sparql?query=SELECT%20%3Fm%20WHERE%20%7B%3F
 allowed-tools: Read, Write, Edit, Bash
 verified:
   date: 2026-12-13
-  against: MetaNetX/MNXref 4.5 (file headers dated 2025/08/13) via the SPARQL endpoint and the ftp/4.5 release directory / Python 3.14 standard library only / every block run in page order in one fresh directory, Try it run again alone in a fresh mktemp directory, and Try it re-run against fourteen deliberately broken copies of the helper, each of which it fails
+  against: MetaNetX/MNXref 4.5 (file headers dated 2025/08/13) via the SPARQL endpoint and the ftp/4.5 release directory / Python 3.14 standard library only / every block run in page order in one fresh directory, Try it run again alone in a fresh mktemp directory, and Try it re-run against sixteen deliberately broken copies of the helper, each of which it fails
   executed: 8
   unverified: 0
 ---
@@ -108,10 +108,16 @@ class NotFound(Exception):
 
 
 class Deprecated(MNXError):
-    """The id is retired; .current holds what it was replaced by."""
-    def __init__(self, mnx_id, current):
-        super().__init__(f"{mnx_id} is deprecated; use {', '.join(current)}")
-        self.current = current
+    """The id is retired; .current holds every current replacement, .missing any lost branch."""
+    def __init__(self, mnx_id, current, missing=()):
+        if len(current) == 1 and not missing:
+            msg = f"{mnx_id} is deprecated; use {current[0]}"
+        else:
+            msg = (f"{mnx_id} is deprecated and was split; current: {', '.join(current) or 'none'}"
+                   + (f"; missing: {', '.join(missing)}" if missing else "")
+                   + " (choosing among them needs the structure or name)")
+        super().__init__(msg)
+        self.current, self.missing = list(current), list(missing)
 
 
 class ChecksumMismatch(MNXError):
@@ -125,6 +131,9 @@ def _open(url, data=None, accept="application/sparql-results+json", tries=4, tim
             with urllib.request.urlopen(req, timeout=timeout) as r:
                 if r.status != 200:
                     raise MNXError(f"HTTP {r.status} from {url}")
+                state = r.headers.get("X-SQL-State")
+                if state:                                  # Virtuoso anytime query: rows are partial
+                    raise MNXError(f"partial result: query timed out ({state}) at {url}")
                 return r.read()
         except urllib.error.HTTPError as e:
             body = e.read()[:300].decode(errors="replace")
@@ -260,7 +269,7 @@ def xrefs(mnx_id):
     """External ids of a current MNXref id, as prefix:id from MetaNetX's identifiers.org links."""
     e = entity(mnx_id)
     if e["deprecated"]:
-        raise Deprecated(mnx_id, current(mnx_id)[0])
+        raise Deprecated(mnx_id, *current(mnx_id))
     _, prop, _ = _props(e["kind"])
     rows = sparql(f"SELECT DISTINCT ?x WHERE {{ {_uri(mnx_id)} <{S}{prop}> ?x "
                   f'FILTER(STRSTARTS(STR(?x), "https://identifiers.org/")) }}', {"x": "uri"})
@@ -439,7 +448,9 @@ by design (three ChEBI ids above land on one `MNXM`), and nothing in the schema 
 external id appearing under two MNXref ids. An empty list means MetaNetX holds no such
 cross-reference; a failed or malformed SPARQL answer raises `MNXError` instead, so the two
 never look alike. A reply whose variables, or whose value types, are not the ones the
-query asked for also raises `MNXError`.
+query asked for also raises `MNXError`, and so does a Virtuoso partial result: when a query
+runs past the endpoint's time limit it can return HTTP 200 with valid JSON holding only some
+rows, flagged by an `X-SQL-State` header (`S1TAT`), and the helper refuses those.
 
 `xrefs` keeps only the identifiers.org links. The RDF also links each id through the source's
 own web pages (`genome.jp`, `vmh.life`, `purl.obolibrary.org`, …); those repeat the same ids
@@ -509,7 +520,9 @@ A model built against an older MNXref release carries ids like these. `current()
 chain and returns `(current, missing)`: when `current` holds more than one id, the old id was
 split and choosing among them needs the compound's structure or name — do not take the first;
 `missing` lists any replacement ids MetaNetX no longer holds, reported without discarding the
-valid branches. A replacement cycle raises. The files `chem_depr.tsv`,
+valid branches. A replacement cycle raises. `xrefs()` on a deprecated id raises `Deprecated`
+with every current id and every missing branch, never a single suggested replacement for a
+split. The files `chem_depr.tsv`,
 `reac_depr.tsv` and `comp_depr.tsv` hold the same mapping with the release it happened in.
 
 ## Compartments — generic in reactions, specific in models
@@ -639,10 +652,16 @@ class NotFound(Exception):
 
 
 class Deprecated(MNXError):
-    """The id is retired; .current holds what it was replaced by."""
-    def __init__(self, mnx_id, current):
-        super().__init__(f"{mnx_id} is deprecated; use {', '.join(current)}")
-        self.current = current
+    """The id is retired; .current holds every current replacement, .missing any lost branch."""
+    def __init__(self, mnx_id, current, missing=()):
+        if len(current) == 1 and not missing:
+            msg = f"{mnx_id} is deprecated; use {current[0]}"
+        else:
+            msg = (f"{mnx_id} is deprecated and was split; current: {', '.join(current) or 'none'}"
+                   + (f"; missing: {', '.join(missing)}" if missing else "")
+                   + " (choosing among them needs the structure or name)")
+        super().__init__(msg)
+        self.current, self.missing = list(current), list(missing)
 
 
 class ChecksumMismatch(MNXError):
@@ -656,6 +675,9 @@ def _open(url, data=None, accept="application/sparql-results+json", tries=4, tim
             with urllib.request.urlopen(req, timeout=timeout) as r:
                 if r.status != 200:
                     raise MNXError(f"HTTP {r.status} from {url}")
+                state = r.headers.get("X-SQL-State")
+                if state:                                  # Virtuoso anytime query: rows are partial
+                    raise MNXError(f"partial result: query timed out ({state}) at {url}")
                 return r.read()
         except urllib.error.HTTPError as e:
             body = e.read()[:300].decode(errors="replace")
@@ -791,7 +813,7 @@ def xrefs(mnx_id):
     """External ids of a current MNXref id, as prefix:id from MetaNetX's identifiers.org links."""
     e = entity(mnx_id)
     if e["deprecated"]:
-        raise Deprecated(mnx_id, current(mnx_id)[0])
+        raise Deprecated(mnx_id, *current(mnx_id))
     _, prop, _ = _props(e["kind"])
     rows = sparql(f"SELECT DISTINCT ?x WHERE {{ {_uri(mnx_id)} <{S}{prop}> ?x "
                   f'FILTER(STRSTARTS(STR(?x), "https://identifiers.org/")) }}', {"x": "uri"})
@@ -956,7 +978,10 @@ check(mnx.current("MNXM104928") == (["MNXM155776"], []), "current() follows the 
 split, gone = mnx.current("MNXM0")
 check(len(split) > 1 and gone == [], f"MNXM0 was split into {len(split)} current ids")
 e = raises(mnx.Deprecated, mnx.xrefs, "MNXM104928")
-check(e.current == ["MNXM155776"], "xrefs of a deprecated id raises Deprecated naming its replacement")
+check(e.current == ["MNXM155776"] and e.missing == [], "xrefs of a deprecated id raises Deprecated naming its replacement")
+e = raises(mnx.Deprecated, mnx.xrefs, "MNXM0")
+check(e.current == split and all(i in str(e) for i in split) and "split" in str(e),
+      "xrefs of a split id raises Deprecated naming every current id, not one")
 raises(mnx.NotFound, mnx.entity, "MNXM999999999")
 check(True, "an unknown MNX id raises NotFound")
 
@@ -999,7 +1024,7 @@ try:
     mnx._open = real_open
 
     class Partial:
-        status = 206
+        status, headers = 206, {}
         def __enter__(self): return self
         def __exit__(self, *a): return False
         def read(self): return b'{"head":{"vars":["m"]},"results":{"bindings":[]}}'
@@ -1008,6 +1033,12 @@ try:
     try:
         e = raises(mnx.MNXError, mnx.to_mnx, "chebi:456216")
         check("HTTP 206" in str(e), "an HTTP 206 reply raises MNXError instead of reading as 'not mapped'")
+
+        class TimedOut(Partial):
+            status, headers = 200, {"X-SQL-State": "S1TAT"}
+        mnx.urllib.request.urlopen = lambda *a, **k: TimedOut()
+        e = raises(mnx.MNXError, mnx.to_mnx, "chebi:456216")
+        check("partial result" in str(e), "a Virtuoso partial result (X-SQL-State) raises instead of returning rows")
     finally:
         mnx.urllib.request.urlopen = real_urlopen
 
@@ -1033,13 +1064,14 @@ python3 -I -B tryit.py
   exactly H(+) + NADH + pyruvate on the left and (S)-lactate + NAD(+) on the right,
   coefficient 1 each, all in `MNXD1`, with no participant twice.
 - `MNXM104928` resolves to `MNXM155776`; `MNXM0` resolves to several current ids with none
-  missing; cross-references of a deprecated id raise `Deprecated` naming the replacement; an
-  unknown MNX id raises `NotFound`.
+  missing; cross-references of a deprecated id raise `Deprecated` naming the replacement, and of
+  a split id naming every current id; an unknown MNX id raises `NotFound`.
 - `comp_xref.tsv` from `ftp/4.5/` passes its MD5 and carries `#VERSION: 4.5`; BiGG `c` maps
   to `MNXC3` alone and `m` to `MNXC4` alone.
 - A wrong column header, a short row and a missing `#VERSION:` each raise with that reason;
   four malformed SPARQL replies (not JSON, wrong variables, a literal where a URI belongs, a
-  missing variable) each raise `MNXError` with that reason; a tampered download raises
+  missing variable) each raise `MNXError` with that reason, as do a duplicated participant, an
+  HTTP 206 reply and a Virtuoso partial result (`X-SQL-State` header); a tampered download raises
   `ChecksumMismatch` and leaves no file. A test that hits any other error fails.
 
 Observed on 2026-12-13, MNXref 4.5 — drift to investigate, not failure: 25 identifiers.org
