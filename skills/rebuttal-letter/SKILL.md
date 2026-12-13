@@ -48,10 +48,14 @@ has badly misread the work, the usual first step is a note to the editor, before
 ## Setup
 
 You need Python 3.8 or later, standard library only. Save the decision letter as UTF-8 plain
-text in `decision.txt`. The helper names the problem and gives the conversion command if the
-file is UTF-16 (a common Word export) or Windows cp1252.
+text in `decision.txt`. If the file is UTF-16 (a common Word export) or Windows cp1252, the helper
+says so and gives a conversion command. The command writes a new file next to the input and
+refuses to overwrite anything.
 
 ```bash
+if [ -e rebuttal.py ]; then
+  echo "rebuttal.py already exists here; not overwriting it"
+else
 cat > rebuttal.py <<'EOF'
 """Check that comments.json covers a decision letter exactly, then build a plain-text
 point-by-point response from the author's own decisions. Standard library only."""
@@ -71,17 +75,23 @@ def fail(msg):
 def read_text(path):
     raw = open(path, 'rb').read()
     if raw.startswith((b'\xff\xfe', b'\xfe\xff')) or b'\x00' in raw[:200]:
-        fail(f'{path} looks like UTF-16. Re-save it as UTF-8: iconv -f UTF-16 -t UTF-8 {path} > utf8.txt')
+        fail(f'{path} looks like UTF-16. Convert it to a new file and use that: '
+             f'(set -o noclobber; iconv -f UTF-16 -t UTF-8 {path} > {path}.utf8.txt)')
     try:
         return raw.decode('utf-8-sig')
     except UnicodeDecodeError as e:
-        fail(f'{path} is not UTF-8 (bad byte at offset {e.start}). A Windows export is usually cp1252: '
-             f'iconv -f CP1252 -t UTF-8 {path} > utf8.txt')
+        fail(f'{path} is not UTF-8 (bad byte at offset {e.start}). A Windows export is usually cp1252; convert '
+             f'it to a new file and use that: (set -o noclobber; iconv -f CP1252 -t UTF-8 {path} > {path}.utf8.txt)')
+
+
+def split_lines(text):
+    return text.replace('\r\n', '\n').replace('\r', '\n').split('\n')
 
 
 def lines_of(text):
-    """Only line endings and trailing spaces/tabs are normalised; a line is blank only if empty."""
-    out = [l.rstrip(' \t') for l in text.splitlines()]
+    """Split on line endings only (\\n, \\r\\n, \\r), so form feeds and other separators stay in
+    the text; trailing spaces/tabs are dropped; a line is blank only if empty."""
+    out = [l.rstrip(' \t') for l in split_lines(text)]
     while out and not out[0]:
         out.pop(0)
     while out and not out[-1]:
@@ -99,8 +109,9 @@ def digest(c):
 
 
 def coverage(letter, data):
-    """Comments, in letter order, and unassigned entries, in letter order, must each match the next
-    unused run of the letter's lines verbatim; together they cover every non-empty line once."""
+    """Each comment and unassigned entry names its first line in the letter ("line", counting from 1).
+    Its text must match the letter verbatim from there; comments must be in letter order; together
+    the entries cover every non-empty line exactly once. Returns id -> identity ("L<line>:<hash>")."""
     comments, unassigned, problems = data.get('comments'), data.get('unassigned', []), []
     if not isinstance(comments, list) or not comments:
         fail('comments.json has no "comments" list')
@@ -113,65 +124,72 @@ def coverage(letter, data):
             problems.append(f'unassigned #{i + 1}: reason must be one of {list(REASONS)}')
         elif u['reason'] == 'other' and blank(u.get('explanation')):
             problems.append(f'unassigned #{i + 1}: reason "other" needs an "explanation"')
+    for i, x in enumerate(comments + unassigned):
+        if not isinstance(x.get('line'), int) or isinstance(x.get('line'), bool) or x['line'] < 1:
+            problems.append(f'entry #{i + 1}: "line" must be its first line number in the letter')
     ids = [c.get('id') for c in comments]
     problems += [f'duplicate id: {i}' for i in sorted({i for i in ids if ids.count(i) > 1})]
     if problems:
         fail('comments.json:\n  ' + '\n  '.join(problems))
-    L = lines_of(letter)
+    L = [l.rstrip(' \t') for l in split_lines(letter)]
     used = [False] * len(L)
-    for group in ([(f"comment {c['id']}", c['text']) for c in comments],
-                  [(f'unassigned #{i + 1}', u['text']) for i, u in enumerate(unassigned)]):
-        cursor = 0
-        for name, text in group:
-            seg = lines_of(text)
-            at = next((s for s in range(cursor, len(L) - len(seg) + 1)
-                       if L[s:s + len(seg)] == seg and not any(used[s:s + len(seg)])), None)
-            if at is None:
-                problems.append(f'{name} is not in the letter verbatim, or not in letter order: {seg[0][:80]!r}')
-                continue
-            used[at:at + len(seg)] = [True] * len(seg)
-            cursor = at + len(seg)
+    for name, x in [(f"comment {c['id']}", c) for c in comments] + \
+                   [(f'unassigned #{i + 1}', u) for i, u in enumerate(unassigned)]:
+        seg, s = lines_of(x['text']), x['line'] - 1
+        if L[s:s + len(seg)] != seg:
+            problems.append(f'{name}: its text is not in the letter verbatim at line {x["line"]}')
+        elif any(used[s:s + len(seg)]):
+            problems.append(f'{name}: lines {x["line"]}-{x["line"] + len(seg) - 1} are already used by another entry')
+        else:
+            used[s:s + len(seg)] = [True] * len(seg)
+    if [c['line'] for c in comments] != sorted(c['line'] for c in comments):
+        problems.append('comments are not listed in letter order')
     problems += [f'line {k + 1} is in no comment or unassigned entry: {l[:80]!r}'
                  for k, l in enumerate(L) if l and not used[k]]
     if problems:
         fail('coverage check failed:\n  ' + '\n  '.join(problems))
-    return sum(1 for l in L if l)
+    return {c['id']: f"L{c['line']}:{digest(c)}" for c in comments}
 
 
-def check_notes(comments, notes):
-    """Return (responses with normalised actions and resolved cross-references, problems)."""
+def check_notes(comments, notes, idents):
+    """idents maps id -> identity (start line in the letter + hash). Returns (responses, problems)."""
     by_id = {c['id']: c for c in comments}
+    by_ident = {v: k for k, v in idents.items()}
     resp, problems = {}, [f'notes.{k} is blank' for k in ('editor', 'title') if blank(notes.get(k))]
     for cid, r in notes.get('responses', {}).items():
         resp[cid] = r = dict(r, action=(r.get('action') or '').strip().lower())
         a = r['action']
         if cid not in by_id:
             problems.append(f'{cid}: no such comment')
-        elif r.get('hash') != digest(by_id[cid]):
-            problems.append(f'{cid}: the comment changed since this answer was written (hash mismatch)')
+        elif r.get('identity') != idents[cid]:
+            problems.append(f'{cid}: this answer was written for a different comment, or the comment changed '
+                            f'(identity {r.get("identity")!r}, now {idents[cid]!r})')
         elif not a:
             if not all(blank(r.get(k)) for k in ('response', 'where', 'reason', 'see')):
                 problems.append(f'{cid}: has text but no action')
         elif a not in ACTIONS:
             problems.append(f'{cid}: action {a!r} is not one of {list(ACTIONS)}')
         else:
-            if a in ('changed', 'clarified') and blank(r.get('where')):
+            edit = a in ('changed', 'clarified')
+            if edit and blank(r.get('where')):
                 problems.append(f'{cid}: says {a} but gives no location (where)')
+            if not edit and not blank(r.get('where')):
+                problems.append(f'{cid}: gives a location, but only changed or clarified answers report an edit')
+            if not edit and EDIT_CLAIM.search(f"{r.get('response') or ''} {r.get('reason') or ''}"):
+                problems.append(f'{cid}: reports an edit, so its action must be changed or clarified, with a location')
             if a in ('disagree', 'cannot') and blank(r.get('reason')):
                 problems.append(f'{cid}: says {a} but gives no reason')
-            if EDIT_CLAIM.search(f"{r.get('response') or ''} {r.get('reason') or ''}") and blank(r.get('where')):
-                problems.append(f'{cid}: says the manuscript changed but gives no location (where)')
             if a != 'see' and blank(r.get('response')):
                 problems.append(f'{cid}: has an action but no response text')
     for cid, r in resp.items():
         seen, cur = [cid], r
         while cur.get('action') == 'see' and cid in by_id:
-            t = (cur.get('see') or '').strip()
+            t = by_ident.get((cur.get('see') or '').strip())
             nxt = resp.get(t)
             if t in seen:
                 problems.append(f'{cid}: "see" references go round in a circle')
-            elif t not in by_id or not nxt or nxt.get('hash') != digest(by_id[t]) or not nxt['action']:
-                problems.append(f'{cid}: "see" must name a current comment id that has its own answer')
+            elif not t or not nxt or nxt.get('identity') != idents[t] or not nxt['action']:
+                problems.append(f'{cid}: "see" must be the identity of a current comment that has its own answer')
             else:
                 seen.append(t)
                 cur = nxt
@@ -189,7 +207,7 @@ def answer(r, with_where=True):
         t = r['_target']
         parts.append(f"Please see our response to {t['reviewer']}, comment {t['id']}.")
     parts += [r[k].strip() for k in ('response', 'reason') if not blank(r.get(k))]
-    if with_where and not blank(r.get('where')):
+    if with_where and r['action'] in ('changed', 'clarified'):
         parts.append(f"Changed: {r['where'].strip().rstrip('.')}.")
     return ' '.join(parts)
 
@@ -287,7 +305,7 @@ def publish(outdir, files):
 
 
 USAGE = """usage: rebuttal.py check DECISION.txt comments.json
-       rebuttal.py notes comments.json notes.json
+       rebuttal.py notes comments.json DECISION.txt notes.json
        rebuttal.py build DECISION.txt comments.json notes.json [NEW_OUTDIR]
        rebuttal.py help"""
 
@@ -296,26 +314,28 @@ if __name__ == '__main__':
     if a == ['help']:
         print(USAGE)
     elif len(a) == 3 and a[0] == 'check':
-        data = json.loads(read_text(a[2]))
-        n = coverage(read_text(a[1]), data)
+        data, letter = json.loads(read_text(a[2])), read_text(a[1])
+        coverage(letter, data)
+        n = sum(1 for l in lines_of(letter) if l)
         print(f'covered: {n} lines in {len(data["comments"])} comments and {len(data.get("unassigned", []))} '
               'unassigned entries')
-    elif len(a) == 3 and a[0] == 'notes':
+    elif len(a) == 4 and a[0] == 'notes':
         data = json.loads(read_text(a[1]))
+        idents = coverage(read_text(a[2]), data)
         skel = {'editor': '', 'title': '', 'signed': '', 'changes_highlighted': False, 'major_changes': [],
-                'responses': {c['id']: {'excerpt': ' '.join(c['text'].split())[:80], 'hash': digest(c),
+                'responses': {c['id']: {'excerpt': ' '.join(c['text'].split())[:80], 'identity': idents[c['id']],
                                         'action': '', 'response': '', 'where': '', 'reason': '', 'see': ''}
                               for c in data['comments']}}
         try:
-            with open(a[2], 'x', encoding='utf-8') as f:
+            with open(a[3], 'x', encoding='utf-8') as f:
                 json.dump(skel, f, indent=2, ensure_ascii=False)
         except FileExistsError:
-            fail(f'{a[2]} already exists; not overwriting the author’s notes')
+            fail(f'{a[3]} already exists; not overwriting the author\u2019s notes')
     elif len(a) in (4, 5) and a[0] == 'build':
         data = json.loads(read_text(a[2]))
-        coverage(read_text(a[1]), data)
+        idents = coverage(read_text(a[1]), data)
         notes = json.loads(read_text(a[3]))
-        resp, problems = check_notes(data['comments'], notes)
+        resp, problems = check_notes(data['comments'], notes, idents)
         if problems:
             fail('fix these in the notes before building:\n  ' + '\n  '.join(problems))
         letter, table, summary = render(data['comments'], data.get('unassigned', []), notes, resp)
@@ -331,6 +351,7 @@ if __name__ == '__main__':
         fail('unrecognised arguments\n' + USAGE)
 EOF
 python3 rebuttal.py help > /dev/null && echo "rebuttal.py is ready"
+fi
 ```
 
 ## Step 1 — split the letter into `comments.json`
@@ -344,48 +365,56 @@ split.
   "comments": [
     {
       "id": "R1.1",
+      "line": 5,
       "reviewer": "Reviewer 1",
       "section": "",
       "text": "The authors report that SIRT3 loss raises hepatic acetylation in fasting mice."
     },
     {
       "id": "R1.2",
+      "line": 7,
       "reviewer": "Reviewer 1",
       "section": "",
       "text": "1. The increase in Figure 2 rests on one antibody; confirm it by mass spectrometry.\n    (a) Which antibody lot was used?"
     },
     {
       "id": "R1.3",
+      "line": 10,
       "reviewer": "Reviewer 1",
       "section": "",
       "text": "2. Report the fold change as 2^10^ or as $x$ = 1024, not both."
     },
     {
       "id": "R1.4",
+      "line": 14,
       "reviewer": "Reviewer 1",
       "section": "Minor points",
       "text": "The y-axis in Figure 4 reads <BLANK> ~ no unit, and *bold* or _under_ [sic] # 3."
     },
     {
       "id": "R2.1",
+      "line": 18,
       "reviewer": "Reviewer 2",
       "section": "",
       "text": "Like Reviewer 1, I doubt the single-antibody blots."
     },
     {
       "id": "R2.2",
+      "line": 20,
       "reviewer": "Reviewer 2",
       "section": "",
       "text": "Please repeat the key experiment in a second strain."
     },
     {
       "id": "R2.3",
+      "line": 22,
       "reviewer": "Reviewer 2",
       "section": "",
       "text": "Please provide the raw data:"
     },
     {
       "id": "E.1",
+      "line": 25,
       "reviewer": "Editor",
       "section": "",
       "text": "Add a data availability statement."
@@ -393,22 +422,27 @@ split.
   ],
   "unassigned": [
     {
+      "line": 1,
       "text": "Dear Dr. Rivera,",
       "reason": "salutation"
     },
     {
+      "line": 3,
       "text": "Reviewer #1 (Remarks to the Author):",
       "reason": "heading"
     },
     {
+      "line": 12,
       "text": "Minor points:",
       "reason": "heading"
     },
     {
+      "line": 16,
       "text": "Reviewer II:",
       "reason": "heading"
     },
     {
+      "line": 24,
       "text": "Editor's comments:",
       "reason": "heading"
     }
@@ -418,11 +452,11 @@ split.
 
 Rules for the split:
 
-- **Copy text verbatim, in whole lines and in letter order.** Every non-empty line of the
-  letter goes into exactly one comment's `text` or one `unassigned` entry, as one unbroken run
-  of lines. List the comments in the order they appear in the letter, and the unassigned
-  entries too. Internal spaces and no-break spaces count, so copy them as they are. Sub-points
-  stay with their parent comment.
+- **Copy text verbatim, in whole lines, with the line it starts on.** Every non-empty line of
+  the letter goes into exactly one comment's `text` or one `unassigned` entry, as one unbroken
+  run of lines. `line` is the entry's first line number in `decision.txt`, counting from 1. List
+  the comments in letter order. Internal spaces, no-break spaces and form feeds count, so copy
+  them as they are. Sub-points stay with their parent comment.
 - **If a heading shares a line with comment text** (`Reviewer 2: The controls…`), add a line
   break after the heading in `decision.txt` first. Changing whitespace doesn't change the
   text.
@@ -443,13 +477,15 @@ Then check the split:
 python3 rebuttal.py check decision.txt comments.json
 ```
 
-It ignores only line endings and trailing spaces. Working forward through the letter, it
-matches each comment to the next unused run of lines, verbatim. It then does the same for the
-unassigned entries. Together they must cover every non-empty line exactly once. The check
+It ignores only line endings and trailing spaces. Lines are split on line endings alone, so a
+form feed inside a comment stays in the text. Each entry must match the letter verbatim from
+its `line`, and together the entries must cover every non-empty line exactly once. The check
 fails and lists the problems if:
 
-- a line is missing, used twice, reordered or altered;
-- a comment is out of letter order;
+- an entry's text is not at its stated line;
+- two entries claim the same line;
+- a line is left over;
+- comments are out of letter order;
 - an id is duplicated;
 - a reason is not on the list.
 
@@ -458,16 +494,17 @@ Fix `comments.json` until it prints `covered`.
 ## Step 2 — record the author's decisions
 
 ```bash
-python3 rebuttal.py notes comments.json notes.json
+python3 rebuttal.py notes comments.json decision.txt notes.json
 ```
 
 This writes a skeleton with one entry per comment and never overwrites an existing file.
 Each entry carries:
 
 - `excerpt`: the start of the comment, as a reminder.
-- `hash`: a hash of the comment's reviewer, section and text together. Leave it alone.
-  `build` recomputes the hash from the current `comments.json` and refuses an answer whose
-  comment has changed since it was written.
+- `identity`: the comment's first line in the letter plus a hash of its reviewer, section and
+  text, for example `L7:4a1361887121`. Leave it alone. `build` recomputes every identity and
+  refuses an answer whose comment has changed or moved. Because the line number is part of the
+  identity, an answer can't slide onto an identically worded comment elsewhere in the letter.
 
 Ask the author about each comment and fill in:
 
@@ -475,9 +512,9 @@ Ask the author about each comment and fill in:
 |---|---|---|
 | `changed` | the manuscript changed | `where`: figure panel, page and lines |
 | `clarified` | the text now explains something it already did | `where` |
-| `disagree` | the author keeps the original | `reason`, and `where` if the response mentions an edit |
-| `cannot` | the request is not feasible | `reason`, and `where` if the response mentions an edit |
-| `see` | the point was already answered for another reviewer | `see`: that comment's **id** (a chain is fine if it ends at a real answer, but a loop is refused) |
+| `disagree` | the author keeps the original | `reason` |
+| `cannot` | the request is not feasible | `reason` |
+| `see` | the point was already answered for another reviewer | `see`: that comment's **identity** (a chain is fine if it ends at a real answer, but a loop is refused) |
 | `noted` | an acknowledgement, such as a reply to a summary | nothing else |
 
 Also fill in:
@@ -489,8 +526,12 @@ Also fill in:
   changes. Only then does the letter say so.
 
 Actions are read case-insensitively. A `reason` is printed whatever the action. Fields that
-contain only spaces count as empty. Whatever the action, a response that says the manuscript
-changed (added, revised, now states…) needs a `where`.
+contain only spaces count as empty.
+
+Only `changed` and `clarified` report an edit. A `where` on any other action is refused, so a
+stale location can't turn into an edit claim. A response under another action that says the
+manuscript changed ("added", "revised", "now states"…) is also refused: the author should
+change the action to `changed` and give the location.
 
 ## Step 3 — what makes the answers work
 
@@ -524,9 +565,9 @@ python3 rebuttal.py build decision.txt comments.json notes.json
 `build` runs in four stages:
 
 1. **Coverage.** It repeats the coverage check.
-2. **Answers.** It checks every answer against the table above. It recomputes each hash and
-   follows each `see` to the comment that holds the real answer, checking that comment's hash
-   too. Comments with no action are not an error: they come out blank.
+2. **Answers.** It checks every answer against the table above. It recomputes each identity,
+   and follows each `see` to the comment that holds the real answer, checking that comment's
+   identity too. Comments with no action are not an error: they come out blank.
 3. **Read-back.** It reads both outputs back. Every comment's block must appear in the letter,
    in order and exactly as built: its label, its quoted lines and its answer. The table's header
    and every cell must match the inputs.
@@ -611,17 +652,23 @@ def fail(msg):
 def read_text(path):
     raw = open(path, 'rb').read()
     if raw.startswith((b'\xff\xfe', b'\xfe\xff')) or b'\x00' in raw[:200]:
-        fail(f'{path} looks like UTF-16. Re-save it as UTF-8: iconv -f UTF-16 -t UTF-8 {path} > utf8.txt')
+        fail(f'{path} looks like UTF-16. Convert it to a new file and use that: '
+             f'(set -o noclobber; iconv -f UTF-16 -t UTF-8 {path} > {path}.utf8.txt)')
     try:
         return raw.decode('utf-8-sig')
     except UnicodeDecodeError as e:
-        fail(f'{path} is not UTF-8 (bad byte at offset {e.start}). A Windows export is usually cp1252: '
-             f'iconv -f CP1252 -t UTF-8 {path} > utf8.txt')
+        fail(f'{path} is not UTF-8 (bad byte at offset {e.start}). A Windows export is usually cp1252; convert '
+             f'it to a new file and use that: (set -o noclobber; iconv -f CP1252 -t UTF-8 {path} > {path}.utf8.txt)')
+
+
+def split_lines(text):
+    return text.replace('\r\n', '\n').replace('\r', '\n').split('\n')
 
 
 def lines_of(text):
-    """Only line endings and trailing spaces/tabs are normalised; a line is blank only if empty."""
-    out = [l.rstrip(' \t') for l in text.splitlines()]
+    """Split on line endings only (\\n, \\r\\n, \\r), so form feeds and other separators stay in
+    the text; trailing spaces/tabs are dropped; a line is blank only if empty."""
+    out = [l.rstrip(' \t') for l in split_lines(text)]
     while out and not out[0]:
         out.pop(0)
     while out and not out[-1]:
@@ -639,8 +686,9 @@ def digest(c):
 
 
 def coverage(letter, data):
-    """Comments, in letter order, and unassigned entries, in letter order, must each match the next
-    unused run of the letter's lines verbatim; together they cover every non-empty line once."""
+    """Each comment and unassigned entry names its first line in the letter ("line", counting from 1).
+    Its text must match the letter verbatim from there; comments must be in letter order; together
+    the entries cover every non-empty line exactly once. Returns id -> identity ("L<line>:<hash>")."""
     comments, unassigned, problems = data.get('comments'), data.get('unassigned', []), []
     if not isinstance(comments, list) or not comments:
         fail('comments.json has no "comments" list')
@@ -653,65 +701,72 @@ def coverage(letter, data):
             problems.append(f'unassigned #{i + 1}: reason must be one of {list(REASONS)}')
         elif u['reason'] == 'other' and blank(u.get('explanation')):
             problems.append(f'unassigned #{i + 1}: reason "other" needs an "explanation"')
+    for i, x in enumerate(comments + unassigned):
+        if not isinstance(x.get('line'), int) or isinstance(x.get('line'), bool) or x['line'] < 1:
+            problems.append(f'entry #{i + 1}: "line" must be its first line number in the letter')
     ids = [c.get('id') for c in comments]
     problems += [f'duplicate id: {i}' for i in sorted({i for i in ids if ids.count(i) > 1})]
     if problems:
         fail('comments.json:\n  ' + '\n  '.join(problems))
-    L = lines_of(letter)
+    L = [l.rstrip(' \t') for l in split_lines(letter)]
     used = [False] * len(L)
-    for group in ([(f"comment {c['id']}", c['text']) for c in comments],
-                  [(f'unassigned #{i + 1}', u['text']) for i, u in enumerate(unassigned)]):
-        cursor = 0
-        for name, text in group:
-            seg = lines_of(text)
-            at = next((s for s in range(cursor, len(L) - len(seg) + 1)
-                       if L[s:s + len(seg)] == seg and not any(used[s:s + len(seg)])), None)
-            if at is None:
-                problems.append(f'{name} is not in the letter verbatim, or not in letter order: {seg[0][:80]!r}')
-                continue
-            used[at:at + len(seg)] = [True] * len(seg)
-            cursor = at + len(seg)
+    for name, x in [(f"comment {c['id']}", c) for c in comments] + \
+                   [(f'unassigned #{i + 1}', u) for i, u in enumerate(unassigned)]:
+        seg, s = lines_of(x['text']), x['line'] - 1
+        if L[s:s + len(seg)] != seg:
+            problems.append(f'{name}: its text is not in the letter verbatim at line {x["line"]}')
+        elif any(used[s:s + len(seg)]):
+            problems.append(f'{name}: lines {x["line"]}-{x["line"] + len(seg) - 1} are already used by another entry')
+        else:
+            used[s:s + len(seg)] = [True] * len(seg)
+    if [c['line'] for c in comments] != sorted(c['line'] for c in comments):
+        problems.append('comments are not listed in letter order')
     problems += [f'line {k + 1} is in no comment or unassigned entry: {l[:80]!r}'
                  for k, l in enumerate(L) if l and not used[k]]
     if problems:
         fail('coverage check failed:\n  ' + '\n  '.join(problems))
-    return sum(1 for l in L if l)
+    return {c['id']: f"L{c['line']}:{digest(c)}" for c in comments}
 
 
-def check_notes(comments, notes):
-    """Return (responses with normalised actions and resolved cross-references, problems)."""
+def check_notes(comments, notes, idents):
+    """idents maps id -> identity (start line in the letter + hash). Returns (responses, problems)."""
     by_id = {c['id']: c for c in comments}
+    by_ident = {v: k for k, v in idents.items()}
     resp, problems = {}, [f'notes.{k} is blank' for k in ('editor', 'title') if blank(notes.get(k))]
     for cid, r in notes.get('responses', {}).items():
         resp[cid] = r = dict(r, action=(r.get('action') or '').strip().lower())
         a = r['action']
         if cid not in by_id:
             problems.append(f'{cid}: no such comment')
-        elif r.get('hash') != digest(by_id[cid]):
-            problems.append(f'{cid}: the comment changed since this answer was written (hash mismatch)')
+        elif r.get('identity') != idents[cid]:
+            problems.append(f'{cid}: this answer was written for a different comment, or the comment changed '
+                            f'(identity {r.get("identity")!r}, now {idents[cid]!r})')
         elif not a:
             if not all(blank(r.get(k)) for k in ('response', 'where', 'reason', 'see')):
                 problems.append(f'{cid}: has text but no action')
         elif a not in ACTIONS:
             problems.append(f'{cid}: action {a!r} is not one of {list(ACTIONS)}')
         else:
-            if a in ('changed', 'clarified') and blank(r.get('where')):
+            edit = a in ('changed', 'clarified')
+            if edit and blank(r.get('where')):
                 problems.append(f'{cid}: says {a} but gives no location (where)')
+            if not edit and not blank(r.get('where')):
+                problems.append(f'{cid}: gives a location, but only changed or clarified answers report an edit')
+            if not edit and EDIT_CLAIM.search(f"{r.get('response') or ''} {r.get('reason') or ''}"):
+                problems.append(f'{cid}: reports an edit, so its action must be changed or clarified, with a location')
             if a in ('disagree', 'cannot') and blank(r.get('reason')):
                 problems.append(f'{cid}: says {a} but gives no reason')
-            if EDIT_CLAIM.search(f"{r.get('response') or ''} {r.get('reason') or ''}") and blank(r.get('where')):
-                problems.append(f'{cid}: says the manuscript changed but gives no location (where)')
             if a != 'see' and blank(r.get('response')):
                 problems.append(f'{cid}: has an action but no response text')
     for cid, r in resp.items():
         seen, cur = [cid], r
         while cur.get('action') == 'see' and cid in by_id:
-            t = (cur.get('see') or '').strip()
+            t = by_ident.get((cur.get('see') or '').strip())
             nxt = resp.get(t)
             if t in seen:
                 problems.append(f'{cid}: "see" references go round in a circle')
-            elif t not in by_id or not nxt or nxt.get('hash') != digest(by_id[t]) or not nxt['action']:
-                problems.append(f'{cid}: "see" must name a current comment id that has its own answer')
+            elif not t or not nxt or nxt.get('identity') != idents[t] or not nxt['action']:
+                problems.append(f'{cid}: "see" must be the identity of a current comment that has its own answer')
             else:
                 seen.append(t)
                 cur = nxt
@@ -729,7 +784,7 @@ def answer(r, with_where=True):
         t = r['_target']
         parts.append(f"Please see our response to {t['reviewer']}, comment {t['id']}.")
     parts += [r[k].strip() for k in ('response', 'reason') if not blank(r.get(k))]
-    if with_where and not blank(r.get('where')):
+    if with_where and r['action'] in ('changed', 'clarified'):
         parts.append(f"Changed: {r['where'].strip().rstrip('.')}.")
     return ' '.join(parts)
 
@@ -827,7 +882,7 @@ def publish(outdir, files):
 
 
 USAGE = """usage: rebuttal.py check DECISION.txt comments.json
-       rebuttal.py notes comments.json notes.json
+       rebuttal.py notes comments.json DECISION.txt notes.json
        rebuttal.py build DECISION.txt comments.json notes.json [NEW_OUTDIR]
        rebuttal.py help"""
 
@@ -836,26 +891,28 @@ if __name__ == '__main__':
     if a == ['help']:
         print(USAGE)
     elif len(a) == 3 and a[0] == 'check':
-        data = json.loads(read_text(a[2]))
-        n = coverage(read_text(a[1]), data)
+        data, letter = json.loads(read_text(a[2])), read_text(a[1])
+        coverage(letter, data)
+        n = sum(1 for l in lines_of(letter) if l)
         print(f'covered: {n} lines in {len(data["comments"])} comments and {len(data.get("unassigned", []))} '
               'unassigned entries')
-    elif len(a) == 3 and a[0] == 'notes':
+    elif len(a) == 4 and a[0] == 'notes':
         data = json.loads(read_text(a[1]))
+        idents = coverage(read_text(a[2]), data)
         skel = {'editor': '', 'title': '', 'signed': '', 'changes_highlighted': False, 'major_changes': [],
-                'responses': {c['id']: {'excerpt': ' '.join(c['text'].split())[:80], 'hash': digest(c),
+                'responses': {c['id']: {'excerpt': ' '.join(c['text'].split())[:80], 'identity': idents[c['id']],
                                         'action': '', 'response': '', 'where': '', 'reason': '', 'see': ''}
                               for c in data['comments']}}
         try:
-            with open(a[2], 'x', encoding='utf-8') as f:
+            with open(a[3], 'x', encoding='utf-8') as f:
                 json.dump(skel, f, indent=2, ensure_ascii=False)
         except FileExistsError:
-            fail(f'{a[2]} already exists; not overwriting the author’s notes')
+            fail(f'{a[3]} already exists; not overwriting the author\u2019s notes')
     elif len(a) in (4, 5) and a[0] == 'build':
         data = json.loads(read_text(a[2]))
-        coverage(read_text(a[1]), data)
+        idents = coverage(read_text(a[1]), data)
         notes = json.loads(read_text(a[3]))
-        resp, problems = check_notes(data['comments'], notes)
+        resp, problems = check_notes(data['comments'], notes, idents)
         if problems:
             fail('fix these in the notes before building:\n  ' + '\n  '.join(problems))
         letter, table, summary = render(data['comments'], data.get('unassigned', []), notes, resp)
@@ -902,48 +959,56 @@ cat > comments.json <<'EOF'
   "comments": [
     {
       "id": "R1.1",
+      "line": 5,
       "reviewer": "Reviewer 1",
       "section": "",
       "text": "The authors report that SIRT3 loss raises hepatic acetylation in fasting mice."
     },
     {
       "id": "R1.2",
+      "line": 7,
       "reviewer": "Reviewer 1",
       "section": "",
       "text": "1. The increase in Figure 2 rests on one antibody; confirm it by mass spectrometry.\n    (a) Which antibody lot was used?"
     },
     {
       "id": "R1.3",
+      "line": 10,
       "reviewer": "Reviewer 1",
       "section": "",
       "text": "2. Report the fold change as 2^10^ or as $x$ = 1024, not both."
     },
     {
       "id": "R1.4",
+      "line": 14,
       "reviewer": "Reviewer 1",
       "section": "Minor points",
       "text": "The y-axis in Figure 4 reads <BLANK> ~ no unit, and *bold* or _under_ [sic] # 3."
     },
     {
       "id": "R2.1",
+      "line": 18,
       "reviewer": "Reviewer 2",
       "section": "",
       "text": "Like Reviewer 1, I doubt the single-antibody blots."
     },
     {
       "id": "R2.2",
+      "line": 20,
       "reviewer": "Reviewer 2",
       "section": "",
       "text": "Please repeat the key experiment in a second strain."
     },
     {
       "id": "R2.3",
+      "line": 22,
       "reviewer": "Reviewer 2",
       "section": "",
       "text": "Please provide the raw data:"
     },
     {
       "id": "E.1",
+      "line": 25,
       "reviewer": "Editor",
       "section": "",
       "text": "Add a data availability statement."
@@ -951,22 +1016,27 @@ cat > comments.json <<'EOF'
   ],
   "unassigned": [
     {
+      "line": 1,
       "text": "Dear Dr. Rivera,",
       "reason": "salutation"
     },
     {
+      "line": 3,
       "text": "Reviewer #1 (Remarks to the Author):",
       "reason": "heading"
     },
     {
+      "line": 12,
       "text": "Minor points:",
       "reason": "heading"
     },
     {
+      "line": 16,
       "text": "Reviewer II:",
       "reason": "heading"
     },
     {
+      "line": 24,
       "text": "Editor's comments:",
       "reason": "heading"
     }
@@ -974,9 +1044,9 @@ cat > comments.json <<'EOF'
 }
 EOF
 python3 rebuttal.py check decision.txt comments.json
-python3 rebuttal.py notes comments.json notes.json
+python3 rebuttal.py notes comments.json decision.txt notes.json
 python3 - <<'PY'
-# Stand-in for the author: fill the skeleton, keeping each hash.
+# Stand-in for the author: fill the skeleton, keeping each identity.
 import json
 n = json.load(open('notes.json'))
 n.update(editor='Dr. Okafor', title='SIRT3 loss raises hepatic acetylation during fasting',
@@ -988,7 +1058,7 @@ R['R1.2'].update(action='changed', where='new Fig. 2d; Supplementary Fig. 3',
                  response='We quantified acetyl-lysine peptides by LC-MS/MS in the same livers; the increase matches the blots.')
 R['R1.3'].update(action='changed', where='Results, p. 6, line 120', response='We now report the fold change once, as 1024.')
 R['R1.4'].update(action='changed', where='Fig. 4b', response='The axis now shows its unit, mM.')
-R['R2.1'].update(action='see', see='R1.2')
+R['R2.1'].update(action='see', see=R['R1.2']['identity'])
 R['R2.2'].update(action='Disagree ', response='We respectfully disagree that a second strain is needed for the central claim.',
                  reason='The SIRT3 knockout exists only on C57BL/6J, and backcrossing would take more than a year.')
 R['R2.3'].update(action='changed', where='Data availability, p. 22', response='Raw data are deposited at Zenodo.')
@@ -1061,7 +1131,8 @@ data, notes = json.load(open('comments.json')), json.load(open('notes.json'))
 # 1. Coverage is exact and in letter order.
 for label, mutate in [
         ('drop', lambda d: d['comments'].pop(6)),
-        ('duplicate', lambda d: d['comments'].append(dict(d['comments'][0], id='R1.9'))),
+        ('duplicate', lambda d: d['comments'].append(dict(d['comments'][-1], id='E.2'))),
+        ('wrong line', lambda d: d['comments'][0].update(line=6)),
         ('one space', lambda d: d['comments'][2].update(text=d['comments'][2]['text'].replace('as $x$', 'as  $x$'))),
         ('lines reordered', lambda d: d['comments'][1].update(text='\n'.join(reversed(d['comments'][1]['text'].split('\n'))))),
         ('comments reordered', lambda d: d['comments'].insert(0, d['comments'].pop(1))),
@@ -1070,10 +1141,38 @@ for label, mutate in [
     d = copy.deepcopy(data); mutate(d)
     assert run('check', 'decision.txt', dump(d, 'mut.json')).returncode != 0, label
 open('abc.txt', 'w').write('Reviewer 1\nA\nB\nC\nD\nA\nB\nC\n')
-abc = {'comments': [{'id': f'R1.{i}', 'reviewer': 'Reviewer 1', 'text': t} for i, t in
-                    enumerate(['A\nB', 'C\nD', 'A\nB\nC'], 1)],
-       'unassigned': [{'text': 'Reviewer 1', 'reason': 'heading'}]}
+abc = {'comments': [{'id': f'R1.{i}', 'line': n, 'reviewer': 'Reviewer 1', 'text': t} for i, (n, t) in
+                    enumerate([(2, 'A\nB'), (4, 'C\nD'), (6, 'A\nB\nC')], 1)],
+       'unassigned': [{'line': 1, 'text': 'Reviewer 1', 'reason': 'heading'}]}
 assert run('check', 'abc.txt', dump(abc, 'abc.json')).returncode == 0       # repeated text, matched in order
+
+# Identity is the start line plus the hash, so an answer cannot slide onto an identically worded comment.
+open('typo.txt', 'w').write('Reviewer 1\nTypo.\n\nTypo.\n')
+ty = {'comments': [{'id': 'R1.1', 'line': 2, 'reviewer': 'Reviewer 1', 'text': 'Typo.'},
+                   {'id': 'R1.2', 'line': 4, 'reviewer': 'Reviewer 1', 'text': 'Typo.'}],
+      'unassigned': [{'line': 1, 'text': 'Reviewer 1', 'reason': 'heading'}]}
+assert run('notes', dump(ty, 'ty.json'), 'typo.txt', 'ty-notes.json').returncode == 0
+tn = json.load(open('ty-notes.json'))
+assert [v['identity'][:3] for v in tn['responses'].values()] == ['L2:', 'L4:']
+tn.update(editor='Dr. Okafor', title='T')
+tn['responses']['R1.1'].update(action='noted', response='Thanks.')
+ty2 = {'comments': [{'id': 'R1.1', 'line': 4, 'reviewer': 'Reviewer 1', 'text': 'Typo.'}],   # now the second one
+       'unassigned': [{'line': 1, 'text': 'Reviewer 1', 'reason': 'heading'},
+                      {'line': 2, 'text': 'Typo.', 'reason': 'other', 'explanation': 'duplicate of line 4'}]}
+tn['responses'].pop('R1.2')
+r = run('build', 'typo.txt', dump(ty2, 'ty2.json'), dump(tn, 'tn.json'), 'never')
+assert r.returncode != 0 and 'different comment' in r.stderr, r.stderr
+
+# A form feed inside a comment is kept, not treated as a line break.
+open('ff.txt', 'w').write('Reviewer 1\nSee page 3\x0cand page 4.\n')
+ff = {'comments': [{'id': 'R1.1', 'line': 2, 'reviewer': 'Reviewer 1', 'text': 'See page 3\x0cand page 4.'}],
+      'unassigned': [{'line': 1, 'text': 'Reviewer 1', 'reason': 'heading'}]}
+assert run('notes', dump(ff, 'ff.json'), 'ff.txt', 'ff-notes.json').returncode == 0
+fn = json.load(open('ff-notes.json')); fn.update(editor='Dr. Okafor', title='T')
+fn['responses']['R1.1'].update(action='noted', response='Thanks.')
+assert run('build', 'ff.txt', 'ff.json', dump(fn, 'fn.json'), 'ffout').returncode == 0
+assert '> See page 3\x0cand page 4.\n' in open('ffout/letter.txt', newline='').read()
+assert list(csv.reader(open('ffout/table.csv', newline='')))[1][3] == 'See page 3\x0cand page 4.'
 
 # 2. The table, cell by cell (two rows written out by hand, the rest by id, reviewer and section).
 rows = list(csv.reader(open('out/table.csv')))
@@ -1098,12 +1197,13 @@ assert {f: open(f'out/{f}').read() for f in os.listdir('out')} == before
 
 # 4. Binding and answers: each of these is refused, and no output directory appears.
 for label, mutate, msg in [
-        ('section', lambda d, n: d['comments'][3].update(section='Major points'), 'hash mismatch'),
-        ('fields', lambda d, n: d['comments'][3].update(reviewer='Reviewer 1\u0000', section='\u0000Minor points'), 'hash mismatch'),
+        ('section', lambda d, n: d['comments'][3].update(section='Major points'), 'different comment'),
+        ('fields', lambda d, n: d['comments'][3].update(reviewer='Reviewer 1\u0000', section='\u0000Minor points'), 'different comment'),
         ('dup id', lambda d, n: d['comments'][5].update(id='R2.1'), 'duplicate id'),
-        ('see loop', lambda d, n: n['responses']['R1.2'].update(action=' see', see='R2.1'), 'circle'),
-        ('see nowhere', lambda d, n: n['responses']['R2.1'].update(see='R9.9'), 'current comment id'),
-        ('edit claim', lambda d, n: n['responses']['R1.1'].update(response='We added the requested control.'), 'no location'),
+        ('see loop', lambda d, n: n['responses']['R1.2'].update(action=' see', see=n['responses']['R2.1']['identity']), 'circle'),
+        ('see by bare id', lambda d, n: n['responses']['R2.1'].update(see='R1.2'), 'identity of a current comment'),
+        ('edit claim', lambda d, n: n['responses']['R1.1'].update(response='We added the requested control.'), 'reports an edit'),
+        ('stale where', lambda d, n: n['responses']['R1.1'].update(where='p. 2'), 'only changed or clarified'),
         ('reason', lambda d, n: n['responses']['R2.2'].update(reason='  '), 'R2.2: says disagree but gives no reason')]:
     d, n = copy.deepcopy(data), copy.deepcopy(notes); mutate(d, n)
     r = run('build', 'decision.txt', dump(d, 'm.json'), dump(n, 'n.json'), 'never')
@@ -1134,12 +1234,15 @@ assert [hashlib.sha256(b.encode()).hexdigest()[:12] for b in blocks] == [h for _
     'the published decision letter changed; re-read it and update SPLIT'
 open('elife.txt', 'w', encoding='utf-8').write('\n\n'.join(blocks) + '\n')
 el = {'comments': [], 'unassigned': []}
-for (role, _), b in zip(SPLIT, blocks):
+for k, ((role, _), b) in enumerate(zip(SPLIT, blocks)):
+    line = 1 + 2 * k                       # one block per line, separated by blank lines
     if role.startswith('E.'):
-        el['comments'].append({'id': role, 'reviewer': 'Editor', 'section': 'Essential revisions', 'text': b})
+        el['comments'].append({'id': role, 'line': line, 'reviewer': 'Editor', 'section': 'Essential revisions',
+                               'text': b})
     else:
         reason, _, why = role.partition(': ')
-        el['unassigned'].append(dict({'text': b, 'reason': reason}, **({'explanation': why} if why else {})))
+        el['unassigned'].append(dict({'line': line, 'text': b, 'reason': reason},
+                                     **({'explanation': why} if why else {})))
 r = run('check', 'elife.txt', dump(el, 'elife.json'))
 assert r.returncode == 0, r.stderr
 print('eLife 61909:', r.stdout.strip())
@@ -1154,11 +1257,15 @@ PY
 - `check` prints `covered: 14 lines in 8 comments and 5 unassigned entries`. It fails for
   each of these:
   - a dropped comment, or a duplicated one;
+  - a comment given the wrong line;
   - one changed space;
   - two reordered lines, or two reordered comments;
   - a reason not on the list;
   - an unexplained `other`.
 - A split in which the same text appears twice (`A/B | C/D | A/B/C`) passes.
+- When the letter says `Typo.` twice and an answer was written for the first, re-splitting so
+  that `R1.1` becomes the second `Typo.` is refused: its identity moved from `L2` to `L4`.
+- A form feed inside a comment survives into `letter.txt` and the CSV.
 - `letter.txt` matches the expected letter, written out in full in the block, byte for byte.
   The CSV header, two rows written out cell by cell, and every row's id, reviewer and section
   match.
@@ -1168,8 +1275,9 @@ PY
   - a changed section;
   - reviewer and section fields that shift text between them;
   - a duplicate id;
-  - a `see` loop, or a `see` to an id that doesn't exist;
-  - a `noted` answer that claims an edit with no location;
+  - a `see` loop, or a `see` given as a bare id instead of an identity;
+  - a `noted` answer that claims an edit;
+  - a `where` on a `noted` answer;
   - a whitespace-only reason.
 - A comment with no decision is blank in the CSV and named in the summary.
 - For eLife 61909, every block of the published decision letter is pinned to its role by a
