@@ -211,7 +211,9 @@ On v2 the same parameter does nothing at all — `analyses/` returns all 622,314
 mixing `V2`, `V5` and `V6`, and `studies/{MGYS}/analyses/?pipeline_version=` is ignored the same
 way. There is no error and no empty result to warn you, so a v1 call that worked silently stops
 filtering when you move it. Filter `studies/`, then read `pipeline_version` off each analysis
-yourself — which is what every block below does.
+yourself. The download block below does that: it filters `studies/` by biome on the server and
+checks each analysis's `pipeline_version` locally. The other blocks start from a known run or
+analysis and read the version off what comes back.
 
 ## One analysis: what it is and what it holds
 
@@ -358,7 +360,7 @@ real data — the same run, `SRR7760815`, analysed twice:
 |---|---|---|
 | SSU reads assigned | 317,350 | 275,867 |
 | SSU taxa | 394 | 407 |
-| second most abundant label | `Chloroplast|4.1`, 73,474 reads | not present — V5 has no `Chloroplast` label at all |
+| second most abundant label | `Chloroplast\|4.1`, 73,474 reads | not present — V5 has no `Chloroplast` label at all |
 
 Where those reads went is not a question these profiles can answer. They report totals per
 taxon, not assignments per read, so the honest statement is the arithmetic: summed over every
@@ -460,14 +462,16 @@ soil v1.0). Take every URL from `downloads`.
 From a biome to files on disk, one pipeline version per directory, with a manifest that
 records which version every file came from. Set `LINEAGE`, `VERSION` and `WANT`. A kind in
 `WANT` that an analysis does not have is a warning naming the analysis, never a silent skip, and
-an analysis that matches nothing at all stops the run. A listed file the server does not serve
-is recorded under `gaps` in the manifest and warned about, not substituted, and the manifest is
-written even if a later analysis raises — otherwise one dead url throws away every file that
-already landed. The defaults take the summary tables (taxonomy and function) from the first
+an analysis that matches nothing at all stops the run. A listed file the server does not serve,
+or that times out or arrives short, is recorded under `gaps` in the manifest and warned about,
+not substituted, and the manifest is written even if a later analysis raises — otherwise one
+dead url throws away every file that already landed. Each file downloads to a `.part` name and
+is renamed only once it is complete, so a failed re-run never deletes or truncates a file an
+earlier run finished. The defaults take the summary tables (taxonomy and function) from the first
 three human-gut V5 assembly analyses found, which is a few MB.
 
 ```python
-import os, json, urllib.error, urllib.parse, urllib.request, warnings
+import http.client, os, json, shutil, urllib.error, urllib.parse, urllib.request, warnings
 
 LINEAGE = "root:Host-associated:Human:Digestive system"
 VERSION = "V5"            # exact pipeline_version; never mix two in one table
@@ -507,26 +511,37 @@ try:
         assert detail["pipeline_version"] == VERSION
         d = os.path.join(OUT, a["accession"])
         os.makedirs(d, exist_ok=True)
-        found = set()
+        found, names = set(), set()
         for f in detail["downloads"]:
             name = f["url"].rsplit("/", 1)[1]    # the alias is not the file name
             kind = next((k for k, ends in WANT.items() if name.endswith(ends)), None)
             if kind is None:
                 continue
             found.add(kind)                      # the file was offered, dead or not
+            if name in names:                    # two urls, one file name: keep the first
+                warnings.warn(f"{a['accession']}: {name} listed twice; kept the first")
+                continue
+            names.add(name)
             path = os.path.join(d, name)
+            part = path + ".part"                # renamed to path only when complete
             try:
-                urllib.request.urlretrieve(f["url"], path)
-            except (urllib.error.HTTPError, urllib.error.URLError) as e:
-                # A listed url can be dead — all 32 for MGYA00139099 are 404. Record the gap
-                # and keep going; never substitute another file for it.
-                why = getattr(e, "code", None) or getattr(e, "reason", e)
+                with urllib.request.urlopen(f["url"], timeout=300) as r, open(part, "wb") as out:
+                    shutil.copyfileobj(r, out)
+                    want = r.headers.get("Content-Length")
+                if want is not None and os.path.getsize(part) != int(want):
+                    raise http.client.IncompleteRead(b"", int(want) - os.path.getsize(part))
+            except (urllib.error.URLError, TimeoutError, ConnectionError,
+                    http.client.HTTPException) as e:
+                # A listed url can be dead — all 32 for MGYA00139099 are 404 — or time out.
+                # Record the gap and keep going; never substitute another file for it.
+                why = getattr(e, "code", None) or getattr(e, "reason", None) or repr(e)
                 gaps.append({"analysis": a["accession"], "kind": kind,
                              "url": f["url"], "error": str(why)})
                 warnings.warn(f"{a['accession']}: {name} is listed but not served ({why})")
-                if os.path.exists(path):
-                    os.remove(path)              # urlretrieve can leave a partial file
+                if os.path.exists(part):
+                    os.remove(part)              # only this attempt's bytes; path is untouched
                 continue
+            os.replace(part, path)
             manifest.append({"study": study["accession"], "ena_study": study["ena_accessions"],
                              "analysis": a["accession"], "pipeline_version": VERSION,
                              "experiment_type": EXPERIMENT,
@@ -573,9 +588,15 @@ curl -s -w '\n%{http_code}' \
   "https://www.ebi.ac.uk/metagenomics/api/v1/analyses/MGYA00592887/go-terms?page_size=2" \
   | python3 -c 'import json,sys
 *body, code = sys.stdin.read().rsplit("\n", 1)
-j = json.loads("\n".join(body))
-if code != "200":
-    raise SystemExit("v1 says " + code + ": " + json.dumps(j.get("errors", j))[:200])
+body = "\n".join(body)
+if code != "200":                       # status first: an error body may not be JSON at all
+    try:
+        j = json.loads(body)
+        why = json.dumps(j.get("errors", j) if isinstance(j, dict) else j)
+    except ValueError:
+        why = body.strip() or ("no response" if code == "000" else "empty body")
+    raise SystemExit("v1 says " + code + ": " + why[:200])
+j = json.loads(body)
 print(j["meta"]["pagination"], j["links"]["next"])
 for d in j["data"]: print(d["id"], d["attributes"]["count"], d["attributes"]["description"])'
 ```
@@ -648,8 +669,11 @@ assert mg("studies/", biome_lineage="root:Host-associated:Human:Gut")["count"] =
 print("human digestive studies:", len(studies))
 
 # 2. one run, two pipeline versions: never pooled
-runs = {a["pipeline_version"]: a["accession"] for a in pages("runs/SRR7760815/analyses/")}
-assert {"V4.1": "MGYA00363409", "V5": "MGYA00779426"}.items() <= runs.items(), runs
+by_v = collections.defaultdict(list)       # every analysis of each version: a rerun may add one
+for a in pages("runs/SRR7760815/analyses/"):
+    by_v[a["pipeline_version"]].append(a["accession"])
+runs = {"V4.1": "MGYA00363409", "V5": "MGYA00779426"}
+assert all(acc in by_v[v] for v, acc in runs.items()), dict(by_v)
 ssu = {v: {r["organism"]: r["count"]
            for r in pages(f"analyses/{runs[v]}/annotations/taxonomies__ssu")}
        for v in ("V4.1", "V5")}
@@ -661,8 +685,11 @@ assert not set(ssu["V4.1"]) & set(ssu["V5"])          # no label is shared verba
 assert "Chloroplast|4.1" in ssu["V4.1"] and "Chloroplast|5.0" not in ssu["V5"]
 for v, t in ssu.items():
     print(f"SRR7760815 {v}: {sum(t.values())} SSU reads, {len(t)} taxa")
-three = {a["pipeline_version"]: a["accession"] for a in pages("runs/SRR4070111/analyses/")}
-assert {"V4.1", "V5", "V6"} <= set(three), three
+by_v = collections.defaultdict(list)
+for a in pages("runs/SRR4070111/analyses/"):
+    by_v[a["pipeline_version"]].append(a["accession"])
+assert {"V4.1", "V5", "V6"} <= set(by_v), dict(by_v)
+three = {v: sorted(by_v[v])[0] for v in ("V4.1", "V5", "V6")}   # any one of a version will do
 labels = {v: set(r["organism"] for r in pages(f"analyses/{three[v]}/annotations/taxonomies__ssu"))
           for v in ("V4.1", "V5", "V6")}
 assert all(len(l) > 50 for l in labels.values()), {v: len(l) for v, l in labels.items()}
