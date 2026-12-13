@@ -11,7 +11,7 @@ datasets: [https://raw.githubusercontent.com/elifesciences/elife-article-xml/mas
 allowed-tools: Read, Write, Edit, Bash
 verified:
   date: 2026-12-13
-  against: Python 3.14.6 and Python 3.9.6, standard library only; eLife article XML for 61909 as of 2026-12-13
+  against: Python 3.14.6 and Python 3.9.6, standard library only; macOS iconv for the cp1252 hint; eLife article XML for 61909 as of 2026-12-13
   executed: 5
   unverified: 0
 ---
@@ -48,15 +48,13 @@ has badly misread the work, the usual first step is a note to the editor, before
 ## Setup
 
 You need Python 3.8 or later, standard library only. Save the decision letter as UTF-8 plain
-text in `decision.txt`. If the file is UTF-16 (a common Word export) or Windows cp1252, the helper
-says so and gives a conversion command. The command writes a new file next to the input and
-refuses to overwrite anything.
+text in `decision.txt`. A UTF-16 file with a byte-order mark, a common Word export, is read as it
+is. Any other file that is not UTF-8 is refused, with advice to re-export it as UTF-8 text. For
+Windows cp1252 the message also gives an `iconv` command, which writes a new file next to the
+input and refuses to overwrite anything.
 
 ```bash
-if [ -e rebuttal.py ]; then
-  echo "rebuttal.py already exists here; not overwriting it"
-else
-cat > rebuttal.py <<'EOF'
+(set -o noclobber; cat > rebuttal.py <<'EOF'
 """Check that comments.json covers a decision letter exactly, then build a plain-text
 point-by-point response from the author's own decisions. Standard library only."""
 import csv, hashlib, io, json, os, re, sys, time
@@ -74,14 +72,17 @@ def fail(msg):
 
 def read_text(path):
     raw = open(path, 'rb').read()
-    if raw.startswith((b'\xff\xfe', b'\xfe\xff')) or b'\x00' in raw[:200]:
-        fail(f'{path} looks like UTF-16. Convert it to a new file and use that: '
-             f'(set -o noclobber; iconv -f UTF-16 -t UTF-8 {path} > {path}.utf8.txt)')
+    if raw.startswith((b'\xff\xfe', b'\xfe\xff')):
+        return raw.decode('utf-16')
     try:
+        if b'\x00' in raw:
+            raise UnicodeDecodeError('utf-8', raw, raw.index(b'\x00'), raw.index(b'\x00') + 1, 'NUL byte')
         return raw.decode('utf-8-sig')
     except UnicodeDecodeError as e:
-        fail(f'{path} is not UTF-8 (bad byte at offset {e.start}). A Windows export is usually cp1252; convert '
-             f'it to a new file and use that: (set -o noclobber; iconv -f CP1252 -t UTF-8 {path} > {path}.utf8.txt)')
+        hint = ('Re-export the letter as UTF-8 text.' if b'\x00' in raw else
+                'Re-export the letter as UTF-8 text, or if it came from Windows (cp1252), convert it to a new '
+                f'file and use that: (set -o noclobber; iconv -f CP1252 -t UTF-8 {path} > {path}.utf8.txt)')
+        fail(f'{path} is not UTF-8 (bad byte at offset {e.start}). {hint}')
 
 
 def split_lines(text):
@@ -89,9 +90,9 @@ def split_lines(text):
 
 
 def lines_of(text):
-    """Split on line endings only (\\n, \\r\\n, \\r), so form feeds and other separators stay in
-    the text; trailing spaces/tabs are dropped; a line is blank only if empty."""
-    out = [l.rstrip(' \t') for l in split_lines(text)]
+    """Split on line endings only (\\n, \\r\\n, \\r), so form feeds, tabs and other characters stay
+    in the text; only trailing spaces are dropped; a line is blank only if empty."""
+    out = [l.rstrip(' ') for l in split_lines(text)]
     while out and not out[0]:
         out.pop(0)
     while out and not out[-1]:
@@ -131,7 +132,7 @@ def coverage(letter, data):
     problems += [f'duplicate id: {i}' for i in sorted({i for i in ids if ids.count(i) > 1})]
     if problems:
         fail('comments.json:\n  ' + '\n  '.join(problems))
-    L = [l.rstrip(' \t') for l in split_lines(letter)]
+    L = [l.rstrip(' ') for l in split_lines(letter)]
     used = [False] * len(L)
     for name, x in [(f"comment {c['id']}", c) for c in comments] + \
                    [(f'unassigned #{i + 1}', u) for i, u in enumerate(unassigned)]:
@@ -322,7 +323,7 @@ if __name__ == '__main__':
     elif len(a) == 4 and a[0] == 'notes':
         data = json.loads(read_text(a[1]))
         idents = coverage(read_text(a[2]), data)
-        skel = {'editor': '', 'title': '', 'signed': '', 'changes_highlighted': False, 'major_changes': [],
+        skel = {'letter_sha256': hashlib.sha256(read_text(a[2]).encode('utf-8')).hexdigest(), 'editor': '', 'title': '', 'signed': '', 'changes_highlighted': False, 'major_changes': [],
                 'responses': {c['id']: {'excerpt': ' '.join(c['text'].split())[:80], 'identity': idents[c['id']],
                                         'action': '', 'response': '', 'where': '', 'reason': '', 'see': ''}
                               for c in data['comments']}}
@@ -335,6 +336,8 @@ if __name__ == '__main__':
         data = json.loads(read_text(a[2]))
         idents = coverage(read_text(a[1]), data)
         notes = json.loads(read_text(a[3]))
+        if notes.get('letter_sha256') != hashlib.sha256(read_text(a[1]).encode('utf-8')).hexdigest():
+            fail('the decision letter changed since notes were written; regenerate notes and carry the answers over')
         resp, problems = check_notes(data['comments'], notes, idents)
         if problems:
             fail('fix these in the notes before building:\n  ' + '\n  '.join(problems))
@@ -350,9 +353,12 @@ if __name__ == '__main__':
     else:
         fail('unrecognised arguments\n' + USAGE)
 EOF
-python3 rebuttal.py help > /dev/null && echo "rebuttal.py is ready"
-fi
+) && python3 rebuttal.py help > /dev/null && echo "rebuttal.py is ready"
 ```
+
+`noclobber` makes the shell refuse to replace an existing `rebuttal.py`. If one is already
+there, the shell stops the block with an error ("cannot overwrite existing file" in bash, "file
+exists" in zsh) and leaves the file alone.
 
 ## Step 1 — split the letter into `comments.json`
 
@@ -478,7 +484,7 @@ python3 rebuttal.py check decision.txt comments.json
 ```
 
 It ignores only line endings and trailing spaces. Lines are split on line endings alone, so a
-form feed inside a comment stays in the text. Each entry must match the letter verbatim from
+form feed or tab inside a comment, including a trailing tab, stays in the text. Each entry must match the letter verbatim from
 its `line`, and together the entries must cover every non-empty line exactly once. The check
 fails and lists the problems if:
 
@@ -501,6 +507,9 @@ This writes a skeleton with one entry per comment and never overwrites an existi
 Each entry carries:
 
 - `excerpt`: the start of the comment, as a reminder.
+- `letter_sha256`: a fingerprint of `decision.txt`. If the letter is edited after the notes
+  are written, `build` stops and asks for the notes to be regenerated, with the answers carried
+  over.
 - `identity`: the comment's first line in the letter plus a hash of its reviewer, section and
   text, for example `L7:4a1361887121`. Leave it alone. `build` recomputes every identity and
   refuses an answer whose comment has changed or moved. Because the line number is part of the
@@ -651,14 +660,17 @@ def fail(msg):
 
 def read_text(path):
     raw = open(path, 'rb').read()
-    if raw.startswith((b'\xff\xfe', b'\xfe\xff')) or b'\x00' in raw[:200]:
-        fail(f'{path} looks like UTF-16. Convert it to a new file and use that: '
-             f'(set -o noclobber; iconv -f UTF-16 -t UTF-8 {path} > {path}.utf8.txt)')
+    if raw.startswith((b'\xff\xfe', b'\xfe\xff')):
+        return raw.decode('utf-16')
     try:
+        if b'\x00' in raw:
+            raise UnicodeDecodeError('utf-8', raw, raw.index(b'\x00'), raw.index(b'\x00') + 1, 'NUL byte')
         return raw.decode('utf-8-sig')
     except UnicodeDecodeError as e:
-        fail(f'{path} is not UTF-8 (bad byte at offset {e.start}). A Windows export is usually cp1252; convert '
-             f'it to a new file and use that: (set -o noclobber; iconv -f CP1252 -t UTF-8 {path} > {path}.utf8.txt)')
+        hint = ('Re-export the letter as UTF-8 text.' if b'\x00' in raw else
+                'Re-export the letter as UTF-8 text, or if it came from Windows (cp1252), convert it to a new '
+                f'file and use that: (set -o noclobber; iconv -f CP1252 -t UTF-8 {path} > {path}.utf8.txt)')
+        fail(f'{path} is not UTF-8 (bad byte at offset {e.start}). {hint}')
 
 
 def split_lines(text):
@@ -666,9 +678,9 @@ def split_lines(text):
 
 
 def lines_of(text):
-    """Split on line endings only (\\n, \\r\\n, \\r), so form feeds and other separators stay in
-    the text; trailing spaces/tabs are dropped; a line is blank only if empty."""
-    out = [l.rstrip(' \t') for l in split_lines(text)]
+    """Split on line endings only (\\n, \\r\\n, \\r), so form feeds, tabs and other characters stay
+    in the text; only trailing spaces are dropped; a line is blank only if empty."""
+    out = [l.rstrip(' ') for l in split_lines(text)]
     while out and not out[0]:
         out.pop(0)
     while out and not out[-1]:
@@ -708,7 +720,7 @@ def coverage(letter, data):
     problems += [f'duplicate id: {i}' for i in sorted({i for i in ids if ids.count(i) > 1})]
     if problems:
         fail('comments.json:\n  ' + '\n  '.join(problems))
-    L = [l.rstrip(' \t') for l in split_lines(letter)]
+    L = [l.rstrip(' ') for l in split_lines(letter)]
     used = [False] * len(L)
     for name, x in [(f"comment {c['id']}", c) for c in comments] + \
                    [(f'unassigned #{i + 1}', u) for i, u in enumerate(unassigned)]:
@@ -899,7 +911,7 @@ if __name__ == '__main__':
     elif len(a) == 4 and a[0] == 'notes':
         data = json.loads(read_text(a[1]))
         idents = coverage(read_text(a[2]), data)
-        skel = {'editor': '', 'title': '', 'signed': '', 'changes_highlighted': False, 'major_changes': [],
+        skel = {'letter_sha256': hashlib.sha256(read_text(a[2]).encode('utf-8')).hexdigest(), 'editor': '', 'title': '', 'signed': '', 'changes_highlighted': False, 'major_changes': [],
                 'responses': {c['id']: {'excerpt': ' '.join(c['text'].split())[:80], 'identity': idents[c['id']],
                                         'action': '', 'response': '', 'where': '', 'reason': '', 'see': ''}
                               for c in data['comments']}}
@@ -912,6 +924,8 @@ if __name__ == '__main__':
         data = json.loads(read_text(a[2]))
         idents = coverage(read_text(a[1]), data)
         notes = json.loads(read_text(a[3]))
+        if notes.get('letter_sha256') != hashlib.sha256(read_text(a[1]).encode('utf-8')).hexdigest():
+            fail('the decision letter changed since notes were written; regenerate notes and carry the answers over')
         resp, problems = check_notes(data['comments'], notes, idents)
         if problems:
             fail('fix these in the notes before building:\n  ' + '\n  '.join(problems))
@@ -1163,16 +1177,24 @@ tn['responses'].pop('R1.2')
 r = run('build', 'typo.txt', dump(ty2, 'ty2.json'), dump(tn, 'tn.json'), 'never')
 assert r.returncode != 0 and 'different comment' in r.stderr, r.stderr
 
-# A form feed inside a comment is kept, not treated as a line break.
-open('ff.txt', 'w').write('Reviewer 1\nSee page 3\x0cand page 4.\n')
-ff = {'comments': [{'id': 'R1.1', 'line': 2, 'reviewer': 'Reviewer 1', 'text': 'See page 3\x0cand page 4.'}],
+# A form feed and trailing tabs inside a comment are kept; a UTF-16 letter with a BOM is read.
+FF = 'See page 3\x0cand page 4.\tn\t12\t'
+open('ff.txt', 'w', encoding='utf-16').write('Reviewer 1\n' + FF + '\n')
+ff = {'comments': [{'id': 'R1.1', 'line': 2, 'reviewer': 'Reviewer 1', 'text': FF}],
       'unassigned': [{'line': 1, 'text': 'Reviewer 1', 'reason': 'heading'}]}
 assert run('notes', dump(ff, 'ff.json'), 'ff.txt', 'ff-notes.json').returncode == 0
 fn = json.load(open('ff-notes.json')); fn.update(editor='Dr. Okafor', title='T')
 fn['responses']['R1.1'].update(action='noted', response='Thanks.')
 assert run('build', 'ff.txt', 'ff.json', dump(fn, 'fn.json'), 'ffout').returncode == 0
-assert '> See page 3\x0cand page 4.\n' in open('ffout/letter.txt', newline='').read()
-assert list(csv.reader(open('ffout/table.csv', newline='')))[1][3] == 'See page 3\x0cand page 4.'
+assert '> ' + FF + '\n' in open('ffout/letter.txt', newline='').read()
+assert list(csv.reader(open('ffout/table.csv', newline='')))[1][3] == FF
+
+# Editing the decision letter after the notes were written stops the build.
+open('dec-edited.txt', 'w').write(open('decision.txt').read() + '\nP.S. One more thing.\n')
+d = copy.deepcopy(data)
+d['unassigned'].append({'line': 27, 'text': 'P.S. One more thing.', 'reason': 'other', 'explanation': 'test'})
+r = run('build', 'dec-edited.txt', dump(d, 'm.json'), 'notes.json', 'never')
+assert r.returncode != 0 and 'decision letter changed' in r.stderr and not os.path.exists('never'), r.stderr
 
 # 2. The table, cell by cell (two rows written out by hand, the rest by id, reviewer and section).
 rows = list(csv.reader(open('out/table.csv')))
@@ -1265,7 +1287,10 @@ PY
 - A split in which the same text appears twice (`A/B | C/D | A/B/C`) passes.
 - When the letter says `Typo.` twice and an answer was written for the first, re-splitting so
   that `R1.1` becomes the second `Typo.` is refused: its identity moved from `L2` to `L4`.
-- A form feed inside a comment survives into `letter.txt` and the CSV.
+- A form feed and trailing tabs inside a comment survive into `letter.txt` and the CSV. That
+  letter is saved as UTF-16 with a byte-order mark, and is read correctly.
+- Editing `decision.txt` after the notes were written stops the build with `the decision letter
+  changed`.
 - `letter.txt` matches the expected letter, written out in full in the block, byte for byte.
   The CSV header, two rows written out cell by cell, and every row's id, reviewer and section
   match.
