@@ -4,16 +4,16 @@ description: Resolve compound names, SMILES and InChIKeys to PubChem CIDs and pa
 category: data
 license: CC-BY-4.0
 author: Heureka Labs
-version: 1.0.0
+version: 1.1.0
 tags: [public-data, cheminformatics, drug-discovery, smiles]
 covers: [pubchem, ncbi, pug-rest, pug-view, cid, sid, aid, compound, substance, bioassay, small molecule, chemical structure, smiles, inchikey, inchi, iupac name, synonyms, cas number, molecular weight, xlogp, tpsa, lipinski, similarity search, substructure search, tanimoto, salt, parent compound, high-throughput screening, tox21]
 papers: [PMID:39558165, PMID:29718389]
 access: [open]
-datasets: ["https://pubchem.ncbi.nlm.nih.gov/rest/pug/compound/name/imatinib/cids/JSON", "https://pubchem.ncbi.nlm.nih.gov/rest/pug/compound/cid/2244/property/SMILES,ConnectivitySMILES,MolecularWeight,XLogP/JSON", "https://pubchem.ncbi.nlm.nih.gov/rest/pug/compound/cid/123596/cids/JSON?cids_type=parent", "https://pubchem.ncbi.nlm.nih.gov/rest/pug/compound/fastsimilarity_2d/cid/5291/cids/JSON?Threshold=90&MaxRecords=100", "https://ftp.ncbi.nlm.nih.gov/pubchem/Compound/Extras/CID-SMILES.gz.md5"]
+datasets: ["https://pubchem.ncbi.nlm.nih.gov/rest/pug/compound/name/imatinib/cids/JSON", "https://pubchem.ncbi.nlm.nih.gov/rest/pug/compound/cid/2244/property/SMILES,ConnectivitySMILES,MolecularWeight,XLogP/JSON", "https://pubchem.ncbi.nlm.nih.gov/rest/pug_view/data/compound/123596/JSON?heading=Parent+Compound", "https://pubchem.ncbi.nlm.nih.gov/rest/pug/compound/cid/2244/cids/JSON?cids_type=same_parent", "https://pubchem.ncbi.nlm.nih.gov/rest/pug/compound/fastsimilarity_2d/cid/5291/cids/JSON?Threshold=90&MaxRecords=100", "https://ftp.ncbi.nlm.nih.gov/pubchem/Compound/Extras/CID-SMILES.gz.md5"]
 allowed-tools: Read, Write, Edit, Bash
 verified:
-  date: 2026-11-06
-  against: PubChem PUG-REST and PUG-View live on 2026-11-06 and the Compound/Extras CID-SMILES.gz of 2026-11-06 / Python 3.12.2 standard library only / curl 8.7 / macOS arm64, no key
+  date: 2026-12-12
+  against: PubChem PUG-REST and PUG-View live on 2026-12-12, the Compound/Extras CID-SMILES.gz and CID-Parent.gz of 2026-12-12 / Python 3.14.6 standard library only / curl 8.7.1 / macOS arm64, no key
   executed: 7
   unverified: 0
 ---
@@ -95,6 +95,7 @@ import urllib.parse
 import urllib.request
 
 PUG = "https://pubchem.ncbi.nlm.nih.gov/rest/pug"
+PUG_VIEW = "https://pubchem.ncbi.nlm.nih.gov/rest/pug_view"
 PAUSE = 0.25          # PubChem asks for at most 5 requests/s and 400/min
 _last = [0.0]
 
@@ -104,7 +105,8 @@ class NotFound(Exception):
 
 
 def request(path, data=None, params=None, tries=6):
-    url = f"{PUG}/{path}" + ("?" + urllib.parse.urlencode(params) if params else "")
+    base = path if path.startswith("https://") else f"{PUG}/{path}"
+    url = base + ("?" + urllib.parse.urlencode(params) if params else "")
     body = urllib.parse.urlencode(data).encode() if data else None
     for i in range(tries):
         wait = PAUSE - (time.time() - _last[0])
@@ -139,13 +141,42 @@ def cids_for(query, kind):
     return [c for c in out["IdentifierList"]["CID"] if c]
 
 
+def _cids_in(view):
+    """Every 'CID <n>' string in a PUG-View record, in order."""
+    found, stack = [], [view]
+    while stack:
+        node = stack.pop(0)
+        if isinstance(node, dict):
+            s = node.get("String")
+            if isinstance(s, str) and s.startswith("CID ") and s[4:].split(" ")[0].isdigit():
+                found.append(int(s[4:].split(" ")[0]))
+            stack.extend(node.values())
+        elif isinstance(node, list):
+            stack.extend(node)
+    return found
+
+
 def parent_of(cid):
-    """The parent compound PubChem assigns (salt and solvent removed); None when there is none."""
+    """The parent compound PubChem assigns (salt and solvent removed); None when there is none.
+
+    Reads PUG-View's 'Parent Compound' heading. A compound that is its own parent has no such
+    heading, and neither does one with no parent, so those two are told apart by whether the
+    compound has a parent family (cids_type=same_parent): a parent belongs to its own family.
+    """
     try:
-        got = request(f"compound/cid/{cid}/cids/JSON", params={"cids_type": "parent"})
+        view = request(f"{PUG_VIEW}/data/compound/{cid}/JSON", params={"heading": "Parent Compound"})
+    except NotFound:
+        view = None
+    if view is not None:
+        found = _cids_in(view)
+        if not found:
+            raise RuntimeError(f"CID {cid}: a Parent Compound heading with no CID in it; the format changed")
+        return found[0]
+    try:
+        family = request(f"compound/cid/{cid}/cids/JSON", params={"cids_type": "same_parent"})
     except NotFound:
         return None
-    return got["IdentifierList"]["CID"][0]
+    return cid if cid in family["IdentifierList"]["CID"] else None
 
 
 def properties(cids, props, chunk=1000):
@@ -163,6 +194,15 @@ python3 -c "import pubchem_api as p; print(p.cids_for('imatinib mesylate','name'
 
 Prints `[123596] 5291`: the salt, then its parent.
 
+The direct route, `compound/cid/<cid>/cids/JSON?cids_type=parent`, returned
+`PUGREST.NotFound` ("No CIDs found for the given type") for every compound tried by
+2026-12-12, salts and parents alike, while the rest of PUG-REST answered. Hence the two
+requests above. Neither alternative in PUG-REST is the parent on its own: `cids_type=component`
+returns every component, counter-ions included (`[5291, 6395]` for the mesylate), and
+`same_parent` returns the whole family of salts and mixtures. On 2026-12-12 `parent_of` agreed
+with the bulk `CID-Parent.gz` file (see Get the files) on all 17 CIDs compared: three
+salts, nine compounds that are their own parent and five with no parent.
+
 ## Resolving identifiers: where it goes wrong
 
 Each of these was observed on 2026-11-06:
@@ -170,7 +210,7 @@ Each of these was observed on 2026-11-06:
 | trap | what happens | do this |
 |---|---|---|
 | **A name resolves to one CID, and it may not be the form you meant** | `glucose` gives CID 5793 (D-glucopyranose, anomer unspecified). α-D-glucopyranose is 79025 and open-chain D-glucose is 107526. `name_type=word` returns every CID whose synonyms contain the word, 3,373 for `glucose` | resolve by structure when stereo matters, and compare on the InChIKey's first block (`WQZGKKKJIJFFOK`), which is the same for all stereo forms |
-| **Salt and parent are different compounds** | `imatinib mesylate` is CID 123596 and `imatinib` is 5291. Bioassay results, synonyms and properties sit on different records | map every CID to its parent with `cids/JSON?cids_type=parent` and describe the parent |
+| **Salt and parent are different compounds** | `imatinib mesylate` is CID 123596 and `imatinib` is 5291. Bioassay results, synonyms and properties sit on different records | map every CID to its parent with `parent_of()` above and describe the parent. `cids_type=parent` stopped answering by 2026-12-12 |
 | **An unknown SMILES is not an error** | `compound/smiles/cids` returns `{"CID": [0]}` with HTTP 200 | treat 0 as no match. The helper drops it |
 | **Stereo in, stereo out** | racemic thalidomide SMILES gives CID 5426. The same SMILES with `[C@@H]` gives 75792 | decide whether your list carries stereo before matching |
 | **Batch lookups lose your order** | POSTing two InChIKeys returned `[5291, 2244]` whatever order they were sent in | ask for `property/InChIKey` and join back on the key, or resolve one at a time |
@@ -240,7 +280,7 @@ PY
 python3 pubchem_table.py compounds.tsv
 ```
 
-On 2026-11-06:
+On 2026-11-06, and identical on 2026-12-12:
 
 ```
 imatinib mesylate                  cid=123596 parent=5291 C29H31N7O KTUFNOKKBVMGRW-UHFFFAOYSA-N
@@ -258,7 +298,7 @@ The resolution summary printed before these lines reads `one CID` for seven quer
 `no match` for the last two. Sodium chloride has no parent: PubChem assigns none for a
 simple inorganic salt, so its row describes the CID itself, and the provenance file lists
 it, with the mesylate, under `properties_absent_for_cids` for `XLogP`. Resolution makes
-one or two requests per query at 4 per second, so 1,000 names take about eight minutes.
+two or three requests per query at 4 per second, so 1,000 names take about twelve minutes.
 The property step is one request per 1,000 CIDs.
 
 ## Similar and containing structures
@@ -483,19 +523,20 @@ resolves imatinib, its mesylate salt and the salt's parent, and it hits five of 
 above on purpose: CID 0 for an unknown SMILES, renamed SMILES keys, string-typed numbers,
 order-losing batch lookups, and silent truncation at `MaxRecords`. It prints results and
 writes nothing. PubChem's own computed data has no use restriction. Confirmed reachable on
-2026-11-06. Python 3 standard library only.
+2026-12-12. Python 3 standard library only.
 
 **Run.** In an empty directory:
 
 ```bash
 cat > pubchem_check.py <<'PY'
-import json, time, urllib.error, urllib.parse, urllib.request
+import json, re, time, urllib.error, urllib.parse, urllib.request
 
 PUG = "https://pubchem.ncbi.nlm.nih.gov/rest/pug"
 
 def get(path, data=None, **params):
     time.sleep(0.25)                                   # at most 5 requests per second
-    url = f"{PUG}/{path}" + ("?" + urllib.parse.urlencode(params) if params else "")
+    base = path if path.startswith("https://") else f"{PUG}/{path}"
+    url = base + ("?" + urllib.parse.urlencode(params) if params else "")
     body = urllib.parse.urlencode(data).encode() if data else None
     for i in range(5):
         try:
@@ -511,7 +552,8 @@ cids = lambda d: d["IdentifierList"]["CID"]
 # 1. Names resolve to one CID each; the salt and the parent are different compounds.
 imatinib = cids(get("compound/name/cids/JSON", data={"name": "imatinib"}))
 salt = cids(get("compound/name/cids/JSON", data={"name": "imatinib mesylate"}))
-parent = cids(get(f"compound/cid/{salt[0]}/cids/JSON", cids_type="parent"))
+view = get(f"https://pubchem.ncbi.nlm.nih.gov/rest/pug_view/data/compound/{salt[0]}/JSON", heading="Parent Compound")
+parent = [int(c) for c in re.findall(r'"String": "CID (\d+)', json.dumps(view))]   # the salt's parent record
 assert len(imatinib) == 1 and salt != imatinib and parent == imatinib
 
 # 2. A SMILES PubChem has never seen is not an error: it returns CID 0.
@@ -544,7 +586,7 @@ PY
 python3 pubchem_check.py
 ```
 
-**Expect.** Run cold three times on 2026-11-06, about 5 seconds each:
+**Expect.** Run cold three times on 2026-11-06 and again on 2026-12-12, 5 to 11 seconds each:
 
 ```
 imatinib CID 5291; 'imatinib mesylate' CID 123596, parent 5291
@@ -562,7 +604,7 @@ similarity at 90 with MaxRecords=100 -> 100 CIDs (truncated); aspirin active in 
 - Joining on the returned InChIKey restores input order.
 - A similarity search capped at 100 returns exactly 100.
 
-*Observed values, 2026-11-06*. These move as PubChem grows, so a mismatch is drift:
+*Observed values, 2026-11-06, unchanged on 2026-12-12*. These move as PubChem grows, so a mismatch is drift:
 
 - The CIDs above are stable identifiers and should not change.
 - Aspirin is active in 149 assays.
