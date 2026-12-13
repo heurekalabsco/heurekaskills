@@ -230,6 +230,11 @@ def inchikey(rec):
     return keys.pop() if keys else None
 
 
+def precursor(rec):
+    """{subtag: value} of a JSON record's focused ion (precursor m/z, type); {} for MS1 records."""
+    return {s["subtag"]: s["value"] for s in (rec.get("mass_spectrometry") or {}).get("focused_ion") or []}
+
+
 def peaks(rec):
     """[(m/z, relative intensity 0-999)] from a JSON record. The API serves m/z as float32
     values (84.0793 comes back as 84.07929992675781): use the record text for exact masses."""
@@ -310,6 +315,11 @@ def subtags(values):
     return [(s, v.strip()) for s, _, v in (x.partition(" ") for x in values)]
 
 
+def text_fields(rec, tag):
+    """{subtag: value} for a subtag tag (CH$LINK, AC$MASS_SPECTROMETRY, ...); {} if absent."""
+    return dict(subtags(rec.get(tag, [])))
+
+
 def text_peaks(rec):
     """[(m/z, intensity, relative intensity)] from a parsed text record, exact as written."""
     return list(rec["PK$PEAK"]["rows"])
@@ -328,10 +338,9 @@ print("MassBank release", meta["version"], "|", meta["spectra_count"], "unique s
       meta["compound_count"], "unique compounds | records", mb.api("/records/count"))
 
 rec = mb.record("MSBNK-RIKEN-PR100001")
-ms = dict((s["subtag"], s["value"]) for s in rec["acquisition"]["mass_spectrometry"]["subtags"])
 print(rec["accession"], "|", rec["title"])
-print("  licence", rec["license"], "| InChIKey", mb.inchikey(rec),
-      "| precursor", {s["subtag"]: s["value"] for s in rec["mass_spectrometry"]["focused_ion"]})
+print("  licence", rec["license"], "| InChIKey", mb.inchikey(rec) or "—",
+      "| precursor", mb.precursor(rec) or "—")
 print("  peaks (m/z as float32, rel. 0-999):", mb.peaks(rec))
 
 # Every spectrum of one structure: search on the full InChIKey, then keep exact matches.
@@ -393,10 +402,10 @@ for path in ["RIKEN/MSBNK-RIKEN-PR100001.txt",            # plain record
     if "DEPRECATED" in rec:
         print(acc, "DEPRECATED:", rec["DEPRECATED"][0])
         continue
-    links = dict(mb.subtags(rec["CH$LINK"]))
-    ms = dict(mb.subtags(rec["AC$MASS_SPECTROMETRY"]))
-    print(acc, "|", rec["LICENSE"][0], "|", rec["DATE"][0], "|", links.get("INCHIKEY"),
-          "|", ms["MS_TYPE"], ms["ION_MODE"])
+    links = mb.text_fields(rec, "CH$LINK")
+    ms = mb.text_fields(rec, "AC$MASS_SPECTROMETRY")
+    print(acc, "|", rec["LICENSE"][0], "|", rec.get("DATE", ["—"])[0], "|", links.get("INCHIKEY", "—"),
+          "|", ms.get("MS_TYPE", "—"), ms.get("ION_MODE", "—"))
     print("  peaks (m/z, int., rel.):", mb.text_peaks(rec)[:3])
     if "PK$ANNOTATION" in rec:
         a = rec["PK$ANNOTATION"]
@@ -649,6 +658,11 @@ def inchikey(rec):
     return keys.pop() if keys else None
 
 
+def precursor(rec):
+    """{subtag: value} of a JSON record's focused ion (precursor m/z, type); {} for MS1 records."""
+    return {s["subtag"]: s["value"] for s in (rec.get("mass_spectrometry") or {}).get("focused_ion") or []}
+
+
 def peaks(rec):
     """[(m/z, relative intensity 0-999)] from a JSON record. The API serves m/z as float32
     values (84.0793 comes back as 84.07929992675781): use the record text for exact masses."""
@@ -727,6 +741,11 @@ def subtags(values):
     """Split 'SUBTAG value' entries (AC$..., MS$..., CH$LINK, SP$LINK) into (subtag, value),
     trimming the padding some records put after the subtag."""
     return [(s, v.strip()) for s, _, v in (x.partition(" ") for x in values)]
+
+
+def text_fields(rec, tag):
+    """{subtag: value} for a subtag tag (CH$LINK, AC$MASS_SPECTROMETRY, ...); {} if absent."""
+    return dict(subtags(rec.get(tag, [])))
 
 
 def text_peaks(rec):
@@ -859,6 +878,15 @@ for broken, why in [(text.replace("  84.0793 191.6 94\n", ""), "peak row dropped
         raise SystemExit(f"FAIL {why} accepted")
     except mb.MassBankError:
         print("ok   broken record raises:", why)
+# 7. Optional metadata is optional: an MS1 API record has no focused ion, and a native record
+#    without CH$LINK still parses; the example code paths print "—" rather than failing.
+ms1 = dict(rec); ms1.pop("mass_spectrometry", None)
+if mb.precursor(ms1) != {} or mb.precursor(rec) != {"PRECURSOR_M/Z": "130.1", "PRECURSOR_TYPE": "[M+H]+"}:
+    raise SystemExit("FAIL precursor on a record without a focused ion")
+nolink = mb.parse_record("\n".join(l for l in text.split("\n") if not l.startswith("CH$LINK")))
+if mb.text_fields(nolink, "CH$LINK").get("INCHIKEY", "—") != "—" or mb.text_fields(t, "CH$LINK").get("INCHIKEY") != KEY:
+    raise SystemExit("FAIL record without CH$LINK")
+print("ok   optional metadata: MS1 record without a focused ion, record without CH$LINK")
 print("ok   record files: annotated, deprecated, continuation and padded subtags parse as expected")
 print("all checks passed")
 PYEOF
@@ -872,7 +900,8 @@ an empty search is `[]`, while an undocumented parameter is answered with HTTP 4
 twelve malformed answers or failing statuses and two bad licence inputs (unknown, conflicting)
 raise `MassBankError`, never a result or `NotFound`; the record files come back with the
 accessions asked for, the annotation block, an annotation continuation, a padded subtag and
-the deprecation line parse as expected, and seven kinds of broken record raise. Each check was
+the deprecation line parse as expected, and seven kinds of broken record raise; an MS1 record
+with no focused ion and a record file with no `CH$LINK` give empty fields rather than an error. Each check was
 confirmed to fail when the helper was deliberately broken in the corresponding way (twenty
 mutations, 2026-12-13).
 
