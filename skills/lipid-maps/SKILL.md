@@ -9,7 +9,7 @@ tags: [public-data, lipids, lipidomics, metabolites, mass-spectrometry]
 covers: [lipid maps, lmsd, lm_id, lipid classification, lipid category, fatty acyls, glycerolipids, glycerophospholipids, sphingolipids, sterol lipids, prenol lipids, saccharolipids, polyketides, lipid shorthand, lipid nomenclature, sum composition, molecular species, precursor ion search, m/z search, lipid annotation, exact mass, inchikey, pubchem cid, chebi, hmdb, kegg, lipidomics, lipid structure, phosphatidylcholine, retired identifiers]
 papers: [PMID:15722563, PMID:19098281, PMID:33037133, PMID:17098933, PMID:37855672]
 access: [open]
-datasets: [https://lipidmaps.org/rest/compound/lm_id/LMFA01010001/all, https://lipidmaps.org/rest/compound/pubchem_cid/985/lm_id, "https://lipidmaps.org/rest/compound/abbrev_chains/PC(16:0_18:1)/lm_id,abbrev_chains", "https://lipidmaps.org/rest/compound/abbrev_chains/PC(16:0/18:1)/lm_id,abbrev_chains", "https://lipidmaps.org/rest/compound/abbrev/PC%2034:1/lm_id,abbrev", https://lipidmaps.org/rest/compound/lm_id/LMGL07010010/all, https://lipidmaps.org/download/files/lipidmaps_ids_cc0.tsv, https://lipidmaps.org/rest/compound/lm_id/LMST/all/download]
+datasets: [https://lipidmaps.org/rest/compound/lm_id/LMFA01010001/all, "https://lipidmaps.org/rest/compound/pubchem_cid/985/pubchem_cid,lm_id", "https://lipidmaps.org/rest/compound/abbrev_chains/PC(16:0_18:1)/lm_id,abbrev_chains", "https://lipidmaps.org/rest/compound/abbrev_chains/PC(16:0/18:1)/lm_id,abbrev_chains", "https://lipidmaps.org/rest/compound/abbrev/PC%2034:1/lm_id,abbrev", https://lipidmaps.org/rest/compound/lm_id/LMGL07010010/all, https://lipidmaps.org/download/files/lipidmaps_ids_cc0.tsv, https://lipidmaps.org/rest/compound/lm_id/LMST/all/download]
 allowed-tools: Read, Write, Edit, Bash
 verified:
   date: 2026-12-13
@@ -77,9 +77,9 @@ Two behaviours of the REST service matter for code:
   `abbrev_chains/PC(16:0/18:1)/…` as one name, and answers an encoded slash (`%2F`) with an
   HTML 404. `PC(16:0/18:1)` (positions known) matches entries recorded as `PC 16:0_18:1`.
 
-`compound()` checks identity where it can: an LM_ID lookup must return that LM_ID, a
-sum-composition `abbrev` lookup must return records with that `abbrev`, and an `abbrev_chains`
-lookup records with that chain composition (`PC(16:0_18:1)` and `PC 16:0_18:1` are the same
+`compound()` checks identity where it can: an LM_ID lookup must return that LM_ID; formula,
+PubChem CID and InChIKey lookups records carrying that value; a sum-composition `abbrev` lookup
+records with that `abbrev`; and an `abbrev_chains` lookup records with that chain composition (`PC(16:0_18:1)` and `PC 16:0_18:1` are the same
 name; `/` matches `_`). Shorthand is case-sensitive: `pc 16:0_18:1` finds nothing. A structure-
 level name given to `abbrev` (e.g. `PC(16:0/20:4(5Z,8Z,11Z,14Z))`) returns the entry it
 describes with its sum-composition `abbrev` (`PC 36:4`), so there only the echoed input is
@@ -106,15 +106,19 @@ class RequestFailed(Exception):
     """No usable answer: HTTP error, timeout, truncated body, or a body that is not the expected shape."""
 
 
-def fetch(url, tries=3):
-    """Return the body of a 200 response. Retries timeouts and 5xx; anything else raises RequestFailed."""
+def fetch(url, tries=3, raw=False):
+    """Return the body of a complete 200 response (bytes if raw, else strict UTF-8 text).
+    Retries timeouts, 5xx and short bodies; anything else raises RequestFailed."""
     last = None
     for attempt in range(tries):
         try:
             with urllib.request.urlopen(urllib.request.Request(url, headers=UA), timeout=60) as r:
                 if r.status != 200:                          # e.g. 206: a partial body is not an answer
                     raise RequestFailed(f"HTTP {r.status} for {url}")
-                return r.read().decode("utf-8")
+                body, size = r.read(), r.headers.get("Content-Length")
+                if size is not None and int(size) != len(body):
+                    raise http.client.IncompleteRead(body, int(size) - len(body))
+                return body if raw else body.decode("utf-8")
         except urllib.error.HTTPError as e:
             body = e.read().decode("utf-8", "replace")[:200]
             if e.code < 500:
@@ -133,6 +137,9 @@ def shorthand(name):
     return " ".join(s.split())
 
 
+SAME = ("abbrev", "abbrev_chains", "formula", "pubchem_cid", "inchi_key")   # items the record repeats
+
+
 def compound(item, value, output="all"):
     """Records for /compound/<item>/<value>/<output> as a list of dicts.
 
@@ -143,7 +150,7 @@ def compound(item, value, output="all"):
     reads a '/' inside a shorthand name as part of the name, and rejects an encoded one (%2F).
     """
     want = [] if output == "all" else output.split(",")
-    for f in ("lm_id",) + ((item,) if item in ("abbrev", "abbrev_chains") else ()):   # what identity is checked on
+    for f in ("lm_id",) + ((item,) if item in SAME else ()):        # ask for what identity is checked on
         if output != "all" and f not in want:
             want.insert(0, f)
     path = "/compound/%s/%s/%s" % (item, urllib.parse.quote(str(value), safe="():;_/,+-"),
@@ -172,6 +179,8 @@ def compound(item, value, output="all"):
         check = lambda r: r["lm_id"] == str(value).strip().upper()
     elif item == "abbrev" and not re.search(r"[_/]", asked):          # a sum-composition name
         check = lambda r: shorthand(r.get("abbrev") or "") == asked
+    elif item in ("formula", "pubchem_cid", "inchi_key"):
+        check = lambda r: str(r.get(item) or "") == str(value).strip()
     elif item == "abbrev_chains":                    # '/' (positions known) matches '_' (unknown)
         check = lambda r: shorthand(r.get("abbrev_chains") or "").replace("/", "_") == asked.replace("/", "_")
     else:
@@ -316,14 +325,17 @@ probe reads as a login wall, so it is not listed in `datasets:`; `## Try it` exe
 Bulk exports come as tab-separated tables from the REST service
 (`https://lipidmaps.org/rest/compound/lm_id/<prefix>/all/download`, where the prefix is an
 LM_ID stem such as `LMST`, `LMGP0101`, or `LM` for everything) and as the CC0 ID table with its
-retired-id mapping. Only a complete 200 response is kept: the whole file is parsed (header,
-every row's column count and LM_ID, a floor on the row count) before it is written to a unique
-temporary file and moved into place, and a cached file that fails the same check is deleted and
-fetched again. The SDF with structure molfiles (`LMSD_sdf.zip`, CC BY 4.0,
+retired-id mapping. Only a complete 200 response is kept (its length is checked against
+`Content-Length` when the server sends one). The whole file is decoded as strict UTF-8 and parsed
+(header with no repeated names, every row's column count, every LM_ID and retired id against the
+LM_ID pattern, a floor on the row count) before it is written to a unique temporary file and
+moved into place, beside a small `.sha256.json` sidecar holding its size and hash. A cached copy
+is reused only if it still matches its sidecar and parses; otherwise both are deleted and the
+file is fetched again. The SDF with structure molfiles (`LMSD_sdf.zip`, CC BY 4.0,
 about 21 MB) is on the download page, https://lipidmaps.org/databases/lmsd/download.
 
 ```python
-import csv, os, re, tempfile
+import csv, hashlib, json, os, re, tempfile
 from lipidmaps import fetch, retired_map, RequestFailed
 
 IDS_URL = "https://lipidmaps.org/download/files/lipidmaps_ids_cc0.tsv"
@@ -337,7 +349,7 @@ def parse_ids(text, floor=40000):
     rows = list(csv.reader(text.splitlines(), delimiter="\t"))
     if not rows or rows[0] != IDS_HEADER or len(rows) - 1 < floor:
         return None
-    if any(len(r) != 4 or not LM_ID.fullmatch(r[0]) for r in rows[1:]):
+    if any(len(r) != 4 or not LM_ID.fullmatch(r[0]) or (r[3] and not LM_ID.fullmatch(r[3])) for r in rows[1:]):
         return None
     return [dict(zip(IDS_HEADER, r)) for r in rows[1:]]
 
@@ -350,7 +362,7 @@ def parse_table(text, prefix, floor=1):
         return None
     rows = list(csv.reader(lines[1:], delimiter="\t"))
     header = rows[0]
-    if header[:2] != ["regno", "lm_id"] or len(rows) - 1 < floor:
+    if header[:2] != ["regno", "lm_id"] or len(set(header)) != len(header) or len(rows) - 1 < floor:
         return None
     if any(len(r) != len(header) or not r[1].startswith(prefix) or not LM_ID.fullmatch(r[1]) for r in rows[1:]):
         return None
@@ -358,22 +370,39 @@ def parse_table(text, prefix, floor=1):
 
 
 def cached(url, path, parse):
-    """Parsed content of path, fetched again if missing or invalid. A new download goes to a
-    unique temp file in the same folder and replaces path only after it parses."""
-    if os.path.exists(path):
-        with open(path, encoding="utf-8", errors="replace") as f:
-            got = parse(f.read())
-        if got is not None:
-            return got
-        os.remove(path)                                       # cut short or not the right file
-    text = fetch(url)
-    got = parse(text)
+    """Parsed content of path. A cached copy is reused only if its size and sha256 match the
+    sidecar written at download and it parses as strict UTF-8; otherwise both are deleted and
+    the file fetched again. A new download goes to a unique temp file in the same folder and
+    replaces path only after it parses."""
+    side = path + ".sha256.json"
+    try:
+        with open(path, "rb") as f:
+            data = f.read()
+        with open(side, encoding="utf-8") as f:
+            meta = json.load(f)
+        if meta == {"size": len(data), "sha256": hashlib.sha256(data).hexdigest()}:
+            got = parse(data.decode("utf-8"))
+            if got is not None:
+                return got
+    except (OSError, ValueError):                             # missing file or sidecar, bad JSON or UTF-8
+        pass
+    for p in (path, side):
+        if os.path.exists(p):
+            os.remove(p)
+    data = fetch(url, raw=True)
+    try:
+        got = parse(data.decode("utf-8"))
+    except UnicodeDecodeError:
+        got = None
     if got is None:
         raise RequestFailed(f"{url} did not give a complete file of the expected kind")
-    fd, tmp = tempfile.mkstemp(dir=os.path.dirname(os.path.abspath(path)), suffix=".part")
-    with os.fdopen(fd, "w", encoding="utf-8") as f:
-        f.write(text)
-    os.replace(tmp, path)
+    folder = os.path.dirname(os.path.abspath(path))
+    for target, content in ((path, data), (side, json.dumps(
+            {"size": len(data), "sha256": hashlib.sha256(data).hexdigest()}).encode())):
+        fd, tmp = tempfile.mkstemp(dir=folder, suffix=".part")
+        with os.fdopen(fd, "wb") as f:
+            f.write(content)
+        os.replace(tmp, target)
     return got
 
 
@@ -392,7 +421,8 @@ print(st[0]["lm_id"], "|", st[0]["name"], "|", st[0]["main_class"])
 On 2026-12-13: 50,850 ID-table rows for 50,651 current LM_IDs (a current id that absorbed
 several retired ones appears once per retired id), 970 retired ids mapped (one self-mapping
 dropped), `LMGL00000128` now `LMGL07010010`; the sterol-lipid table, exported `12/13/26`, had
-4,141 rows, 1,721 with a ChEBI id and one with no structure. The table's first line is the export date, not a header.
+4,141 rows, 1,721 with a ChEBI id and one with no structure. Neither file came with a
+`Content-Length`, which is why the sidecar holds the size. The table's first line is the export date, not a header.
 
 ## Joining to other skills
 
@@ -428,15 +458,19 @@ class RequestFailed(Exception):
     """No usable answer: HTTP error, timeout, truncated body, or a body that is not the expected shape."""
 
 
-def fetch(url, tries=3):
-    """Return the body of a 200 response. Retries timeouts and 5xx; anything else raises RequestFailed."""
+def fetch(url, tries=3, raw=False):
+    """Return the body of a complete 200 response (bytes if raw, else strict UTF-8 text).
+    Retries timeouts, 5xx and short bodies; anything else raises RequestFailed."""
     last = None
     for attempt in range(tries):
         try:
             with urllib.request.urlopen(urllib.request.Request(url, headers=UA), timeout=60) as r:
                 if r.status != 200:                          # e.g. 206: a partial body is not an answer
                     raise RequestFailed(f"HTTP {r.status} for {url}")
-                return r.read().decode("utf-8")
+                body, size = r.read(), r.headers.get("Content-Length")
+                if size is not None and int(size) != len(body):
+                    raise http.client.IncompleteRead(body, int(size) - len(body))
+                return body if raw else body.decode("utf-8")
         except urllib.error.HTTPError as e:
             body = e.read().decode("utf-8", "replace")[:200]
             if e.code < 500:
@@ -455,6 +489,9 @@ def shorthand(name):
     return " ".join(s.split())
 
 
+SAME = ("abbrev", "abbrev_chains", "formula", "pubchem_cid", "inchi_key")   # items the record repeats
+
+
 def compound(item, value, output="all"):
     """Records for /compound/<item>/<value>/<output> as a list of dicts.
 
@@ -465,7 +502,7 @@ def compound(item, value, output="all"):
     reads a '/' inside a shorthand name as part of the name, and rejects an encoded one (%2F).
     """
     want = [] if output == "all" else output.split(",")
-    for f in ("lm_id",) + ((item,) if item in ("abbrev", "abbrev_chains") else ()):   # what identity is checked on
+    for f in ("lm_id",) + ((item,) if item in SAME else ()):        # ask for what identity is checked on
         if output != "all" and f not in want:
             want.insert(0, f)
     path = "/compound/%s/%s/%s" % (item, urllib.parse.quote(str(value), safe="():;_/,+-"),
@@ -494,6 +531,8 @@ def compound(item, value, output="all"):
         check = lambda r: r["lm_id"] == str(value).strip().upper()
     elif item == "abbrev" and not re.search(r"[_/]", asked):          # a sum-composition name
         check = lambda r: shorthand(r.get("abbrev") or "") == asked
+    elif item in ("formula", "pubchem_cid", "inchi_key"):
+        check = lambda r: str(r.get(item) or "") == str(value).strip()
     elif item == "abbrev_chains":                    # '/' (positions known) matches '_' (unknown)
         check = lambda r: shorthand(r.get("abbrev_chains") or "").replace("/", "_") == asked.replace("/", "_")
     else:
@@ -671,6 +710,10 @@ cases = [  # (call, body, expected exception)
     (lambda: lm.by_lm_id("LMFA01010001"), '{"input": "LMFA01010002", "lm_id": "LMFA01010001"}', lm.RequestFailed),
     (lambda: lm.by_lm_id("LMFA01010001"), "[]", lm.NotFound),
     (lambda: lm.compound("formula", "C16H32O2"), "{}", lm.RequestFailed),
+    (lambda: lm.compound("formula", "C16H32O2"),
+     '{"input": "C16H32O2", "lm_id": "LMFA01010018", "formula": "C18H36O2"}', lm.RequestFailed),
+    (lambda: lm.compound("pubchem_cid", 985, "lm_id"),
+     '{"input": "985", "lm_id": "LMFA01010018", "pubchem_cid": "5281"}', lm.RequestFailed),
     (lambda: lm.compound("abbrev", "PC 34:1", "abbrev"),
      '{"input": "PC 34:1", "lm_id": "LMGP01010001", "abbrev": "PC 36:2"}', lm.RequestFailed),
     (lambda: lm.compound("abbrev", "PC 34:1", "abbrev"), '{"Row1": {"input": "PC 34:1", "lm_id": "LMGP1", '
@@ -701,16 +744,24 @@ class Partial:                                       # a 206 must not be taken a
     def read(self): return b'{"input": "LMFA01010001", "lm_id": "LMFA01010001"}'
 
 
-real_open = urllib.request.urlopen
-urllib.request.urlopen = lambda *a, **k: Partial()
+class Short(Partial):                                # a body shorter than its Content-Length
+    status = 200
+    headers = {"Content-Length": "999"}
+
+
+real_open, real_sleep = urllib.request.urlopen, lm.time.sleep
+lm.time.sleep = lambda s: None
 try:
-    lm.by_lm_id("LMFA01010001")
-    raise SystemExit("an HTTP 206 was accepted")
-except lm.RequestFailed:
-    pass
+    for fake, what in ((Partial, "an HTTP 206"), (Short, "a body shorter than Content-Length")):
+        urllib.request.urlopen = lambda *a, f=fake, **k: f()
+        try:
+            lm.by_lm_id("LMFA01010001")
+            raise SystemExit(f"{what} was accepted")
+        except lm.RequestFailed:
+            pass
 finally:
-    urllib.request.urlopen = real_open
-ok(f"{len(cases) + 1} stubs: HTML, {{}}, wrong or duplicate records, cut-off or wrong m/z tables and a 206 raise "
+    urllib.request.urlopen, lm.time.sleep = real_open, real_sleep
+ok(f"{len(cases) + 2} stubs: HTML, {{}}, wrong or duplicate records, cut-off or wrong m/z tables, a 206 and a short body raise "
    "RequestFailed; [] raises NotFound")
 print("observed 2026-12-13: 8 entries for PC 16:0_18:1, 22 for PC 34:1, 6 m/z hits, 970 retired ids")
 print("all checks passed")
@@ -725,12 +776,13 @@ retired `LMGL00000128` is not found and the ID table maps it to `LMGL07010010`, 
 every m/z hit is within tolerance with ion `[M+H]+`, m/z 1.0 matches nothing, and an unknown ion
 type is refused before any request; `PC(16:0/18:1)` is read as one name; the retired-id map has
 no self-mappings and refuses a retired id with two targets; `M.Cl` answers `[M+Cl]-`; stubbed
-responses (an HTML page, `{}`, a record without `lm_id`, the wrong LM_ID or `abbrev`, the wrong
-input echo, duplicate LM_IDs, an m/z table that is cut off, has the wrong header, or holds a row
-with the wrong ion, input, tolerance, delta or a NaN, and an HTTP 206) raise `RequestFailed`, and
-`[]` raises `NotFound`. Each check was confirmed to fail when the helper was broken in the
-corresponding way (nineteen mutations, 2026-12-13). Observed 2026-12-13: 8 entries for
-`PC 16:0_18:1`, 6 for `PC(16:0/18:1)`, 22 for `PC 34:1`, 6 m/z hits, 970 retired ids.
+responses (an HTML page, `{}`, a record without `lm_id`, the wrong LM_ID, `abbrev`, formula or
+PubChem CID, the wrong input echo, duplicate LM_IDs, an m/z table that is cut off, has the wrong
+header, or holds a row with the wrong ion, input, tolerance, delta or a NaN, an HTTP 206, and a
+body shorter than its `Content-Length`) raise `RequestFailed`, and `[]` raises `NotFound`. Each
+check was confirmed to fail when the helper was broken in the corresponding way (twenty-one
+mutations, 2026-12-13). Observed 2026-12-13: 8 entries for `PC 16:0_18:1`, 6 for
+`PC(16:0/18:1)`, 22 for `PC 34:1`, 6 m/z hits, 970 retired ids.
 
 ## Sources
 
