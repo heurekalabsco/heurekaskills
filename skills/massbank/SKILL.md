@@ -56,9 +56,11 @@ The record format lets contributors choose among `CC0`, `CC BY`, `CC BY-SA`, `CC
 | CC0 | 7,019 | yes |
 | CC BY-NC-ND | 149 | no; no adapted versions either |
 
-So 102,635 of 144,692 live records (71%) allow commercial use. The helper below treats
-`CC0`, `CC BY` and `CC BY-SA` as allowing it and raises on any licence string it doesn't
-know, rather than guessing. Attribution (`AUTHORS`, the accession, the licence) is required
+So 102,635 of 144,692 live records (71%) allow commercial use. The helper treats `CC0`,
+`CC BY` and `CC BY-SA` as allowing it. It raises on a licence string it doesn't know, and on a
+record with more than one distinct `LICENSE` value, rather than picking one; the bulk table
+marks such a record `conflict` (none in release 2026.11). The 255 deprecated records also
+include 21 under `dl-de/by-2-0`, the German government data licence. Attribution (`AUTHORS`, the accession, the licence) is required
 for every licence except CC0. The skill's own text is CC BY 4.0; that says nothing about the
 spectra.
 
@@ -73,14 +75,18 @@ the one built under Get the files.
   named after it, but sits in a folder that doesn't always match the contributor part
   (`MSBNK-AGILENT-*` is under `Agilent/`), so find files from a release, not by building
   paths.
-- **Peaks** are m/z, absolute intensity and relative intensity scaled to 1–999.
+- **Peaks** are m/z, absolute intensity and relative intensity scaled to 0–999 (3,066 live
+  records in release 2026.11 contain a peak with relative intensity 0).
 - **SPLASH** (`PK$SPLASH`) is a hash of the spectrum; identical spectra share it.
 - **Deprecated records** keep their file with a `DEPRECATED: <date> <reason>` line and are
   removed from the API. A record the API calls not-found may be deprecated, not mistyped.
 
-**The API rounds m/z to single precision.** It returns 84.07929992675781 for a record that says
-84.0793 (and 130.08270263671875 for 130.0827): those are the float32 values of the record's
-numbers. Round to the record's own decimals, or read the record text, before quoting a mass.
+**The API serves m/z as single-precision (float32) approximations.** It returns
+84.07929992675781 for a record that says 84.0793 (130.08270263671875 for 130.0827). Rounding
+back to the record's decimals does not always recover the published value:
+`MSBNK-ACES_SU-AS000216` lists 259.93168, whose float32 value rounds to 259.93167 at five
+decimals. When the mass matters, take it from the record text, which `text_peaks` returns
+exactly as written.
 The API's `date` fields also differ from the record's `DATE` line (2009 versus 2016 for
 `MSBNK-RIKEN-PR100001`); quote the record's line.
 
@@ -115,11 +121,13 @@ import http.client, json, socket, time, urllib.error, urllib.parse, urllib.reque
 
 API = "https://massbank.eu/MassBank-api"
 UA = "heurekaskills-massbank/1.0 (+https://heurekaskills.com/massbank/)"
-# Licences seen in records: the five the format allows (Record Format 2.6.0, 2.1.5)
+# Licences seen in live records: the five the format allows (Record Format 2.6.0, 2.1.5)
 # plus CC BY-NC-ND, which 149 records in release 2026.11 carry.
 LICENCES = {"CC0", "CC BY", "CC BY-SA", "CC BY-NC", "CC BY-NC-SA", "CC BY-NC-ND"}
 COMMERCIAL_OK = {"CC0", "CC BY", "CC BY-SA"}   # NC licences forbid commercial use
 NOT_FOUND = "sql: no rows in result set"       # what /records/{acc} returns, with HTTP 200
+RETRY = (408, 429, 500, 502, 503, 504)
+NET_ERRORS = (urllib.error.URLError, socket.timeout, http.client.HTTPException, OSError)
 
 
 class MassBankError(Exception):
@@ -131,35 +139,36 @@ class NotFound(MassBankError):
 
 
 def _get(url, tries=4):
+    """(HTTP status, body) for a GET; network failures and retryable statuses are retried."""
     req = urllib.request.Request(url, headers={"User-Agent": UA, "Accept": "application/json"})
+    last = None
     for i in range(tries):
         try:
-            with urllib.request.urlopen(req, timeout=120) as r:
-                return r.status, r.read()
-        except urllib.error.HTTPError as e:
-            body = e.read()
-            if e.code in (408, 429, 500, 502, 503, 504) and i < tries - 1:
-                time.sleep(2 ** i)
-                continue
-            return e.code, body
-        except (urllib.error.URLError, socket.timeout, http.client.HTTPException, OSError) as e:
-            if i < tries - 1:
-                time.sleep(2 ** i)
-                continue
-            raise MassBankError(f"{url}: {e}") from e
+            try:
+                with urllib.request.urlopen(req, timeout=120) as r:
+                    return r.status, r.read()
+            except urllib.error.HTTPError as e:
+                status, body = e.code, e.read()   # reading the error body can fail too
+            if status not in RETRY:
+                return status, body
+            last = f"HTTP {status}"
+        except NET_ERRORS as e:
+            last = e
+        if i < tries - 1:
+            time.sleep(2 ** i)
+    raise MassBankError(f"{url}: {last}")
 
 
 def api(path, params=None):
     """GET an API path and return parsed JSON; any non-200 answer raises MassBankError."""
     url = API + path + ("?" + urllib.parse.urlencode(params) if params else "")
     status, body = _get(url)
-    try:
-        data = json.loads(body)
-    except ValueError as e:
-        raise MassBankError(f"{url}: HTTP {status}, body is not JSON") from e
     if status != 200:
-        raise MassBankError(f"{url}: HTTP {status}: {data}")
-    return data
+        raise MassBankError(f"{url}: HTTP {status}: {body[:200]!r}")
+    try:
+        return json.loads(body)
+    except ValueError as e:
+        raise MassBankError(f"{url}: HTTP 200 but the body is not JSON") from e
 
 
 def record(accession):
@@ -167,11 +176,22 @@ def record(accession):
     data = api("/records/" + urllib.parse.quote(accession, safe=""))
     if data == NOT_FOUND:
         raise NotFound(accession)
+    bad = lambda why: MassBankError(f"{accession}: {why}")
     if not isinstance(data, dict) or data.get("accession") != accession:
-        raise MassBankError(f"{accession}: unexpected answer {str(data)[:120]!r}")
-    peaks = (data.get("peak") or {}).get("peak", {}).get("values")
-    if not isinstance(data.get("license"), str) or not isinstance(peaks, list):
-        raise MassBankError(f"{accession}: record lacks a licence or a peak list")
+        raise bad(f"unexpected answer {str(data)[:120]!r}")
+    if not isinstance(data.get("license"), str) or not isinstance(data.get("compound"), dict):
+        raise bad("record lacks a licence or a compound")
+    peak = data.get("peak")
+    values = peak.get("peak", {}).get("values") if isinstance(peak, dict) and isinstance(peak.get("peak"), dict) else None
+    if not isinstance(values, list) or not values or not all(
+            isinstance(p, dict) and isinstance(p.get("mz"), (int, float)) and isinstance(p.get("rel"), (int, float))
+            for p in values):
+        raise bad("record has no well-formed peak list")
+    links = data["compound"].get("link", [])
+    if not isinstance(links, list) or not all(
+            isinstance(l, dict) and isinstance(l.get("database"), str) and isinstance(l.get("identifier"), str)
+            and l["identifier"].strip() for l in links):
+        raise bad("record has a malformed compound link")
     return data
 
 
@@ -181,26 +201,38 @@ def search(**filters):
     if data == {}:                      # how the API answers a search with no hits
         return []
     rows = data.get("data") if isinstance(data, dict) else None
-    if not isinstance(rows, list) or not all(isinstance(r, dict) and isinstance(r.get("accession"), str) for r in rows):
+    if not isinstance(rows, list) or not rows or not all(
+            isinstance(r, dict) and isinstance(r.get("accession"), str) and r["accession"].startswith("MSBNK-")
+            for r in rows):
         raise MassBankError(f"search {filters}: unexpected answer {str(data)[:120]!r}")
-    return [r["accession"] for r in rows]
+    accs = [r["accession"] for r in rows]
+    if len(set(accs)) != len(accs):
+        raise MassBankError(f"search {filters}: duplicate accessions in the answer")
+    return accs
 
 
-def licence_ok(licence, commercial=True):
-    """True if the record's licence permits the intended use; an unknown licence raises."""
-    if licence not in LICENCES:
-        raise MassBankError(f"unknown licence {licence!r}")
-    return licence in COMMERCIAL_OK if commercial else True
+def licence_ok(licences, commercial=True):
+    """True if every licence given permits the intended use. Pass one licence string or a
+    record's list of LICENSE values; conflicting or unknown licences raise."""
+    licences = [licences] if isinstance(licences, str) else list(licences)
+    if len(set(licences)) != 1:
+        raise MassBankError(f"conflicting or missing licences {licences!r}")
+    if licences[0] not in LICENCES:
+        raise MassBankError(f"unknown licence {licences[0]!r}")
+    return licences[0] in COMMERCIAL_OK if commercial else True
 
 
 def inchikey(rec):
     """The InChIKey from a JSON record's compound links, or None if the record has none."""
-    keys = [l["identifier"] for l in rec["compound"].get("link", []) if l.get("database") == "INCHIKEY"]
-    return keys[0] if keys else None
+    keys = {l["identifier"].strip() for l in rec["compound"].get("link", []) if l["database"] == "INCHIKEY"}
+    if len(keys) > 1:
+        raise MassBankError(f"{rec['accession']}: several InChIKeys {sorted(keys)}")
+    return keys.pop() if keys else None
 
 
 def peaks(rec):
-    """[(m/z, relative intensity 1-999)] from a JSON record."""
+    """[(m/z, relative intensity 0-999)] from a JSON record. The API serves m/z as float32
+    values (84.0793 comes back as 84.07929992675781): use the record text for exact masses."""
     return [(p["mz"], p["rel"]) for p in rec["peak"]["peak"]["values"]]
 
 
@@ -210,8 +242,9 @@ MULTILINE = {"PK$PEAK", "PK$ANNOTATION"}
 
 
 def parse_record(text):
-    """Parse one record. Returns {tag: [values]}; PK$PEAK and PK$ANNOTATION become
-    {'header': str, 'rows': [str]}. Raises MassBankError on anything off-spec."""
+    """Parse one record into {tag: [values]}. PK$PEAK becomes {'header', 'rows': [(m/z,
+    int., rel.)]}; PK$ANNOTATION becomes {'header', 'rows': [line], 'blocks': [[line, ...]]}
+    (a block's 2nd+ lines are its 4-space continuations). Raises MassBankError off-spec."""
     lines = text.replace("\r\n", "\n").split("\n")
     while lines and lines[-1] == "":
         lines.pop()
@@ -222,10 +255,14 @@ def parse_record(text):
         if line.startswith("  "):                       # continuation of a multi-line tag
             if current is None:
                 raise MassBankError(f"line {n}: indented line outside a multi-line tag")
-            if line.startswith("    ") and current["rows"]:   # 2nd+ line of an annotation block
-                current["rows"][-1] += " " + line.strip()
-            else:
-                current["rows"].append(line.strip())
+            row = line.strip()
+            if line.startswith("    "):                 # 2nd+ line of an annotation block
+                if current is not out.get("PK$ANNOTATION") or not current["blocks"]:
+                    raise MassBankError(f"line {n}: 4-space line outside an annotation block")
+                current["blocks"][-1].append(row)
+            elif current is out.get("PK$ANNOTATION"):
+                current["blocks"].append([row])
+            current["rows"].append(row)
             continue
         tag, sep, value = line.partition(": ")
         if not sep and line.endswith(":"):              # 'TAG:' with nothing after it
@@ -233,29 +270,49 @@ def parse_record(text):
         elif not sep:
             raise MassBankError(f"line {n}: not 'TAG: value': {line!r}")
         if tag in MULTILINE:
+            if tag in out:
+                raise MassBankError(f"line {n}: second {tag}")
             current = {"header": value, "rows": []}
+            if tag == "PK$ANNOTATION":
+                current["blocks"] = []
             out[tag] = current
         else:
             current = None
             out.setdefault(tag, []).append(value)
-    if "ACCESSION" not in out or len(out["ACCESSION"]) != 1:
+    acc = out.get("ACCESSION", [])
+    if len(acc) != 1:
         raise MassBankError("record has no single ACCESSION")
+    if "PK$PEAK" in out:
+        rows = []
+        for row in out["PK$PEAK"]["rows"]:
+            cells = row.split()
+            try:
+                if len(cells) != 3:
+                    raise ValueError
+                rows.append(tuple(float(c) for c in cells))
+            except ValueError:
+                raise MassBankError(f"{acc[0]}: peak row {row!r} is not three numbers") from None
+        out["PK$PEAK"]["rows"] = rows
     if "DEPRECATED" not in out:
-        npk = int(out["PK$NUM_PEAK"][0])
+        try:
+            npk = int(out["PK$NUM_PEAK"][0])
+        except (KeyError, ValueError):
+            raise MassBankError(f"{acc[0]}: missing or non-numeric PK$NUM_PEAK") from None
         got = len(out.get("PK$PEAK", {"rows": []})["rows"])
         if npk != got:
-            raise MassBankError(f"{out['ACCESSION'][0]}: PK$NUM_PEAK {npk} but {got} peak rows")
+            raise MassBankError(f"{acc[0]}: PK$NUM_PEAK {npk} but {got} peak rows")
     return out
 
 
 def subtags(values):
-    """Split 'SUBTAG value' entries (AC$..., MS$..., CH$LINK, SP$LINK) into (subtag, value)."""
-    return [tuple(v.split(" ", 1)) if " " in v else (v, "") for v in values]
+    """Split 'SUBTAG value' entries (AC$..., MS$..., CH$LINK, SP$LINK) into (subtag, value),
+    trimming the padding some records put after the subtag."""
+    return [(s, v.strip()) for s, _, v in (x.partition(" ") for x in values)]
 
 
 def text_peaks(rec):
-    """[(m/z, intensity, relative intensity)] from a parsed text record."""
-    return [tuple(float(x) for x in row.split()) for row in rec["PK$PEAK"]["rows"]]
+    """[(m/z, intensity, relative intensity)] from a parsed text record, exact as written."""
+    return list(rec["PK$PEAK"]["rows"])
 PYEOF
 python3 -c "import massbank; print('massbank.py ready')"
 ```
@@ -275,7 +332,7 @@ ms = dict((s["subtag"], s["value"]) for s in rec["acquisition"]["mass_spectromet
 print(rec["accession"], "|", rec["title"])
 print("  licence", rec["license"], "| InChIKey", mb.inchikey(rec),
       "| precursor", {s["subtag"]: s["value"] for s in rec["mass_spectrometry"]["focused_ion"]})
-print("  peaks (m/z, rel. 1-999):", [(round(mz, 4), rel) for mz, rel in mb.peaks(rec)])
+print("  peaks (m/z as float32, rel. 0-999):", mb.peaks(rec))
 
 # Every spectrum of one structure: search on the full InChIKey, then keep exact matches.
 key = "NILQLFBWTXNUOE-UHFFFAOYSA-N"            # cycloleucine
@@ -297,7 +354,7 @@ except mb.NotFound as e:
 MassBank release 2026.11 | 140372 unique spectra | 20925 unique compounds | records 144692
 MSBNK-RIKEN-PR100001 | 1-Amino-1-cyclopentanecarboxylic acid; LC-ESI-QTOF; MS2; CE:Ramp 5-60 V; [M+H]+
   licence CC BY-SA | InChIKey NILQLFBWTXNUOE-UHFFFAOYSA-N | precursor {'PRECURSOR_M/Z': '130.1', 'PRECURSOR_TYPE': '[M+H]+'}
-  peaks (m/z, rel. 1-999): [(84.0793, 94), (130.0827, 999)]
+  peaks (m/z as float32, rel. 0-999): [(84.07929992675781, 94), (130.08270263671875, 999)]
 19 spectra for NILQLFBWTXNUOE-UHFFFAOYSA-N {'CC BY-NC-SA': 10, 'CC BY-SA': 3, 'CC BY-NC': 6}
 3 usable commercially: ['MSBNK-RIKEN-PR010081', 'MSBNK-RIKEN-PR100001', 'MSBNK-RIKEN-PR100002'] ...
 first block only: 19 records (stereoisomers included)
@@ -313,7 +370,11 @@ The record text is the source the API is built from. Lines are `TAG: value` (or
 `TAG: SUBTAG value` for `CH$LINK`, `AC$...`, `MS$...`, `SP$LINK`); `PK$PEAK` and
 `PK$ANNOTATION` run over the following lines indented by two spaces; the record ends with
 `//`. `parse_record` follows that grammar and raises on anything else, including a
-`PK$NUM_PEAK` that disagrees with the peak rows. All 144,947 files in release 2026.11 parse.
+`PK$NUM_PEAK` that disagrees with the peak rows, a second `PK$PEAK` table, and a peak row
+that isn't three numbers. `CH$LINK` and `AC$` values are trimmed (some records pad them, e.g.
+`CH$LINK: KNAPSACK  C00001554`). In `PK$ANNOTATION` a block's first line is indented by two
+spaces and any further lines by four; `rows` keeps every line, `blocks` keeps them grouped.
+All 144,947 files in release 2026.11 parse.
 
 ```python
 import urllib.request
@@ -358,18 +419,24 @@ MSBNK-BAFG-CSL2311092027 DEPRECATED: 2026-05-29 Duplicate record
 
 The release tag's archive holds every record file. This block downloads it (to `.part`,
 renamed when complete), parses every record, and writes a table of accession, licence,
-InChIKey, MS level and deprecation. GitHub publishes no checksum for tag archives, so the checks
-are structural: every record must parse to spec and match its file name, and when the API
-serves the same release, the number of live records must equal the API's count. A cached
-archive that fails to read is downloaded again.
+commercial use, InChIKey, MS level and deprecation; deprecated records keep their licence,
+key and MS level. GitHub publishes no checksum for tag archives, so the checks are
+structural: the gzip stream is decompressed to the end (which checks its CRC and length),
+every member must sit under the release's own folder, every record must parse to spec, match
+its file name and appear once, and the archive must not be empty. The live count is compared
+with the API's only when the API serves the same release; otherwise the block says the count
+was not compared. Any failed check deletes the cached archive and downloads it once more; the
+table is written to a temporary file and renamed.
 
 ```python
-import csv, os, tarfile, urllib.request, zlib
+import csv, gzip, os, tarfile, urllib.request, zlib
 import massbank as mb
 
 TAG = "2026.11"
 URL = f"https://github.com/MassBank/MassBank-data/archive/refs/tags/{TAG}.tar.gz"
 TAR, TSV = f"massbank-data-{TAG}.tar.gz", f"massbank-{TAG}-records.tsv"
+PREFIX = f"MassBank-data-{TAG}/"
+CORRUPT = (tarfile.TarError, EOFError, zlib.error, gzip.BadGzipFile, OSError, UnicodeDecodeError, mb.MassBankError)
 
 
 def download():
@@ -377,61 +444,80 @@ def download():
     with urllib.request.urlopen(req, timeout=600) as r, open(TAR + ".part", "wb") as f:
         while chunk := r.read(1 << 20):
             f.write(chunk)
+    os.replace(TAR + ".part", TAR)
 
 
 def scan():
-    """Parse every record in the archive; any unreadable member or off-spec record raises."""
-    rows = []
+    """Every record in the archive as a TSV row. Raises on any sign of a bad archive."""
+    with gzip.open(TAR, "rb") as g:             # decompress to EOF: checks gzip CRC and length
+        while g.read(1 << 24):
+            pass
+    rows, seen = [], set()
     with tarfile.open(TAR, "r:gz") as t:
         for m in t:
+            if not (m.name + "/").startswith(PREFIX):
+                raise mb.MassBankError(f"{m.name} is not under {PREFIX}")
             name = m.name.rsplit("/", 1)[-1]
             if not (m.isfile() and name.startswith("MSBNK-") and name.endswith(".txt")):
                 continue
             rec = mb.parse_record(t.extractfile(m).read().decode("utf-8"))
             acc = rec["ACCESSION"][0]
-            if acc + ".txt" != name:
-                raise mb.MassBankError(f"{m.name} holds {acc}")
-            if "DEPRECATED" in rec:
-                rows.append([acc, "", "", "", rec["DEPRECATED"][0]])
-                continue
+            if acc + ".txt" != name or acc in seen:
+                raise mb.MassBankError(f"{m.name}: accession {acc} misnamed or repeated")
+            seen.add(acc)
+            lic = rec.get("LICENSE", [])
+            dep = rec.get("DEPRECATED", [""])[0]
+            if dep:
+                use = ""                       # deprecated: keep the facts, judge nothing
+            else:
+                try:
+                    use = "yes" if mb.licence_ok(lic) else "no"
+                except mb.MassBankError:
+                    use = "conflict"           # several or unknown licences: never usable
             links = dict(mb.subtags(rec.get("CH$LINK", [])))
-            ms = dict(mb.subtags(rec["AC$MASS_SPECTROMETRY"]))
-            lic = rec["LICENSE"][0]
-            mb.licence_ok(lic)                 # raises on a licence this page does not know
-            rows.append([acc, lic, links.get("INCHIKEY", ""), ms.get("MS_TYPE", ""), ""])
+            ms = dict(mb.subtags(rec.get("AC$MASS_SPECTROMETRY", [])))
+            rows.append([acc, "; ".join(dict.fromkeys(lic)), use, links.get("INCHIKEY", ""),
+                         ms.get("MS_TYPE", ""), dep])
+    if not rows:
+        raise mb.MassBankError("archive holds no records")
     return rows
 
 
-if not os.path.exists(TAR):
-    download()
-    os.replace(TAR + ".part", TAR)
-try:
-    rows = scan()
-except (tarfile.TarError, EOFError, zlib.error, mb.MassBankError, UnicodeDecodeError) as e:
-    print("cached archive unreadable, downloading again:", e)
-    download()
-    os.replace(TAR + ".part", TAR)
-    rows = scan()
+rows = None
+for attempt in (1, 2):
+    try:
+        if not os.path.exists(TAR):
+            download()
+        rows = scan()
+        live = [r for r in rows if not r[5]]
+        meta = mb.api("/metadata")
+        compared = meta["version"] == TAG
+        if compared and len(live) != int(mb.api("/records/count")):
+            raise mb.MassBankError(f"{len(live)} live records in the archive, API serves "
+                                   f"{mb.api('/records/count')} for the same release")
+        break
+    except CORRUPT as e:
+        if attempt == 2:
+            raise
+        print("archive failed its checks, downloading again:", e)
+        if os.path.exists(TAR):
+            os.remove(TAR)
 
-live = [r for r in rows if not r[4]]
-meta = mb.api("/metadata")
-if meta["version"] == TAG and len(live) != int(mb.api("/records/count")):
-    raise mb.MassBankError(f"{len(live)} records in the archive, API serves {mb.api('/records/count')}")
 with open(TSV + ".part", "w", newline="") as f:
-    w = csv.writer(f, delimiter="\t")
-    w.writerow(["accession", "licence", "inchikey", "ms_type", "deprecated"])
+    w = csv.writer(f, delimiter="\t", lineterminator="\n")
+    w.writerow(["accession", "licence", "commercial_use", "inchikey", "ms_type", "deprecated"])
     w.writerows(rows)
 os.replace(TSV + ".part", TSV)
-ok = sum(mb.licence_ok(r[1]) for r in live)
-print(f"{TSV}: {len(rows)} records, {len(rows) - len(live)} deprecated; "
-      f"{ok} of {len(live)} live records carry a licence that allows commercial use")
+use = [r[2] for r in live]
+print(f"{TSV}: {len(rows)} records ({len(rows) - len(live)} deprecated); live: "
+      f"{use.count('yes')} commercial use, {use.count('no')} not, {use.count('conflict')} conflicting")
 print("API release", meta["version"], "| archive", TAG,
-      "| counts compared" if meta["version"] == TAG else "| releases differ: counts not compared")
+      "| live count matches the API" if compared else "| releases differ: count NOT compared")
 ```
 
 ```text
-massbank-2026.11-records.tsv: 144947 records, 255 deprecated; 102635 of 144692 live records carry a licence that allows commercial use
-API release 2026.11 | archive 2026.11 | counts compared
+massbank-2026.11-records.tsv: 144947 records (255 deprecated); live: 102635 commercial use, 42057 not, 0 conflicting
+API release 2026.11 | archive 2026.11 | live count matches the API
 ```
 
 The download took about four minutes on 2026-12-13; parsing takes seconds. For spectra in bulk
@@ -454,11 +540,13 @@ import http.client, json, socket, time, urllib.error, urllib.parse, urllib.reque
 
 API = "https://massbank.eu/MassBank-api"
 UA = "heurekaskills-massbank/1.0 (+https://heurekaskills.com/massbank/)"
-# Licences seen in records: the five the format allows (Record Format 2.6.0, 2.1.5)
+# Licences seen in live records: the five the format allows (Record Format 2.6.0, 2.1.5)
 # plus CC BY-NC-ND, which 149 records in release 2026.11 carry.
 LICENCES = {"CC0", "CC BY", "CC BY-SA", "CC BY-NC", "CC BY-NC-SA", "CC BY-NC-ND"}
 COMMERCIAL_OK = {"CC0", "CC BY", "CC BY-SA"}   # NC licences forbid commercial use
 NOT_FOUND = "sql: no rows in result set"       # what /records/{acc} returns, with HTTP 200
+RETRY = (408, 429, 500, 502, 503, 504)
+NET_ERRORS = (urllib.error.URLError, socket.timeout, http.client.HTTPException, OSError)
 
 
 class MassBankError(Exception):
@@ -470,35 +558,36 @@ class NotFound(MassBankError):
 
 
 def _get(url, tries=4):
+    """(HTTP status, body) for a GET; network failures and retryable statuses are retried."""
     req = urllib.request.Request(url, headers={"User-Agent": UA, "Accept": "application/json"})
+    last = None
     for i in range(tries):
         try:
-            with urllib.request.urlopen(req, timeout=120) as r:
-                return r.status, r.read()
-        except urllib.error.HTTPError as e:
-            body = e.read()
-            if e.code in (408, 429, 500, 502, 503, 504) and i < tries - 1:
-                time.sleep(2 ** i)
-                continue
-            return e.code, body
-        except (urllib.error.URLError, socket.timeout, http.client.HTTPException, OSError) as e:
-            if i < tries - 1:
-                time.sleep(2 ** i)
-                continue
-            raise MassBankError(f"{url}: {e}") from e
+            try:
+                with urllib.request.urlopen(req, timeout=120) as r:
+                    return r.status, r.read()
+            except urllib.error.HTTPError as e:
+                status, body = e.code, e.read()   # reading the error body can fail too
+            if status not in RETRY:
+                return status, body
+            last = f"HTTP {status}"
+        except NET_ERRORS as e:
+            last = e
+        if i < tries - 1:
+            time.sleep(2 ** i)
+    raise MassBankError(f"{url}: {last}")
 
 
 def api(path, params=None):
     """GET an API path and return parsed JSON; any non-200 answer raises MassBankError."""
     url = API + path + ("?" + urllib.parse.urlencode(params) if params else "")
     status, body = _get(url)
-    try:
-        data = json.loads(body)
-    except ValueError as e:
-        raise MassBankError(f"{url}: HTTP {status}, body is not JSON") from e
     if status != 200:
-        raise MassBankError(f"{url}: HTTP {status}: {data}")
-    return data
+        raise MassBankError(f"{url}: HTTP {status}: {body[:200]!r}")
+    try:
+        return json.loads(body)
+    except ValueError as e:
+        raise MassBankError(f"{url}: HTTP 200 but the body is not JSON") from e
 
 
 def record(accession):
@@ -506,11 +595,22 @@ def record(accession):
     data = api("/records/" + urllib.parse.quote(accession, safe=""))
     if data == NOT_FOUND:
         raise NotFound(accession)
+    bad = lambda why: MassBankError(f"{accession}: {why}")
     if not isinstance(data, dict) or data.get("accession") != accession:
-        raise MassBankError(f"{accession}: unexpected answer {str(data)[:120]!r}")
-    peaks = (data.get("peak") or {}).get("peak", {}).get("values")
-    if not isinstance(data.get("license"), str) or not isinstance(peaks, list):
-        raise MassBankError(f"{accession}: record lacks a licence or a peak list")
+        raise bad(f"unexpected answer {str(data)[:120]!r}")
+    if not isinstance(data.get("license"), str) or not isinstance(data.get("compound"), dict):
+        raise bad("record lacks a licence or a compound")
+    peak = data.get("peak")
+    values = peak.get("peak", {}).get("values") if isinstance(peak, dict) and isinstance(peak.get("peak"), dict) else None
+    if not isinstance(values, list) or not values or not all(
+            isinstance(p, dict) and isinstance(p.get("mz"), (int, float)) and isinstance(p.get("rel"), (int, float))
+            for p in values):
+        raise bad("record has no well-formed peak list")
+    links = data["compound"].get("link", [])
+    if not isinstance(links, list) or not all(
+            isinstance(l, dict) and isinstance(l.get("database"), str) and isinstance(l.get("identifier"), str)
+            and l["identifier"].strip() for l in links):
+        raise bad("record has a malformed compound link")
     return data
 
 
@@ -520,26 +620,38 @@ def search(**filters):
     if data == {}:                      # how the API answers a search with no hits
         return []
     rows = data.get("data") if isinstance(data, dict) else None
-    if not isinstance(rows, list) or not all(isinstance(r, dict) and isinstance(r.get("accession"), str) for r in rows):
+    if not isinstance(rows, list) or not rows or not all(
+            isinstance(r, dict) and isinstance(r.get("accession"), str) and r["accession"].startswith("MSBNK-")
+            for r in rows):
         raise MassBankError(f"search {filters}: unexpected answer {str(data)[:120]!r}")
-    return [r["accession"] for r in rows]
+    accs = [r["accession"] for r in rows]
+    if len(set(accs)) != len(accs):
+        raise MassBankError(f"search {filters}: duplicate accessions in the answer")
+    return accs
 
 
-def licence_ok(licence, commercial=True):
-    """True if the record's licence permits the intended use; an unknown licence raises."""
-    if licence not in LICENCES:
-        raise MassBankError(f"unknown licence {licence!r}")
-    return licence in COMMERCIAL_OK if commercial else True
+def licence_ok(licences, commercial=True):
+    """True if every licence given permits the intended use. Pass one licence string or a
+    record's list of LICENSE values; conflicting or unknown licences raise."""
+    licences = [licences] if isinstance(licences, str) else list(licences)
+    if len(set(licences)) != 1:
+        raise MassBankError(f"conflicting or missing licences {licences!r}")
+    if licences[0] not in LICENCES:
+        raise MassBankError(f"unknown licence {licences[0]!r}")
+    return licences[0] in COMMERCIAL_OK if commercial else True
 
 
 def inchikey(rec):
     """The InChIKey from a JSON record's compound links, or None if the record has none."""
-    keys = [l["identifier"] for l in rec["compound"].get("link", []) if l.get("database") == "INCHIKEY"]
-    return keys[0] if keys else None
+    keys = {l["identifier"].strip() for l in rec["compound"].get("link", []) if l["database"] == "INCHIKEY"}
+    if len(keys) > 1:
+        raise MassBankError(f"{rec['accession']}: several InChIKeys {sorted(keys)}")
+    return keys.pop() if keys else None
 
 
 def peaks(rec):
-    """[(m/z, relative intensity 1-999)] from a JSON record."""
+    """[(m/z, relative intensity 0-999)] from a JSON record. The API serves m/z as float32
+    values (84.0793 comes back as 84.07929992675781): use the record text for exact masses."""
     return [(p["mz"], p["rel"]) for p in rec["peak"]["peak"]["values"]]
 
 
@@ -549,8 +661,9 @@ MULTILINE = {"PK$PEAK", "PK$ANNOTATION"}
 
 
 def parse_record(text):
-    """Parse one record. Returns {tag: [values]}; PK$PEAK and PK$ANNOTATION become
-    {'header': str, 'rows': [str]}. Raises MassBankError on anything off-spec."""
+    """Parse one record into {tag: [values]}. PK$PEAK becomes {'header', 'rows': [(m/z,
+    int., rel.)]}; PK$ANNOTATION becomes {'header', 'rows': [line], 'blocks': [[line, ...]]}
+    (a block's 2nd+ lines are its 4-space continuations). Raises MassBankError off-spec."""
     lines = text.replace("\r\n", "\n").split("\n")
     while lines and lines[-1] == "":
         lines.pop()
@@ -561,10 +674,14 @@ def parse_record(text):
         if line.startswith("  "):                       # continuation of a multi-line tag
             if current is None:
                 raise MassBankError(f"line {n}: indented line outside a multi-line tag")
-            if line.startswith("    ") and current["rows"]:   # 2nd+ line of an annotation block
-                current["rows"][-1] += " " + line.strip()
-            else:
-                current["rows"].append(line.strip())
+            row = line.strip()
+            if line.startswith("    "):                 # 2nd+ line of an annotation block
+                if current is not out.get("PK$ANNOTATION") or not current["blocks"]:
+                    raise MassBankError(f"line {n}: 4-space line outside an annotation block")
+                current["blocks"][-1].append(row)
+            elif current is out.get("PK$ANNOTATION"):
+                current["blocks"].append([row])
+            current["rows"].append(row)
             continue
         tag, sep, value = line.partition(": ")
         if not sep and line.endswith(":"):              # 'TAG:' with nothing after it
@@ -572,44 +689,81 @@ def parse_record(text):
         elif not sep:
             raise MassBankError(f"line {n}: not 'TAG: value': {line!r}")
         if tag in MULTILINE:
+            if tag in out:
+                raise MassBankError(f"line {n}: second {tag}")
             current = {"header": value, "rows": []}
+            if tag == "PK$ANNOTATION":
+                current["blocks"] = []
             out[tag] = current
         else:
             current = None
             out.setdefault(tag, []).append(value)
-    if "ACCESSION" not in out or len(out["ACCESSION"]) != 1:
+    acc = out.get("ACCESSION", [])
+    if len(acc) != 1:
         raise MassBankError("record has no single ACCESSION")
+    if "PK$PEAK" in out:
+        rows = []
+        for row in out["PK$PEAK"]["rows"]:
+            cells = row.split()
+            try:
+                if len(cells) != 3:
+                    raise ValueError
+                rows.append(tuple(float(c) for c in cells))
+            except ValueError:
+                raise MassBankError(f"{acc[0]}: peak row {row!r} is not three numbers") from None
+        out["PK$PEAK"]["rows"] = rows
     if "DEPRECATED" not in out:
-        npk = int(out["PK$NUM_PEAK"][0])
+        try:
+            npk = int(out["PK$NUM_PEAK"][0])
+        except (KeyError, ValueError):
+            raise MassBankError(f"{acc[0]}: missing or non-numeric PK$NUM_PEAK") from None
         got = len(out.get("PK$PEAK", {"rows": []})["rows"])
         if npk != got:
-            raise MassBankError(f"{out['ACCESSION'][0]}: PK$NUM_PEAK {npk} but {got} peak rows")
+            raise MassBankError(f"{acc[0]}: PK$NUM_PEAK {npk} but {got} peak rows")
     return out
 
 
 def subtags(values):
-    """Split 'SUBTAG value' entries (AC$..., MS$..., CH$LINK, SP$LINK) into (subtag, value)."""
-    return [tuple(v.split(" ", 1)) if " " in v else (v, "") for v in values]
+    """Split 'SUBTAG value' entries (AC$..., MS$..., CH$LINK, SP$LINK) into (subtag, value),
+    trimming the padding some records put after the subtag."""
+    return [(s, v.strip()) for s, _, v in (x.partition(" ") for x in values)]
 
 
 def text_peaks(rec):
-    """[(m/z, intensity, relative intensity)] from a parsed text record."""
-    return [tuple(float(x) for x in row.split()) for row in rec["PK$PEAK"]["rows"]]
+    """[(m/z, intensity, relative intensity)] from a parsed text record, exact as written."""
+    return list(rec["PK$PEAK"]["rows"])
 PYEOF
 python3 - <<'PYEOF'
-import json, urllib.request
+import struct, urllib.request
 import massbank as mb
 
-# 1. A known record, served by the API, with exact identity, licence, structure and peaks.
+RAW = "https://raw.githubusercontent.com/MassBank/MassBank-data/2026.11"
+KEY = "NILQLFBWTXNUOE-UHFFFAOYSA-N"                 # cycloleucine
+f32 = lambda x: struct.unpack("f", struct.pack("f", x))[0]
+
+
+def raw(path, want):
+    """A record file from the release tag, parsed; its accession must be the one asked for."""
+    text = urllib.request.urlopen(f"{RAW}/{path}", timeout=60).read().decode("utf-8")
+    rec = mb.parse_record(text)
+    if rec["ACCESSION"] != [want]:
+        raise SystemExit(f"FAIL {path} holds {rec['ACCESSION']}")
+    return text, rec
+
+
+# 1. A known record: exact identity, licence, InChIKey, and the same spectrum as its record file.
 rec = mb.record("MSBNK-RIKEN-PR100001")
-pk = mb.peaks(rec)
-if rec["accession"] != "MSBNK-RIKEN-PR100001" or rec["license"] != "CC BY-SA":
+text, t = raw("RIKEN/MSBNK-RIKEN-PR100001.txt", "MSBNK-RIKEN-PR100001")
+if rec["accession"] != "MSBNK-RIKEN-PR100001" or rec["license"] != "CC BY-SA" or t["LICENSE"] != ["CC BY-SA"]:
     raise SystemExit("FAIL record identity or licence")
-if mb.inchikey(rec) != "NILQLFBWTXNUOE-UHFFFAOYSA-N":
+if mb.inchikey(rec) != KEY or dict(mb.subtags(t["CH$LINK"])).get("INCHIKEY") != KEY:
     raise SystemExit("FAIL record InChIKey")
-if not any(round(mz, 4) == 130.0827 and rel == 999 for mz, rel in pk):
-    raise SystemExit(f"FAIL base peak: {pk}")
-print("ok   record MSBNK-RIKEN-PR100001: CC BY-SA, cycloleucine, base peak 130.0827")
+api_pk, txt_pk = mb.peaks(rec), mb.text_peaks(t)
+if txt_pk != [(84.0793, 191.6, 94.0), (130.0827, 2038.0, 999.0)]:
+    raise SystemExit(f"FAIL record-file peaks {txt_pk}")
+if len(api_pk) != len(txt_pk) or any(a[0] != f32(b[0]) or a[1] != b[2] for a, b in zip(api_pk, txt_pk)):
+    raise SystemExit(f"FAIL API spectrum differs from the record file: {api_pk}")
+print("ok   MSBNK-RIKEN-PR100001: CC BY-SA, cycloleucine; API peaks = float32 of the record's peaks")
 
 # 2. Documented not-found answers: a never-issued accession and a deprecated one.
 for acc in ("MSBNK-RIKEN-XX999999", "MSBNK-BAFG-CSL2311092027"):
@@ -619,92 +773,108 @@ for acc in ("MSBNK-RIKEN-XX999999", "MSBNK-BAFG-CSL2311092027"):
     except mb.NotFound:
         print("ok   NotFound:", acc)
 
-# 3. Search by full InChIKey: every hit has that key, the known record is among them,
-#    and the licence filter splits the set (cycloleucine has NC and non-NC spectra).
-key = "NILQLFBWTXNUOE-UHFFFAOYSA-N"
-hits = mb.search(inchi_key=key)
+# 3. Search by full InChIKey: unique hits, all with that key, the known record among them,
+#    and the licence filter separates the NC spectra (cycloleucine has both kinds).
+hits = mb.search(inchi_key=KEY)
 recs = [mb.record(a) for a in hits]
-if "MSBNK-RIKEN-PR100001" not in hits or any(mb.inchikey(r) != key for r in recs):
+if len(set(hits)) != len(hits) or "MSBNK-RIKEN-PR100001" not in hits or any(mb.inchikey(r) != KEY for r in recs):
     raise SystemExit("FAIL InChIKey search")
 ok = [r for r in recs if mb.licence_ok(r["license"])]
 nc = [r for r in recs if not mb.licence_ok(r["license"])]
 if not ok or not nc or any("NC" in r["license"] for r in ok) or any("NC" not in r["license"] for r in nc):
     raise SystemExit("FAIL licence split")
-print(f"ok   {len(hits)} spectra for {key}: {len(ok)} commercial-use, {len(nc)} non-commercial")
+print(f"ok   {len(hits)} spectra for {KEY}: {len(ok)} commercial-use, {len(nc)} non-commercial")
 
-# 4. An empty search is [] ; an undocumented parameter is an error, never [].
+# 4. An empty search is []; an undocumented parameter is an HTTP 400 error, never [].
 if mb.search(inchi_key="AAAAAAAAAAAAAA-UHFFFAOYSA-N") != []:
     raise SystemExit("FAIL empty search")
+status, _ = mb._get(mb.API + "/records/search?inchikey=" + KEY)
+if status != 400:
+    raise SystemExit(f"FAIL undocumented parameter gave HTTP {status}")
 try:
-    mb.search(inchikey=key)
+    mb.search(inchikey=KEY)
     raise SystemExit("FAIL bad parameter returned a result")
-except mb.MassBankError as e:
-    if isinstance(e, mb.NotFound) or "400" not in str(e):
-        raise SystemExit(f"FAIL bad parameter: {e}")
-print("ok   empty search is [], undocumented parameter raises")
-
-# 5. Malformed answers raise MassBankError, never read as a result or as not found.
-real_get = mb._get
-for path, body, want in [
-        ("/records/", b'{"accession": "MSBNK-OTHER-XX000001", "license": "CC BY", "peak": {"peak": {"values": []}}}', "other accession"),
-        ("/records/", b'"some other error"', "unexpected string"),
-        ("/records/", b"<html>busy</html>", "not JSON"),
-        ("/records/search", b'{"data": [{}]}', "row without accession"),
-        ("/records/search", b'{"items": []}', "missing data")]:
-    mb._get = lambda url, tries=4, b=body: (200, b)
-    try:
-        mb.record("MSBNK-RIKEN-PR100001") if path == "/records/" else mb.search(inchi_key=key)
-        raise SystemExit(f"FAIL {want} accepted")
-    except mb.NotFound:
-        raise SystemExit(f"FAIL {want} read as not found")
-    except mb.MassBankError:
-        print("ok   malformed answer raises:", want)
-mb._get = real_get
-try:
-    mb.licence_ok("CC BY-ND-XX")
-    raise SystemExit("FAIL unknown licence accepted")
+except mb.NotFound:
+    raise SystemExit("FAIL bad parameter read as not found")
 except mb.MassBankError:
-    print("ok   unknown licence raises")
+    print("ok   empty search is [], undocumented parameter is HTTP 400 and raises")
 
-# 6. The record text format: the same record from the release tag parses to the same facts,
-#    exact m/z included; a broken record raises.
-RAW = "https://raw.githubusercontent.com/MassBank/MassBank-data/2026.11"
-text = urllib.request.urlopen(f"{RAW}/RIKEN/MSBNK-RIKEN-PR100001.txt", timeout=60).read().decode()
-t = mb.parse_record(text)
-if (t["ACCESSION"] != ["MSBNK-RIKEN-PR100001"] or t["LICENSE"] != ["CC BY-SA"]
-        or dict(mb.subtags(t["CH$LINK"])).get("INCHIKEY") != key
-        or dict(mb.subtags(t["AC$MASS_SPECTROMETRY"])).get("MS_TYPE") != "MS2"
-        or mb.text_peaks(t) != [(84.0793, 191.6, 94.0), (130.0827, 2038.0, 999.0)]):
-    raise SystemExit("FAIL text record")
-ann = mb.parse_record(urllib.request.urlopen(f"{RAW}/AAFC/MSBNK-AAFC-AC000001.txt", timeout=60).read().decode())
-if ann["PK$ANNOTATION"]["header"] != "m/z tentative_formula mass_error(ppm)" or ann["PK$ANNOTATION"]["rows"][0] != "133.0643 C9H9O1+ -3.74":
+# 5. Malformed answers and failing statuses raise MassBankError, never a result or NotFound.
+real_get = mb._get
+good = b'{"accession": "MSBNK-RIKEN-PR100001", "license": "CC BY", "compound": {"link": []}, '
+cases = [
+    ("rec", 200, b'{"accession": "MSBNK-OTHER-XX000001", "license": "CC BY", "compound": {}, "peak": {"peak": {"values": [{"mz": 1, "rel": 1}]}}}', "other accession"),
+    ("rec", 200, b'"some other error"', "unexpected string"),
+    ("rec", 200, b"<html>busy</html>", "not JSON"),
+    ("rec", 200, good + b'"peak": null}', "null peak"),
+    ("rec", 200, good + b'"peak": {"peak": {"values": [{}]}}}', "empty peak object"),
+    ("rec", 200, good.replace(b'"link": []', b'"link": [{"database": "INCHIKEY", "identifier": null}]') + b'"peak": {"peak": {"values": [{"mz": 1, "rel": 1}]}}}', "null link id"),
+    ("rec", 500, good + b'"peak": {"peak": {"values": [{"mz": 1, "rel": 1}]}}}', "HTTP 500 with a well-formed record"),
+    ("rec", 404, b'"sql: no rows in result set"', "HTTP 404 with the not-found text"),
+    ("search", 200, b'{"data": [{}]}', "row without accession"),
+    ("search", 200, b'{"data": [{"accession": ""}]}', "empty accession"),
+    ("search", 200, b'{"data": [{"accession": "MSBNK-A-1"}, {"accession": "MSBNK-A-1"}]}', "duplicate hits"),
+    ("search", 200, b'{"items": []}', "missing data"),
+]
+for kind, status, body, why in cases:
+    mb._get = lambda url, tries=4, s=status, b=body: (s, b)
+    try:
+        mb.record("MSBNK-RIKEN-PR100001") if kind == "rec" else mb.search(inchi_key=KEY)
+        raise SystemExit(f"FAIL {why} accepted")
+    except mb.NotFound:
+        raise SystemExit(f"FAIL {why} read as not found")
+    except mb.MassBankError:
+        print("ok   raises:", why)
+mb._get = real_get
+for lic, why in [("CC BY-ND-XX", "unknown licence"), (["CC BY", "CC BY-NC"], "conflicting licences")]:
+    try:
+        mb.licence_ok(lic)
+        raise SystemExit(f"FAIL {why} accepted")
+    except mb.MassBankError:
+        print("ok   raises:", why)
+
+# 6. Record files: annotation blocks, a deprecated record, padded subtags, and broken records.
+_, ann = raw("AAFC/MSBNK-AAFC-AC000001.txt", "MSBNK-AAFC-AC000001")
+a = ann["PK$ANNOTATION"]
+if a["header"] != "m/z tentative_formula mass_error(ppm)" or a["rows"][0] != "133.0643 C9H9O1+ -3.74" or len(a["blocks"]) != len(a["rows"]):
     raise SystemExit("FAIL annotation block")
-dep = mb.parse_record(urllib.request.urlopen(f"{RAW}/BAFG/MSBNK-BAFG-CSL2311092027.txt", timeout=60).read().decode())
+_, dep = raw("BAFG/MSBNK-BAFG-CSL2311092027.txt", "MSBNK-BAFG-CSL2311092027")
 if not dep.get("DEPRECATED", [""])[0].startswith("2026-05-29"):
     raise SystemExit("FAIL deprecated record")
+cont = mb.parse_record(text.replace("PK$SPLASH", "PK$ANNOTATION: m/z formula\n  84.0793 C5H10N+\n    84.0793 C4H8N2+\nPK$SPLASH"))
+if cont["PK$ANNOTATION"]["blocks"] != [["84.0793 C5H10N+", "84.0793 C4H8N2+"]] or len(cont["PK$ANNOTATION"]["rows"]) != 2:
+    raise SystemExit("FAIL annotation continuation")
+pad = mb.parse_record(text.replace("CH$LINK: KEGG C03969", "CH$LINK: KEGG  C03969"))
+if dict(mb.subtags(pad["CH$LINK"]))["KEGG"] != "C03969":
+    raise SystemExit("FAIL padded subtag")
 for broken, why in [(text.replace("  84.0793 191.6 94\n", ""), "peak row dropped"),
                     (text.replace("//", ""), "no terminator"),
-                    (text.replace("LICENSE: CC BY-SA", "LICENSE CC BY-SA"), "malformed tag line")]:
+                    (text.replace("LICENSE: CC BY-SA", "LICENSE CC BY-SA"), "malformed tag line"),
+                    (text.replace("  84.0793 191.6 94", "  84.0793 191.6"), "two-column peak row"),
+                    (text.replace("  84.0793 191.6 94", "  84.0793 n/a 94"), "non-numeric peak"),
+                    (text.replace("PK$NUM_PEAK: 2", "PK$NUM_PEAK: two"), "non-numeric peak count"),
+                    (text.replace("//", "PK$PEAK: m/z int. rel.int.\n  1 1 1\n  2 2 2\n//"), "second peak table")]:
     try:
         mb.parse_record(broken)
         raise SystemExit(f"FAIL {why} accepted")
     except mb.MassBankError:
         print("ok   broken record raises:", why)
-print("ok   text records: plain, annotated and deprecated parse to the expected facts")
+print("ok   record files: annotated, deprecated, continuation and padded subtags parse as expected")
 print("all checks passed")
 PYEOF
 ```
 
-The checks: the record comes back with the requested accession, its licence, its InChIKey and a
-base peak at 130.0827 with relative intensity 999; the never-issued and the deprecated accessions
-raise `NotFound`; every InChIKey hit has that exact key and the licence filter separates the NC
-spectra from the rest; an empty search is `[]` while an undocumented parameter raises; five
-malformed answers (another accession, an unexpected string, an HTML page, a search row without
-an accession, a search without `data`) and an unknown licence raise `MassBankError`, never a
-result or `NotFound`; the same record read from its text file gives the same licence, key and
-exact peaks, the annotation block and the deprecation line parse, and a record with a dropped
-peak row, no terminator or a malformed tag line raises. Each check was confirmed to fail when
-the helper was deliberately broken in the corresponding way (twelve mutations, 2026-12-13).
+The checks: the record comes back with the requested accession, licence and InChIKey, and its
+API peaks are exactly the float32 values of its record file's peaks (same count, same order,
+same relative intensities); the never-issued and the deprecated accessions raise `NotFound`;
+InChIKey hits are unique, all carry that key, and the licence filter separates the NC spectra;
+an empty search is `[]`, while an undocumented parameter is answered with HTTP 400 and raises;
+twelve malformed answers or failing statuses and two bad licence inputs (unknown, conflicting)
+raise `MassBankError`, never a result or `NotFound`; the record files come back with the
+accessions asked for, the annotation block, an annotation continuation, a padded subtag and
+the deprecation line parse as expected, and seven kinds of broken record raise. Each check was
+confirmed to fail when the helper was deliberately broken in the corresponding way (twenty
+mutations, 2026-12-13).
 
 ## Sources
 
