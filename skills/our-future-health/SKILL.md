@@ -1,0 +1,975 @@
+---
+name: our-future-health
+description: Navigate Our Future Health, the UK cohort of 2.8 million consented adults, from its openly published documentation — what each data release contains and when, participant counts by data type, and the 1,209 variables of the v15 data dictionary with types, units and joins — and report how to apply for Trusted Research Environment access. Never fetches participant data.
+category: data
+license: CC-BY-4.0
+author: Heureka Labs
+version: 1.0.0
+tags: [our-future-health, cohort, epidemiology, controlled-access, public-data]
+covers: [our future health, ofh, uk cohort, trusted research environment, tre, dnanexus, data release, data dictionary, codings, questionnaire, clinic measurements, blood pressure, point of care lipids, lipids, clinical chemistry, plasma biomarkers, genotype array, imputed genotypes, genetic ancestry, polygenic risk score, linked health records, hospital episode statistics, cancer registry, national diabetes audit, death registration, lsoa, msoa, participant counts, access application, registered researcher]
+papers: [doi:10.1093/ije/dyaf171]
+access: [open, controlled]
+datasets: [https://ourfuturehealth.gitbook.io/our-future-health/llms.txt, https://ourfuturehealth.gitbook.io/our-future-health/data-releases/current-data-release.md, https://ourfuturehealth.gitbook.io/our-future-health/data-releases/2026-data-releases/release-15.md, https://a.storyblok.com/f/228028/x/f5648cb489/our_future_health_data_dictionary_v15.xlsx]
+allowed-tools: Read, Write, Edit, Bash
+verified:
+  date: 2026-12-13
+  against: Our Future Health documentation (GitBook Markdown pages and llms.txt, 59 index entries) and research site of 2026-12-13 / data release 15 (released 2026-12-03) / data dictionary v15 (137,448 bytes, last modified 2026-11-23, 1,209 variables in 8 sheets) / Python 3.14.6 standard library / macOS
+  executed: 4
+  unverified: 0
+---
+
+# Our Future Health — releases, data dictionary and the access route
+
+Our Future Health (OFH) is a UK research programme recruiting up to 5 million adults. Consented
+participants complete a baseline questionnaire; many attend a clinic appointment (blood pressure,
+anthropometry, a finger-prick lipid profile, a blood sample); a subset has genotype array data,
+imputed genotypes and polygenic risk scores; and most are linked to NHS England hospital, cancer,
+prescribing, diabetes-audit and death records.
+
+**Participant data is controlled.** It is analysed only inside the OFH Trusted Research
+Environment (TRE), a DNAnexus platform, by approved registered researchers. This skill works only
+on what OFH publishes openly: the documentation site, the release notes and the data dictionary.
+It tells you what exists, how big it is, how the tables join and how to apply. It never fetches,
+and cannot fetch, a participant's data.
+
+Use it to plan a study before applying: which variables exist, in which table, with which units
+and codings; how many participants have each data type in the current release; and what the
+application involves.
+
+## Terms of use
+
+The documentation and the dictionary are published openly for researchers, and the docs site
+offers a Markdown version of every page and an `llms.txt` index for agents. Neither carries an
+open-data licence: the research site says © Our Future Health, and no licence is stated on the
+dictionary or the docs. So read them, plan with them and cite them, but **do not redistribute**
+the dictionary or copy the documentation wholesale. Point readers to OFH's own pages instead.
+
+Access to participant data is governed separately, by the Registered Researcher Terms and
+Conditions and the Resource Terms and Conditions signed when applying (see
+[Requesting access](#requesting-access)).
+
+## The data model
+
+- **Releases.** Data reaches the TRE in numbered releases, listed from Release 4 (October 2023) to
+  Release 15 (3 December 2026). Each release has its own page. The current-release summary and the
+  Release 15 page list headline counts as bullets ("2,256,064 participants with completed baseline
+  health questionnaires"); older release pages state them in prose, which the helper does not
+  parse.
+- **Entities.** Each table in the TRE is an *entity*: `participant`, `questionnaire`,
+  `clinic_measurements`, `poct_lipid_profile`, `lipids_clinical_chemistry`, five geography tables
+  (`country_region`, `lsoa`, `msoa`, `data_zones`, `intermediate_zones`), fifteen NHS England linked
+  tables (`nhse_eng_inpat`, `nhse_eng_outpat`, `nhse_eng_ecds`, the cancer registry and pathway
+  tables, `nhse_eng_primcare_meds`, three National Diabetes Audit tables, `nhse_engwal_deaths`
+  and others), and the genetic datasets.
+- **Joins.** `participant.PID` is the global key. Every other table carries `PID` with
+  `referenced_entity_field = participant:PID` and `relationship = many_to_one`: all 24 of them in
+  the v15 dictionary. A participant can have many rows in a linked table.
+- **The data dictionary** is an Excel workbook, one sheet per data area. Seven sheets share one
+  13-column layout for table variables: `entity, name, type, primary_key_type, coding_name,
+  is_sparse_coding, is_multi_select, referenced_entity_field, relationship, folder_path, title,
+  units, description`. The `genetic_data` sheet has its own 14-column layout, describing files
+  (`file_name`, `vcf_field`, `level`) rather than table columns. Categorical variables name a
+  `coding_name`, whose values are in the separate codings workbook.
+- **Counts drift.** Every release adds participants. The figures on this page are dated; the
+  helper reads the live pages.
+
+Release 15, read 2026-12-13:
+
+| Data | Participants |
+|---|---|
+| Completed baseline questionnaire | 2,256,064 |
+| Geographical data | 2,213,747 |
+| Clinic measurements | 1,610,113 |
+| POCT lipid profile | 1,162,677 |
+| Lipids and clinical chemistry (plasma) | 265,990 |
+| Genotype array and imputed genotypes | 753,861 |
+| Linked to an NHS number (of whom 2,475,189 have at least one record) | 2,520,368 |
+
+## Find what a release contains
+
+Write the helper once (Python standard library only):
+
+```bash
+cat > ofh.py <<'PYEOF'
+"""Our Future Health open documentation: release pages, the docs index, the data dictionary.
+Standard library only. Reads what OFH publishes openly; never touches participant data."""
+import hashlib, http.client, json, os, re, socket, tempfile, time, urllib.error, urllib.request, zipfile
+import xml.etree.ElementTree as ET
+
+DOCS = "https://ourfuturehealth.gitbook.io/our-future-health"
+DATA_PAGE = "https://research.ourfuturehealth.org.uk/data-and-cohort/"
+UA = {"User-Agent": "heurekaskills-our-future-health/1.0 (python urllib)"}
+MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August",
+          "September", "October", "November", "December"]
+ENTITY_COLS = ["entity", "name", "type", "primary_key_type", "coding_name", "is_sparse_coding",
+               "is_multi_select", "referenced_entity_field", "relationship", "folder_path",
+               "title", "units", "description"]
+GENETIC_COLS = ["Dataset", "name", "type", "category", "entity", "file", "file_name",
+                "coding_name", "level", "field_type", "vcf_field", "units", "values", "description"]
+XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+
+
+class NotFound(Exception):
+    """The docs site answered with its own 'Page Not Found' page (served as HTTP 200)."""
+
+
+class RequestFailed(Exception):
+    """No usable answer: HTTP error, timeout, truncated or wrong-type body."""
+
+
+class LayoutChanged(Exception):
+    """The page or file no longer has the structure this helper parses. Re-read it by hand."""
+
+
+def fetch(url, kind, tries=3):
+    """Body of a complete 200 response. kind: 'md' or 'html' (text) or 'xlsx' (bytes)."""
+    last = None
+    for attempt in range(tries):
+        try:
+            with urllib.request.urlopen(urllib.request.Request(url, headers=UA), timeout=60) as r:
+                ctype = (r.headers.get("Content-Type") or "").split(";")[0].strip().lower()
+                length = r.headers.get("Content-Length")
+                body = r.read()
+                if length is not None and len(body) != int(length):
+                    raise RequestFailed(f"{url}: truncated body ({len(body)} of {length} bytes)")
+                headers = {k.lower(): v for k, v in r.headers.items()}
+            break
+        except urllib.error.HTTPError as e:
+            last = RequestFailed(f"{url}: HTTP {e.code}")
+            if e.code < 500 and e.code != 429:
+                raise last
+        except (urllib.error.URLError, socket.timeout, http.client.HTTPException, OSError) as e:
+            last = RequestFailed(f"{url}: {e}")
+        time.sleep(2 ** attempt)
+    else:
+        raise last
+    want = {"md": ("text/markdown", "text/plain"), "html": ("text/html",), "xlsx": (XLSX,)}[kind]
+    if ctype not in want:
+        raise RequestFailed(f"{url}: expected {want[0]}, got {ctype or 'no content type'}")
+    if kind == "xlsx":
+        if not body.startswith(b"PK"):
+            raise RequestFailed(f"{url}: not a zip/xlsx body")
+        return body, headers
+    try:
+        text = body.decode("utf-8")
+    except UnicodeDecodeError as e:
+        raise RequestFailed(f"{url}: not UTF-8 ({e})")
+    if kind == "md":
+        if text.lstrip().startswith("<"):
+            raise RequestFailed(f"{url}: HTML where Markdown was expected")
+        if re.search(r"^# Page Not Found\s*$", text, re.M):
+            raise NotFound(url)
+    return text
+
+
+ENTRY = re.compile(r"^(?P<indent> *)- \[(?P<title>[^\]]+)\]\((?P<url>https://[^)\s]+)\)(?::\s*(?P<desc>.+))?$")
+
+
+def index(text=None):
+    """The docs index (llms.txt) as rows: title, url, description, depth. Every line is accounted for."""
+    text = fetch(f"{DOCS}/llms.txt", "md") if text is None else text
+    lines, rows, seen_pages = text.splitlines(), [], False
+    for n, line in enumerate(lines, 1):
+        if not line.strip() or line.startswith("> "):
+            continue
+        if line == "# Our Future Health" and n == 1:
+            continue
+        if line == "## Pages":
+            seen_pages = True
+            continue
+        m = ENTRY.match(line)
+        if not m or not seen_pages or len(m["indent"]) % 2:
+            raise LayoutChanged(f"llms.txt line {n} not understood: {line[:80]!r}")
+        rows.append({"title": m["title"].strip(), "url": m["url"],
+                     "description": (m["desc"] or "").strip(), "depth": len(m["indent"]) // 2})
+    if not rows or not any(r["title"] == "Current data release" for r in rows):
+        raise LayoutChanged("llms.txt has no 'Current data release' entry")
+    return rows
+
+
+def page(url):
+    """A docs page as Markdown, without the index note GitBook prepends."""
+    if not (url.startswith(DOCS + "/") and url.endswith(".md")):
+        raise ValueError(f"not a docs Markdown URL: {url}")
+    text = fetch(url, "md")
+    return "\n".join(l for l in text.splitlines() if not l.startswith("> For the complete documentation index"))
+
+
+def _date(day, month, year):
+    if month not in MONTHS:
+        raise LayoutChanged(f"unknown month {month!r}")
+    return f"{int(year):04d}-{MONTHS.index(month) + 1:02d}-{int(day):02d}"
+
+
+COUNT = re.compile(r"^\* ([\d,]+) (participants? .+?)(?:&#x20;)?\s*$")
+
+
+def _counts(text, minimum=3):
+    out = [(int(m[1].replace(",", "")), m[2].strip()) for m in map(COUNT.match, text.splitlines()) if m]
+    if len(out) < minimum:
+        raise LayoutChanged(f"expected participant-count bullets, found {len(out)}")
+    return out
+
+
+def current_release(text=None):
+    """Release number, page URL, release date and headline counts from 'Current data release'."""
+    text = page(f"{DOCS}/data-releases/current-data-release.md") if text is None else text
+    m = re.search(r"The current data release is \[Release (\d+)\]\((https://[^)\s]+\.md)\) \(([A-Z][a-z]+) (\d{4})\)", text)
+    d = re.search(r"released on (?:the )?(\d{1,2})(?:st|nd|rd|th)? of ([A-Z][a-z]+) (\d{4})", text)
+    if not m or not d:
+        raise LayoutChanged("current-release page: release sentence or release date not found")
+    head = text.split("### [", 1)[0]  # headline section only, before the per-year lists
+    return {"number": int(m[1]), "url": m[2], "month": f"{m[3]} {m[4]}",
+            "released": _date(*d.groups()), "counts": _counts(head)}
+
+
+def release(number, rows=None):
+    """One release page, found through the index: its URL, release date and headline counts."""
+    rows = index() if rows is None else rows
+    hits = [r for r in rows if r["title"] == f"Release {number}"]
+    if len(hits) != 1:
+        raise NotFound(f"Release {number}: {len(hits)} index entries")
+    text = page(hits[0]["url"])
+    d = re.search(r"(?:available to researchers on|released on) (\d{1,2})(?:st|nd|rd|th)? (?:of )?([A-Z][a-z]+) (\d{4})", text)
+    if not d:
+        raise LayoutChanged(f"Release {number}: release date not found")
+    section = text.split("### What data is included", 1)
+    if len(section) != 2:
+        raise LayoutChanged(f"Release {number}: no 'What data is included' section")
+    return {"number": number, "url": hits[0]["url"], "released": _date(*d.groups()),
+            "counts": _counts(section[1].split("\n#", 1)[0], minimum=0)}  # older pages state counts in prose
+
+
+def dictionary_link(html=None):
+    """(version, URL) of the data dictionary linked from the research site's Data and cohort page."""
+    html = fetch(DATA_PAGE, "html") if html is None else html
+    links = sorted(set(re.findall(r'href="(https://[^"]+/our_future_health_data_dictionary_v(\d+)\.xlsx)"', html)))
+    if len(links) != 1:
+        raise LayoutChanged(f"expected one data-dictionary link, found {len(links)}")
+    return int(links[0][1]), links[0][0]
+
+
+def _sha(path):
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def download(url, path):
+    """Save an xlsx once: verified against its sidecar on reuse, replaced atomically on refresh."""
+    side = path + ".sha256.json"
+    if os.path.exists(path) and os.path.exists(side):
+        try:
+            meta = json.load(open(side))
+            if (isinstance(meta, dict) and meta.get("url") == url and meta.get("size") == os.path.getsize(path)
+                    and meta.get("sha256") == _sha(path) and zipfile.is_zipfile(path)):
+                return path
+        except (ValueError, OSError):
+            pass
+    body, headers = fetch(url, "xlsx")
+    fd, tmp = tempfile.mkstemp(dir=os.path.dirname(os.path.abspath(path)), suffix=".part")
+    tmp2 = None
+    try:
+        with os.fdopen(fd, "wb") as f:
+            f.write(body)
+        with zipfile.ZipFile(tmp) as z:
+            if "xl/workbook.xml" not in z.namelist() or z.testzip() is not None:
+                raise RequestFailed(f"{url}: damaged workbook")
+        meta = {"url": url, "size": len(body), "sha256": hashlib.sha256(body).hexdigest(),
+                "etag": headers.get("etag"), "last_modified": headers.get("last-modified")}
+        fd2, tmp2 = tempfile.mkstemp(dir=os.path.dirname(os.path.abspath(path)), suffix=".json")
+        with os.fdopen(fd2, "w") as f:
+            json.dump(meta, f)
+        os.replace(tmp, path)
+        os.replace(tmp2, side)
+    except zipfile.BadZipFile as e:
+        raise RequestFailed(f"{url}: not a valid workbook ({e})")
+    finally:
+        for t in (tmp, tmp2):
+            if t and os.path.exists(t):
+                os.unlink(t)
+    return path
+
+
+M = "{http://schemas.openxmlformats.org/spreadsheetml/2006/main}"
+REL = "{http://schemas.openxmlformats.org/officeDocument/2006/relationships}"
+
+
+def _col(ref):
+    n = 0
+    for ch in re.match(r"[A-Z]+", ref).group():
+        n = n * 26 + ord(ch) - 64
+    return n - 1
+
+
+def dictionary(path):
+    """Every documented variable as a dict: sheet plus that sheet's header fields. Header layout is checked."""
+    with zipfile.ZipFile(path) as z:
+        shared = []
+        if "xl/sharedStrings.xml" in z.namelist():
+            shared = ["".join(t.text or "" for t in si.iter(M + "t"))
+                      for si in ET.fromstring(z.read("xl/sharedStrings.xml"))]
+        rels = {r.get("Id"): r.get("Target") for r in ET.fromstring(z.read("xl/_rels/workbook.xml.rels"))}
+        out = []
+        for sheet in ET.fromstring(z.read("xl/workbook.xml")).find(M + "sheets"):
+            name = sheet.get("name")
+            grid = []
+            for row in ET.fromstring(z.read("xl/" + rels[sheet.get(REL + "id")])).iter(M + "row"):
+                cells = {}
+                for c in row.findall(M + "c"):
+                    v, t = c.find(M + "v"), c.get("t")
+                    if t == "s" and v is not None:
+                        val = shared[int(v.text)]
+                    elif t == "inlineStr":
+                        val = "".join(x.text or "" for x in c.iter(M + "t"))
+                    else:
+                        val = v.text if v is not None else None
+                    cells[_col(c.get("r"))] = (val or "").strip()
+                grid.append([cells.get(i, "") for i in range(max(cells, default=-1) + 1)])
+            if name == "README":
+                continue
+            header = [h for h in grid[0] if h] if grid else []
+            if header not in (ENTITY_COLS, GENETIC_COLS):
+                raise LayoutChanged(f"sheet {name!r}: header {header[:4]}... not a known layout")
+            for i, cells in enumerate(grid[1:], 2):
+                if not any(cells):
+                    continue
+                rec = dict(zip(header, cells + [""] * (len(header) - len(cells))))
+                if not rec["name"] or not rec["type"]:
+                    raise LayoutChanged(f"sheet {name!r} row {i}: missing name or type")
+                rec["sheet"] = name
+                out.append(rec)
+    if not out:
+        raise LayoutChanged("dictionary has no variables")
+    return out
+
+
+def find(fields, entity=None, text=None):
+    """Variables in one entity and/or whose name, title or description contains text (case-insensitive)."""
+    t = (text or "").lower()
+    return [f for f in fields
+            if (entity is None or f.get("entity") == entity)
+            and (not t or t in " ".join([f["name"], f.get("title", ""), f.get("description", "")]).lower())]
+PYEOF
+python3 -c "import ofh; print('helper ready')"
+```
+
+Three traps the helper handles:
+
+- **A missing page answers HTTP 200.** GitBook serves `# Page Not Found` as Markdown with status
+  200. `fetch` turns that into `NotFound`; a plain status check would read it as a real page.
+- **The headline counts are prose, not data.** The helper parses the bullet list under the
+  release sentence, and raises `LayoutChanged` if the sentence or the bullets move. It does not
+  guess.
+- **The dictionary link changes every release.** It is a hashed URL on OFH's file host, linked
+  from the research site's *Data and cohort* page. `dictionary_link()` finds it there and expects
+  exactly one.
+
+```python
+import ofh
+
+rows = ofh.index()
+cur = ofh.current_release()
+print(f"Release {cur['number']} ({cur['month']}), released {cur['released']}")
+for n, label in cur["counts"]:
+    print(f"  {n:>10,}  {label[:90]}")
+
+# the release page should agree with the summary page
+rel = ofh.release(cur["number"], rows)
+print("release page agrees:", rel["released"] == cur["released"]
+      and {c for c, _ in rel["counts"]} == {c for c, _ in cur["counts"]})
+
+# when did recent releases land?
+for n in range(cur["number"], cur["number"] - 4, -1):
+    print(f"  Release {n}: {ofh.release(n, rows)['released']}")
+```
+
+Output, 2026-12-13:
+
+```text
+Release 15 (December 2026), released 2026-12-03
+   2,256,064  participants with completed baseline health questionnaires
+   1,610,113  participants with clinic measurements data
+   1,162,677  participants with POCT lipid profile data
+     265,990  participants with lipids and clinical chemistry data
+   2,213,747  participants with geographical data
+     753,861  participants with genotype array data and imputed genotype data
+   2,520,368  participants successfully linked to an NHS number, of which 2,475,189 participants have at
+release page agrees: True
+  Release 15: 2026-12-03
+  Release 14: 2026-05-28
+  Release 13: 2025-12-11
+  Release 12: 2025-09-17
+```
+
+`release(n)` parses the release date for Release 5 onward. Release 4's page has no "What data is
+included" section and raises `LayoutChanged`; read it by hand.
+
+## Find variables in the data dictionary
+
+```python
+import collections, ofh
+
+version, url = ofh.dictionary_link()
+fields = ofh.dictionary(ofh.download(url, f"ofh_data_dictionary_v{version}.xlsx"))
+print(f"dictionary v{version}: {len(fields)} variables")
+for sheet, n in collections.Counter(f["sheet"] for f in fields).most_common():
+    print(f"  {sheet:28} {n}")
+
+# variables in one table, with units
+for f in ofh.find(fields, entity="lipids_clinical_chemistry")[2:6]:
+    print(f"  {f['name']:6} {f['type']:7} {f['units']:8} {f['description'][:60]}")
+
+# search across tables
+for f in ofh.find(fields, text="hba1c")[:4]:
+    print(f"  {f['entity']}.{f['name']}: {f['description'][:60]}")
+```
+
+Output, 2026-12-13:
+
+```text
+dictionary v15: 1209 variables
+  linked_nhse_health_records   659
+  questionnaire                359
+  genetic_data                 90
+  clinic_measurements          34
+  poct_lipid_profile           19
+  lipids_clinical_chemistry    18
+  participant_geographies      16
+  participant                  14
+  TC     float   mmol/L   Total cholesterol (TC) concentration in millimoles per litre
+  TG     float   mmol/L   Triglyceride (TG) concentration in millimoles per litre (mmo
+  HDL    float   mmol/L   High-Density Lipoprotein (HDL) cholesterol concentration in 
+  LDL    float   mmol/L   Low-Density Lipoprotein (LDL) cholesterol concentration in m
+  nhse_eng_nda_core.ALL_3_TREATMENT_TARGETS: Flag for whether the person met all 3 targets for HBA1c (58m
+  nhse_eng_nda_core.ALL_8_CARE_PROCESSES: Flag for whether the person received all 8 care processes in
+  nhse_eng_nda_core.CLEAN_MMOL_HBA1C_VALUE: Latest HbA1c reading during the period.
+  nhse_eng_nda_core.CLEAN_PERCENTAGE_HBA1C_VALUE: HBA1c value converted to HBA1c percentage
+```
+
+Search matches substrings, so `hba1c` finds flags *about* HbA1c as well as the measurement itself.
+Read the descriptions, and check `units`, before choosing a variable. The dictionary documents
+variables; it says nothing about how many participants have a non-missing value for each.
+
+## Requesting access
+
+Participant data is reached only through the TRE. The route, as published on OFH's
+[Apply to access the data](https://research.ourfuturehealth.org.uk/apply-to-access-the-data/) page
+(read 2026-12-13):
+
+1. **Create a researcher account** on the OFH researcher portal.
+2. **Become a registered researcher.** You must work for, or be a supervised student of, a
+   university, a charity, the NHS, or an organisation involved in health research, and the
+   organisation must meet OFH's eligible-organisations policy. The application asks for a form,
+   agreement to the Registered Researcher Terms and Conditions, and evidence of
+   information-governance training covering UK GDPR within the last 12 months. OFH aims to reply
+   within 2 weeks. Check OFH's list of countries from which access is accepted before applying.
+3. **Apply for the study.** The study application (data requested, plain-language summary,
+   collaborators, a signature from an authorised representative of the organisation) goes to
+   OFH's Access Board, which aims to reply within 60 days. Approved study summaries are published
+   on the HDR UK Innovation Gateway. Each collaborating organisation signs the Resource Terms and
+   Conditions. Access from outside the UK, the EEA and countries covered by UK adequacy
+   regulations may need an International Data Transfer Agreement.
+4. **Pay the access fee** once approved. For commercial research organisations the fee depends on
+   the type and size of the organisation; OFH's partnerships team quotes it.
+5. **Analyse in the TRE.** Data stays in the TRE. Annual study reports, a publication submission
+   form and an end-of-study declaration follow.
+
+The application text and signatures are the researcher's own; this skill drafts none of them. It
+can help find the variables to list in the study application.
+
+## Get the files
+
+| File | Where | Size (v15) | Notes |
+|---|---|---|---|
+| Docs index | `https://ourfuturehealth.gitbook.io/our-future-health/llms.txt` | ~16 KB | every docs page, with a description |
+| Current release summary | `…/our-future-health/data-releases/current-data-release.md` | ~4 KB | names the current release and its counts |
+| Data dictionary | linked from [Data and cohort](https://research.ourfuturehealth.org.uk/data-and-cohort/) | 137 KB | xlsx; one sheet per data area |
+| Codings | linked from the same page | 13.5 MB | xlsx; the values of every `coding_name` |
+| Self-reported disease and medication prevalence | linked from the same page | — | xlsx summary tables |
+| Synthetic data generator | [github.com/ourfuturehealth/ofh-synthetic-data-generator](https://github.com/ourfuturehealth/ofh-synthetic-data-generator) | — | not statistically representative |
+
+The Data and cohort page is HTML. It is not in `datasets:`, because the nightly link check reads
+an HTML answer as a login page; Try it fetches it live, so a broken page fails Try it.
+
+## Joining to other skills
+
+- **uk-biobank**: the other large UK cohort. Its field catalogue is open and its participant data
+  controlled, like OFH's. Variable names differ; join on concepts, never on names.
+- **all-of-us**: the US equivalent, also analysed in a controlled cloud workbench.
+- **dbgap**: US controlled-access studies. OFH data is not on dbGaP.
+
+## Try it
+
+**Data:** OFH's live documentation pages, the research site's Data and cohort page and the data
+dictionary it links. **Run:** the block writes its own copy of the helper and the checks into a
+fresh directory. **Expect:** the invariants below hold across releases; a new release changes the
+counts, not the checks. If the dictionary lags behind a new release, Try it says so and fails:
+that is drift to report, not a bug in the skill.
+
+```bash
+d=$(mktemp -d) || exit 1; cd "$d" || exit 1
+cat > ofh.py <<'PYEOF'
+"""Our Future Health open documentation: release pages, the docs index, the data dictionary.
+Standard library only. Reads what OFH publishes openly; never touches participant data."""
+import hashlib, http.client, json, os, re, socket, tempfile, time, urllib.error, urllib.request, zipfile
+import xml.etree.ElementTree as ET
+
+DOCS = "https://ourfuturehealth.gitbook.io/our-future-health"
+DATA_PAGE = "https://research.ourfuturehealth.org.uk/data-and-cohort/"
+UA = {"User-Agent": "heurekaskills-our-future-health/1.0 (python urllib)"}
+MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August",
+          "September", "October", "November", "December"]
+ENTITY_COLS = ["entity", "name", "type", "primary_key_type", "coding_name", "is_sparse_coding",
+               "is_multi_select", "referenced_entity_field", "relationship", "folder_path",
+               "title", "units", "description"]
+GENETIC_COLS = ["Dataset", "name", "type", "category", "entity", "file", "file_name",
+                "coding_name", "level", "field_type", "vcf_field", "units", "values", "description"]
+XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+
+
+class NotFound(Exception):
+    """The docs site answered with its own 'Page Not Found' page (served as HTTP 200)."""
+
+
+class RequestFailed(Exception):
+    """No usable answer: HTTP error, timeout, truncated or wrong-type body."""
+
+
+class LayoutChanged(Exception):
+    """The page or file no longer has the structure this helper parses. Re-read it by hand."""
+
+
+def fetch(url, kind, tries=3):
+    """Body of a complete 200 response. kind: 'md' or 'html' (text) or 'xlsx' (bytes)."""
+    last = None
+    for attempt in range(tries):
+        try:
+            with urllib.request.urlopen(urllib.request.Request(url, headers=UA), timeout=60) as r:
+                ctype = (r.headers.get("Content-Type") or "").split(";")[0].strip().lower()
+                length = r.headers.get("Content-Length")
+                body = r.read()
+                if length is not None and len(body) != int(length):
+                    raise RequestFailed(f"{url}: truncated body ({len(body)} of {length} bytes)")
+                headers = {k.lower(): v for k, v in r.headers.items()}
+            break
+        except urllib.error.HTTPError as e:
+            last = RequestFailed(f"{url}: HTTP {e.code}")
+            if e.code < 500 and e.code != 429:
+                raise last
+        except (urllib.error.URLError, socket.timeout, http.client.HTTPException, OSError) as e:
+            last = RequestFailed(f"{url}: {e}")
+        time.sleep(2 ** attempt)
+    else:
+        raise last
+    want = {"md": ("text/markdown", "text/plain"), "html": ("text/html",), "xlsx": (XLSX,)}[kind]
+    if ctype not in want:
+        raise RequestFailed(f"{url}: expected {want[0]}, got {ctype or 'no content type'}")
+    if kind == "xlsx":
+        if not body.startswith(b"PK"):
+            raise RequestFailed(f"{url}: not a zip/xlsx body")
+        return body, headers
+    try:
+        text = body.decode("utf-8")
+    except UnicodeDecodeError as e:
+        raise RequestFailed(f"{url}: not UTF-8 ({e})")
+    if kind == "md":
+        if text.lstrip().startswith("<"):
+            raise RequestFailed(f"{url}: HTML where Markdown was expected")
+        if re.search(r"^# Page Not Found\s*$", text, re.M):
+            raise NotFound(url)
+    return text
+
+
+ENTRY = re.compile(r"^(?P<indent> *)- \[(?P<title>[^\]]+)\]\((?P<url>https://[^)\s]+)\)(?::\s*(?P<desc>.+))?$")
+
+
+def index(text=None):
+    """The docs index (llms.txt) as rows: title, url, description, depth. Every line is accounted for."""
+    text = fetch(f"{DOCS}/llms.txt", "md") if text is None else text
+    lines, rows, seen_pages = text.splitlines(), [], False
+    for n, line in enumerate(lines, 1):
+        if not line.strip() or line.startswith("> "):
+            continue
+        if line == "# Our Future Health" and n == 1:
+            continue
+        if line == "## Pages":
+            seen_pages = True
+            continue
+        m = ENTRY.match(line)
+        if not m or not seen_pages or len(m["indent"]) % 2:
+            raise LayoutChanged(f"llms.txt line {n} not understood: {line[:80]!r}")
+        rows.append({"title": m["title"].strip(), "url": m["url"],
+                     "description": (m["desc"] or "").strip(), "depth": len(m["indent"]) // 2})
+    if not rows or not any(r["title"] == "Current data release" for r in rows):
+        raise LayoutChanged("llms.txt has no 'Current data release' entry")
+    return rows
+
+
+def page(url):
+    """A docs page as Markdown, without the index note GitBook prepends."""
+    if not (url.startswith(DOCS + "/") and url.endswith(".md")):
+        raise ValueError(f"not a docs Markdown URL: {url}")
+    text = fetch(url, "md")
+    return "\n".join(l for l in text.splitlines() if not l.startswith("> For the complete documentation index"))
+
+
+def _date(day, month, year):
+    if month not in MONTHS:
+        raise LayoutChanged(f"unknown month {month!r}")
+    return f"{int(year):04d}-{MONTHS.index(month) + 1:02d}-{int(day):02d}"
+
+
+COUNT = re.compile(r"^\* ([\d,]+) (participants? .+?)(?:&#x20;)?\s*$")
+
+
+def _counts(text, minimum=3):
+    out = [(int(m[1].replace(",", "")), m[2].strip()) for m in map(COUNT.match, text.splitlines()) if m]
+    if len(out) < minimum:
+        raise LayoutChanged(f"expected participant-count bullets, found {len(out)}")
+    return out
+
+
+def current_release(text=None):
+    """Release number, page URL, release date and headline counts from 'Current data release'."""
+    text = page(f"{DOCS}/data-releases/current-data-release.md") if text is None else text
+    m = re.search(r"The current data release is \[Release (\d+)\]\((https://[^)\s]+\.md)\) \(([A-Z][a-z]+) (\d{4})\)", text)
+    d = re.search(r"released on (?:the )?(\d{1,2})(?:st|nd|rd|th)? of ([A-Z][a-z]+) (\d{4})", text)
+    if not m or not d:
+        raise LayoutChanged("current-release page: release sentence or release date not found")
+    head = text.split("### [", 1)[0]  # headline section only, before the per-year lists
+    return {"number": int(m[1]), "url": m[2], "month": f"{m[3]} {m[4]}",
+            "released": _date(*d.groups()), "counts": _counts(head)}
+
+
+def release(number, rows=None):
+    """One release page, found through the index: its URL, release date and headline counts."""
+    rows = index() if rows is None else rows
+    hits = [r for r in rows if r["title"] == f"Release {number}"]
+    if len(hits) != 1:
+        raise NotFound(f"Release {number}: {len(hits)} index entries")
+    text = page(hits[0]["url"])
+    d = re.search(r"(?:available to researchers on|released on) (\d{1,2})(?:st|nd|rd|th)? (?:of )?([A-Z][a-z]+) (\d{4})", text)
+    if not d:
+        raise LayoutChanged(f"Release {number}: release date not found")
+    section = text.split("### What data is included", 1)
+    if len(section) != 2:
+        raise LayoutChanged(f"Release {number}: no 'What data is included' section")
+    return {"number": number, "url": hits[0]["url"], "released": _date(*d.groups()),
+            "counts": _counts(section[1].split("\n#", 1)[0], minimum=0)}  # older pages state counts in prose
+
+
+def dictionary_link(html=None):
+    """(version, URL) of the data dictionary linked from the research site's Data and cohort page."""
+    html = fetch(DATA_PAGE, "html") if html is None else html
+    links = sorted(set(re.findall(r'href="(https://[^"]+/our_future_health_data_dictionary_v(\d+)\.xlsx)"', html)))
+    if len(links) != 1:
+        raise LayoutChanged(f"expected one data-dictionary link, found {len(links)}")
+    return int(links[0][1]), links[0][0]
+
+
+def _sha(path):
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def download(url, path):
+    """Save an xlsx once: verified against its sidecar on reuse, replaced atomically on refresh."""
+    side = path + ".sha256.json"
+    if os.path.exists(path) and os.path.exists(side):
+        try:
+            meta = json.load(open(side))
+            if (isinstance(meta, dict) and meta.get("url") == url and meta.get("size") == os.path.getsize(path)
+                    and meta.get("sha256") == _sha(path) and zipfile.is_zipfile(path)):
+                return path
+        except (ValueError, OSError):
+            pass
+    body, headers = fetch(url, "xlsx")
+    fd, tmp = tempfile.mkstemp(dir=os.path.dirname(os.path.abspath(path)), suffix=".part")
+    tmp2 = None
+    try:
+        with os.fdopen(fd, "wb") as f:
+            f.write(body)
+        with zipfile.ZipFile(tmp) as z:
+            if "xl/workbook.xml" not in z.namelist() or z.testzip() is not None:
+                raise RequestFailed(f"{url}: damaged workbook")
+        meta = {"url": url, "size": len(body), "sha256": hashlib.sha256(body).hexdigest(),
+                "etag": headers.get("etag"), "last_modified": headers.get("last-modified")}
+        fd2, tmp2 = tempfile.mkstemp(dir=os.path.dirname(os.path.abspath(path)), suffix=".json")
+        with os.fdopen(fd2, "w") as f:
+            json.dump(meta, f)
+        os.replace(tmp, path)
+        os.replace(tmp2, side)
+    except zipfile.BadZipFile as e:
+        raise RequestFailed(f"{url}: not a valid workbook ({e})")
+    finally:
+        for t in (tmp, tmp2):
+            if t and os.path.exists(t):
+                os.unlink(t)
+    return path
+
+
+M = "{http://schemas.openxmlformats.org/spreadsheetml/2006/main}"
+REL = "{http://schemas.openxmlformats.org/officeDocument/2006/relationships}"
+
+
+def _col(ref):
+    n = 0
+    for ch in re.match(r"[A-Z]+", ref).group():
+        n = n * 26 + ord(ch) - 64
+    return n - 1
+
+
+def dictionary(path):
+    """Every documented variable as a dict: sheet plus that sheet's header fields. Header layout is checked."""
+    with zipfile.ZipFile(path) as z:
+        shared = []
+        if "xl/sharedStrings.xml" in z.namelist():
+            shared = ["".join(t.text or "" for t in si.iter(M + "t"))
+                      for si in ET.fromstring(z.read("xl/sharedStrings.xml"))]
+        rels = {r.get("Id"): r.get("Target") for r in ET.fromstring(z.read("xl/_rels/workbook.xml.rels"))}
+        out = []
+        for sheet in ET.fromstring(z.read("xl/workbook.xml")).find(M + "sheets"):
+            name = sheet.get("name")
+            grid = []
+            for row in ET.fromstring(z.read("xl/" + rels[sheet.get(REL + "id")])).iter(M + "row"):
+                cells = {}
+                for c in row.findall(M + "c"):
+                    v, t = c.find(M + "v"), c.get("t")
+                    if t == "s" and v is not None:
+                        val = shared[int(v.text)]
+                    elif t == "inlineStr":
+                        val = "".join(x.text or "" for x in c.iter(M + "t"))
+                    else:
+                        val = v.text if v is not None else None
+                    cells[_col(c.get("r"))] = (val or "").strip()
+                grid.append([cells.get(i, "") for i in range(max(cells, default=-1) + 1)])
+            if name == "README":
+                continue
+            header = [h for h in grid[0] if h] if grid else []
+            if header not in (ENTITY_COLS, GENETIC_COLS):
+                raise LayoutChanged(f"sheet {name!r}: header {header[:4]}... not a known layout")
+            for i, cells in enumerate(grid[1:], 2):
+                if not any(cells):
+                    continue
+                rec = dict(zip(header, cells + [""] * (len(header) - len(cells))))
+                if not rec["name"] or not rec["type"]:
+                    raise LayoutChanged(f"sheet {name!r} row {i}: missing name or type")
+                rec["sheet"] = name
+                out.append(rec)
+    if not out:
+        raise LayoutChanged("dictionary has no variables")
+    return out
+
+
+def find(fields, entity=None, text=None):
+    """Variables in one entity and/or whose name, title or description contains text (case-insensitive)."""
+    t = (text or "").lower()
+    return [f for f in fields
+            if (entity is None or f.get("entity") == entity)
+            and (not t or t in " ".join([f["name"], f.get("title", ""), f.get("description", "")]).lower())]
+PYEOF
+cat > checks.py <<'PYEOF'
+"""Try it checks for the our-future-health skill: live invariants, then stubbed failure paths."""
+import io, json, os, re, sys, tempfile, zipfile
+import ofh
+
+ok = lambda msg: print("ok  ", msg)
+
+
+def expect(exc, fn, why):
+    try:
+        fn()
+    except exc:
+        ok(why)
+        return
+    except Exception as e:
+        raise SystemExit(f"FAIL {why}: raised {type(e).__name__}: {e}")
+    raise SystemExit(f"FAIL {why}: nothing raised")
+
+
+def check(cond, why):
+    if not cond:
+        raise SystemExit(f"FAIL {why}")
+    ok(why)
+
+
+# ---- live -------------------------------------------------------------------------------------------
+rows = ofh.index()
+cur = ofh.current_release()
+n = cur["number"]
+entry = [r for r in rows if r["title"] == f"Release {n}"]
+check(n >= 15 and re.fullmatch(r"\d{4}-\d{2}-\d{2}", cur["released"]), f"current release {n}, released {cur['released']}")
+check(all(r["url"].startswith(ofh.DOCS + "/") for r in rows) and len(entry) == 1 and entry[0]["url"] == cur["url"],
+      "every index link is on the docs site, and the index's Release entry is the page the current-release page names")
+check(len(cur["counts"]) >= 5 and any("genotype" in label for _, label in cur["counts"]),
+      f"{len(cur['counts'])} headline counts, one of them for genotype data")
+rel = ofh.release(n, rows)
+check(rel["released"] == cur["released"] and {c for c, _ in rel["counts"]} == {c for c, _ in cur["counts"]},
+      "the release page carries the same date and the same headline counts")
+expect(ofh.NotFound, lambda: ofh.page(f"{ofh.DOCS}/data-releases/2026-data-releases/release-99.md"),
+       "a missing page (HTTP 200 'Page Not Found') raises NotFound")
+v, url = ofh.dictionary_link()
+check(v == n, f"the linked data dictionary is v{v}, matching release {n}")
+work = tempfile.mkdtemp()
+fields = ofh.dictionary(ofh.download(url, os.path.join(work, f"dict_v{v}.xlsx")))
+sheets = {f["sheet"] for f in fields}
+check(len(fields) >= 1000 and {"participant", "questionnaire", "genetic_data"} <= sheets,
+      f"{len(fields)} variables across {len(sheets)} sheets")
+pid = [f for f in fields if f.get("entity") == "participant" and f["name"] == "PID"]
+check(len(pid) == 1 and pid[0]["primary_key_type"] == "global", "participant.PID is the global key")
+ents = {f["entity"] for f in fields if f["sheet"] != "genetic_data"} - {"participant"}
+joined = {e for e in ents if sum(1 for f in fields if f.get("entity") == e and f["name"] == "PID"
+                                 and f["referenced_entity_field"] == "participant:PID" and f["relationship"] == "many_to_one") == 1}
+check(ents and joined == ents, f"all {len(ents)} other tables join to participant on PID (many_to_one)")
+tc = [f for f in ofh.find(fields, entity="lipids_clinical_chemistry") if f["name"] == "TC"]
+check(len(tc) == 1 and tc[0]["units"] == "mmol/L", "lipids_clinical_chemistry.TC is documented in mmol/L")
+
+# ---- stubbed failure paths -----------------------------------------------------------------------------
+real_fetch = ofh.fetch
+
+
+class Resp(io.BytesIO):
+    def __init__(self, body, ctype, length=None):
+        super().__init__(body)
+        self.headers = {"Content-Type": ctype}
+        if length is not None:
+            self.headers["Content-Length"] = str(length)
+        self.status = 200
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        return False
+
+
+def with_urlopen(resp, fn):
+    real = ofh.urllib.request.urlopen
+    ofh.urllib.request.urlopen = lambda *a, **k: resp
+    try:
+        return fn()
+    finally:
+        ofh.urllib.request.urlopen = real
+
+
+expect(ofh.RequestFailed, lambda: with_urlopen(Resp(b"<!doctype html><p>hi", "text/html"),
+       lambda: ofh.fetch(ofh.DOCS + "/x.md", "md")), "HTML served for a Markdown page raises RequestFailed")
+expect(ofh.RequestFailed, lambda: with_urlopen(Resp(b"# Release 15", "application/octet-stream"),
+       lambda: ofh.fetch(ofh.DOCS + "/x.md", "md")), "a body with the wrong content type raises RequestFailed")
+expect(ofh.RequestFailed, lambda: with_urlopen(Resp(b"<html><body>error</body></html>", "text/markdown"),
+       lambda: ofh.fetch(ofh.DOCS + "/x.md", "md")), "an HTML body labelled as Markdown raises RequestFailed")
+expect(ofh.RequestFailed, lambda: with_urlopen(Resp(b"# Release", "text/markdown", length=500),
+       lambda: ofh.fetch(ofh.DOCS + "/x.md", "md")), "a truncated body raises RequestFailed")
+expect(ofh.RequestFailed, lambda: with_urlopen(Resp(b"not a zip", ofh.XLSX),
+       lambda: ofh.fetch("https://example.org/d.xlsx", "xlsx")), "a non-zip body for an xlsx raises RequestFailed")
+good_index = "# Our Future Health\n\n## Pages\n\n- [Current data release](https://ourfuturehealth.gitbook.io/our-future-health/x.md): y\n"
+check(len(ofh.index(good_index)) == 1, "a minimal well-formed index parses")
+expect(ofh.LayoutChanged, lambda: ofh.index(good_index + "Something new\n"), "an unknown index line raises LayoutChanged")
+expect(ofh.LayoutChanged, lambda: ofh.index(good_index.replace("Current data release", "Releases")),
+       "an index without 'Current data release' raises LayoutChanged")
+page_ok = ("The current data release is [Release 16](https://ourfuturehealth.gitbook.io/our-future-health/r.md) (May 2027).\n"
+           "It was released on 2nd of May 2027 and includes:\n\n* 1 participants a\n* 2 participants b\n* 3 participants c\n")
+check(ofh.current_release(page_ok)["released"] == "2027-05-02", "a well-formed current-release page parses")
+expect(ofh.LayoutChanged, lambda: ofh.current_release(page_ok.replace("current data release is", "latest is")),
+       "a current-release page without the release sentence raises LayoutChanged")
+expect(ofh.LayoutChanged, lambda: ofh.current_release(page_ok.replace("* 3 participants c\n", "")),
+       "fewer than three headline counts raises LayoutChanged")
+one = '<a href="https://a.storyblok.com/f/1/x/aa/our_future_health_data_dictionary_v16.xlsx">'
+check(ofh.dictionary_link(one) == (16, "https://a.storyblok.com/f/1/x/aa/our_future_health_data_dictionary_v16.xlsx"),
+      "one dictionary link parses")
+expect(ofh.LayoutChanged, lambda: ofh.dictionary_link(""), "no dictionary link raises LayoutChanged")
+expect(ofh.LayoutChanged, lambda: ofh.dictionary_link(one + one.replace("v16", "v17")),
+       "two dictionary links raise LayoutChanged")
+expect(ValueError, lambda: ofh.page("https://example.org/x.md"), "page() refuses a URL off the docs site")
+
+
+def make_xlsx(path, header, rows):
+    cell = lambda ref, v: f'<c r="{ref}" t="inlineStr"><is><t>{v}</t></is></c>'
+    col = lambda i: chr(65 + i)
+    body = "".join(f'<row r="{r + 1}">' + "".join(cell(f"{col(i)}{r + 1}", v) for i, v in enumerate(vals)) + "</row>"
+                   for r, vals in enumerate([header] + rows))
+    ns = 'xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"'
+    with zipfile.ZipFile(path, "w") as z:
+        z.writestr("xl/workbook.xml", f'<workbook {ns}><sheets><sheet name="participant" sheetId="1" r:id="rId1"/></sheets></workbook>')
+        z.writestr("xl/_rels/workbook.xml.rels", '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+                   '<Relationship Id="rId1" Target="worksheets/sheet1.xml"/></Relationships>')
+        z.writestr("xl/worksheets/sheet1.xml", f'<worksheet {ns}><sheetData>{body}</sheetData></worksheet>')
+
+
+x = os.path.join(work, "stub.xlsx")
+make_xlsx(x, ofh.ENTITY_COLS, [["participant", "PID", "string", "global"] + [""] * 9])
+check(len(ofh.dictionary(x)) == 1, "a minimal well-formed dictionary parses")
+make_xlsx(x, ofh.ENTITY_COLS[:-1] + ["notes"], [["participant", "PID", "string"]])
+expect(ofh.LayoutChanged, lambda: ofh.dictionary(x), "a changed sheet header raises LayoutChanged")
+make_xlsx(x, ofh.ENTITY_COLS, [["participant", "", "string"]])
+expect(ofh.LayoutChanged, lambda: ofh.dictionary(x), "a variable row without a name raises LayoutChanged")
+
+# cache: a corrupt cached copy is replaced; a failed refresh leaves the existing file alone
+target = os.path.join(work, "cache.xlsx")
+make_xlsx(target, ofh.ENTITY_COLS, [["participant", "PID", "string", "global"] + [""] * 9])
+good = open(target, "rb").read()
+ofh.fetch = lambda u, kind, tries=3: (good, {"etag": "e1"})
+ofh.download("https://example.org/c.xlsx", target)
+with open(target, "r+b") as f:
+    f.seek(40)
+    f.write(b"XX")
+ofh.download("https://example.org/c.xlsx", target)
+check(open(target, "rb").read() == good, "a corrupt cached copy (hash mismatch) is downloaded again")
+with open(target, "r+b") as f:
+    f.seek(40)
+    f.write(b"YY")
+damaged = open(target, "rb").read()
+
+
+def fail(*a, **k):
+    raise ofh.RequestFailed("stub outage")
+
+
+ofh.fetch = fail
+expect(ofh.RequestFailed, lambda: ofh.download("https://example.org/c.xlsx", target), "a failed refresh raises RequestFailed")
+check(open(target, "rb").read() == damaged and not [p for p in os.listdir(work) if p.endswith((".part",))],
+      "and leaves the existing file and no temp file behind")
+ofh.fetch = real_fetch
+print("all checks passed")
+PYEOF
+PYTHONDONTWRITEBYTECODE=1 python3 -B checks.py
+```
+
+Expected output (the release number, date and counts in the first lines are dated observations):
+
+```text
+ok   current release 15, released 2026-12-03
+ok   every index link is on the docs site, and the index's Release entry is the page the current-release page names
+ok   7 headline counts, one of them for genotype data
+ok   the release page carries the same date and the same headline counts
+ok   a missing page (HTTP 200 'Page Not Found') raises NotFound
+ok   the linked data dictionary is v15, matching release 15
+ok   1209 variables across 8 sheets
+ok   participant.PID is the global key
+ok   all 24 other tables join to participant on PID (many_to_one)
+ok   lipids_clinical_chemistry.TC is documented in mmol/L
+...
+all checks passed
+```
+
+Each guard in the helper was broken in turn (16 mutations: truncation, content type, zip magic,
+HTML labelled as Markdown, Page Not Found, unknown index line, missing current-release entry,
+missing release sentence, too few counts, more than one dictionary link, sheet header, nameless
+row, cache hash, deleting the cache before a refresh, the docs-URL guard and the release date).
+Try it failed on every one.
+
+## Sources
+
+- Our Future Health documentation: <https://ourfuturehealth.gitbook.io/our-future-health/welcome>
+- Current data release: <https://ourfuturehealth.gitbook.io/our-future-health/data-releases/current-data-release>
+- Data and cohort (dictionary and codings): <https://research.ourfuturehealth.org.uk/data-and-cohort/>
+- Apply to access the data: <https://research.ourfuturehealth.org.uk/apply-to-access-the-data/>
+- TRE documentation (DNAnexus): <https://dnanexus.gitbook.io/ofh>
+- Cohort profile: Our Future Health. *International Journal of Epidemiology* 54(6), 2025.
+  doi:10.1093/ije/dyaf171
