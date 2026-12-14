@@ -112,9 +112,11 @@ past the requested length, so a misbehaving server cannot make it download the w
 
 **Tying the bytes to the pinned archive.** Before reading any member the helper checks the
 record: version 1.0.0, licence `cc-by-4.0`, one file of the pinned name, size and md5. Zenodo
-sends no `ETag` on range replies, so the helper also hashes the zip's central directory (its
-last 136,330 bytes, which hold every member's name, size and CRC-32) and requires the pinned
-SHA-256. Every member is then CRC-checked against that directory. A newer version, or bytes
+sends no `ETag` on range replies, so the helper fetches the zip's central directory and end
+record (its last 136,330 bytes, which hold every member's name, size and CRC-32) in one request,
+checks it against the pinned SHA-256, and only then lets `zipfile` parse it, from that verified
+copy in memory: the parser never sees a second, possibly different, reply for those bytes.
+Every member is then CRC-checked against that directory. A newer version, or bytes
 from a different archive, stop with an error instead of silently changing which rows the
 splits point at.
 
@@ -134,9 +136,10 @@ RECORD = "https://zenodo.org/api/records/22920452"
 ZIP = RECORD + "/files/v-1.0.0.zip/content"
 PIN = {"version": "1.0.0", "key": "v-1.0.0.zip", "size": 861243889,
        "md5": "3b66f33df039f4ff306019f73ea9efe9", "license": "cc-by-4.0",
-       # SHA-256 of the zip's central directory and end record (its last 136,330 bytes),
-       # which hold every member's name, size and CRC-32. Zenodo sends no ETag on range
-       # replies, so this is what ties the bytes we read to the pinned archive.
+       # The zip's central directory and end record start at cd_offset (its last 136,330
+       # bytes) and hold every member's name, size and CRC-32. Zenodo sends no ETag on range
+       # replies, so this SHA-256 is what ties the bytes we read to the pinned archive.
+       "cd_offset": 861107559,
        "cd_sha256": "63efe6d04cffecbae96eda87228355b596cf04635caa8f2690875f29f1a82f0a"}
 PREFIX = "v-1.0.0/"
 CACHE = os.environ.get("PDO_CACHE", os.path.join(os.getcwd(), "pdo_cache"))
@@ -203,10 +206,12 @@ def record():
 
 
 class RangeFile(io.RawIOBase):
-    """A read-only, seekable view of the remote zip; every read is one capped Range request."""
+    """A read-only, seekable view of the remote zip. Reads inside the verified tail come from
+    memory; every other read is one capped Range request."""
 
-    def __init__(self, url=ZIP, size=PIN["size"]):
-        self.url, self.size, self.pos = url, size, 0
+    def __init__(self, url=ZIP):
+        self.url, self.size, self.pos = url, PIN["size"], 0
+        self.tail_start, self.tail = self.size, b""
 
     def readable(self): return True
     def seekable(self): return True
@@ -221,8 +226,20 @@ class RangeFile(io.RawIOBase):
     def readinto(self, buf):
         if self.pos >= self.size or not len(buf):
             return 0
-        a, n = self.pos, min(len(buf), self.size - self.pos)
-        b = a + n - 1
+        a = self.pos
+        if a >= self.tail_start:                 # verified bytes, never re-requested
+            n = min(len(buf), self.size - a)
+            buf[:n] = self.tail[a - self.tail_start:a - self.tail_start + n]
+            self.pos += n
+            return n
+        n = min(len(buf), self.tail_start - a)   # stop at the verified tail
+        data = self.fetch(a, a + n - 1)
+        buf[:n] = data
+        self.pos += n
+        return n
+
+    def fetch(self, a, b):
+        n = b - a + 1
         def go():
             with _open(self.url, {"Range": f"bytes={a}-{b}"}) as r:
                 if r.status != 206:
@@ -236,10 +253,7 @@ class RangeFile(io.RawIOBase):
                 if len(data) < n:               # a short body: the connection dropped; retried
                     raise ConnectionError(f"range {a}-{b}: {len(data)} of {n} bytes")
                 return data
-        data = _retry(go, f"range {a}-{b}")
-        buf[:n] = data
-        self.pos += n
-        return n
+        return _retry(go, f"range {a}-{b}")
 
 
 _ZIP = None
@@ -251,15 +265,18 @@ def archive():
     if _ZIP is not None:
         return _ZIP
     record()
-    fh = io.BufferedReader(RangeFile(), buffer_size=1 << 20)
-    try:
-        zf = zipfile.ZipFile(fh)
-    except zipfile.BadZipFile as e:
-        raise PDOError(f"not a readable zip: {e}") from e
-    fh.seek(zf.start_dir)
-    tail = fh.read()
+    rf = RangeFile()
+    start = PIN["cd_offset"]
+    tail = rf.fetch(start, rf.size - 1)          # hash first ...
     if hashlib.sha256(tail).hexdigest() != PIN["cd_sha256"]:
         raise PDOError("the zip's central directory is not the pinned archive's")
+    rf.tail_start, rf.tail = start, tail         # ... then parse only the verified bytes
+    try:
+        zf = zipfile.ZipFile(io.BufferedReader(rf, buffer_size=1 << 20))
+    except zipfile.BadZipFile as e:
+        raise PDOError(f"not a readable zip: {e}") from e
+    if zf.start_dir != start:
+        raise PDOError(f"central directory at {zf.start_dir}, pinned at {start}")
     _ZIP = zf
     return zf
 
@@ -381,6 +398,15 @@ def models():
     return set(ids)
 
 
+def split_models(name):
+    """What a split file may contain, from its name: 'organoid', 'cell line' or 'mixed'."""
+    if name.startswith("ccl_split_") or name.endswith("_ccl_ids.txt"):
+        return "cell line"
+    if "_ccl_split_" in name:
+        return "mixed"                           # a PDO training set combined with cell lines
+    return "organoid"                            # {study}_pdo_ids and {study}_split_{j}_{p}_ids
+
+
 def split(kind, name, rows, study=None):
     """Row positions (0-based, into response()'s rows) from one split file, checked."""
     if kind not in ("random", "cancer-blind"):
@@ -398,6 +424,11 @@ def split(kind, name, rows, study=None):
         raise PDOError(f"{name}: position past the {len(rows)} rows of response.tsv")
     if study is not None and any(rows[i]["source"] != study for i in ids):
         raise PDOError(f"{name}: rows from outside {study!r}")
+    models = split_models(name)
+    if models != "mixed":
+        cell = [rows[i]["improve_sample_id"].startswith("ACH-") for i in ids]
+        if (models == "cell line" and not all(cell)) or (models == "organoid" and any(cell)):
+            raise PDOError(f"{name}: a {models} split holds rows of the other kind")
     return ids
 EOF
 python3 -c "import pdo; print('pdo helper ready')"
@@ -427,7 +458,9 @@ print("Pilot 1 split 0 test:", len(test), "rows; first:", sample["improve_sample
 ```
 
 `split(..., study=...)` refuses an empty file, a position past the table, and any row from a
-different study. On 2026-12-14 this printed:
+different study. It also checks each row's model type against the file's kind: `*_pdo_ids` and
+`{study}_split_{j}_{train|val|test}_ids` must hold only organoid rows, `*_ccl_ids` and
+`ccl_split_*` only `ACH-` cell lines, and the combined `*_ccl_split_*_train_ids` may hold both. On 2026-12-14 this printed:
 
 ```text
 organoid rows: {'IMPROVE dataset 1': 400, 'IMPROVE dataset 2': 200, 'IMPROVE dataset 3': 1000, 'Pilot 1': 1316}
@@ -468,9 +501,10 @@ RECORD = "https://zenodo.org/api/records/22920452"
 ZIP = RECORD + "/files/v-1.0.0.zip/content"
 PIN = {"version": "1.0.0", "key": "v-1.0.0.zip", "size": 861243889,
        "md5": "3b66f33df039f4ff306019f73ea9efe9", "license": "cc-by-4.0",
-       # SHA-256 of the zip's central directory and end record (its last 136,330 bytes),
-       # which hold every member's name, size and CRC-32. Zenodo sends no ETag on range
-       # replies, so this is what ties the bytes we read to the pinned archive.
+       # The zip's central directory and end record start at cd_offset (its last 136,330
+       # bytes) and hold every member's name, size and CRC-32. Zenodo sends no ETag on range
+       # replies, so this SHA-256 is what ties the bytes we read to the pinned archive.
+       "cd_offset": 861107559,
        "cd_sha256": "63efe6d04cffecbae96eda87228355b596cf04635caa8f2690875f29f1a82f0a"}
 PREFIX = "v-1.0.0/"
 CACHE = os.environ.get("PDO_CACHE", os.path.join(os.getcwd(), "pdo_cache"))
@@ -537,10 +571,12 @@ def record():
 
 
 class RangeFile(io.RawIOBase):
-    """A read-only, seekable view of the remote zip; every read is one capped Range request."""
+    """A read-only, seekable view of the remote zip. Reads inside the verified tail come from
+    memory; every other read is one capped Range request."""
 
-    def __init__(self, url=ZIP, size=PIN["size"]):
-        self.url, self.size, self.pos = url, size, 0
+    def __init__(self, url=ZIP):
+        self.url, self.size, self.pos = url, PIN["size"], 0
+        self.tail_start, self.tail = self.size, b""
 
     def readable(self): return True
     def seekable(self): return True
@@ -555,8 +591,20 @@ class RangeFile(io.RawIOBase):
     def readinto(self, buf):
         if self.pos >= self.size or not len(buf):
             return 0
-        a, n = self.pos, min(len(buf), self.size - self.pos)
-        b = a + n - 1
+        a = self.pos
+        if a >= self.tail_start:                 # verified bytes, never re-requested
+            n = min(len(buf), self.size - a)
+            buf[:n] = self.tail[a - self.tail_start:a - self.tail_start + n]
+            self.pos += n
+            return n
+        n = min(len(buf), self.tail_start - a)   # stop at the verified tail
+        data = self.fetch(a, a + n - 1)
+        buf[:n] = data
+        self.pos += n
+        return n
+
+    def fetch(self, a, b):
+        n = b - a + 1
         def go():
             with _open(self.url, {"Range": f"bytes={a}-{b}"}) as r:
                 if r.status != 206:
@@ -570,10 +618,7 @@ class RangeFile(io.RawIOBase):
                 if len(data) < n:               # a short body: the connection dropped; retried
                     raise ConnectionError(f"range {a}-{b}: {len(data)} of {n} bytes")
                 return data
-        data = _retry(go, f"range {a}-{b}")
-        buf[:n] = data
-        self.pos += n
-        return n
+        return _retry(go, f"range {a}-{b}")
 
 
 _ZIP = None
@@ -585,15 +630,18 @@ def archive():
     if _ZIP is not None:
         return _ZIP
     record()
-    fh = io.BufferedReader(RangeFile(), buffer_size=1 << 20)
-    try:
-        zf = zipfile.ZipFile(fh)
-    except zipfile.BadZipFile as e:
-        raise PDOError(f"not a readable zip: {e}") from e
-    fh.seek(zf.start_dir)
-    tail = fh.read()
+    rf = RangeFile()
+    start = PIN["cd_offset"]
+    tail = rf.fetch(start, rf.size - 1)          # hash first ...
     if hashlib.sha256(tail).hexdigest() != PIN["cd_sha256"]:
         raise PDOError("the zip's central directory is not the pinned archive's")
+    rf.tail_start, rf.tail = start, tail         # ... then parse only the verified bytes
+    try:
+        zf = zipfile.ZipFile(io.BufferedReader(rf, buffer_size=1 << 20))
+    except zipfile.BadZipFile as e:
+        raise PDOError(f"not a readable zip: {e}") from e
+    if zf.start_dir != start:
+        raise PDOError(f"central directory at {zf.start_dir}, pinned at {start}")
     _ZIP = zf
     return zf
 
@@ -715,6 +763,15 @@ def models():
     return set(ids)
 
 
+def split_models(name):
+    """What a split file may contain, from its name: 'organoid', 'cell line' or 'mixed'."""
+    if name.startswith("ccl_split_") or name.endswith("_ccl_ids.txt"):
+        return "cell line"
+    if "_ccl_split_" in name:
+        return "mixed"                           # a PDO training set combined with cell lines
+    return "organoid"                            # {study}_pdo_ids and {study}_split_{j}_{p}_ids
+
+
 def split(kind, name, rows, study=None):
     """Row positions (0-based, into response()'s rows) from one split file, checked."""
     if kind not in ("random", "cancer-blind"):
@@ -732,6 +789,11 @@ def split(kind, name, rows, study=None):
         raise PDOError(f"{name}: position past the {len(rows)} rows of response.tsv")
     if study is not None and any(rows[i]["source"] != study for i in ids):
         raise PDOError(f"{name}: rows from outside {study!r}")
+    models = split_models(name)
+    if models != "mixed":
+        cell = [rows[i]["improve_sample_id"].startswith("ACH-") for i in ids]
+        if (models == "cell line" and not all(cell)) or (models == "organoid" and any(cell)):
+            raise PDOError(f"{name}: a {models} split holds rows of the other kind")
     return ids
 EOF
 python3 - <<'EOF'
@@ -837,16 +899,31 @@ small = io.BytesIO()
 with zipfile.ZipFile(small, "w", zipfile.ZIP_DEFLATED) as z:
     z.writestr("v-1.0.0/a.txt", "a")
 small = small.getvalue()
-real_rf, real_zip, real_pin = pdo.RangeFile, pdo._ZIP, dict(pdo.PIN)
-pdo.RangeFile = lambda: io.BytesIO(small)
-pdo._ZIP = None
-raises(pdo.PDOError, pdo.archive, "a zip whose central directory differs from the pinned one stops", "central directory")
 import hashlib
 start = zipfile.ZipFile(io.BytesIO(small)).start_dir
+calls = []
+def fake_fetch(self, a, b):
+    calls.append((a, b))
+    if a >= start and sum(1 for c in calls if c[0] >= start) > 1:
+        return b"\0" * (b - a + 1)              # any later reply for the tail is stale
+    return small[a:b + 1]
+real_fetch, real_zip, real_pin = pdo.RangeFile.fetch, pdo._ZIP, dict(pdo.PIN)
+pdo.RangeFile.fetch = fake_fetch
+pdo.PIN.update(size=len(small), cd_offset=start, cd_sha256="0" * 64)
+pdo._ZIP = None
+raises(pdo.PDOError, pdo.archive, "a zip whose central directory differs from the pinned one stops", "central directory")
+calls.clear()
 pdo.PIN["cd_sha256"] = hashlib.sha256(small[start:]).hexdigest()
 pdo._ZIP = None
-check(pdo.archive().namelist() == ["v-1.0.0/a.txt"], "the same zip opens when its directory hash is the pinned one (control)")
-pdo.RangeFile, pdo._ZIP = real_rf, real_zip
+zsmall = pdo.archive()
+check(zsmall.namelist() == ["v-1.0.0/a.txt"] and sum(1 for a, b in calls if b >= start) == 1,
+      "the tail is fetched once, hashed, and parsed from the verified copy")
+check(pdo.read_member(zsmall, "v-1.0.0/a.txt") == b"a", "a member reads through the verified directory")
+pdo.PIN.update(cd_offset=start - 5, cd_sha256=hashlib.sha256(small[start - 5:]).hexdigest())
+pdo._ZIP = None
+calls.clear()
+raises(pdo.PDOError, pdo.archive, "a verified tail that does not start at the central directory stops", "pinned at")
+pdo.RangeFile.fetch, pdo._ZIP = real_fetch, real_zip
 pdo.PIN.clear(); pdo.PIN.update(real_pin)
 
 real_member = pdo.member
@@ -869,6 +946,13 @@ pdo.member = lambda name: b"improve_chem_id\tSMILES\tcanSMILES\nDrug_1\tC\tC\nDr
 raises(pdo.PDOError, pdo.drugs, "an extra field in drug_SMILES.tsv stops")
 pdo.member = lambda name: b""
 raises(pdo.PDOError, lambda: pdo.split("random", "x.txt", rows), "an empty split file stops", "empty")
+mixed = [{"source": "S", "improve_sample_id": "ACH-000001"}, {"source": "S", "improve_sample_id": "CO-001"}]
+pdo.member = lambda name: b"0\n"
+raises(pdo.PDOError, lambda: pdo.split("random", "S_pdo_ids.txt", mixed), "an organoid split holding a cell-line row stops", "other kind")
+pdo.member = lambda name: b"1\n"
+raises(pdo.PDOError, lambda: pdo.split("random", "S_ccl_ids.txt", mixed), "a cell-line split holding an organoid row stops", "other kind")
+pdo.member = lambda name: b"0\n1\n"
+check(pdo.split("random", "S_split_0_ccl_split_1_train_ids.txt", mixed) == [0, 1], "a combined training split may hold both kinds")
 pdo.member = real_member
 
 buf = io.BytesIO()
