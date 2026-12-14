@@ -1,6 +1,6 @@
 ---
 name: social-science-datasets
-description: Index the CC0 compendium Free Datasets for Social Science and Economics Research (toddrjones/datasets, 163 sources) pinned to a commit, find a source by section or name, and check that source's own licence and access terms before downloading, using Our World in Data's per-source licences as the worked example
+description: Index the CC0 compendium Free Datasets for Social Science and Economics Research (toddrjones/datasets, 189 sources in 37 topics) pinned to a commit, find a source by section or name, and check that source's own licence and access terms before downloading, using Our World in Data's per-source licences as the worked example
 category: data
 license: CC-BY-4.0
 author: Heureka Labs
@@ -20,7 +20,7 @@ verified:
 # Social science datasets: find a source, then check its terms
 
 Todd Jones's [*Free Datasets for Social Science and Economics Research*](https://github.com/toddrjones/datasets)
-is a curated, CC0-licensed list of about 160 data sources for economics and the social sciences,
+is a curated, CC0-licensed list of about 190 data sources for economics and the social sciences,
 grouped into 37 topics: time use, crime, censuses, household surveys, migration, names, education,
 health, politics, finance, macroeconomics and more. Each entry links to the source and sometimes notes
 the years covered and how to get access.
@@ -41,7 +41,7 @@ source's terms page, and the skill tells you where it is.
 
 - **The compendium** (the README list itself) is released under **CC0 1.0** by its author. You can
   reuse the list freely. Its CC0 does not extend to any dataset it links to.
-- **Each linked dataset** carries its own terms. Of the 163 entries at the pinned commit, only 21
+- **Each linked dataset** carries its own terms. Of the 189 entries at the pinned commit, only 21
   carry an access note at all, and those notes are the compendium's shorthand ("Public",
   "Requires IPUMS data agreement", "free account registration"), not licences. Treat a missing note
   as "unknown", never as "open".
@@ -52,20 +52,30 @@ source's terms page, and the skill tells you where it is.
 
 ## The index
 
-The compendium is one Markdown file, `README.md`. The parser reads it at a pinned commit and checks
-its SHA-256, so the same commit always gives the same table:
+The compendium is one Markdown file, `README.md`. The parser reads it at a pinned commit, checks its
+SHA-256, and gives **every line exactly one role**. A line no rule covers raises `LayoutChanged`, so
+re-pinning to a README whose layout has changed fails loudly instead of silently losing entries. The
+roles:
 
-- A `### ` heading starts a section. `Contents` is navigation and is skipped, and a block of
-  drafts inside an HTML comment at the end of the file (`Music`, `Media and Text`) is not part of the
-  published list and is skipped too.
-- Each top-level bullet is one entry. Most are `- [Name](url) - description`. Fourteen are grouping
-  bullets with no link of their own (for example "City-level crime data"), whose sub-bullets list
-  example sources; those entries have `url: None` and their links in `links`.
-- Indented sub-bullets are kept as `notes`. `years` and `access_note` are taken from `Years:` and
-  `Access:` where the compendium writes them, and are `None` otherwise.
+- `section`: a heading. `Contents` and `Acknowledgments` are navigation, so their lines are skipped
+  with that reason. The title, the introduction before the first section, `---` rules and the closing
+  disclaimer are skipped with their reasons too.
+- **HTML comments are skipped.** The README keeps drafts in comments (commented-out entries, and two
+  draft sections, `Music` and `Media and Text`); they are not part of the published list.
+- A bullet is a **source entry** if it is top-level or starts with a link. A deeper bullet that starts
+  with a link (for example `New York City` under "City-level crime data") is its own entry, with the
+  group as its `parent`. A deeper bullet without a leading link is a **note** on the entry above it.
+- An entry keeps **every link** on its line and in its notes, with URLs containing balanced
+  parentheses kept whole. `url` is the first link that is not an in-page cross-reference.
+- `years` and `access_note` come from `Years:` and `Access:` on the entry's own line or its own notes,
+  read to the end of the field (`Access: U.S. residents only` stays whole). An entry never inherits
+  them from its group, and a group never takes them from its children.
 
-At commit `04dd46a937c4` (read 2026-12-14): **163 entries in 37 sections, 21 with an access note,
-14 grouping bullets.** A newer commit will differ; change `PIN` and `README_SHA256` together.
+At commit `04dd46a937c4` (read 2026-12-14): **189 entries, 163 top-level and 26 nested, in 37
+sections; 21 with an access note; 11 with no link at all** (grouping bullets such as "City-level crime
+data"). Names can repeat across groups (`Los Angeles` is listed under both crime data and 911 calls),
+so `find` takes a section and a parent. A newer commit will differ; change `PIN` and `README_SHA256`
+together, and expect the counts in Try it to need updating.
 
 ## Read the index
 
@@ -75,15 +85,16 @@ file of that name.
 ```bash
 (set -o noclobber; cat > socsci.py <<'EOF'
 """Index the toddrjones/datasets compendium and check a source's terms before downloading."""
-import csv, hashlib, http.client, io, json, os, re, tempfile, time, urllib.error, urllib.parse, urllib.request
+import csv, hashlib, http.client, io, json, math, os, re, tempfile, time, urllib.error, urllib.parse, urllib.request
 
 PIN = "04dd46a937c4eb19e6af5ef559ded1a9e8d169ee"          # compendium commit read on 2026-12-14
 README_URL = f"https://raw.githubusercontent.com/toddrjones/datasets/{PIN}/README.md"
-README_SHA256 = "473ddbd570442009ed11b150091405925a0e4a245681cf3b8638bdb9ee8c757f"                                  # sha256 of README.md at PIN
+README_SHA256 = "473ddbd570442009ed11b150091405925a0e4a245681cf3b8638bdb9ee8c757f"
 UA = "heurekaskills-social-science-datasets/1.0"
 
 class RequestFailed(Exception): """Network error, non-200, or a body that is not what was asked for."""
 class NotFound(Exception): """The thing asked for is not in the source."""
+class LayoutChanged(ValueError): """A README line the parser has no rule for: re-check before trusting the index."""
 
 def fetch(url, tries=3):
     last = None
@@ -104,9 +115,8 @@ def fetch(url, tries=3):
     raise RequestFailed(f"{url}: {last}")
 
 def save(data, path):
-    """Write to a unique temp file next to path, then rename into place."""
-    d = os.path.dirname(os.path.abspath(path))
-    fd, tmp = tempfile.mkstemp(dir=d, prefix=".part-")
+    """Write to a unique temp file next to path, then rename it over path in one step."""
+    fd, tmp = tempfile.mkstemp(dir=os.path.dirname(os.path.abspath(path)), prefix=".part-")
     try:
         with os.fdopen(fd, "wb") as f:
             f.write(data)
@@ -117,13 +127,13 @@ def save(data, path):
         raise
 
 def readme(path="compendium-README.md"):
-    """The compendium README at PIN, verified by hash; a cached copy is re-checked and re-fetched if wrong."""
+    """The README at PIN. A cached copy is used only if its hash matches; otherwise a fresh copy is
+    fetched, hash-checked, and only then renamed over the cache. A bad download never touches the cache."""
     if os.path.exists(path):
         with open(path, "rb") as f:
             data = f.read()
         if hashlib.sha256(data).hexdigest() == README_SHA256:
             return data.decode("utf-8")
-        os.unlink(path)
     data, _ = fetch(README_URL)
     got = hashlib.sha256(data).hexdigest()
     if got != README_SHA256:
@@ -131,106 +141,241 @@ def readme(path="compendium-README.md"):
     save(data, path)
     return data.decode("utf-8")
 
-LINK = re.compile(r"^\[([^\]]+)\]\((\S+?)\)")
-FIELD = lambda name: re.compile(name + r":\s*(.+?)\s*(?=;|\.\s+[A-Z]|\.?\s*$)", re.I | re.M)
-ACCESS, YEARS = FIELD("Access"), FIELD("Years")
+def links(text):
+    """Every [text](url) in a line, with URLs that contain balanced parentheses kept whole."""
+    out, i = [], 0
+    while (s := text.find("[", i)) != -1:
+        e = text.find("](", s)
+        if e == -1 or "\n" in text[s:e]:
+            break
+        j, depth = e + 2, 1
+        while j < len(text) and depth:
+            depth += {"(": 1, ")": -1}.get(text[j], 0)
+            j += 1
+        if depth:
+            break
+        out.append((text[s + 1:e].strip(), text[e + 2:j - 1].strip()))
+        i = j
+    return out
+
+def plain(text):
+    """The line as a reader sees it: links replaced by their text."""
+    for t, u in links(text):
+        text = text.replace(f"[{t}]({u})", t, 1)
+    return text.strip()
+
+SEP = re.compile(r"\s+[-–—]\s+")
+FIELDS = re.compile(r"\b(Years|Access)\s*:\s*", re.I)
+def fields(text):
+    """Years and Access values, each read to the end of its field: up to ';', the next field label, or the line end."""
+    out, marks = {}, list(FIELDS.finditer(text))
+    for k, m in enumerate(marks):
+        end = marks[k + 1].start() if k + 1 < len(marks) else len(text)
+        val = text[m.end():end].split(";")[0].strip().rstrip(".").strip()
+        out.setdefault(m.group(1).lower(), val or None)
+    return out
+
+NON_DATA = {"contents", "acknowledgments", "acknowledgements"}
+BULLET = re.compile(r"^(\s*)[-*+]\s+(.*)$")
+HEADING = re.compile(r"^(#{1,6})\s+(.*?)\s*#*\s*$")
+
+def classify(text):
+    """Assign every line exactly one role. Returns [(lineno, role, payload)]; raises LayoutChanged on a
+    non-blank line that no rule covers, so a changed README fails loudly instead of losing entries."""
+    out, section, in_comment, seen_section = [], None, False, False
+    for n, line in enumerate(text.splitlines(), 1):
+        s = line.strip()
+        if in_comment or s.startswith("<!--"):
+            in_comment = "-->" not in s or (s.startswith("<!--") and s.endswith("<!--"))
+            if s.startswith("<!--") and "-->" in s[4:]:
+                in_comment = False
+            out.append((n, "skip", "html comment"))
+            continue
+        if not s:
+            out.append((n, "blank", None))
+            continue
+        h = HEADING.match(s)
+        if h and len(h.group(1)) == 1:
+            out.append((n, "skip", "title"))
+            continue
+        if h:
+            section, seen_section = h.group(2).strip(), True
+            out.append((n, "section", section))
+            continue
+        if re.fullmatch(r"-{3,}", s):
+            out.append((n, "skip", "rule"))
+            continue
+        if not seen_section:
+            out.append((n, "skip", "preamble"))
+            continue
+        if section.lower() in NON_DATA:
+            out.append((n, "skip", f"non-data section {section}"))
+            continue
+        if s.lower().startswith("disclaimer:"):
+            out.append((n, "skip", "disclaimer"))
+            continue
+        b = BULLET.match(line)
+        if b:
+            out.append((n, "bullet", (len(b.group(1).expandtabs(4)), b.group(2).strip())))
+            continue
+        if re.fullmatch(r"\*[^*]+\*", s):
+            out.append((n, "subheading", s.strip("*").strip()))
+            continue
+        raise LayoutChanged(f"line {n} has no parsing rule: {line[:80]!r}")
+    return out
 
 def parse(text):
-    """One record per top-level bullet: section, name, url (None for grouping bullets), description,
-    years and access notes as the compendium writes them, and the links in its sub-bullets."""
-    text = re.sub(r"<!--.*?-->", "", text, flags=re.S)         # commented-out drafts are not entries
-    section, entries = None, []
-    for line in text.splitlines():
-        if line.startswith("### "):
-            section = line[4:].strip()
+    """Entries in reading order. A bullet that starts with a link, or any top-level bullet, is a source
+    entry; a deeper bullet without a leading link is a note on the entry above it. Each entry's
+    years and access come from its own line and its own notes only, never from a parent or child."""
+    roles = classify(text)
+    lines = text.splitlines()
+    if [n for n, _, _ in roles] != list(range(1, len(lines) + 1)) or any(
+            r == "blank" and lines[n - 1].strip() for n, r, _ in roles):
+        raise LayoutChanged("not every line was assigned exactly one role")
+    entries, stack, section, sub = [], [], None, None
+    for n, role, p in roles:
+        if role == "section":
+            section, sub, stack = p, None, []
             continue
-        if section in (None, "Contents"):
+        if role == "subheading":
+            sub = p
             continue
-        if line.startswith("- "):
-            body = line[2:].strip()
-            m = LINK.match(body)
-            if m:
-                name, url, rest = m.group(1).strip(), m.group(2), body[m.end():]
-            else:
-                name, url, rest = re.split(r"\s+[-–]\s+", body, maxsplit=1)[0].strip(), None, body
+        if role != "bullet":
+            continue
+        indent, body = p
+        while stack and stack[-1][0] >= indent:
+            stack.pop()
+        is_source = indent == 0 or body.startswith("[") or not stack
+        if is_source:
+            ls = links(body)
+            head = SEP.split(plain(body), maxsplit=1)
+            name = head[0].strip()
             if not name:
-                raise ValueError(f"top-level bullet with no name in {section!r}: {line!r}")
-            desc = re.sub(r"^\s*[-–]\s*", "", rest).strip() if m else rest
-            entries.append({"section": section, "name": name, "url": url, "description": desc,
-                            "notes": [], "links": []})
-        elif line.startswith((" ", "\t")) and line.strip().startswith("- ") and entries and entries[-1]["section"] == section:
-            sub = line.strip()[2:].strip()
-            entries[-1]["notes"].append(sub)
-            entries[-1]["links"] += re.findall(r"\[([^\]]+)\]\((\S+?)\)", sub)
-    for e in entries:
-        blob = " ; ".join([e["description"]] + e["notes"])
-        a, y = ACCESS.search(blob), YEARS.search(blob)
-        e["access_note"] = a.group(1) if a else None
-        e["years"] = y.group(1) if y else None
+                raise LayoutChanged(f"line {n}: source bullet with no name")
+            first = next((u for _, u in ls if not u.startswith("#")), None)   # anchors are cross-references
+            e = {"line": n, "section": section, "subsection": sub, "name": name,
+                 "parent": stack[-1][1]["name"] if stack else None,
+                 "url": first, "links": [u for _, u in ls], "description": head[1].strip() if len(head) > 1 else "",
+                 "notes": [], **{"years": None, "access_note": None}}
+            f = fields(plain(body))
+            e["years"], e["access_note"] = f.get("years"), f.get("access")
+            entries.append(e)
+            stack.append((indent, e))
+        else:
+            owner = stack[-1][1]
+            owner["notes"].append(plain(body))
+            owner["links"] += [u for _, u in links(body)]
+            f = fields(plain(body))
+            for k, key in (("years", "years"), ("access", "access_note")):
+                if f.get(k) and owner[key] is None:
+                    owner[key] = f[k]
     if not entries:
-        raise ValueError("no entries parsed: the README layout has changed")
+        raise LayoutChanged("no entries parsed")
     return entries
 
-def find(entries, name, section=None):
-    hits = [e for e in entries if e["name"] == name and (section is None or e["section"] == section)]
+def find(entries, name, section=None, parent=None):
+    hits = [e for e in entries if e["name"] == name and (section is None or e["section"] == section)
+            and (parent is None or e["parent"] == parent)]
     if not hits:
         raise NotFound(f"{name!r} is not in the compendium" + (f" section {section!r}" if section else ""))
     if len(hits) > 1:
-        raise ValueError(f"{name!r} appears {len(hits)} times; give the section")
+        where = sorted({(e["section"], e["parent"]) for e in hits}, key=str)
+        raise ValueError(f"{name!r} appears {len(hits)} times ({where}); give section and parent")
     return hits[0]
 
-OPEN = re.compile(r"^(CC0|CC BY(-SA)?( \d\.\d)?( IGO)?|PDDL|ODC-By|ODbL|Public domain)\b", re.I)
+OPEN_LICENCES = {n.lower() for n in [
+    "CC0", "CC0 1.0", "CC0 1.0 Universal", "CC0-1.0",
+    "CC BY 2.0", "CC BY 2.5", "CC BY 3.0", "CC BY 4.0", "CC BY 3.0 IGO",
+    "CC-BY-2.0", "CC-BY-2.5", "CC-BY-3.0", "CC-BY-4.0", "CC-BY-3.0-IGO",
+    "CC BY-SA 3.0", "CC BY-SA 4.0", "CC-BY-SA-3.0", "CC-BY-SA-4.0",
+    "PDDL 1.0", "PDDL-1.0", "ODC-By 1.0", "ODC-By-1.0", "ODbL 1.0", "ODbL-1.0",
+    "Public Domain Mark 1.0"]}
 def licence_class(name):
-    """open (allows commercial reuse), restricted (NC or ND), check-terms (anything else), unknown (none given)."""
-    if not name:
+    """open: the whole string is a known open licence and version. restricted: an NC or ND licence.
+    check-terms: anything else, including open names with qualifiers or unknown versions. unknown: none."""
+    if name is None or not str(name).strip():
         return "unknown"
-    if re.search(r"\b(NC|ND)\b|non-?commercial|no derivatives", name, re.I):
+    if not isinstance(name, str):
+        raise TypeError(f"licence name must be a string, got {type(name).__name__}")
+    norm = re.sub(r"\s+", " ", name.strip()).lower()
+    if norm in OPEN_LICENCES:
+        return "open"
+    if re.search(r"\b(nc|nd)\b|non-?commercial|no ?deriv", norm):
         return "restricted"
-    return "open" if OPEN.match(name.strip()) else "check-terms"
+    return "check-terms"
+
+INDICATOR = re.compile(r"^https://api\.ourworldindata\.org/v1/indicators/(\d+)\.metadata\.json$")
+Q = "v=1&csvType=full&useColumnShortNames=true"
 
 def owid_origins(slug):
-    """Licence of every source behind an Our World in Data chart, from OWID's own metadata."""
-    q = "v=1&csvType=full&useColumnShortNames=true"
-    body, _ = fetch(f"https://ourworldindata.org/grapher/{urllib.parse.quote(slug)}.metadata.json?{q}")
+    """Licence of every source behind an Our World in Data chart, from OWID's own metadata.
+    Checks that the chart is the one asked for and that each indicator record is the one linked."""
+    body, _ = fetch(f"https://ourworldindata.org/grapher/{urllib.parse.quote(slug)}.metadata.json?{Q}")
     try:
         meta = json.loads(body)
-        cols = meta["columns"]
+        cols, url = meta["columns"], meta["chart"]["originalChartUrl"]
     except (ValueError, KeyError, TypeError):
         raise RequestFailed(f"{slug}: chart metadata is not the expected JSON") from None
+    got = urllib.parse.urlparse(url).path.rsplit("/", 1)[-1] if isinstance(url, str) else None
+    if got != slug:
+        raise RequestFailed(f"asked for chart {slug!r}, metadata is for {got!r}")
     if not isinstance(cols, dict) or not cols:
         raise RequestFailed(f"{slug}: chart metadata lists no columns")
     out = []
     for short, c in cols.items():
-        full = c.get("fullMetadata") if isinstance(c, dict) else None
-        if not isinstance(full, str) or not full.startswith("https://api.ourworldindata.org/"):
-            raise RequestFailed(f"{slug}/{short}: no fullMetadata URL")
-        body, _ = fetch(full)
+        m = INDICATOR.match(c.get("fullMetadata", "") if isinstance(c, dict) else "")
+        if not m:
+            raise RequestFailed(f"{slug}/{short}: fullMetadata is not an OWID indicator URL")
+        ind = int(m.group(1))
+        body, _ = fetch(m.group(0))
         try:
-            origins = json.loads(body)["origins"]
+            rec = json.loads(body)
+            rid, origins = rec["id"], rec["origins"]
         except (ValueError, KeyError, TypeError):
-            raise RequestFailed(f"{slug}/{short}: indicator metadata has no origins") from None
+            raise RequestFailed(f"{slug}/{short}: indicator metadata lacks id or origins") from None
+        if rid != ind:
+            raise RequestFailed(f"{slug}/{short}: linked indicator {ind}, record says {rid}")
         if not isinstance(origins, list) or not origins:
-            raise RequestFailed(f"{slug}/{short}: indicator lists no origins")
+            raise RequestFailed(f"{slug}/{short}: indicator {ind} lists no origins")
         for o in origins:
-            lic = (o.get("license") or {}) if isinstance(o, dict) else {}
-            name = lic.get("name") if isinstance(lic, dict) else None
-            out.append({"column": short, "producer": o.get("producer") if isinstance(o, dict) else None,
-                        "licence": name, "terms": lic.get("url") if isinstance(lic, dict) else None,
-                        "class": licence_class(name)})
+            if not isinstance(o, dict):
+                raise RequestFailed(f"{slug}/{short}: an origin is {type(o).__name__}, not an object")
+            lic = o.get("license")
+            if lic is not None and not isinstance(lic, dict):
+                raise RequestFailed(f"{slug}/{short}: licence is {type(lic).__name__}, not an object")
+            name = (lic or {}).get("name")
+            if name is not None and not isinstance(name, str):
+                raise RequestFailed(f"{slug}/{short}: licence name is {type(name).__name__}, not text")
+            out.append({"column": short, "indicator": ind, "producer": o.get("producer"),
+                        "licence": name, "terms": (lic or {}).get("url"), "class": licence_class(name)})
     return out
 
+CODE = re.compile(r"^(|[A-Z]{3}|OWID_[A-Z0-9_]+)$")
 def owid_csv(slug, path):
-    """Download one OWID chart's full CSV, check its header, and save it atomically."""
-    q = "v=1&csvType=full&useColumnShortNames=true"
-    body, ctype = fetch(f"https://ourworldindata.org/grapher/{urllib.parse.quote(slug)}.csv?{q}")
+    """Download one OWID chart's full CSV, parse every row strictly, and only then save it."""
+    body, ctype = fetch(f"https://ourworldindata.org/grapher/{urllib.parse.quote(slug)}.csv?{Q}")
     if "csv" not in ctype.lower():
         raise RequestFailed(f"{slug}: expected CSV, got {ctype!r}")
-    rows = list(csv.reader(io.StringIO(body.decode("utf-8"))))
+    try:
+        rows = list(csv.reader(io.StringIO(body.decode("utf-8"), newline=""), strict=True))
+    except (csv.Error, UnicodeDecodeError) as e:
+        raise RequestFailed(f"{slug}: CSV does not parse: {e}") from None
     if len(rows) < 2 or rows[0][:3] != ["entity", "code", "year"] or len(rows[0]) < 4:
         raise RequestFailed(f"{slug}: unexpected CSV header {rows[0][:5] if rows else None}")
     width = len(rows[0])
-    if any(len(r) != width for r in rows[1:]):
-        raise RequestFailed(f"{slug}: rows of uneven width (truncated?)")
+    for k, r in enumerate(rows[1:], 2):
+        if len(r) != width:
+            raise RequestFailed(f"{slug}: row {k} has {len(r)} fields, header has {width}")
+        if not r[0] or not CODE.match(r[1]) or not re.fullmatch(r"-?\d{1,4}", r[2]) or not -10000 <= int(r[2]) <= 2100:
+            raise RequestFailed(f"{slug}: row {k} has a bad entity, code or year: {r[:3]}")
+        for v in r[3:]:
+            try:
+                ok = not v or math.isfinite(float(v))
+            except ValueError:
+                ok = False
+            if not ok:
+                raise RequestFailed(f"{slug}: row {k} has a value that is not a finite number: {v!r}")
     save(body, path)
     return rows[0], len(rows) - 1
 EOF
@@ -238,13 +383,15 @@ EOF
 ```
 
 Then load the index and look entries up by name, optionally within a section. `find` raises
-`NotFound` for a name the compendium doesn't list, and refuses an ambiguous name without a section.
+`NotFound` for a name the compendium doesn't list, and refuses an ambiguous name until you give its section
+and parent.
 
 ```python
 import collections, socsci
 
 entries = socsci.parse(socsci.readme())          # fetches and hash-checks README.md at PIN, once
 print(len(entries), "entries;", len({e["section"] for e in entries}), "sections")
+print(socsci.find(entries, "Los Angeles", "Crime", "911 calls")["url"])
 print(collections.Counter(e["access_note"] for e in entries).most_common(5))
 
 for name in ["American Time Use Survey (ATUS)", "Multinational Time Use Study", "Our World in Data"]:
@@ -260,8 +407,9 @@ for e in entries:
 Output on 2026-12-14:
 
 ```text
-163 entries; 37 sections
-[(None, 142), ('Public', 9), ('public', 2), ('free account registration', 2), ('Public (CC0)', 2)]
+189 entries; 37 sections
+https://data.lacity.org/Public-Safety/LAPD-Calls-for-Service-2024-to-Present/xjgu-z4ju/about_data
+[(None, 168), ('Public', 9), ('free account registration', 2), ('Public (CC0)', 2), ('Requires IPUMS data agreement', 1)]
 Time Use | American Time Use Survey (ATUS) | https://www.bls.gov/tus/ | years=2003-present | access note=Public
 Time Use | Multinational Time Use Study | https://www.mtusdata.org/mtus/ | years=varies | access note=Requires IPUMS data agreement
 Multi-Country | Our World in Data | https://ourworldindata.org/search | years=None | access note=None
@@ -277,13 +425,17 @@ The access note, where there is one, tells you how the compendium's author got t
 tell you what you may do with it. Before downloading, open the source's own terms: the `url` of the
 entry, then its licence or terms-of-use page.
 
-For OWID that check can be done in code. `owid_origins(slug)` reads a chart's metadata, follows each
-column's `fullMetadata` link, and returns every upstream source with the licence OWID records for it
+For OWID that check can be done in code. `owid_origins(slug)` reads a chart's metadata, checks it is the chart
+asked for, follows each column's `fullMetadata` link only if it is an OWID indicator URL, checks that
+the indicator record carries the id it was linked by, and returns every upstream source with the licence OWID records for it
 and a class:
 
-- `open`: CC0, CC BY, CC BY-SA, PDDL, ODC-By, ODbL or public domain (commercial reuse allowed)
+- `open`: the whole licence string is a known open licence with a known version (CC0 1.0, CC BY 2.0–4.0,
+  CC BY 3.0 IGO, CC BY-SA 3.0/4.0, PDDL 1.0, ODC-By 1.0, ODbL 1.0, Public Domain Mark 1.0, or their
+  SPDX ids). Commercial reuse allowed.
 - `restricted`: any non-commercial (NC) or no-derivatives (ND) licence
-- `check-terms`: anything else, such as a publisher's terms of use; read them
+- `check-terms`: anything else, including an open name with extra qualifiers ("CC BY 4.0, academic use
+  only") or an unknown version, and a publisher's own terms; read them
 - `unknown`: no licence recorded
 
 ```python
@@ -336,28 +488,29 @@ checking its terms.
 
 ## Try it
 
-Runs in a fresh temporary directory and writes everything it needs. It checks the pinned index exactly
-(163 entries, 37 sections, the ATUS, MTUS and OWID entries field by field, 21 access notes), routes the
-life-expectancy chart to its sources' licences, downloads its CSV, and then checks eight failure paths
-with the network stubbed: a README with the wrong hash, metadata that isn't JSON or lists no columns
-or no origins, a CSV served as HTML, a CSV with the wrong header, a truncated CSV row, and an empty
-index. Each check fails if the helper is broken; ten deliberately broken copies of the helper were
-each caught on 2026-12-14.
+Runs in a fresh temporary directory and writes everything it needs. It checks the pinned index
+exactly (189 entries, 163 top-level and 26 nested, 37 sections, 11 without a link, 21 access notes,
+and the ATUS, MTUS, Los Angeles and QWI entries field by field), checks the parser and licence rules on
+small inputs, routes the life-expectancy chart to its sources' licences through indicator 1118466,
+downloads its CSV and checks World's 1950 row, then checks 14 failure paths with the network stubbed
+and the cache behaviour with a corrupted copy present. Twenty-one deliberately broken copies of the
+helper were each caught on 2026-12-14.
 
 ```bash
 d=$(mktemp -d) || exit 1
 cd "$d" || exit 1
 cat > socsci.py <<'EOF'
 """Index the toddrjones/datasets compendium and check a source's terms before downloading."""
-import csv, hashlib, http.client, io, json, os, re, tempfile, time, urllib.error, urllib.parse, urllib.request
+import csv, hashlib, http.client, io, json, math, os, re, tempfile, time, urllib.error, urllib.parse, urllib.request
 
 PIN = "04dd46a937c4eb19e6af5ef559ded1a9e8d169ee"          # compendium commit read on 2026-12-14
 README_URL = f"https://raw.githubusercontent.com/toddrjones/datasets/{PIN}/README.md"
-README_SHA256 = "473ddbd570442009ed11b150091405925a0e4a245681cf3b8638bdb9ee8c757f"                                  # sha256 of README.md at PIN
+README_SHA256 = "473ddbd570442009ed11b150091405925a0e4a245681cf3b8638bdb9ee8c757f"
 UA = "heurekaskills-social-science-datasets/1.0"
 
 class RequestFailed(Exception): """Network error, non-200, or a body that is not what was asked for."""
 class NotFound(Exception): """The thing asked for is not in the source."""
+class LayoutChanged(ValueError): """A README line the parser has no rule for: re-check before trusting the index."""
 
 def fetch(url, tries=3):
     last = None
@@ -378,9 +531,8 @@ def fetch(url, tries=3):
     raise RequestFailed(f"{url}: {last}")
 
 def save(data, path):
-    """Write to a unique temp file next to path, then rename into place."""
-    d = os.path.dirname(os.path.abspath(path))
-    fd, tmp = tempfile.mkstemp(dir=d, prefix=".part-")
+    """Write to a unique temp file next to path, then rename it over path in one step."""
+    fd, tmp = tempfile.mkstemp(dir=os.path.dirname(os.path.abspath(path)), prefix=".part-")
     try:
         with os.fdopen(fd, "wb") as f:
             f.write(data)
@@ -391,13 +543,13 @@ def save(data, path):
         raise
 
 def readme(path="compendium-README.md"):
-    """The compendium README at PIN, verified by hash; a cached copy is re-checked and re-fetched if wrong."""
+    """The README at PIN. A cached copy is used only if its hash matches; otherwise a fresh copy is
+    fetched, hash-checked, and only then renamed over the cache. A bad download never touches the cache."""
     if os.path.exists(path):
         with open(path, "rb") as f:
             data = f.read()
         if hashlib.sha256(data).hexdigest() == README_SHA256:
             return data.decode("utf-8")
-        os.unlink(path)
     data, _ = fetch(README_URL)
     got = hashlib.sha256(data).hexdigest()
     if got != README_SHA256:
@@ -405,219 +557,414 @@ def readme(path="compendium-README.md"):
     save(data, path)
     return data.decode("utf-8")
 
-LINK = re.compile(r"^\[([^\]]+)\]\((\S+?)\)")
-FIELD = lambda name: re.compile(name + r":\s*(.+?)\s*(?=;|\.\s+[A-Z]|\.?\s*$)", re.I | re.M)
-ACCESS, YEARS = FIELD("Access"), FIELD("Years")
+def links(text):
+    """Every [text](url) in a line, with URLs that contain balanced parentheses kept whole."""
+    out, i = [], 0
+    while (s := text.find("[", i)) != -1:
+        e = text.find("](", s)
+        if e == -1 or "\n" in text[s:e]:
+            break
+        j, depth = e + 2, 1
+        while j < len(text) and depth:
+            depth += {"(": 1, ")": -1}.get(text[j], 0)
+            j += 1
+        if depth:
+            break
+        out.append((text[s + 1:e].strip(), text[e + 2:j - 1].strip()))
+        i = j
+    return out
+
+def plain(text):
+    """The line as a reader sees it: links replaced by their text."""
+    for t, u in links(text):
+        text = text.replace(f"[{t}]({u})", t, 1)
+    return text.strip()
+
+SEP = re.compile(r"\s+[-–—]\s+")
+FIELDS = re.compile(r"\b(Years|Access)\s*:\s*", re.I)
+def fields(text):
+    """Years and Access values, each read to the end of its field: up to ';', the next field label, or the line end."""
+    out, marks = {}, list(FIELDS.finditer(text))
+    for k, m in enumerate(marks):
+        end = marks[k + 1].start() if k + 1 < len(marks) else len(text)
+        val = text[m.end():end].split(";")[0].strip().rstrip(".").strip()
+        out.setdefault(m.group(1).lower(), val or None)
+    return out
+
+NON_DATA = {"contents", "acknowledgments", "acknowledgements"}
+BULLET = re.compile(r"^(\s*)[-*+]\s+(.*)$")
+HEADING = re.compile(r"^(#{1,6})\s+(.*?)\s*#*\s*$")
+
+def classify(text):
+    """Assign every line exactly one role. Returns [(lineno, role, payload)]; raises LayoutChanged on a
+    non-blank line that no rule covers, so a changed README fails loudly instead of losing entries."""
+    out, section, in_comment, seen_section = [], None, False, False
+    for n, line in enumerate(text.splitlines(), 1):
+        s = line.strip()
+        if in_comment or s.startswith("<!--"):
+            in_comment = "-->" not in s or (s.startswith("<!--") and s.endswith("<!--"))
+            if s.startswith("<!--") and "-->" in s[4:]:
+                in_comment = False
+            out.append((n, "skip", "html comment"))
+            continue
+        if not s:
+            out.append((n, "blank", None))
+            continue
+        h = HEADING.match(s)
+        if h and len(h.group(1)) == 1:
+            out.append((n, "skip", "title"))
+            continue
+        if h:
+            section, seen_section = h.group(2).strip(), True
+            out.append((n, "section", section))
+            continue
+        if re.fullmatch(r"-{3,}", s):
+            out.append((n, "skip", "rule"))
+            continue
+        if not seen_section:
+            out.append((n, "skip", "preamble"))
+            continue
+        if section.lower() in NON_DATA:
+            out.append((n, "skip", f"non-data section {section}"))
+            continue
+        if s.lower().startswith("disclaimer:"):
+            out.append((n, "skip", "disclaimer"))
+            continue
+        b = BULLET.match(line)
+        if b:
+            out.append((n, "bullet", (len(b.group(1).expandtabs(4)), b.group(2).strip())))
+            continue
+        if re.fullmatch(r"\*[^*]+\*", s):
+            out.append((n, "subheading", s.strip("*").strip()))
+            continue
+        raise LayoutChanged(f"line {n} has no parsing rule: {line[:80]!r}")
+    return out
 
 def parse(text):
-    """One record per top-level bullet: section, name, url (None for grouping bullets), description,
-    years and access notes as the compendium writes them, and the links in its sub-bullets."""
-    text = re.sub(r"<!--.*?-->", "", text, flags=re.S)         # commented-out drafts are not entries
-    section, entries = None, []
-    for line in text.splitlines():
-        if line.startswith("### "):
-            section = line[4:].strip()
+    """Entries in reading order. A bullet that starts with a link, or any top-level bullet, is a source
+    entry; a deeper bullet without a leading link is a note on the entry above it. Each entry's
+    years and access come from its own line and its own notes only, never from a parent or child."""
+    roles = classify(text)
+    lines = text.splitlines()
+    if [n for n, _, _ in roles] != list(range(1, len(lines) + 1)) or any(
+            r == "blank" and lines[n - 1].strip() for n, r, _ in roles):
+        raise LayoutChanged("not every line was assigned exactly one role")
+    entries, stack, section, sub = [], [], None, None
+    for n, role, p in roles:
+        if role == "section":
+            section, sub, stack = p, None, []
             continue
-        if section in (None, "Contents"):
+        if role == "subheading":
+            sub = p
             continue
-        if line.startswith("- "):
-            body = line[2:].strip()
-            m = LINK.match(body)
-            if m:
-                name, url, rest = m.group(1).strip(), m.group(2), body[m.end():]
-            else:
-                name, url, rest = re.split(r"\s+[-–]\s+", body, maxsplit=1)[0].strip(), None, body
+        if role != "bullet":
+            continue
+        indent, body = p
+        while stack and stack[-1][0] >= indent:
+            stack.pop()
+        is_source = indent == 0 or body.startswith("[") or not stack
+        if is_source:
+            ls = links(body)
+            head = SEP.split(plain(body), maxsplit=1)
+            name = head[0].strip()
             if not name:
-                raise ValueError(f"top-level bullet with no name in {section!r}: {line!r}")
-            desc = re.sub(r"^\s*[-–]\s*", "", rest).strip() if m else rest
-            entries.append({"section": section, "name": name, "url": url, "description": desc,
-                            "notes": [], "links": []})
-        elif line.startswith((" ", "\t")) and line.strip().startswith("- ") and entries and entries[-1]["section"] == section:
-            sub = line.strip()[2:].strip()
-            entries[-1]["notes"].append(sub)
-            entries[-1]["links"] += re.findall(r"\[([^\]]+)\]\((\S+?)\)", sub)
-    for e in entries:
-        blob = " ; ".join([e["description"]] + e["notes"])
-        a, y = ACCESS.search(blob), YEARS.search(blob)
-        e["access_note"] = a.group(1) if a else None
-        e["years"] = y.group(1) if y else None
+                raise LayoutChanged(f"line {n}: source bullet with no name")
+            first = next((u for _, u in ls if not u.startswith("#")), None)   # anchors are cross-references
+            e = {"line": n, "section": section, "subsection": sub, "name": name,
+                 "parent": stack[-1][1]["name"] if stack else None,
+                 "url": first, "links": [u for _, u in ls], "description": head[1].strip() if len(head) > 1 else "",
+                 "notes": [], **{"years": None, "access_note": None}}
+            f = fields(plain(body))
+            e["years"], e["access_note"] = f.get("years"), f.get("access")
+            entries.append(e)
+            stack.append((indent, e))
+        else:
+            owner = stack[-1][1]
+            owner["notes"].append(plain(body))
+            owner["links"] += [u for _, u in links(body)]
+            f = fields(plain(body))
+            for k, key in (("years", "years"), ("access", "access_note")):
+                if f.get(k) and owner[key] is None:
+                    owner[key] = f[k]
     if not entries:
-        raise ValueError("no entries parsed: the README layout has changed")
+        raise LayoutChanged("no entries parsed")
     return entries
 
-def find(entries, name, section=None):
-    hits = [e for e in entries if e["name"] == name and (section is None or e["section"] == section)]
+def find(entries, name, section=None, parent=None):
+    hits = [e for e in entries if e["name"] == name and (section is None or e["section"] == section)
+            and (parent is None or e["parent"] == parent)]
     if not hits:
         raise NotFound(f"{name!r} is not in the compendium" + (f" section {section!r}" if section else ""))
     if len(hits) > 1:
-        raise ValueError(f"{name!r} appears {len(hits)} times; give the section")
+        where = sorted({(e["section"], e["parent"]) for e in hits}, key=str)
+        raise ValueError(f"{name!r} appears {len(hits)} times ({where}); give section and parent")
     return hits[0]
 
-OPEN = re.compile(r"^(CC0|CC BY(-SA)?( \d\.\d)?( IGO)?|PDDL|ODC-By|ODbL|Public domain)\b", re.I)
+OPEN_LICENCES = {n.lower() for n in [
+    "CC0", "CC0 1.0", "CC0 1.0 Universal", "CC0-1.0",
+    "CC BY 2.0", "CC BY 2.5", "CC BY 3.0", "CC BY 4.0", "CC BY 3.0 IGO",
+    "CC-BY-2.0", "CC-BY-2.5", "CC-BY-3.0", "CC-BY-4.0", "CC-BY-3.0-IGO",
+    "CC BY-SA 3.0", "CC BY-SA 4.0", "CC-BY-SA-3.0", "CC-BY-SA-4.0",
+    "PDDL 1.0", "PDDL-1.0", "ODC-By 1.0", "ODC-By-1.0", "ODbL 1.0", "ODbL-1.0",
+    "Public Domain Mark 1.0"]}
 def licence_class(name):
-    """open (allows commercial reuse), restricted (NC or ND), check-terms (anything else), unknown (none given)."""
-    if not name:
+    """open: the whole string is a known open licence and version. restricted: an NC or ND licence.
+    check-terms: anything else, including open names with qualifiers or unknown versions. unknown: none."""
+    if name is None or not str(name).strip():
         return "unknown"
-    if re.search(r"\b(NC|ND)\b|non-?commercial|no derivatives", name, re.I):
+    if not isinstance(name, str):
+        raise TypeError(f"licence name must be a string, got {type(name).__name__}")
+    norm = re.sub(r"\s+", " ", name.strip()).lower()
+    if norm in OPEN_LICENCES:
+        return "open"
+    if re.search(r"\b(nc|nd)\b|non-?commercial|no ?deriv", norm):
         return "restricted"
-    return "open" if OPEN.match(name.strip()) else "check-terms"
+    return "check-terms"
+
+INDICATOR = re.compile(r"^https://api\.ourworldindata\.org/v1/indicators/(\d+)\.metadata\.json$")
+Q = "v=1&csvType=full&useColumnShortNames=true"
 
 def owid_origins(slug):
-    """Licence of every source behind an Our World in Data chart, from OWID's own metadata."""
-    q = "v=1&csvType=full&useColumnShortNames=true"
-    body, _ = fetch(f"https://ourworldindata.org/grapher/{urllib.parse.quote(slug)}.metadata.json?{q}")
+    """Licence of every source behind an Our World in Data chart, from OWID's own metadata.
+    Checks that the chart is the one asked for and that each indicator record is the one linked."""
+    body, _ = fetch(f"https://ourworldindata.org/grapher/{urllib.parse.quote(slug)}.metadata.json?{Q}")
     try:
         meta = json.loads(body)
-        cols = meta["columns"]
+        cols, url = meta["columns"], meta["chart"]["originalChartUrl"]
     except (ValueError, KeyError, TypeError):
         raise RequestFailed(f"{slug}: chart metadata is not the expected JSON") from None
+    got = urllib.parse.urlparse(url).path.rsplit("/", 1)[-1] if isinstance(url, str) else None
+    if got != slug:
+        raise RequestFailed(f"asked for chart {slug!r}, metadata is for {got!r}")
     if not isinstance(cols, dict) or not cols:
         raise RequestFailed(f"{slug}: chart metadata lists no columns")
     out = []
     for short, c in cols.items():
-        full = c.get("fullMetadata") if isinstance(c, dict) else None
-        if not isinstance(full, str) or not full.startswith("https://api.ourworldindata.org/"):
-            raise RequestFailed(f"{slug}/{short}: no fullMetadata URL")
-        body, _ = fetch(full)
+        m = INDICATOR.match(c.get("fullMetadata", "") if isinstance(c, dict) else "")
+        if not m:
+            raise RequestFailed(f"{slug}/{short}: fullMetadata is not an OWID indicator URL")
+        ind = int(m.group(1))
+        body, _ = fetch(m.group(0))
         try:
-            origins = json.loads(body)["origins"]
+            rec = json.loads(body)
+            rid, origins = rec["id"], rec["origins"]
         except (ValueError, KeyError, TypeError):
-            raise RequestFailed(f"{slug}/{short}: indicator metadata has no origins") from None
+            raise RequestFailed(f"{slug}/{short}: indicator metadata lacks id or origins") from None
+        if rid != ind:
+            raise RequestFailed(f"{slug}/{short}: linked indicator {ind}, record says {rid}")
         if not isinstance(origins, list) or not origins:
-            raise RequestFailed(f"{slug}/{short}: indicator lists no origins")
+            raise RequestFailed(f"{slug}/{short}: indicator {ind} lists no origins")
         for o in origins:
-            lic = (o.get("license") or {}) if isinstance(o, dict) else {}
-            name = lic.get("name") if isinstance(lic, dict) else None
-            out.append({"column": short, "producer": o.get("producer") if isinstance(o, dict) else None,
-                        "licence": name, "terms": lic.get("url") if isinstance(lic, dict) else None,
-                        "class": licence_class(name)})
+            if not isinstance(o, dict):
+                raise RequestFailed(f"{slug}/{short}: an origin is {type(o).__name__}, not an object")
+            lic = o.get("license")
+            if lic is not None and not isinstance(lic, dict):
+                raise RequestFailed(f"{slug}/{short}: licence is {type(lic).__name__}, not an object")
+            name = (lic or {}).get("name")
+            if name is not None and not isinstance(name, str):
+                raise RequestFailed(f"{slug}/{short}: licence name is {type(name).__name__}, not text")
+            out.append({"column": short, "indicator": ind, "producer": o.get("producer"),
+                        "licence": name, "terms": (lic or {}).get("url"), "class": licence_class(name)})
     return out
 
+CODE = re.compile(r"^(|[A-Z]{3}|OWID_[A-Z0-9_]+)$")
 def owid_csv(slug, path):
-    """Download one OWID chart's full CSV, check its header, and save it atomically."""
-    q = "v=1&csvType=full&useColumnShortNames=true"
-    body, ctype = fetch(f"https://ourworldindata.org/grapher/{urllib.parse.quote(slug)}.csv?{q}")
+    """Download one OWID chart's full CSV, parse every row strictly, and only then save it."""
+    body, ctype = fetch(f"https://ourworldindata.org/grapher/{urllib.parse.quote(slug)}.csv?{Q}")
     if "csv" not in ctype.lower():
         raise RequestFailed(f"{slug}: expected CSV, got {ctype!r}")
-    rows = list(csv.reader(io.StringIO(body.decode("utf-8"))))
+    try:
+        rows = list(csv.reader(io.StringIO(body.decode("utf-8"), newline=""), strict=True))
+    except (csv.Error, UnicodeDecodeError) as e:
+        raise RequestFailed(f"{slug}: CSV does not parse: {e}") from None
     if len(rows) < 2 or rows[0][:3] != ["entity", "code", "year"] or len(rows[0]) < 4:
         raise RequestFailed(f"{slug}: unexpected CSV header {rows[0][:5] if rows else None}")
     width = len(rows[0])
-    if any(len(r) != width for r in rows[1:]):
-        raise RequestFailed(f"{slug}: rows of uneven width (truncated?)")
+    for k, r in enumerate(rows[1:], 2):
+        if len(r) != width:
+            raise RequestFailed(f"{slug}: row {k} has {len(r)} fields, header has {width}")
+        if not r[0] or not CODE.match(r[1]) or not re.fullmatch(r"-?\d{1,4}", r[2]) or not -10000 <= int(r[2]) <= 2100:
+            raise RequestFailed(f"{slug}: row {k} has a bad entity, code or year: {r[:3]}")
+        for v in r[3:]:
+            try:
+                ok = not v or math.isfinite(float(v))
+            except ValueError:
+                ok = False
+            if not ok:
+                raise RequestFailed(f"{slug}: row {k} has a value that is not a finite number: {v!r}")
     save(body, path)
     return rows[0], len(rows) - 1
 EOF
 cat > checks.py <<'EOF'
-import collections, hashlib, json, os, urllib.error
+import collections, hashlib, json, os
 import socsci
 
-# 1. The pinned index: deterministic, so exact numbers.
+# 1. The pinned index: deterministic, so exact numbers. Every line has a role or parsing fails.
 text = socsci.readme()
 entries = socsci.parse(text)
-sections = list(dict.fromkeys(e["section"] for e in entries))
-assert hashlib.sha256(text.encode()).hexdigest() == socsci.README_SHA256
-if len(entries) != 163 or len(sections) != 37:
-    raise SystemExit(f"index: {len(entries)} entries / {len(sections)} sections, expected 163 / 37")
-if "Contents" in sections or "Music" in sections or "Media and Text" in sections:
+top = [e for e in entries if e["parent"] is None]
+got = (len(entries), len(top), len(entries) - len(top), len({e["section"] for e in entries}),
+       sum(e["url"] is None for e in entries), sum(e["access_note"] is not None for e in entries))
+if got != (189, 163, 26, 37, 11, 21):
+    raise SystemExit(f"index counts {got}, expected (189, 163, 26, 37, 11, 21)")
+if {e["section"] for e in entries} & {"Contents", "Music", "Media and Text"}:
     raise SystemExit("navigation or commented-out sections were parsed as data")
-if sum(e["url"] is None for e in entries) != 14:
-    raise SystemExit("grouping bullets miscounted")
 atus = socsci.find(entries, "American Time Use Survey (ATUS)", "Time Use")
-if (atus["url"], atus["access_note"], atus["years"]) != ("https://www.bls.gov/tus/", "Public", "2003-present"):
-    raise SystemExit(f"ATUS parsed wrong: {atus['url']} {atus['access_note']} {atus['years']}")
+if (atus["url"], atus["years"], atus["access_note"]) != ("https://www.bls.gov/tus/", "2003-present", "Public"):
+    raise SystemExit(f"ATUS parsed wrong: {atus['url']} {atus['years']} {atus['access_note']}")
 mtus = socsci.find(entries, "Multinational Time Use Study")
 if (mtus["years"], mtus["access_note"]) != ("varies", "Requires IPUMS data agreement"):
     raise SystemExit(f"MTUS fields bled together: {mtus['years']!r} / {mtus['access_note']!r}")
-owid = socsci.find(entries, "Our World in Data", "Multi-Country")
-if owid["url"] != "https://ourworldindata.org/search" or owid["access_note"] is not None:
-    raise SystemExit("OWID entry parsed wrong")
-noted = sum(e["access_note"] is not None for e in entries)
-if noted != 21:
-    raise SystemExit(f"{noted} entries carry an access note, expected 21")
-try:
-    socsci.find(entries, "Not A Dataset")
-    raise SystemExit("an absent name was found")
-except socsci.NotFound:
-    pass
-print(f"ok   index at {socsci.PIN[:12]}: {len(entries)} entries in {len(sections)} sections; {noted} carry an access note")
+la = socsci.find(entries, "Los Angeles", "Crime", "911 calls")
+if not la["url"] or la["access_note"] is not None:
+    raise SystemExit("a child source inherited or lost metadata")
+qwi = socsci.find(entries, "Quarterly Workforce Indicators (QWI)")
+if len(qwi["links"]) != 2:
+    raise SystemExit(f"QWI kept {len(qwi['links'])} links, its line has 2")
+for bad in ["AI Job Exposure Index", "Not A Dataset"]:          # the first is inside an HTML comment
+    try:
+        socsci.find(entries, bad)
+        raise SystemExit(f"{bad!r} was found")
+    except socsci.NotFound:
+        pass
+print(f"ok   index at {socsci.PIN[:12]}: {got[0]} entries ({got[1]} top-level, {got[2]} nested) in {got[3]} sections; {got[5]} carry an access note")
 
-# 2. Route one entry to its source terms: OWID's per-origin licences.
+# 2. Parser rules on small inputs the pinned file does not contain.
+p = socsci.parse("# T\n### A\n- Group - examples\n  - [Pub](http://p) - Access: Public\n"
+                 "  - [Res](http://r/x_(1)) and [Two](http://t) - Access: U.S. residents only\n"
+                 "### B\n  - [Indented](http://i)\n## Acknowledgments\n- thanks\n")
+want = [("Group", "A", None, None, None), ("Pub", "A", "Group", "http://p", "Public"),
+        ("Res and Two", "A", "Group", "http://r/x_(1)", "U.S. residents only"), ("Indented", "B", None, "http://i", None)]
+if [(e["name"], e["section"], e["parent"], e["url"], e["access_note"]) for e in p] != want:
+    raise SystemExit(f"parser rules: {[(e['name'], e['section'], e['parent'], e['url'], e['access_note']) for e in p]}")
+stray = "# T\n### A\n- [X](http://x)\nstray prose\n"
+for call in (lambda: socsci.classify(stray), lambda: socsci.parse("# heading only\n")):
+    try:
+        call()
+        raise SystemExit("a line with no rule, or an empty index, was accepted")
+    except socsci.LayoutChanged:
+        pass
+real_classify = socsci.classify
+socsci.classify = lambda t: real_classify(t)[:-1]          # a classifier that silently drops a line
+try:
+    socsci.parse("# T\n### A\n- [X](http://x)\n- [Y](http://y)\n")
+    raise SystemExit("parse accepted a classification that skipped a line")
+except socsci.LayoutChanged:
+    pass
+finally:
+    socsci.classify = real_classify
+first = socsci.parse("# T\n### A\n- [A](http://a) - Access: Public\n  - Access: a later note\n")[0]
+if first["access_note"] != "Public":
+    raise SystemExit(f"a note overrode the entry's own access field: {first['access_note']!r}")
+want = {"CC BY 4.0": "open", "CC-BY-4.0": "open", "CC BY 3.0 IGO": "open", "CC0 1.0 Universal": "open",
+        "CC BY 4.0 — academic use only": "check-terms", "CC BY 9.9": "check-terms",
+        "Public domain in Country A only": "check-terms", "CC BY-NC-SA 4.0": "restricted",
+        "JSTOR terms": "check-terms", None: "unknown"}
+got = {k: socsci.licence_class(k) for k in want}
+if got != want:
+    raise SystemExit(f"licence classes: {got}")
+print("ok   parser and licence rules hold on small inputs")
+
+# 3. Route one entry to its source terms: OWID's per-origin licences, from the declared indicator.
 origins = socsci.owid_origins("life-expectancy")
 classes = collections.Counter(o["class"] for o in origins)
-if not origins or any(o["column"] != "life_expectancy_0" for o in origins):
-    raise SystemExit("life-expectancy origins missing or for the wrong column")
+if {(o["column"], o["indicator"]) for o in origins} != {("life_expectancy_0", 1118466)}:
+    raise SystemExit(f"life-expectancy did not resolve to indicator 1118466: {[(o['column'], o['indicator']) for o in origins][:3]}")
 if classes["open"] == 0 or not any(o["licence"] == "JSTOR terms" and o["class"] == "check-terms" for o in origins):
     raise SystemExit(f"licence classes not as expected: {dict(classes)}")
-print(f"ok   life-expectancy draws on {len(origins)} sources: {dict(classes)}")
+print(f"ok   life-expectancy (indicator 1118466) draws on {len(origins)} sources: {dict(classes)}")
 
-# 3. Download the chart's CSV.
+# 4. Download the chart's CSV.
 header, n = socsci.owid_csv("life-expectancy", "life-expectancy.csv")
-if header != ["entity", "code", "year", "life_expectancy_0"] or n < 10000:
+import csv
+with open("life-expectancy.csv", encoding="utf-8", newline="") as f:
+    world = {r[2]: r for r in csv.reader(f) if r[0] == "World"}
+if header != ["entity", "code", "year", "life_expectancy_0"] or n < 20000:
     raise SystemExit(f"CSV header {header} / {n} rows")
-with open("life-expectancy.csv", encoding="utf-8") as f:
-    rows = [r for r in f.read().splitlines()[1:] if r.startswith("World,")]
-if not rows or not all(float(r.split(",")[3]) > 0 for r in rows):
-    raise SystemExit("no positive World rows")
-print(f"ok   life-expectancy.csv: {n} rows, {len(rows)} for World")
+if world.get("1950", [None, None])[1] != "OWID_WRL" or not 45 < float(world["1950"][3]) < 48:
+    raise SystemExit(f"World 1950 row wrong: {world.get('1950')}")
+print(f"ok   life-expectancy.csv: {n} rows; World 1950 = {world['1950'][3]} ({world['1950'][1]})")
 
-# 4. Failure paths, with the network stubbed.
+# 5. Failure paths, with the network stubbed.
+pinned = text.encode()
 def stub(*replies):
     it = iter(replies)
     def fake(url, tries=3):
-        r = next(it)
-        if isinstance(r, Exception):
-            raise r
-        return r
+        return next(it)
     return fake
+J = lambda o: (json.dumps(o).encode(), "application/json")
+chart = lambda slug="x", url="https://api.ourworldindata.org/v1/indicators/7.metadata.json": J(
+    {"chart": {"originalChartUrl": f"https://ourworldindata.org/grapher/{slug}?v=1"}, "columns": {"c": {"fullMetadata": url}}})
+ind = lambda **kw: J({"id": 7, "origins": [{"producer": "P", "license": {"name": "CC BY 4.0", "url": "u"}}], **kw})
+csvb = lambda s: (s.encode(), "text/csv")
 real = socsci.fetch
 cases = [
-    ("README with a different hash", lambda: (os.unlink("compendium-README.md"), socsci.readme()),
-     [(b"# not the pinned file", "text/plain")], socsci.RequestFailed),
-    ("metadata that is not JSON", lambda: socsci.owid_origins("x"), [(b"<html>", "text/html")], socsci.RequestFailed),
-    ("metadata with no columns", lambda: socsci.owid_origins("x"), [(b'{"columns": {}}', "application/json")], socsci.RequestFailed),
-    ("indicator with no origins", lambda: socsci.owid_origins("x"),
-     [(json.dumps({"columns": {"c": {"fullMetadata": "https://api.ourworldindata.org/v1/indicators/1.metadata.json"}}}).encode(), "application/json"),
-      (b'{"origins": []}', "application/json")], socsci.RequestFailed),
-    ("CSV served as HTML", lambda: socsci.owid_csv("x", "x.csv"), [(b"<html>", "text/html")], socsci.RequestFailed),
-    ("CSV with the wrong header", lambda: socsci.owid_csv("x", "x.csv"), [(b"a,b\n1,2\n", "text/csv")], socsci.RequestFailed),
-    ("truncated CSV row", lambda: socsci.owid_csv("x", "x.csv"),
-     [(b"entity,code,year,v\nWorld,OWID_WRL,1950,46\nWorld,OWID", "text/csv")], socsci.RequestFailed),
+    ("chart metadata for another slug", lambda: socsci.owid_origins("x"), [chart(slug="other-chart")]),
+    ("metadata URL off the indicator pattern", lambda: socsci.owid_origins("x"),
+     [chart(url="https://api.ourworldindata.org/v1/elsewhere.json")]),
+    ("indicator record with another id", lambda: socsci.owid_origins("x"), [chart(), ind(id=99)]),
+    ("null origin", lambda: socsci.owid_origins("x"), [chart(), ind(origins=[None])]),
+    ("licence as a string", lambda: socsci.owid_origins("x"), [chart(), ind(origins=[{"license": "CC BY 4.0"}])]),
+    ("numeric licence name", lambda: socsci.owid_origins("x"), [chart(), ind(origins=[{"license": {"name": 4}}])]),
+    ("no origins", lambda: socsci.owid_origins("x"), [chart(), ind(origins=[])]),
+    ("CSV served as HTML", lambda: socsci.owid_csv("x", "x.csv"), [(b"<html>", "text/html")]),
+    ("unterminated quote", lambda: socsci.owid_csv("x", "x.csv"), [csvb('entity,code,year,v\n"World,OWID_WRL,1950,46\n')]),
+    ("text after a closing quote", lambda: socsci.owid_csv("x", "x.csv"), [csvb('entity,code,year,v\nWorld,OWID_WRL,1950,"46"7\n')]),
+    ("non-numeric value", lambda: socsci.owid_csv("x", "x.csv"), [csvb("entity,code,year,v\nWorld,OWID_WRL,1950,n/a\n")]),
+    ("bad year", lambda: socsci.owid_csv("x", "x.csv"), [csvb("entity,code,year,v\nWorld,OWID_WRL,19x0,46\n")]),
+    ("bad entity code", lambda: socsci.owid_csv("x", "x.csv"), [csvb("entity,code,year,v\nWorld,world,1950,46\n")]),
+    ("uneven row", lambda: socsci.owid_csv("x", "x.csv"), [csvb("entity,code,year,v\nWorld,OWID_WRL,1950\n")]),
 ]
-for label, call, replies, exc in cases:
+for label, call, replies in cases:
     socsci.fetch = stub(*replies)
     try:
         call()
         raise SystemExit(f"{label}: accepted")
-    except exc:
+    except socsci.RequestFailed:
         pass
     finally:
         socsci.fetch = real
 if os.path.exists("x.csv"):
     raise SystemExit("a refused CSV was saved")
+
+# 6. Cache: a corrupted copy is replaced; a bad download leaves the existing file alone.
+with open("compendium-README.md", "w") as f:
+    f.write("corrupted")
+socsci.fetch = stub((pinned, "text/plain"))
 try:
-    socsci.parse("# heading only\n")
-    raise SystemExit("an empty index parsed")
-except ValueError:
+    again = socsci.readme()
+finally:
+    socsci.fetch = real
+with open("compendium-README.md", "rb") as f:
+    if again != text or hashlib.sha256(f.read()).hexdigest() != socsci.README_SHA256:
+        raise SystemExit("a corrupted cache was not replaced")
+with open("compendium-README.md", "w") as f:
+    f.write("corrupted")
+socsci.fetch = stub((b"# not the pinned file", "text/plain"))
+try:
+    socsci.readme()
+    raise SystemExit("a mismatched download was accepted")
+except socsci.RequestFailed:
     pass
-want = {"CC BY 4.0": "open", "CC BY 3.0 IGO": "open", "CC0 1.0 Universal": "open",
-        "CC BY-NC-SA 4.0": "restricted", "JSTOR terms": "check-terms", None: "unknown"}
-got = {k: socsci.licence_class(k) for k in want}
-if got != want:
-    raise SystemExit(f"licence classes: {got}")
-print(f"ok   {len(cases) + 1} failure paths raise; licence classes as expected")
+finally:
+    socsci.fetch = real
+with open("compendium-README.md") as f:
+    if f.read() != "corrupted":
+        raise SystemExit("a failed download replaced or deleted the existing file")
+print(f"ok   {len(cases)} failure paths raise; cache replaced when corrupt, untouched by a bad download")
 print("all checks passed")
 EOF
 PYTHONPATH=. python3 checks.py
 ```
 
-Expected output (counts in lines 2 and 3 follow OWID's current data):
+Expected output (the counts in lines 3 and 4 follow OWID's current data):
 
 ```text
-ok   index at 04dd46a937c4: 163 entries in 37 sections; 21 carry an access note
-ok   life-expectancy draws on 11 sources: {'open': 10, 'check-terms': 1}
-ok   life-expectancy.csv: 21565 rows, 81 for World
-ok   8 failure paths raise; licence classes as expected
+ok   index at 04dd46a937c4: 189 entries (163 top-level, 26 nested) in 37 sections; 21 carry an access note
+ok   parser and licence rules hold on small inputs
+ok   life-expectancy (indicator 1118466) draws on 11 sources: {'open': 10, 'check-terms': 1}
+ok   life-expectancy.csv: 21565 rows; World 1950 = 46.3944 (OWID_WRL)
+ok   14 failure paths raise; cache replaced when corrupt, untouched by a bad download
 all checks passed
 ```
 
