@@ -26,9 +26,13 @@ is consistent with AVMA guidelines. From the **2026-10-05** deadline, NCI also a
 or two in the abstract on each of two points.
 
 This skill lists those requirements with their sources. It then checks your own text against
-them: every element is either confirmed by a verbatim quote from what you wrote, or listed as
-missing. It writes nothing for you. Whether a statement is *good enough* is for you, your IACUC
-and the reviewers to judge, not this skill.
+them: for every element, either a verbatim quote from what you wrote is supplied and found, or
+the element is listed as missing. It writes nothing for you.
+
+> **What `ADDRESSED` means.** Only that a quote from the applicant's text was supplied for the
+> element and is really in the text. A program can't tell whether a quote covers the element,
+> so the person checking confirms that it does. The checker prints this line above its results.
+> Whether a statement is *good enough* is for you, your IACUC and the reviewers to judge.
 
 ## What NIH requires
 
@@ -45,9 +49,9 @@ are involved in the project, address each of the following criteria":
 | id | requirement, as NIH words it |
 |---|---|
 | `procedures` | "Provide a concise description of the proposed procedures to be used that involve live vertebrate animals … The description must include sufficient detail to allow evaluation of the procedures." |
-| `species`, `strains`, `ages`, `sex`, `numbers:<species>` | "Identify the species, strains, ages, sex, and total numbers of animals by species, to be used in the proposed work." |
-| `dog_cat_source:<species>` | "If dogs or cats are proposed, provide the source of the animals." Checked for each dog or cat species listed. |
-| `species_justification` | "Provide justification that the species are appropriate for the proposed research." |
+| `species:<s>`, `strain:<s>`, `age:<s>`, `sex:<s>`, `number:<s>` | "Identify the species, strains, ages, sex, and total numbers of animals by species, to be used in the proposed work." Each listed species needs its own quotes. |
+| `dog_cat_source:<s>` | "If dogs or cats are proposed, provide the source of the animals." Checked for each dog or cat species. The checker recognises common and scientific names (dog, canine, beagle, *Canis lupus familiaris*; cat, feline, *Felis catus*) and refuses a species list that names one without marking it. |
+| `justification:<s>` | "Provide justification that the species are appropriate for the proposed research." Quoted for each species. |
 | `alternatives` | "Explain why the research goals cannot be accomplished using an alternative model (e.g. computational, human, invertebrate, in vitro)." |
 | `pain_distress` | "Describe the interventions including analgesia, anesthesia, sedation, palliative care and humane endpoints that will be used to minimize discomfort, distress, pain, and injury." |
 
@@ -64,26 +68,32 @@ OLAW's worksheet (v6/22/2017) puts the site point more firmly: "The proposed wor
 live vertebrate animals should be described for every performance site." Its checklist asks
 "If more than one performance site is planned, are descriptions of animal use addressing the
 required criteria provided for each site?" The checker confirms there is a quoted description
-for each site. Whether each description covers every criterion is a judgement it leaves to you.
+for each site, and refuses a quote that only names the site (it must run to at least five
+words). Whether each description covers every criterion is a judgement it leaves to you.
 
 **When plans are not final.** G.220: "If animal involvement is anticipated within the period of
 award but plans are indefinite, check 'Yes.'" The applicant "must also provide an explanation
 and anticipated timing of animal use" in the attachment. GPS 4.1.1 adds what follows an award:
 "prior to conducting any animal activities the recipient must submit to the NIH awarding IC for
 prior approval the detailed information about the use of animals as required in the Research
-Plan of the application". In that case the checker accepts unknown species and sites, requires
-`timing`, and reports any detail that isn't yet given as `DEFERRED`, not `MISSING`.
+Plan of the application". In that case the checker accepts unknown species and sites and
+requires two separate quotes: `timing_explanation` (how animals are expected to be used) and
+`timing_when` (when). Only Research Plan details that aren't yet given are reported as
+`DEFERRED`, not `MISSING`: procedures, the per-species items, alternatives, pain and distress,
+and sites. When no species is known yet, it notes that dog or cat sourcing will apply if those
+species are used. The euthanasia answers and the NCI abstract items still apply in full.
 
 **Euthanasia, G.210 PHS 398 Cover Page Supplement** (same guide). These are form answers, not
 part of the attachment:
 
 | id | requirement |
 |---|---|
-| `euthanasia` | "Are vertebrate animals euthanized?" Yes or No. Only after a Yes: "Is method consistent with American Veterinary Medical Association (AVMA) guidelines?" If Yes to that, "skip this question" (the text field). |
-| `euthanasia_method`, `euthanasia_justification`, `euthanasia_text` | After a No on AVMA: "you must describe (in 1000 characters or fewer) the method of euthanasia and provide a scientific justification for its use. This justification will be reviewed by Office of Laboratory Animal Welfare (OLAW)." The checker requires the method and the justification as separate quotes from the field, and the field to be at most 1,000 characters. |
+| `euthanasia`, `avma_consistent` | "Are vertebrate animals euthanized?" Yes or No, and a No is a valid answer. Only after a Yes: "Is method consistent with American Veterinary Medical Association (AVMA) guidelines?" If Yes to that, "skip this question" (the text field). |
+| `euthanasia_method`, `euthanasia_justification`, `euthanasia_text` | After a No on AVMA: "you must describe (in 1000 characters or fewer) the method of euthanasia and provide a scientific justification for its use. This justification will be reviewed by Office of Laboratory Animal Welfare (OLAW)." The checker requires the method and the justification as two different quotes from the field, and the field to be at most 1,000 characters. |
 
 In a multi-project application: "If vertebrate animals will be euthanized in any Component, then
-you must answer 'Yes'" for the Overall Component.
+you must answer 'Yes'" for the Overall Component. An Overall No while another component reports
+euthanasia (`euthanized_any_component`) is listed as a problem to fix.
 
 The questions sit on the Cover Page Supplement, so a description of euthanasia in the
 attachment doesn't answer them.
@@ -113,7 +123,12 @@ The checker applies the NCI items only to NCI applications due on or after 2026-
 mark `animal_models: true`. Deciding that is a judgement for you. For example, a project whose
 only animal activity is custom antibody production counts as vertebrate animal use under G.220,
 but it isn't plainly the "animal models" and "animal experiments" the post describes. The checker
-treats a missing institute or due date as an input error, not as N/A.
+treats a missing institute or due date as an input error, not as N/A. It reads `NCI`, `nci` or
+`National Cancer Institute` as NCI, and refuses an institute string it doesn't recognise.
+
+For `abstract_animal_justification` the checker records only that a sentence justifying the
+animal model was quoted. It doesn't judge whether that sentence argues why alternatives are
+inferior, which is what the post asks for.
 
 ## What a gap costs
 
@@ -180,16 +195,18 @@ if [ -e va_check.py ]; then
   echo "va_check.py already exists here; not overwriting it" >&2
 else
   (set -o noclobber; cat > va_check.py <<'VA_CHECK_PY'
-"""Check that an NIH application addresses each Vertebrate Animals element.
+"""Check that an NIH application has a quote for each Vertebrate Animals element.
 
 It never writes or grades text. You (or an agent reading the application) record, per
-element, verbatim quotes from the applicant's own text; this script confirms each quote
-is really in that text, applies NIH's conditional rules, and lists what is missing.
+element, verbatim quotes from the applicant's own text. This script confirms each quote is
+really in that text, applies NIH's conditional rules, and lists what has no quote.
+
+ADDRESSED means only that a quote from the applicant's text was supplied for the element.
+Whether the quote actually covers the element is for the person to confirm.
 
   python3 va_check.py answers.json vas.txt [abstract.txt]
 
-Exit 0: every applicable element addressed. 1: something missing or not called for.
-2: bad input.
+Exit 0: nothing to fix. 1: something missing or not called for. 2: bad input.
 """
 import datetime, json, re, sys
 
@@ -199,7 +216,18 @@ G210 = f"G.210 Cover Page Supplement ({FORMS})"
 NCI_BLOG = "NCI Director's request, NCI Bottom Line blog, 2026-08-04"
 NCI_FROM = datetime.date(2026, 10, 5)
 EUTH_LIMIT = 1000  # characters in the G.210 text field
-DOG_CAT = re.compile(r"\b(dogs?|canines?|cats?|felines?)\b", re.I)
+MEANING = ("ADDRESSED means a quote from the applicant's text was supplied for the element; "
+           "the person confirms it covers it.")
+DOG_CAT = re.compile(r"\b(dogs?|canines?|canis|beagles?|pupp(?:y|ies)|cats?|felines?|felis|kittens?)\b", re.I)
+# Institutes and centers (acronyms), plus NCI's full name; anything else is an input error.
+ICS = {"NCI", "NEI", "NHLBI", "NHGRI", "NIA", "NIAAA", "NIAID", "NIAMS", "NIBIB", "NICHD",
+       "NIDCD", "NIDCR", "NIDDK", "NIDA", "NIEHS", "NIGMS", "NIMH", "NIMHD", "NINDS", "NINR",
+       "NLM", "NCCIH", "NCATS", "FIC", "OD"}
+PER_SPECIES = ("species", "strain", "age", "sex", "number", "justification")
+# Quotes that may legitimately serve several elements of the same species: one sentence
+# often states its strain, age, sex and number together. Every other quote serves one
+# element only.
+SHAREABLE = {"species", "strain", "age", "sex", "number"}
 PROBLEM = ("MISSING", "NOT CALLED FOR")
 
 
@@ -260,12 +288,23 @@ def flag(a, k):
     return a[k]
 
 
+def institute(ic):
+    if not isinstance(ic, str) or not ic.strip():
+        raise InputError("ic must name the funding institute, e.g. NCI")
+    k = norm(ic).upper()
+    if k == "NATIONAL CANCER INSTITUTE":
+        k = "NCI"
+    if k not in ICS:
+        raise InputError(f"ic {ic!r} is not a recognised NIH institute acronym (e.g. NCI, NIAID)")
+    return k
+
+
 def check(a, vas, abstract=None):
     """Return [(element, status, detail)].
-    status: ADDRESSED / MISSING / DEFERRED / NOT CALLED FOR / N/A."""
+    status: ADDRESSED / ANSWERED / MISSING / DEFERRED / NOT CALLED FOR / N/A."""
     if not isinstance(a, dict) or not isinstance(a.get("elements"), dict):
         raise InputError("answers must be an object with an 'elements' object")
-    el, rows = a["elements"], []
+    el, rows, used = a["elements"], [], {}
     final = flag(a, "plans_final")
     species = names(a.get("species"), "species", allow_empty=not final)
     sites = names(a.get("sites"), "sites", allow_empty=not final)
@@ -279,17 +318,23 @@ def check(a, vas, abstract=None):
     if component not in ("single", "overall", "other"):
         raise InputError("component must be single, overall or other")
 
-    def item(key, src, text, qs, where):
+    def item(key, src, text, qs, where, deferrable=False, kind=None, group=None):
         locs = []
         for q in qs:
             line = find(q, text)
             if line is None:
                 raise InputError(f"{key}: quote not found verbatim in {where}: {q!r}")
+            k, kind_ = (where, norm(q)), kind or key
+            prev = used.get(k)
+            shared = prev and prev[1] in SHAREABLE and kind_ in SHAREABLE and prev[2] == group
+            if prev and prev[0] != key and not shared:
+                raise InputError(f"the same quote is used for {prev[0]} and {key}: {q!r}")
+            used.setdefault(k, (key, kind_, group))
             locs.append(f"{where} L{line}: \"{norm(q)[:70]}\"")
         if locs:
             rows.append((key, "ADDRESSED", "; ".join(locs)))
-        elif not final and key != "timing":
-            rows.append((key, "DEFERRED", "plans not final: give these details for NIH prior approval before animal work (GPS 4.1.1)"))
+        elif deferrable and not final:
+            rows.append((key, "DEFERRED", "plans not final: Research Plan detail for NIH prior approval before animal work (GPS 4.1.1)"))
         else:
             rows.append((key, "MISSING", src))
 
@@ -299,27 +344,33 @@ def check(a, vas, abstract=None):
     else:
         if vas is None:
             raise InputError("the Vertebrate Animals attachment text is required")
-        v = lambda k, qs=None: item(k, G400, vas, quote_list(el.get(k, []), f"elements.{k}") if qs is None else qs, "VAS")
-        v("procedures")
-        for k in ("species", "strains", "ages", "sex"):
-            v(k)
-        for s, qs in per_name(el, "numbers", species).items():
-            v(f"numbers:{s}", qs)
+        g = lambda k, qs, **kw: item(k, G400, vas, qs, "VAS", **kw)
+        q = lambda k: quote_list(el.get(k, []), f"elements.{k}")
+        g("procedures", q("procedures"), deferrable=True)
+        for part in PER_SPECIES:
+            for s, qs in per_name(el, part, species).items():
+                g(f"{part}:{s}", qs, deferrable=True, kind=part, group=s)
         for s, qs in per_name(el, "dog_cat_source", dogcat).items():
-            v(f"dog_cat_source:{s}", qs)
-        if not dogcat:
+            g(f"dog_cat_source:{s}", qs, deferrable=True)
+        if not species:
+            rows.append(("dog_cat_source", "DEFERRED", "species not yet known: if dogs or cats are used, give their source (G.400)"))
+        elif not dogcat:
             rows.append(("dog_cat_source", "N/A", "no dogs or cats among the species"))
-        v("species_justification")
-        v("alternatives")
-        v("pain_distress")
+        g("alternatives", q("alternatives"), deferrable=True)
+        g("pain_distress", q("pain_distress"), deferrable=True)
         for s, qs in per_name(el, "sites", sites).items():
-            v(f"site:{s}", qs)
+            for x in qs:
+                if norm(x).lower() == norm(s).lower() or len(norm(x).split()) < 5:
+                    raise InputError(f"site {s!r}: quote must describe the animal work there, not just name it: {x!r}")
+            g(f"site:{s}", qs, deferrable=True)
         if final:
             rows.append(("timing", "N/A", "plans for animal use are final"))
         else:
-            v("timing")
+            g("timing_explanation", q("timing_explanation"))
+            g("timing_when", q("timing_when"))
 
-    # G.210: two linked questions, the second only after a Yes to the first
+    # G.210: "Are vertebrate animals euthanized?" is always answered; the AVMA question
+    # only after a Yes.
     euth = flag(a, "euthanized")
     avma = a.get("avma_consistent")
     text = a.get("euthanasia_text", "")
@@ -327,29 +378,37 @@ def check(a, vas, abstract=None):
         raise InputError("euthanasia_text must be text")
     method = quote_list(el.get("euthanasia_method", []), "elements.euthanasia_method")
     justif = quote_list(el.get("euthanasia_justification", []), "elements.euthanasia_justification")
+    if component == "overall":
+        if flag(a, "euthanized_any_component") and not euth:
+            rows.append(("euthanasia", "MISSING", f"another component reports euthanasia, so the Overall Component must answer Yes ({G210})"))
     if not euth:
         if avma is not None or text.strip() or method or justif:
             raise InputError("no animals euthanized: leave avma_consistent and the euthanasia text empty")
-        rows.append(("euthanasia", "N/A", "no animals euthanized"))
+        if not any(r[0] == "euthanasia" for r in rows):
+            rows.append(("euthanasia", "ANSWERED", "answered: No"))
+        rows.append(("avma_consistent", "N/A", "asked only after a Yes to euthanasia"))
     elif not isinstance(avma, bool):
         raise InputError("euthanized is true, so avma_consistent must be true or false")
-    elif avma:
-        if text.strip() or method or justif:
-            rows.append(("euthanasia", "NOT CALLED FOR", f"method is AVMA-consistent, so G.210 says to skip the text field ({G210})"))
-        else:
-            rows.append(("euthanasia", "ADDRESSED", "method consistent with AVMA guidelines"))
     else:
-        if len(text) > EUTH_LIMIT:
-            rows.append(("euthanasia_text", "MISSING", f"text is {len(text)} characters; limit {EUTH_LIMIT} ({G210})"))
-        item("euthanasia_method", G210, text, method, "G.210 text")
-        item("euthanasia_justification", G210, text, justif, "G.210 text")
+        rows.append(("euthanasia", "ANSWERED", "answered: Yes"))
+        if avma:
+            if text.strip() or method or justif:
+                rows.append(("avma_consistent", "NOT CALLED FOR", f"method is AVMA-consistent, so G.210 says to skip the text field ({G210})"))
+            else:
+                rows.append(("avma_consistent", "ANSWERED", "answered: Yes (consistent with AVMA guidelines)"))
+        else:
+            rows.append(("avma_consistent", "ANSWERED", "answered: No (not consistent with AVMA guidelines)"))
+            if {norm(x) for x in method} & {norm(x) for x in justif}:
+                raise InputError("the method and the justification must be different quotes")
+            if len(text) > EUTH_LIMIT:
+                rows.append(("euthanasia_text", "MISSING", f"text is {len(text)} characters; limit {EUTH_LIMIT} ({G210})"))
+            item("euthanasia_method", G210, text, method, "G.210 text")
+            item("euthanasia_justification", G210, text, justif, "G.210 text")
 
     # NCI-only: abstract sentences requested from the 2026-10-05 deadline
-    ic, due = a.get("ic"), a.get("due_date")
-    if not isinstance(ic, str) or not ic.strip():
-        raise InputError("ic must name the funding institute, e.g. NCI")
+    ic = institute(a.get("ic"))
     try:
-        due_d = datetime.date.fromisoformat(due)
+        due_d = datetime.date.fromisoformat(a.get("due_date"))
     except (TypeError, ValueError):
         raise InputError("due_date must be YYYY-MM-DD")
     nci = ("abstract_animal_justification", "abstract_human_validation")
@@ -382,6 +441,7 @@ def main(argv):
     except (OSError, json.JSONDecodeError, UnicodeDecodeError, InputError) as e:
         print(f"error: {e}", file=sys.stderr)
         return 2
+    print(MEANING + "\n")
     for key, status, detail in rows:
         print(f"{status:<15} {key:<32} {detail}")
     bad = [k for k, s, _ in rows if s in PROBLEM]
@@ -412,12 +472,12 @@ The other fields come from the application's own answers:
 
 - `plans_final`: false when animal use is anticipated but not yet planned (then `species` and
   `sites` may be empty);
-- `species`: every species named, and `dog_cat_species`: those that are dogs or cats (a species
-  whose name contains dog, canine, cat or feline must be listed there);
+- `species`: every species named, and `dog_cat_species`: those that are dogs or cats;
 - `sites`: every performance site where animal work happens;
 - `euthanized`, `avma_consistent` and `euthanasia_text`: the G.210 answers, the last being the
   exact text of the field;
-- `component`: `single`, `overall` or `other`, and for `overall` also `nofo_requires_vas`;
+- `component`: `single`, `overall` or `other`. For `overall`, also `nofo_requires_vas` and
+  `euthanized_any_component`;
 - `ic` and `due_date`: required. `animal_models`: required for NCI applications due on or after
   2026-10-05.
 
@@ -435,10 +495,13 @@ The other fields come from the application's own answers:
   "due_date": "2026-10-05",
   "animal_models": true,
   "elements": {
-    "procedures": ["…verbatim…"], "species": ["…"], "strains": ["…"], "ages": ["…"], "sex": [],
-    "numbers": {"mouse": ["…"]}, "dog_cat_source": {},
-    "species_justification": ["…"], "alternatives": ["…"], "pain_distress": ["…"],
-    "sites": {"Example University": ["…"]}, "timing": [],
+    "procedures": ["…verbatim…"],
+    "species": {"mouse": ["…"]}, "strain": {"mouse": ["…"]}, "age": {"mouse": ["…"]},
+    "sex": {"mouse": []}, "number": {"mouse": ["…"]}, "justification": {"mouse": ["…"]},
+    "dog_cat_source": {},
+    "alternatives": ["…"], "pain_distress": ["…"],
+    "sites": {"Example University": ["…what is done there…"]},
+    "timing_explanation": [], "timing_when": [],
     "euthanasia_method": ["…"], "euthanasia_justification": ["…"],
     "abstract_animal_justification": ["…"], "abstract_human_validation": ["…"]
   }
@@ -451,11 +514,13 @@ Then run it:
 python3 va_check.py answers.json vas.txt abstract.txt
 ```
 
-The abstract is needed only when the NCI items apply. The checker prints one line per element:
+The abstract is needed only when the NCI items apply. The checker first prints what
+`ADDRESSED` means, then one line per element:
 
 - `ADDRESSED`, with each quote's line;
+- `ANSWERED`, for a G.210 Yes/No answer;
 - `MISSING`, with the requirement's source;
-- `DEFERRED`, when plans aren't final and a detail isn't given yet;
+- `DEFERRED`, when plans aren't final and a Research Plan detail isn't given yet;
 - `NOT CALLED FOR`, for a euthanasia text after an AVMA-consistent Yes;
 - `N/A`, with the reason.
 
@@ -466,16 +531,23 @@ How it decides, so you can check it:
 
 - **Quotes must be verbatim.** Whitespace and line breaks are collapsed, because exported PDF
   text wraps. Case, punctuation and spelling must match.
-- **Per species, per site.** Every species needs its own `numbers` entry, every dog or cat
-  species its own `dog_cat_source` entry, and every site its own description.
-- **Indefinite plans.** With `plans_final: false`, `timing` is required and other details that
-  aren't given yet are `DEFERRED`.
-- **Euthanasia.** No euthanasia means no AVMA answer and no text. After an AVMA-consistent Yes,
-  any text is `NOT CALLED FOR`. After a No, the method and the justification must each be quoted
-  from the field, and the field must be at most 1,000 characters, counted as Python counts them.
-- **Overall Component.** The attachment's elements are skipped unless `nofo_requires_vas` is true.
-- **NCI.** The abstract items apply when `ic` is `NCI`, `due_date` is on or after 2026-10-05,
-  and `animal_models` is true.
+- **One quote, one element.** A quote can't serve two different elements. The exception is
+  within one species: a single sentence may state its species, strain, age, sex and number.
+  The euthanasia method and justification must be different quotes.
+- **Per species, per site.** Each species needs its own species, strain, age, sex, number and
+  justification quotes, each dog or cat species its own source, and each site a description of
+  the work there.
+- **Indefinite plans.** With `plans_final: false`, the timing explanation and the timing are
+  each required, and Research Plan details not yet given are `DEFERRED`. G.210 and NCI items
+  still apply.
+- **Euthanasia.** No is an answer, and then there's no AVMA answer and no text. After an
+  AVMA-consistent Yes, any text is `NOT CALLED FOR`. After a No, the method and justification
+  are each quoted from the field, and the field must be at most 1,000 characters, counted as
+  Python counts them.
+- **Overall Component.** The attachment's elements are skipped unless `nofo_requires_vas` is
+  true. A No to euthanasia is a problem if `euthanized_any_component` is true.
+- **NCI.** The abstract items apply when the institute is NCI (normalised), `due_date` is on or
+  after 2026-10-05, and `animal_models` is true.
 
 The output lists gaps in NIH's terms, with each source, for the applicant to fill in their own
 words.
@@ -487,12 +559,20 @@ words.
 - One has five deliberate gaps: the animals' sex is never stated; there's no reason given why
   alternatives won't do; a second performance site is never described; the euthanasia field
   names a method but gives no justification; and the NCI human-validation sentence is missing.
-- The other addresses every element, including both sites and an AVMA-inconsistent method with
-  its method and justification.
+- The other gives a quote for every element, including both sites and an AVMA-inconsistent
+  method with its method and justification.
 
 The checks then vary the answers to prove that each conditional element can reach `ADDRESSED`
-as well as `MISSING`: dog and cat sources, indefinite plans with timing, and per-site
-descriptions. Nothing is fetched, so `datasets:` is empty.
+as well as `MISSING`:
+
+- a second species;
+- dog and cat sources;
+- indefinite plans with their explanation and timing;
+- per-site descriptions;
+- a No to euthanasia, and the Overall Component rules;
+- the institute spelled out or in lower case.
+
+Nothing is fetched, so `datasets:` is empty.
 
 **Run.** The block writes the checker, the texts and the answers into a fresh temporary
 directory, then checks every result exactly.
@@ -501,16 +581,18 @@ directory, then checks every result exactly.
 d=$(mktemp -d) || exit 1
 cd "$d" || exit 1
 cat > va_check.py <<'VA_CHECK_PY'
-"""Check that an NIH application addresses each Vertebrate Animals element.
+"""Check that an NIH application has a quote for each Vertebrate Animals element.
 
 It never writes or grades text. You (or an agent reading the application) record, per
-element, verbatim quotes from the applicant's own text; this script confirms each quote
-is really in that text, applies NIH's conditional rules, and lists what is missing.
+element, verbatim quotes from the applicant's own text. This script confirms each quote is
+really in that text, applies NIH's conditional rules, and lists what has no quote.
+
+ADDRESSED means only that a quote from the applicant's text was supplied for the element.
+Whether the quote actually covers the element is for the person to confirm.
 
   python3 va_check.py answers.json vas.txt [abstract.txt]
 
-Exit 0: every applicable element addressed. 1: something missing or not called for.
-2: bad input.
+Exit 0: nothing to fix. 1: something missing or not called for. 2: bad input.
 """
 import datetime, json, re, sys
 
@@ -520,7 +602,18 @@ G210 = f"G.210 Cover Page Supplement ({FORMS})"
 NCI_BLOG = "NCI Director's request, NCI Bottom Line blog, 2026-08-04"
 NCI_FROM = datetime.date(2026, 10, 5)
 EUTH_LIMIT = 1000  # characters in the G.210 text field
-DOG_CAT = re.compile(r"\b(dogs?|canines?|cats?|felines?)\b", re.I)
+MEANING = ("ADDRESSED means a quote from the applicant's text was supplied for the element; "
+           "the person confirms it covers it.")
+DOG_CAT = re.compile(r"\b(dogs?|canines?|canis|beagles?|pupp(?:y|ies)|cats?|felines?|felis|kittens?)\b", re.I)
+# Institutes and centers (acronyms), plus NCI's full name; anything else is an input error.
+ICS = {"NCI", "NEI", "NHLBI", "NHGRI", "NIA", "NIAAA", "NIAID", "NIAMS", "NIBIB", "NICHD",
+       "NIDCD", "NIDCR", "NIDDK", "NIDA", "NIEHS", "NIGMS", "NIMH", "NIMHD", "NINDS", "NINR",
+       "NLM", "NCCIH", "NCATS", "FIC", "OD"}
+PER_SPECIES = ("species", "strain", "age", "sex", "number", "justification")
+# Quotes that may legitimately serve several elements of the same species: one sentence
+# often states its strain, age, sex and number together. Every other quote serves one
+# element only.
+SHAREABLE = {"species", "strain", "age", "sex", "number"}
 PROBLEM = ("MISSING", "NOT CALLED FOR")
 
 
@@ -581,12 +674,23 @@ def flag(a, k):
     return a[k]
 
 
+def institute(ic):
+    if not isinstance(ic, str) or not ic.strip():
+        raise InputError("ic must name the funding institute, e.g. NCI")
+    k = norm(ic).upper()
+    if k == "NATIONAL CANCER INSTITUTE":
+        k = "NCI"
+    if k not in ICS:
+        raise InputError(f"ic {ic!r} is not a recognised NIH institute acronym (e.g. NCI, NIAID)")
+    return k
+
+
 def check(a, vas, abstract=None):
     """Return [(element, status, detail)].
-    status: ADDRESSED / MISSING / DEFERRED / NOT CALLED FOR / N/A."""
+    status: ADDRESSED / ANSWERED / MISSING / DEFERRED / NOT CALLED FOR / N/A."""
     if not isinstance(a, dict) or not isinstance(a.get("elements"), dict):
         raise InputError("answers must be an object with an 'elements' object")
-    el, rows = a["elements"], []
+    el, rows, used = a["elements"], [], {}
     final = flag(a, "plans_final")
     species = names(a.get("species"), "species", allow_empty=not final)
     sites = names(a.get("sites"), "sites", allow_empty=not final)
@@ -600,17 +704,23 @@ def check(a, vas, abstract=None):
     if component not in ("single", "overall", "other"):
         raise InputError("component must be single, overall or other")
 
-    def item(key, src, text, qs, where):
+    def item(key, src, text, qs, where, deferrable=False, kind=None, group=None):
         locs = []
         for q in qs:
             line = find(q, text)
             if line is None:
                 raise InputError(f"{key}: quote not found verbatim in {where}: {q!r}")
+            k, kind_ = (where, norm(q)), kind or key
+            prev = used.get(k)
+            shared = prev and prev[1] in SHAREABLE and kind_ in SHAREABLE and prev[2] == group
+            if prev and prev[0] != key and not shared:
+                raise InputError(f"the same quote is used for {prev[0]} and {key}: {q!r}")
+            used.setdefault(k, (key, kind_, group))
             locs.append(f"{where} L{line}: \"{norm(q)[:70]}\"")
         if locs:
             rows.append((key, "ADDRESSED", "; ".join(locs)))
-        elif not final and key != "timing":
-            rows.append((key, "DEFERRED", "plans not final: give these details for NIH prior approval before animal work (GPS 4.1.1)"))
+        elif deferrable and not final:
+            rows.append((key, "DEFERRED", "plans not final: Research Plan detail for NIH prior approval before animal work (GPS 4.1.1)"))
         else:
             rows.append((key, "MISSING", src))
 
@@ -620,27 +730,33 @@ def check(a, vas, abstract=None):
     else:
         if vas is None:
             raise InputError("the Vertebrate Animals attachment text is required")
-        v = lambda k, qs=None: item(k, G400, vas, quote_list(el.get(k, []), f"elements.{k}") if qs is None else qs, "VAS")
-        v("procedures")
-        for k in ("species", "strains", "ages", "sex"):
-            v(k)
-        for s, qs in per_name(el, "numbers", species).items():
-            v(f"numbers:{s}", qs)
+        g = lambda k, qs, **kw: item(k, G400, vas, qs, "VAS", **kw)
+        q = lambda k: quote_list(el.get(k, []), f"elements.{k}")
+        g("procedures", q("procedures"), deferrable=True)
+        for part in PER_SPECIES:
+            for s, qs in per_name(el, part, species).items():
+                g(f"{part}:{s}", qs, deferrable=True, kind=part, group=s)
         for s, qs in per_name(el, "dog_cat_source", dogcat).items():
-            v(f"dog_cat_source:{s}", qs)
-        if not dogcat:
+            g(f"dog_cat_source:{s}", qs, deferrable=True)
+        if not species:
+            rows.append(("dog_cat_source", "DEFERRED", "species not yet known: if dogs or cats are used, give their source (G.400)"))
+        elif not dogcat:
             rows.append(("dog_cat_source", "N/A", "no dogs or cats among the species"))
-        v("species_justification")
-        v("alternatives")
-        v("pain_distress")
+        g("alternatives", q("alternatives"), deferrable=True)
+        g("pain_distress", q("pain_distress"), deferrable=True)
         for s, qs in per_name(el, "sites", sites).items():
-            v(f"site:{s}", qs)
+            for x in qs:
+                if norm(x).lower() == norm(s).lower() or len(norm(x).split()) < 5:
+                    raise InputError(f"site {s!r}: quote must describe the animal work there, not just name it: {x!r}")
+            g(f"site:{s}", qs, deferrable=True)
         if final:
             rows.append(("timing", "N/A", "plans for animal use are final"))
         else:
-            v("timing")
+            g("timing_explanation", q("timing_explanation"))
+            g("timing_when", q("timing_when"))
 
-    # G.210: two linked questions, the second only after a Yes to the first
+    # G.210: "Are vertebrate animals euthanized?" is always answered; the AVMA question
+    # only after a Yes.
     euth = flag(a, "euthanized")
     avma = a.get("avma_consistent")
     text = a.get("euthanasia_text", "")
@@ -648,29 +764,37 @@ def check(a, vas, abstract=None):
         raise InputError("euthanasia_text must be text")
     method = quote_list(el.get("euthanasia_method", []), "elements.euthanasia_method")
     justif = quote_list(el.get("euthanasia_justification", []), "elements.euthanasia_justification")
+    if component == "overall":
+        if flag(a, "euthanized_any_component") and not euth:
+            rows.append(("euthanasia", "MISSING", f"another component reports euthanasia, so the Overall Component must answer Yes ({G210})"))
     if not euth:
         if avma is not None or text.strip() or method or justif:
             raise InputError("no animals euthanized: leave avma_consistent and the euthanasia text empty")
-        rows.append(("euthanasia", "N/A", "no animals euthanized"))
+        if not any(r[0] == "euthanasia" for r in rows):
+            rows.append(("euthanasia", "ANSWERED", "answered: No"))
+        rows.append(("avma_consistent", "N/A", "asked only after a Yes to euthanasia"))
     elif not isinstance(avma, bool):
         raise InputError("euthanized is true, so avma_consistent must be true or false")
-    elif avma:
-        if text.strip() or method or justif:
-            rows.append(("euthanasia", "NOT CALLED FOR", f"method is AVMA-consistent, so G.210 says to skip the text field ({G210})"))
-        else:
-            rows.append(("euthanasia", "ADDRESSED", "method consistent with AVMA guidelines"))
     else:
-        if len(text) > EUTH_LIMIT:
-            rows.append(("euthanasia_text", "MISSING", f"text is {len(text)} characters; limit {EUTH_LIMIT} ({G210})"))
-        item("euthanasia_method", G210, text, method, "G.210 text")
-        item("euthanasia_justification", G210, text, justif, "G.210 text")
+        rows.append(("euthanasia", "ANSWERED", "answered: Yes"))
+        if avma:
+            if text.strip() or method or justif:
+                rows.append(("avma_consistent", "NOT CALLED FOR", f"method is AVMA-consistent, so G.210 says to skip the text field ({G210})"))
+            else:
+                rows.append(("avma_consistent", "ANSWERED", "answered: Yes (consistent with AVMA guidelines)"))
+        else:
+            rows.append(("avma_consistent", "ANSWERED", "answered: No (not consistent with AVMA guidelines)"))
+            if {norm(x) for x in method} & {norm(x) for x in justif}:
+                raise InputError("the method and the justification must be different quotes")
+            if len(text) > EUTH_LIMIT:
+                rows.append(("euthanasia_text", "MISSING", f"text is {len(text)} characters; limit {EUTH_LIMIT} ({G210})"))
+            item("euthanasia_method", G210, text, method, "G.210 text")
+            item("euthanasia_justification", G210, text, justif, "G.210 text")
 
     # NCI-only: abstract sentences requested from the 2026-10-05 deadline
-    ic, due = a.get("ic"), a.get("due_date")
-    if not isinstance(ic, str) or not ic.strip():
-        raise InputError("ic must name the funding institute, e.g. NCI")
+    ic = institute(a.get("ic"))
     try:
-        due_d = datetime.date.fromisoformat(due)
+        due_d = datetime.date.fromisoformat(a.get("due_date"))
     except (TypeError, ValueError):
         raise InputError("due_date must be YYYY-MM-DD")
     nci = ("abstract_animal_justification", "abstract_human_validation")
@@ -703,6 +827,7 @@ def main(argv):
     except (OSError, json.JSONDecodeError, UnicodeDecodeError, InputError) as e:
         print(f"error: {e}", file=sys.stderr)
         return 2
+    print(MEANING + "\n")
     for key, status, detail in rows:
         print(f"{status:<15} {key:<32} {detail}")
     bad = [k for k, s, _ in rows if s in PROBLEM]
@@ -738,9 +863,14 @@ co-cultures do not yet reproduce.
 EOF_FIXTURE
 cat > answers.json <<'EOF_FIXTURE'
 {
-  "species": ["mouse"],
+  "species": [
+    "mouse"
+  ],
   "plans_final": true,
-  "sites": ["Example University", "Partner Institute"],
+  "sites": [
+    "Example University",
+    "Partner Institute"
+  ],
   "euthanized": true,
   "avma_consistent": false,
   "euthanasia_text": "Cervical dislocation without prior anesthesia.",
@@ -748,19 +878,55 @@ cat > answers.json <<'EOF_FIXTURE'
   "due_date": "2026-10-05",
   "animal_models": true,
   "elements": {
-    "procedures": ["Mice receive a subcutaneous tumor implant in the right flank"],
-    "species": ["C57BL/6J mice"],
-    "strains": ["C57BL/6J"],
-    "ages": ["aged 8-12 weeks at enrollment"],
-    "sex": [],
-    "numbers": {"mouse": ["A total of 240 mice will be used over five years"]},
-    "species_justification": ["The mouse is appropriate because the tumor-immune interactions studied in Aim 2 require an intact immune system"],
+    "procedures": [
+      "Mice receive a subcutaneous tumor implant in the right flank"
+    ],
+    "species": {
+      "mouse": [
+        "C57BL/6J mice"
+      ]
+    },
+    "strain": {
+      "mouse": [
+        "C57BL/6J"
+      ]
+    },
+    "age": {
+      "mouse": [
+        "aged 8-12 weeks at enrollment"
+      ]
+    },
+    "sex": {
+      "mouse": []
+    },
+    "number": {
+      "mouse": [
+        "A total of 240 mice will be used over five years"
+      ]
+    },
+    "justification": {
+      "mouse": [
+        "The mouse is appropriate because the tumor-immune interactions studied in Aim 2 require an intact immune system"
+      ]
+    },
     "alternatives": [],
-    "pain_distress": ["Buprenorphine SR (1 mg/kg) is given before implantation", "euthanized when tumors reach 2,000 mm3 or at 20% weight loss"],
-    "sites": {"Example University": ["All procedures will be performed in the Example University vivarium"], "Partner Institute": []},
-    "euthanasia_method": ["Cervical dislocation without prior anesthesia"],
+    "pain_distress": [
+      "Buprenorphine SR (1 mg/kg) is given before implantation",
+      "euthanized when tumors reach 2,000 mm3 or at 20% weight loss"
+    ],
+    "sites": {
+      "Example University": [
+        "All procedures will be performed in the Example University vivarium"
+      ],
+      "Partner Institute": []
+    },
+    "euthanasia_method": [
+      "Cervical dislocation without prior anesthesia"
+    ],
     "euthanasia_justification": [],
-    "abstract_animal_justification": ["Animal models are necessary because tumor-immune interactions require an intact immune system"],
+    "abstract_animal_justification": [
+      "Animal models are necessary because tumor-immune interactions require an intact immune system"
+    ],
     "abstract_human_validation": []
   }
 }
@@ -795,9 +961,14 @@ tumor organoids co-cultured with autologous T cells.
 EOF_FIXTURE
 cat > full.json <<'EOF_FIXTURE'
 {
-  "species": ["mouse"],
+  "species": [
+    "mouse"
+  ],
   "plans_final": true,
-  "sites": ["Example University", "Partner Institute"],
+  "sites": [
+    "Example University",
+    "Partner Institute"
+  ],
   "euthanized": true,
   "avma_consistent": false,
   "euthanasia_text": "Cervical dislocation without prior anesthesia. Anesthetic agents alter the tumor metabolites measured in Aim 2, so tissue must be collected without them.",
@@ -805,20 +976,66 @@ cat > full.json <<'EOF_FIXTURE'
   "due_date": "2026-10-05",
   "animal_models": true,
   "elements": {
-    "procedures": ["Mice receive a subcutaneous tumor implant in the right flank"],
-    "species": ["C57BL/6J mice"],
-    "strains": ["C57BL/6J"],
-    "ages": ["aged 8-12 weeks at enrollment"],
-    "sex": ["Male and female mice are used in equal numbers"],
-    "numbers": {"mouse": ["A total of 240 mice will be used over five years"]},
-    "species_justification": ["The mouse is appropriate because the tumor-immune interactions studied in Aim 2 require an intact immune system"],
-    "alternatives": ["In vitro and computational models cannot reproduce lymphocyte trafficking into a tumor"],
-    "pain_distress": ["Buprenorphine SR (1 mg/kg) is given before implantation", "euthanized when tumors reach 2,000 mm3 or at 20% weight loss"],
-    "sites": {"Example University": ["Implantation and imaging are performed in the Example University vivarium"], "Partner Institute": ["Survival PET imaging of 40 of these mice is performed at the Partner Institute small-animal imaging core"]},
-    "euthanasia_method": ["Cervical dislocation without prior anesthesia"],
-    "euthanasia_justification": ["Anesthetic agents alter the tumor metabolites measured in Aim 2"],
-    "abstract_animal_justification": ["Animal models are necessary because tumor-immune interactions require an intact immune system"],
-    "abstract_human_validation": ["Key findings will be validated in patient-derived tumor organoids"]
+    "procedures": [
+      "Mice receive a subcutaneous tumor implant in the right flank"
+    ],
+    "species": {
+      "mouse": [
+        "C57BL/6J mice"
+      ]
+    },
+    "strain": {
+      "mouse": [
+        "C57BL/6J"
+      ]
+    },
+    "age": {
+      "mouse": [
+        "aged 8-12 weeks at enrollment"
+      ]
+    },
+    "sex": {
+      "mouse": [
+        "Male and female mice are used in equal numbers"
+      ]
+    },
+    "number": {
+      "mouse": [
+        "A total of 240 mice will be used over five years"
+      ]
+    },
+    "justification": {
+      "mouse": [
+        "The mouse is appropriate because the tumor-immune interactions studied in Aim 2 require an intact immune system"
+      ]
+    },
+    "alternatives": [
+      "In vitro and computational models cannot reproduce lymphocyte trafficking into a tumor"
+    ],
+    "pain_distress": [
+      "Buprenorphine SR (1 mg/kg) is given before implantation",
+      "euthanized when tumors reach 2,000 mm3 or at 20% weight loss"
+    ],
+    "sites": {
+      "Example University": [
+        "Implantation and imaging are performed in the Example University vivarium"
+      ],
+      "Partner Institute": [
+        "Survival PET imaging of 40 of these mice is performed at the Partner Institute small-animal imaging core"
+      ]
+    },
+    "euthanasia_method": [
+      "Cervical dislocation without prior anesthesia"
+    ],
+    "euthanasia_justification": [
+      "Anesthetic agents alter the tumor metabolites measured in Aim 2"
+    ],
+    "abstract_animal_justification": [
+      "Animal models are necessary because tumor-immune interactions require an intact immune system"
+    ],
+    "abstract_human_validation": [
+      "Key findings will be validated in patient-derived tumor organoids"
+    ]
   }
 }
 EOF_FIXTURE
@@ -849,91 +1066,133 @@ def need(cond, msg):
 
 got = status(a, vas, abstract)
 want = {
-    "procedures": "ADDRESSED", "species": "ADDRESSED", "strains": "ADDRESSED",
-    "ages": "ADDRESSED", "sex": "MISSING", "numbers:mouse": "ADDRESSED",
-    "dog_cat_source": "N/A", "species_justification": "ADDRESSED",
-    "alternatives": "MISSING", "pain_distress": "ADDRESSED",
-    "site:Example University": "ADDRESSED", "site:Partner Institute": "MISSING",
-    "timing": "N/A", "euthanasia_method": "ADDRESSED", "euthanasia_justification": "MISSING",
-    "abstract_animal_justification": "ADDRESSED", "abstract_human_validation": "MISSING",
+    "procedures": "ADDRESSED", "species:mouse": "ADDRESSED", "strain:mouse": "ADDRESSED",
+    "age:mouse": "ADDRESSED", "sex:mouse": "MISSING", "number:mouse": "ADDRESSED",
+    "justification:mouse": "ADDRESSED", "dog_cat_source": "N/A", "alternatives": "MISSING",
+    "pain_distress": "ADDRESSED", "site:Example University": "ADDRESSED",
+    "site:Partner Institute": "MISSING", "timing": "N/A", "euthanasia": "ANSWERED",
+    "avma_consistent": "ANSWERED", "euthanasia_method": "ADDRESSED",
+    "euthanasia_justification": "MISSING", "abstract_animal_justification": "ADDRESSED",
+    "abstract_human_validation": "MISSING",
 }
 need(got == want, f"gaps fixture:\n got  {got}\n want {want}")
 print("ok   gaps fixture: 5 to fix (sex, alternatives, Partner Institute, euthanasia justification, NCI validation)")
 
 got = status(full, vas_f, abs_f)
-need(set(got.values()) <= {"ADDRESSED", "N/A"} and sum(s == "ADDRESSED" for s in got.values()) == 15,
+need(set(got.values()) <= {"ADDRESSED", "ANSWERED", "N/A"} and sum(s == "ADDRESSED" for s in got.values()) == 15,
      f"complete fixture not fully addressed: {got}")
-print("ok   complete fixture: all 15 applicable elements addressed, both sites included")
+print("ok   complete fixture: all 15 quoted elements addressed, both sites included")
 
 rows = {k: d for k, s, d in v.check(a, vas, abstract)}
-for k, want_line in {"pain_distress": "VAS L12", "procedures": "VAS L5", "species": "VAS L3",
+for k, want_line in {"pain_distress": "VAS L12", "procedures": "VAS L5", "species:mouse": "VAS L3",
                      "site:Example University": "VAS L15", "abstract_animal_justification": "abstract L2"}.items():
     need(rows[k].startswith(want_line + ":") or f"; {want_line}:" in rows[k], f"{k} located at {rows[k][:20]!r}, want {want_line}")
 print("ok   quotes are located at their first line, including one broken across lines (L12)")
 
-b = copy.deepcopy(a); b["elements"]["sex"] = ["male and female mice in equal numbers"]
+b = copy.deepcopy(a); b["elements"]["sex"] = {"mouse": ["male and female mice in equal numbers"]}
 raises(b, "quote not found verbatim in VAS", vas, abstract)
-b = copy.deepcopy(a); b["elements"]["species"] = ["c57bl/6j mice"]
+b = copy.deepcopy(a); b["elements"]["strain"] = {"mouse": ["c57bl/6j"]}
 raises(b, "not found verbatim", vas, abstract)
 print("ok   an invented quote is refused, and matching is case-sensitive")
 
-# dogs and cats: per species, never skippable
+# per species: a second species needs its own quotes, and can reach ADDRESSED
+two = copy.deepcopy(full); two["species"] = ["mouse", "rat"]
+vas_two = vas_f + "\nSprague-Dawley rats (n = 24), females aged 10 weeks, are used in Aim 3 because\nrat brain is large enough for the microdialysis probes.\n"
+st = status(two, vas_two, abs_f)
+need(all(st[f"{p}:rat"] == "MISSING" for p in v.PER_SPECIES), f"rat items not checked separately: {st}")
+for p, q in (("species", "Sprague-Dawley rats"), ("strain", "Sprague-Dawley"), ("age", "aged 10 weeks"),
+             ("sex", "females"), ("number", "(n = 24)"), ("justification", "rat brain is large enough for the microdialysis probes")):
+    two["elements"][p]["rat"] = [q]
+st = status(two, vas_two, abs_f)
+need(all(st[f"{p}:rat"] == "ADDRESSED" for p in v.PER_SPECIES), f"rat items cannot be addressed: {st}")
+b = copy.deepcopy(two); b["elements"]["strain"]["rat"] = ["C57BL/6J"]
+raises(b, "the same quote is used for", vas_two, abs_f)
+print("ok   strain, age, sex, number and justification are per species; one species' quote can't serve another")
+
+# dogs and cats: scientific names recognised, sources per species and never shared
+raises(dict(full, species=["Canis lupus familiaris"]), "look like dogs or cats", vas_f, abs_f)
+raises(dict(full, species=["Felis catus"]), "look like dogs or cats", vas_f, abs_f)
 dc = copy.deepcopy(full)
 dc["species"], dc["dog_cat_species"] = ["mouse", "beagle dog", "domestic cat"], ["beagle dog", "domestic cat"]
 vas_dc = vas_f + "\nBeagle dogs (n = 6) are purchased from Marshall BioResources.\nDomestic cats (n = 4) come from a USDA Class A breeder.\n"
-dc["elements"]["numbers"].update({"beagle dog": ["Beagle dogs (n = 6)"], "domestic cat": ["Domestic cats (n = 4)"]})
+for p in v.PER_SPECIES:
+    dc["elements"][p].update({"beagle dog": [], "domestic cat": []})
+dc["elements"]["number"].update({"beagle dog": ["Beagle dogs (n = 6)"], "domestic cat": ["Domestic cats (n = 4)"]})
 dc["elements"]["dog_cat_source"] = {"beagle dog": ["purchased from Marshall BioResources"]}
 st = status(dc, vas_dc, abs_f)
 need(st["dog_cat_source:beagle dog"] == "ADDRESSED" and st["dog_cat_source:domestic cat"] == "MISSING",
      f"dog and cat sources not checked per species: {st}")
+b = copy.deepcopy(dc); b["elements"]["dog_cat_source"]["domestic cat"] = ["purchased from Marshall BioResources"]
+raises(b, "the same quote is used for", vas_dc, abs_f)
 dc["elements"]["dog_cat_source"]["domestic cat"] = ["come from a USDA Class A breeder"]
 need(status(dc, vas_dc, abs_f)["dog_cat_source:domestic cat"] == "ADDRESSED", "cat source cannot be addressed")
-b = copy.deepcopy(dc); del b["elements"]["numbers"]["domestic cat"]
-need(status(b, vas_dc, abs_f).get("numbers:domestic cat") == "MISSING", "a later species' number not checked")
-b = copy.deepcopy(dc); b["dog_cat_species"] = ["domestic cat"]
-raises(b, "look like dogs or cats", vas_dc, abs_f)
-print("ok   numbers and dog/cat sources: required per species, each can be addressed, an unlisted dog is refused")
+print("ok   dogs and cats: scientific names recognised; each source quoted separately and can be addressed")
 
-# indefinite plans: unknown species and sites allowed, timing required and addressable
+# indefinite plans: only Research Plan details defer; G.210 and NCI still apply
 ind = copy.deepcopy(full)
 ind["plans_final"], ind["species"], ind["sites"] = False, [], []
-for k in ("procedures", "species", "strains", "ages", "sex", "species_justification", "alternatives", "pain_distress"):
+for k in ("procedures", "alternatives", "pain_distress"):
     ind["elements"][k] = []
-ind["elements"]["numbers"], ind["elements"]["sites"] = {}, {}
-st = status(ind, vas_f, abs_f)
-need(st["timing"] == "MISSING" and st["procedures"] == "DEFERRED", f"indefinite plans: {st}")
-vas_ind = "Animal use is anticipated in Year 3, to test Aim 1 hits in a mouse model once they are confirmed in organoids.\n"
-ind["elements"]["timing"] = ["Animal use is anticipated in Year 3"]
+for p in v.PER_SPECIES:
+    ind["elements"][p] = {}
+ind["elements"]["sites"] = {}
+ind["elements"]["abstract_human_validation"] = []
+vas_ind = ("Animal use is anticipated in Year 3. Mice would be used only to test Aim 1 hits that\n"
+           "have first been confirmed in patient-derived organoids.\n")
 st = status(ind, vas_ind, abs_f)
-need(st["timing"] == "ADDRESSED" and "MISSING" not in st.values(), f"timing cannot be addressed: {st}")
+need(st["procedures"] == "DEFERRED" and st["dog_cat_source"] == "DEFERRED", f"Research Plan details not deferred: {st}")
+need(st["timing_explanation"] == "MISSING" and st["timing_when"] == "MISSING", f"timing not required: {st}")
+need(st["abstract_human_validation"] == "MISSING", f"NCI item deferred with plans: {st}")
+need(st["euthanasia_method"] == "ADDRESSED", f"G.210 skipped with plans not final: {st}")
+ind["elements"]["timing_when"] = ["Animal use is anticipated in Year 3"]
+st = status(ind, vas_ind, abs_f)
+need(st["timing_when"] == "ADDRESSED" and st["timing_explanation"] == "MISSING", "timing date alone accepted as the explanation")
+ind["elements"]["timing_explanation"] = ["Mice would be used only to test Aim 1 hits"]
+need(status(ind, vas_ind, abs_f)["timing_explanation"] == "ADDRESSED", "timing explanation cannot be addressed")
+raises({k: x for k, x in ind.items() if k != "euthanized"}, "euthanized must be true or false", vas_ind, abs_f)
 raises(dict(full, species=[]), "must not be empty when plans_final is true", vas_f, abs_f)
-print("ok   indefinite plans: species and sites may be unknown, timing is required and can be addressed")
+print("ok   indefinite plans: Research Plan details defer; timing needs an explanation and a date; G.210 and NCI still apply")
 
-# euthanasia: linked questions, method and justification separately, limit on the field text
+# euthanasia: No is an answer; method and justification are different quotes
+b = copy.deepcopy(full); b["euthanized"], b["avma_consistent"], b["euthanasia_text"] = False, None, ""
+b["elements"]["euthanasia_method"], b["elements"]["euthanasia_justification"] = [], []
+rows = {k: (s, d) for k, s, d in v.check(b, vas_f, abs_f)}
+need(rows["euthanasia"] == ("ANSWERED", "answered: No") and rows["avma_consistent"][0] == "N/A", f"No not recorded: {rows['euthanasia']}")
+o = copy.deepcopy(b); o["component"], o["nofo_requires_vas"], o["euthanized_any_component"] = "overall", False, True
+need(status(o, None, abs_f)["euthanasia"] == "MISSING", "Overall No with euthanasia elsewhere accepted")
+o["euthanized_any_component"] = False
+need(status(o, None, abs_f)["euthanasia"] == "ANSWERED", "Overall No without euthanasia elsewhere refused")
 b = copy.deepcopy(full); b["avma_consistent"], b["euthanasia_text"] = True, ""
 b["elements"]["euthanasia_method"], b["elements"]["euthanasia_justification"] = [], []
-need(status(b, vas_f, abs_f)["euthanasia"] == "ADDRESSED", "AVMA-consistent Yes not accepted")
+need(status(b, vas_f, abs_f)["avma_consistent"] == "ANSWERED", "AVMA-consistent Yes not accepted")
 b["euthanasia_text"] = full["euthanasia_text"]
-need(status(b, vas_f, abs_f)["euthanasia"] == "NOT CALLED FOR", "text after an AVMA Yes not flagged")
+need(status(b, vas_f, abs_f)["avma_consistent"] == "NOT CALLED FOR", "text after an AVMA Yes not flagged")
+b = copy.deepcopy(full); b["elements"]["euthanasia_justification"] = b["elements"]["euthanasia_method"]
+raises(b, "must be different quotes", vas_f, abs_f)
 b = copy.deepcopy(full); b["euthanasia_text"] = full["euthanasia_text"] + " " + " ".join(["The metabolite panel in Aim 2 is sensitive to isoflurane."] * 16)
 need(len(b["euthanasia_text"]) > 1000 and status(b, vas_f, abs_f)["euthanasia_text"] == "MISSING", "over-long field not flagged")
 need("euthanasia_text" not in status(full, vas_f, abs_f), "a field under 1000 characters flagged")
 raises(dict(full, avma_consistent=None), "avma_consistent must be true or false", vas_f, abs_f)
 raises(dict(full, euthanized=False), "leave avma_consistent and the euthanasia text empty", vas_f, abs_f)
-print("ok   euthanasia: method and justification checked separately, text after an AVMA Yes flagged, 1000-character limit")
+print("ok   euthanasia: No is an answer; Overall Yes rule; method and justification differ; 1000-character limit")
 
-# per-site descriptions, and the multi-project Overall Component
+# sites: each needs a description of the work, not just its name
 b = copy.deepcopy(full); b["sites"] = ["Example University", "Partner Institute", "Third Site"]
 need(status(b, vas_f, abs_f)["site:Third Site"] == "MISSING", "a third site without description not flagged")
+b = copy.deepcopy(full); b["elements"]["sites"]["Partner Institute"] = ["Partner Institute"]
+raises(b, "must describe the animal work there", vas_f, abs_f)
 raises(dict(full, sites=[{}]), "list of non-empty names", vas_f, abs_f)
-b = copy.deepcopy(full); b["component"], b["nofo_requires_vas"] = "overall", False
+b = copy.deepcopy(full); b["component"], b["nofo_requires_vas"], b["euthanized_any_component"] = "overall", False, True
 st = status(b, None, abs_f)
 need(st.get("vas_attachment") == "N/A" and "procedures" not in st, f"Overall Component exception: {st}")
 b["nofo_requires_vas"] = True
 raises(b, "attachment text is required", None, abs_f)
-print("ok   sites checked one by one; Overall Component VAS optional unless the NOFO asks")
+print("ok   sites need a description of the work there; Overall Component VAS optional unless the NOFO asks")
 
-# NCI gate: institute, date and animal models are all explicit
+# NCI: institute normalised; unknown institute is an error; gate on date and animal models
+for ic in ("National Cancer Institute", " nci "):
+    need(status(dict(full, ic=ic), vas_f, abs_f)["abstract_human_validation"] == "ADDRESSED", f"{ic!r} not read as NCI")
+raises(dict(full, ic="Natl Cancer Inst"), "not a recognised NIH institute", vas_f, abs_f)
 for ic, due in (("NIAID", "2026-10-05"), ("NCI", "2026-10-04")):
     b = copy.deepcopy(full); b["ic"], b["due_date"] = ic, due
     need(status(b, vas_f)["abstract_human_validation"] == "N/A", f"NCI request applied to {ic} due {due}")
@@ -943,21 +1202,26 @@ raises(dict(full, ic=None), "ic must name", vas_f, abs_f)
 raises(dict(full, due_date=None), "YYYY-MM-DD", vas_f, abs_f)
 raises({k: x for k, x in full.items() if k != "animal_models"}, "animal_models must be true or false", vas_f, abs_f)
 raises(full, "pass the abstract text", vas_f)
-print("ok   NCI abstract sentences: NCI, from 2026-10-05, with animal models; missing inputs are errors")
+print("ok   NCI: institute normalised, unknown institutes refused; NCI from 2026-10-05 with animal models only")
 
-b = copy.deepcopy(a); b["elements"]["numbers"] = {"mouse": "240 mice"}
+b = copy.deepcopy(a); b["elements"]["number"] = {"mouse": "240 mice"}
 raises(b, "must be a list of quotes", vas, abstract)
-b = copy.deepcopy(a); b["elements"]["numbers"] = {"rat": ["A total of 240 mice"]}
+b = copy.deepcopy(a); b["elements"]["number"] = {"rat": ["A total of 240 mice"]}
 raises(b, "names something not listed", vas, abstract)
-print("ok   malformed answers are refused, never read as missing")
+b = copy.deepcopy(a); b["elements"]["alternatives"] = b["elements"]["procedures"]
+raises(b, "the same quote is used for", vas, abstract)
+print("ok   malformed answers and reused quotes are refused, never read as missing")
 
-codes = {}
+codes, out = {}, ""
 for name, args in (("gaps", ["answers.json", "vas.txt", "abstract.txt"]),
                    ("complete", ["full.json", "vas_full.txt", "abstract_full.txt"]),
                    ("bad", ["answers.json", "vas.txt"])):
-    codes[name] = subprocess.run([sys.executable, "-I", "va_check.py", *args], capture_output=True).returncode
+    r = subprocess.run([sys.executable, "-I", "va_check.py", *args], capture_output=True, text=True)
+    codes[name] = r.returncode
+    out += r.stdout
 need(codes == {"gaps": 1, "complete": 0, "bad": 2}, f"exit codes {codes}")
-print("ok   exit codes: 1 with gaps, 0 when complete, 2 on bad input")
+need(out.startswith(v.MEANING), "output does not state what ADDRESSED means")
+print("ok   exit codes 1/0/2; the output states that ADDRESSED means a quote was supplied")
 print("all checks passed")
 CHECKS_PY
 python3 checks.py
@@ -968,29 +1232,32 @@ pages:
 
 ```
 ok   gaps fixture: 5 to fix (sex, alternatives, Partner Institute, euthanasia justification, NCI validation)
-ok   complete fixture: all 15 applicable elements addressed, both sites included
+ok   complete fixture: all 15 quoted elements addressed, both sites included
 ok   quotes are located at their first line, including one broken across lines (L12)
 ok   an invented quote is refused, and matching is case-sensitive
-ok   numbers and dog/cat sources: required per species, each can be addressed, an unlisted dog is refused
-ok   indefinite plans: species and sites may be unknown, timing is required and can be addressed
-ok   euthanasia: method and justification checked separately, text after an AVMA Yes flagged, 1000-character limit
-ok   sites checked one by one; Overall Component VAS optional unless the NOFO asks
-ok   NCI abstract sentences: NCI, from 2026-10-05, with animal models; missing inputs are errors
-ok   malformed answers are refused, never read as missing
-ok   exit codes: 1 with gaps, 0 when complete, 2 on bad input
+ok   strain, age, sex, number and justification are per species; one species' quote can't serve another
+ok   dogs and cats: scientific names recognised; each source quoted separately and can be addressed
+ok   indefinite plans: Research Plan details defer; timing needs an explanation and a date; G.210 and NCI still apply
+ok   euthanasia: No is an answer; Overall Yes rule; method and justification differ; 1000-character limit
+ok   sites need a description of the work there; Overall Component VAS optional unless the NOFO asks
+ok   NCI: institute normalised, unknown institutes refused; NCI from 2026-10-05 with animal models only
+ok   malformed answers and reused quotes are refused, never read as missing
+ok   exit codes 1/0/2; the output states that ADDRESSED means a quote was supplied
 all checks passed
 ```
 
-Each guard in the checker was broken in turn, 33 breaks in all, and each makes this block fail.
+Each guard in the checker was broken in turn, 47 breaks in all, and each makes this block fail.
 The breaks include:
 
-- accepting a quote that isn't in the text, or matching case-insensitively;
-- an off-by-one on the 1,000-character limit;
-- making a dog or cat source, the timing of indefinite plans, or a second site impossible to
-  mark `ADDRESSED`;
-- applying the NCI items without animal models, or to other institutes;
-- treating a missing institute or due date as N/A;
-- accepting a euthanasia text after an AVMA-consistent Yes.
+- accepting a quote that isn't in the text, or reusing one quote for two elements or species;
+- missing *Canis* or *Felis*;
+- deferring the euthanasia or NCI items when plans aren't final;
+- accepting a date alone as the timing explanation, or a site's name as its description;
+- recording a No to euthanasia as N/A, or accepting an Overall No while another component
+  reports euthanasia;
+- letting the method quote double as the justification;
+- reading `National Cancer Institute` or `nci` as another institute, or accepting an unknown one;
+- dropping the line that says what `ADDRESSED` means.
 
 ## Sources
 
