@@ -85,6 +85,8 @@ traced; change `REV` to move to a newer release.
 
 What it checks, because each of these has gone wrong somewhere:
 
+- the manifest must be served from the pinned commit (`X-Repo-Commit`) and list each shard
+  once; every request is https, and a redirect to a non-https URL is refused;
 - before reading any bytes, the Hub's redirect for the shard must name the object the
   manifest pins: its `X-Linked-Etag` (the file's SHA-256), size and commit. That
   authenticates the file the server says it is serving; it cannot authenticate the bytes of
@@ -94,10 +96,13 @@ What it checks, because each of these has gone wrong somewhere:
   length requested — a server that ignores `Range` cannot start a multi-gigabyte download;
 - the shard's row count (from its footer) and schema equal the manifest's;
 - each position comes back as exactly one reference base and its three alternates;
-- the table's reference base equals the reference genome's base at that position, from the
-  UCSC API, whose reply must name the same genome, chromosome and interval that was asked
-  for — so a wrong build or an off-by-one coordinate raises `RefMismatch` instead of returning a
-  plausible score;
+- the table's reference base equals the reference genome's base at the locus you supplied,
+  from the UCSC API, whose reply must name the same genome, chromosome and interval that was
+  asked for. This verifies that the supplied locus carries the supplied reference base. It
+  catches most wrong builds and off-by-one errors, but not one whose neighbouring base happens
+  to be the same, and it cannot know which locus you meant. Use one-based coordinates on the
+  score set's assembly (hg38 for the human sets), and score a variant whose value you know —
+  the two examples below — before trusting a batch;
 - `NotCovered` means only that a valid manifest's bounds exclude the position, or a valid
   shard has no row for it. A failed request, a malformed manifest (missing or inverted
   bounds), a null allele, a non-finite score or a damaged data page raises `GPNError`.
@@ -120,6 +125,7 @@ import re
 import socket
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 
 import pyarrow as pa
@@ -155,13 +161,20 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
-_DIRECT = urllib.request.build_opener(_NoRedirect)
+class _HttpsOnly(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        if not newurl.startswith("https://"):
+            raise GPNError(f"refusing a redirect to a non-https URL: {newurl}")
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 
-def _get(url, headers=None, accept=(200,), limit=MAX_BODY, follow=True, tries=4):
-    """GET with retries. The status is checked before any body is read, and at most `limit`
-    bytes are read; a longer body raises. Returns (status, headers, body)."""
-    opener = urllib.request.build_opener() if follow else _DIRECT
+def _get(url, headers=None, accept=(200,), limit=MAX_BODY, follow=True, check=None, tries=4):
+    """GET with retries, https only. The status, and `check(headers)` if given, are checked
+    before any body is read; at most `limit` bytes are read and a longer body raises.
+    Returns (status, headers, body)."""
+    if not url.startswith("https://"):
+        raise GPNError(f"refusing a non-https URL: {url}")
+    opener = urllib.request.build_opener(_HttpsOnly if follow else _NoRedirect)
     for attempt in range(tries):
         try:
             req = urllib.request.Request(url, headers={**UA, **(headers or {})})
@@ -175,6 +188,10 @@ def _get(url, headers=None, accept=(200,), limit=MAX_BODY, follow=True, tries=4)
             with r:
                 if r.status not in accept:
                     raise GPNError(f"HTTP {r.status} for {url}, expected {accept}")
+                if follow and not r.geturl().startswith("https://"):
+                    raise GPNError(f"{url} ended at a non-https URL")
+                if check is not None:
+                    check(r.headers)
                 body = r.read(limit + 1)
                 if len(body) > limit:
                     raise GPNError(f"reply from {url} is larger than {limit} bytes")
@@ -201,7 +218,12 @@ def manifest():
     """The release manifest at the pinned revision: path -> rows, size, sha256, bounds."""
     global _MANIFEST
     if _MANIFEST is None:
-        _, _, body = _get(f"{HUB}/{REV}/manifest/release.json", limit=8 << 20)
+        _, h, _ = _get(f"{HUB}/{REV}/manifest/release.json", accept=(302, 307),
+                       follow=False, limit=1 << 16)
+        if h.get("X-Repo-Commit") != REV:
+            raise GPNError(f"manifest is served from commit {h.get('X-Repo-Commit')}, not {REV}")
+        loc = urllib.parse.urljoin("https://huggingface.co/", h.get("Location") or "")
+        _, _, body = _get(loc, limit=8 << 20)
         try:
             files = json.loads(body)["parquet"]["files"]
         except (ValueError, KeyError, TypeError) as e:
@@ -216,6 +238,8 @@ def manifest():
                     and type(b.get("min")) is int and type(b.get("max")) is int
                     and 1 <= b["min"] <= b["max"]):
                 raise GPNError(f"malformed manifest entry: {f!r}")
+            if f["path"] in out:
+                raise GPNError(f"manifest lists {f['path']} more than once")
             out[f["path"]] = f
         if not out:
             raise GPNError("manifest lists no Parquet shards")
@@ -276,13 +300,17 @@ class _Ranged(io.RawIOBase):
         if n <= 0:
             return 0
         end = self.pos + n - 1
-        _, headers, data = _get(self.url, {"Range": f"bytes={self.pos}-{end}"},
-                                accept=(206,), limit=n)
-        rng = headers.get("Content-Range", "")
-        m = re.fullmatch(r"bytes (\d+)-(\d+)/(\d+)", rng)
-        if not m or (int(m[1]), int(m[2]), int(m[3])) != (self.pos, end, self.size):
-            raise GPNError(f"range reply {rng!r} does not match bytes {self.pos}-{end} of "
-                           f"the {self.size}-byte file")
+        want = (self.pos, end, self.size)
+
+        def same_range(headers):
+            rng = headers.get("Content-Range", "")
+            m = re.fullmatch(r"bytes (\d+)-(\d+)/(\d+)", rng)
+            if not m or (int(m[1]), int(m[2]), int(m[3])) != want:
+                raise GPNError(f"range reply {rng!r} does not match bytes {want[0]}-{want[1]} "
+                               f"of the {want[2]}-byte file")
+
+        _, _, data = _get(self.url, {"Range": f"bytes={self.pos}-{end}"},
+                          accept=(206,), limit=n, check=same_range)
         if len(data) != n:
             raise GPNError(f"short read: {len(data)} of {n} bytes")
         b[:n] = data
@@ -446,9 +474,10 @@ the checkpoint (`model.safetensors` is 812 MB) and the Python dependencies. No G
 
 The alignment here is the authors' own test fixture: 128 bp of hg38 chr6 (one-based
 31,575,666–31,575,793) sliced from the 100-way alignment, 3.5 KB, pinned by commit and
-SHA-256. Every file that changes the result is checked against the Hub's LFS object id at
-the pinned revision: the weights, the calibration table, and the phylogenetic-distance
-arrays `phylo_dist/pairwise.npy` and `in_clade.npy`. The model is loaded from that verified
+SHA-256. Every file `from_pretrained` reads is checked at the pinned revision: the weights,
+the calibration table and the phylogenetic-distance arrays `phylo_dist/pairwise.npy` and
+`in_clade.npy` against the Hub's LFS object ids, and `config.json` (a plain git file, so it
+has no LFS id) against its SHA-256 recorded from that revision. The model is loaded from that verified
 snapshot directory with its `phylo_dist` named explicitly. Without that, `gpn` 0.9.0 tries
 the relative training path stored in the checkpoint's `config.json` first, so a directory of
 that name under the working directory would be used instead of the Hub's files; this was
@@ -508,14 +537,16 @@ with np.load("fixture.npz", allow_pickle=False) as z:
 if tokens.shape != (128, 100):
     fail(f"fixture shape {tokens.shape}, expected (128, 100)")
 
-# Every file that changes the result, at the pinned revision, checked against the Hub's LFS ids.
+# Every file from_pretrained reads, at the pinned revision: the LFS files against the Hub's
+# LFS ids, config.json (a plain git file) against its SHA-256 recorded from that revision.
 PINNED = {
+    "config.json": "4ba460a8fbe150041287e9d236ef71d98d538632e6970ad128f5d132888b473c",
     "model.safetensors": WEIGHTS_SHA,
     "calibration_table/llr.parquet": CALIB_SHA,
     "phylo_dist/pairwise.npy": "4b7fbc2fbaa60022e94996e90e1de1fd984e2b774175cd20285ba0adbe56343b",
     "phylo_dist/in_clade.npy": "73f690315127e55ea00acb9079dbe29d17d89810c42eaaf7b488767182472470",
 }
-snap = snapshot_download(MODEL, revision=MODEL_REV, allow_patterns=["config.json", *PINNED])
+snap = snapshot_download(MODEL, revision=MODEL_REV, allow_patterns=list(PINNED))
 for name, digest in PINNED.items():
     if sha256(os.path.join(snap, name)) != digest:
         fail(f"{name} checksum differs from the pinned one")
@@ -601,8 +632,9 @@ Expect:
 - **Invariants** — a failure means the skill is wrong: each position returns its reference
   base and exactly the three other bases; a wrong reference base raises `RefMismatch`; a
   position outside valid bounds raises `NotCovered` without reading the shard; TAIR10 is
-  refused; a 200 reply to a range request is refused before its body is read; an over-long
-  body, a wrong `Content-Range`, a short read, a Hub redirect naming another object, a UCSC
+  refused; a 200 reply, or a 206 with the wrong `Content-Range`, is refused before its body
+  is read; a non-https URL or redirect, a manifest from another commit or listing a shard
+  twice, an over-long body, a short read, a Hub redirect naming another object, a UCSC
   reply for another locus, a malformed manifest (including missing or inverted bounds), a
   mismatched row count or schema, a persistent 503, a NaN score, a null allele and a damaged
   data page all raise `GPNError`; and fewer than 20 MB is read per position.
@@ -627,6 +659,7 @@ import re
 import socket
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 
 import pyarrow as pa
@@ -662,13 +695,20 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
-_DIRECT = urllib.request.build_opener(_NoRedirect)
+class _HttpsOnly(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        if not newurl.startswith("https://"):
+            raise GPNError(f"refusing a redirect to a non-https URL: {newurl}")
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 
-def _get(url, headers=None, accept=(200,), limit=MAX_BODY, follow=True, tries=4):
-    """GET with retries. The status is checked before any body is read, and at most `limit`
-    bytes are read; a longer body raises. Returns (status, headers, body)."""
-    opener = urllib.request.build_opener() if follow else _DIRECT
+def _get(url, headers=None, accept=(200,), limit=MAX_BODY, follow=True, check=None, tries=4):
+    """GET with retries, https only. The status, and `check(headers)` if given, are checked
+    before any body is read; at most `limit` bytes are read and a longer body raises.
+    Returns (status, headers, body)."""
+    if not url.startswith("https://"):
+        raise GPNError(f"refusing a non-https URL: {url}")
+    opener = urllib.request.build_opener(_HttpsOnly if follow else _NoRedirect)
     for attempt in range(tries):
         try:
             req = urllib.request.Request(url, headers={**UA, **(headers or {})})
@@ -682,6 +722,10 @@ def _get(url, headers=None, accept=(200,), limit=MAX_BODY, follow=True, tries=4)
             with r:
                 if r.status not in accept:
                     raise GPNError(f"HTTP {r.status} for {url}, expected {accept}")
+                if follow and not r.geturl().startswith("https://"):
+                    raise GPNError(f"{url} ended at a non-https URL")
+                if check is not None:
+                    check(r.headers)
                 body = r.read(limit + 1)
                 if len(body) > limit:
                     raise GPNError(f"reply from {url} is larger than {limit} bytes")
@@ -708,7 +752,12 @@ def manifest():
     """The release manifest at the pinned revision: path -> rows, size, sha256, bounds."""
     global _MANIFEST
     if _MANIFEST is None:
-        _, _, body = _get(f"{HUB}/{REV}/manifest/release.json", limit=8 << 20)
+        _, h, _ = _get(f"{HUB}/{REV}/manifest/release.json", accept=(302, 307),
+                       follow=False, limit=1 << 16)
+        if h.get("X-Repo-Commit") != REV:
+            raise GPNError(f"manifest is served from commit {h.get('X-Repo-Commit')}, not {REV}")
+        loc = urllib.parse.urljoin("https://huggingface.co/", h.get("Location") or "")
+        _, _, body = _get(loc, limit=8 << 20)
         try:
             files = json.loads(body)["parquet"]["files"]
         except (ValueError, KeyError, TypeError) as e:
@@ -723,6 +772,8 @@ def manifest():
                     and type(b.get("min")) is int and type(b.get("max")) is int
                     and 1 <= b["min"] <= b["max"]):
                 raise GPNError(f"malformed manifest entry: {f!r}")
+            if f["path"] in out:
+                raise GPNError(f"manifest lists {f['path']} more than once")
             out[f["path"]] = f
         if not out:
             raise GPNError("manifest lists no Parquet shards")
@@ -783,13 +834,17 @@ class _Ranged(io.RawIOBase):
         if n <= 0:
             return 0
         end = self.pos + n - 1
-        _, headers, data = _get(self.url, {"Range": f"bytes={self.pos}-{end}"},
-                                accept=(206,), limit=n)
-        rng = headers.get("Content-Range", "")
-        m = re.fullmatch(r"bytes (\d+)-(\d+)/(\d+)", rng)
-        if not m or (int(m[1]), int(m[2]), int(m[3])) != (self.pos, end, self.size):
-            raise GPNError(f"range reply {rng!r} does not match bytes {self.pos}-{end} of "
-                           f"the {self.size}-byte file")
+        want = (self.pos, end, self.size)
+
+        def same_range(headers):
+            rng = headers.get("Content-Range", "")
+            m = re.fullmatch(r"bytes (\d+)-(\d+)/(\d+)", rng)
+            if not m or (int(m[1]), int(m[2]), int(m[3])) != want:
+                raise GPNError(f"range reply {rng!r} does not match bytes {want[0]}-{want[1]} "
+                               f"of the {want[2]}-byte file")
+
+        _, _, data = _get(self.url, {"Range": f"bytes={self.pos}-{end}"},
+                          accept=(206,), limit=n, check=same_range)
         if len(data) != n:
             raise GPNError(f"short read: {len(data)} of {n} bytes")
         b[:n] = data
@@ -967,8 +1022,11 @@ def with_get(fake, fn, msg, exc=g.GPNError, contains=None):
 
 
 class FakeResp:
-    def __init__(self, status, body):
-        self.status, self.headers, self.body, self.reads = status, H(), body, []
+    def __init__(self, status, body, headers=None):
+        self.status, self.headers, self.body, self.reads = status, H(headers or {}), body, []
+
+    def geturl(self):
+        return "https://cdn.example/x"
 
     def read(self, n=-1):
         self.reads.append(n)
@@ -998,14 +1056,30 @@ fake_opener(resp)
 raises(g.GPNError, lambda: g._get("https://example.invalid/", accept=(206,), limit=10),
        "a body longer than the requested range is refused", "larger than")
 check(resp.reads == [11], f"the read was capped at the limit plus one ({resp.reads})")
+resp = FakeResp(206, b"x" * 10, {"Content-Range": "bytes 5-14/100"})
+fake_opener(resp)
+raises(g.GPNError, lambda: g._Ranged("https://cdn.example/x", 100).read(10),
+       "a 206 with the wrong Content-Range is refused", "does not match")
+check(resp.reads == [], "the mismatched 206 body was never read")
 g.urllib.request.build_opener = real_build
+raises(g.GPNError, lambda: g._get("http://example.invalid/x"), "a non-https URL is refused", "non-https")
+raises(g.GPNError, lambda: g._HttpsOnly().redirect_request(None, None, 302, "Found", {}, "http://cdn.example/x"),
+       "a redirect to http is refused", "non-https")
+
+def rng206(headers, body):
+    def fake(u, h=None, check=None, **k):
+        if check is not None:
+            check(H(headers))
+        return 206, H(headers), body
+    return fake
+
 
 r = g._Ranged("https://example.invalid/x", 100)
-with_get(lambda u, h=None, **k: (206, H({"Content-Range": "bytes 0-9/999"}), b"x" * 10), lambda: r.read(10),
+with_get(rng206({"Content-Range": "bytes 0-9/999"}, b"x" * 10), lambda: r.read(10),
          "a range reply naming a different file size is refused", contains="does not match")
-with_get(lambda u, h=None, **k: (206, H({"Content-Range": "bytes 5-14/100"}), b"x" * 10), lambda: r.read(10),
+with_get(rng206({"Content-Range": "bytes 5-14/100"}, b"x" * 10), lambda: r.read(10),
          "a range reply for other bytes is refused", contains="does not match")
-with_get(lambda u, h=None, **k: (206, H({"Content-Range": "bytes 0-9/100"}), b"x" * 4), lambda: r.read(10),
+with_get(rng206({"Content-Range": "bytes 0-9/100"}, b"x" * 4), lambda: r.read(10),
          "a short range reply is refused", contains="short read")
 
 pinned = {"path": "x.parquet", "rows": 3, "size": 100, "sha256": "a" * 64, "assembly": "hg38",
@@ -1035,11 +1109,26 @@ g._get = ucsc({"genome": "hg38", "chrom": "chr11", "start": 5227001, "end": 5227
 check(g.ref_base("hg38", "11", 5227002) == "T", "a UCSC reply for exactly the locus is read")
 g._get = real_get
 
+def manifest_stub(body, commit=g.REV):
+    def fake(u, h=None, accept=(200,), **k):
+        if 302 in accept:
+            return 307, H({"X-Repo-Commit": commit, "Location": "/api/resolve-cache/x"}), b""
+        return 200, H(), body
+    return fake
+
+
+g._MANIFEST = None
+with_get(manifest_stub(b'{"parquet": {"files": []}}', commit="0" * 40), g.manifest,
+         "a manifest served from another commit is refused", contains="not " + g.REV)
+dup = dict(pinned, path="data/s/llr/llr_chr6.parquet")
+g._MANIFEST = None
+with_get(manifest_stub(json.dumps({"parquet": {"files": [dup, dict(dup, coordinate_bounds={"min": 1, "max": 5})]}}).encode()),
+         g.manifest, "a manifest listing a shard twice is refused", contains="more than once")
 for body, msg in [(b'{"parquet": {"files": []}}', "an empty manifest is refused"),
                   (b'{"parquet": {"files": [{"path": "a"}]}}', "a malformed manifest entry is refused"),
                   (b"<html>", "an HTML manifest is refused")]:
     g._MANIFEST = None
-    with_get(lambda u, h=None, b=body, **k: (200, H(), b), g.manifest, msg)
+    with_get(manifest_stub(body), g.manifest, msg)
 for bounds, msg in [({"min": 900, "max": 100}, "inverted manifest bounds are refused"),
                     (None, "missing manifest bounds are refused")]:
     e = dict(pinned, path="data/s/llr/llr_chr6.parquet")
@@ -1048,8 +1137,7 @@ for bounds, msg in [({"min": 900, "max": 100}, "inverted manifest bounds are ref
     else:
         e["coordinate_bounds"] = bounds
     g._MANIFEST = None
-    with_get(lambda u, h=None, e=e, **k: (200, H(), json.dumps({"parquet": {"files": [e]}}).encode()),
-             g.manifest, msg, contains="malformed")
+    with_get(manifest_stub(json.dumps({"parquet": {"files": [e]}}).encode()), g.manifest, msg, contains="malformed")
 g._MANIFEST = None
 
 
@@ -1137,9 +1225,12 @@ def remote_file(t, rows):
     pq.write_table(t, buf)
     data = buf.getvalue()
 
-    def fake(u, h=None, **k):
+    def fake(u, h=None, check=None, **k):
         a, b = map(int, h["Range"][6:].split("-"))
-        return 206, H({"Content-Range": f"bytes {a}-{b}/{len(data)}"}), data[a:b + 1]
+        hdr = H({"Content-Range": f"bytes {a}-{b}/{len(data)}"})
+        if check is not None:
+            check(hdr)
+        return 206, hdr, data[a:b + 1]
 
     g._get, g._resolve = fake, (lambda e: "https://cdn.example/x")
     try:
