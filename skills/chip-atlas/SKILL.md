@@ -78,8 +78,15 @@ target-gene tables embed STRING v10 scores; if you use that column, also cite ST
   not bounds-checked.
 - **`readInfo`** for ChIP/ATAC/DNase-seq is reads, % mapped, % duplicates, and the number of
   peaks at q < 1e-5. That count equals the line count of the experiment's `05` peak file, which
-  makes it a free completeness check: pass it as `expected=`. A zero-byte peak file is treated as
-  a failed download unless you pass `expected=0`.
+  makes it a free completeness check: pass it as `expected=`. The metadata gives no count for the
+  `10` and `20` files; for those the helper relies on the `Content-Length` check below. A peak file
+  with no peak lines (zero bytes, blank, or only a `track` line) is treated as a failed download
+  unless you pass `expected=0`.
+- **Completeness.** Every host used here (chip-atlas.org, the data host, UCSC) sends
+  `Content-Length`, and the helper refuses a response without it or with a shorter body. Cached
+  files carry a sidecar with their source URL, size and sha256, and are reused only when all
+  three match the request and the file still parses. A cached antigen list that lacks the antigen
+  you ask for is downloaded again once before the helper reports `NotFound`.
 - **Not found looks like an empty answer.** The metadata route answers an unrecorded id with
   HTTP 200 and `[]`; the data host answers a missing file with 404. The site's `/data/search`
   route returned zero hits for every query tried on 2026-12-14 (`GATA2`, `HNF4A`, `SRX018625`),
@@ -136,8 +143,12 @@ def _check(exp_id=None, genome=None, threshold=None):
         raise ValueError(f"threshold must be one of {sorted(THRESHOLDS)}, got {threshold!r}")
 
 
-def fetch(url, data=None, tries=3, timeout=120, need_length=False):
-    """Body of a 200 response. A 404 raises NotFound; anything else unusable raises RequestFailed."""
+def fetch(url, data=None, tries=3, timeout=120, need_length=True):
+    """Body of a 200 response. A 404 raises NotFound; anything else unusable raises RequestFailed.
+
+    Every host used here sends Content-Length, so a response without one, or a shorter body,
+    is treated as incomplete rather than accepted.
+    """
     last = "no attempt"
     for attempt in range(tries):
         try:
@@ -229,8 +240,6 @@ def _parse_peaks(body, exp_id, threshold, sizes=None, expected=None):
         text = body.decode("ascii")
     except UnicodeDecodeError:
         raise RequestFailed(f"{exp_id}: peak file is not text") from None
-    if not text and expected != 0:
-        raise RequestFailed(f"{exp_id}: empty peak file (pass expected=0 only if the metadata says no peaks)")
     floor, prefix, out = THRESHOLDS[threshold], f"{exp_id}.{threshold}_peak_", []
     for n, line in enumerate(text.split("\n"), 1):
         if not line or line.startswith(("track", "browser", "#")):
@@ -254,28 +263,31 @@ def _parse_peaks(body, exp_id, threshold, sizes=None, expected=None):
         if q <= floor:                          # MACS2 keeps scores strictly above the cutoff
             raise RequestFailed(f"peak line {n}: -log10 q {q} not above the {threshold} threshold")
         out.append((f[0], start, end, score, fold, p, q, summit))
+    if not out and expected != 0:
+        raise RequestFailed(f"{exp_id}: no peak lines (pass expected=0 only if the metadata says no peaks)")
     if expected is not None and len(out) != expected:
         raise RequestFailed(f"{exp_id}: {len(out)} peaks, metadata reports {expected}")
     return out
 
 
-def _cached(url, path, parse, timeout=120, need_length=False):
+def _cached(url, path, parse, timeout=120, refresh=False):
     """Reuse the cached copy only if its size and sha256 match the record made at download and it parses."""
     meta = path + ".json"
-    if os.path.exists(path) and os.path.exists(meta):
+    if not refresh and os.path.exists(path) and os.path.exists(meta):
         try:
             with open(meta) as fh:
                 rec = json.load(fh)
             with open(path, "rb") as fh:
                 body = fh.read()
-            if len(body) == rec["size"] and hashlib.sha256(body).hexdigest() == rec["sha256"]:
+            if (rec["url"] == url and len(body) == rec["size"]
+                    and hashlib.sha256(body).hexdigest() == rec["sha256"]):
                 return parse(body)
         except (RequestFailed, ValueError, KeyError, TypeError, OSError):
             pass
     for stale in (path, meta):                  # missing, altered or unparsable: fetch again
         if os.path.exists(stale):
             os.remove(stale)
-    body = fetch(url, timeout=timeout, need_length=need_length)
+    body = fetch(url, timeout=timeout)
     rows = parse(body)
     d = os.path.dirname(path) or "."
     fd, tmp = tempfile.mkstemp(dir=d, suffix=".part")
@@ -306,7 +318,7 @@ def peaks(exp_id, genome, threshold="05", expected=None, cache="chip-atlas-cache
                    lambda body: _parse_peaks(body, exp_id, threshold, sizes, expected))
 
 
-def target_genes(antigen, genome, distance=5):
+def target_genes(antigen, genome, distance=5, cache="chip-atlas-cache"):
     """Target-gene table: genes x experiments of MACS2 scores within +/- distance kb of each TSS."""
     _check(genome=genome)
     if distance not in DISTANCES:
@@ -336,10 +348,14 @@ def target_genes(antigen, genome, distance=5):
                           "string": float(f[-1])}
         except ValueError:
             raise RequestFailed(f"{antigen}: line {n} is not numeric") from None
-    first = experiments[0].split("|")[0]       # the file names neither assembly nor window: check one column
-    rec = experiment(first, genome)
-    if rec["agSubClass"] != antigen:
-        raise RequestFailed(f"{antigen}: column {first} is {rec['agSubClass']} on {genome}")
+    try:                                        # the file names neither assembly nor window
+        listed = {i for ids in antigen_experiments(antigen, genome, cache).values() for i in ids}
+    except NotFound:
+        raise RequestFailed(f"{antigen}: target table downloaded, but the antigen list has no "
+                            f"{genome} experiments for it, so its assembly cannot be confirmed") from None
+    stray = [c for c in experiments if c.split("|")[0] not in listed]
+    if stray:
+        raise RequestFailed(f"{antigen}: columns not listed for {genome}: {stray[:3]}")
     return experiments, rows
 
 
@@ -372,8 +388,12 @@ def antigen_experiments(antigen, genome, cache="chip-atlas-cache"):
     _check(genome=genome)
     os.makedirs(cache, exist_ok=True)
     rows = _cached(f"{DATA}/metadata/antigenList.tab", os.path.join(cache, "antigenList.tab"),
-                   _parse_antigen_list, timeout=600, need_length=True)
+                   _parse_antigen_list, timeout=600)
     hits = {cls: ids for g, cls, ag, ids in rows if g == genome and ag == antigen}
+    if not hits:                                # a cached list may predate the antigen: refetch once
+        rows = _cached(f"{DATA}/metadata/antigenList.tab", os.path.join(cache, "antigenList.tab"),
+                       _parse_antigen_list, timeout=600, refresh=True)
+        hits = {cls: ids for g, cls, ag, ids in rows if g == genome and ag == antigen}
     if not hits:
         raise NotFound(f"no {genome} experiments for antigen {antigen!r} (names are exact and case-sensitive)")
     return hits
@@ -416,7 +436,7 @@ info = ca.read_info(ca.experiment("SRX018625", "hg38"))
 p05 = ca.peaks("SRX018625", "hg38", "05", expected=info["peaks_q05"])
 p20 = ca.peaks("SRX018625", "hg38", "20")
 print(len(p05), "peaks at q<1e-5 (readInfo says", info["peaks_q05"], ")")
-print(len(p20), "peaks at q<1e-20; weakest -log10 q:", min(r[6] for r in p20))
+print(len(p20), "peaks at q<1e-20; weakest -log10 q:", min(r[6] for r in p20))   # no metadata count for 20
 print(p05[0])
 ```
 
@@ -443,8 +463,9 @@ antigen as the acting partner). It is a protein-association score, not a binding
 it is not part of `Average`.
 
 The file names neither its assembly nor its window, which come only from the URL. The helper
-checks that the table has gene rows and that its first experiment column is recorded for this
-antigen on this assembly; it cannot check the window from the content.
+checks that the table has gene rows and that every experiment column is listed for this antigen on
+this assembly in the antigen list (which it downloads once and caches). It cannot check the window
+from the content.
 
 ```python
 import chipatlas as ca
@@ -594,8 +615,12 @@ def _check(exp_id=None, genome=None, threshold=None):
         raise ValueError(f"threshold must be one of {sorted(THRESHOLDS)}, got {threshold!r}")
 
 
-def fetch(url, data=None, tries=3, timeout=120, need_length=False):
-    """Body of a 200 response. A 404 raises NotFound; anything else unusable raises RequestFailed."""
+def fetch(url, data=None, tries=3, timeout=120, need_length=True):
+    """Body of a 200 response. A 404 raises NotFound; anything else unusable raises RequestFailed.
+
+    Every host used here sends Content-Length, so a response without one, or a shorter body,
+    is treated as incomplete rather than accepted.
+    """
     last = "no attempt"
     for attempt in range(tries):
         try:
@@ -687,8 +712,6 @@ def _parse_peaks(body, exp_id, threshold, sizes=None, expected=None):
         text = body.decode("ascii")
     except UnicodeDecodeError:
         raise RequestFailed(f"{exp_id}: peak file is not text") from None
-    if not text and expected != 0:
-        raise RequestFailed(f"{exp_id}: empty peak file (pass expected=0 only if the metadata says no peaks)")
     floor, prefix, out = THRESHOLDS[threshold], f"{exp_id}.{threshold}_peak_", []
     for n, line in enumerate(text.split("\n"), 1):
         if not line or line.startswith(("track", "browser", "#")):
@@ -712,28 +735,31 @@ def _parse_peaks(body, exp_id, threshold, sizes=None, expected=None):
         if q <= floor:                          # MACS2 keeps scores strictly above the cutoff
             raise RequestFailed(f"peak line {n}: -log10 q {q} not above the {threshold} threshold")
         out.append((f[0], start, end, score, fold, p, q, summit))
+    if not out and expected != 0:
+        raise RequestFailed(f"{exp_id}: no peak lines (pass expected=0 only if the metadata says no peaks)")
     if expected is not None and len(out) != expected:
         raise RequestFailed(f"{exp_id}: {len(out)} peaks, metadata reports {expected}")
     return out
 
 
-def _cached(url, path, parse, timeout=120, need_length=False):
+def _cached(url, path, parse, timeout=120, refresh=False):
     """Reuse the cached copy only if its size and sha256 match the record made at download and it parses."""
     meta = path + ".json"
-    if os.path.exists(path) and os.path.exists(meta):
+    if not refresh and os.path.exists(path) and os.path.exists(meta):
         try:
             with open(meta) as fh:
                 rec = json.load(fh)
             with open(path, "rb") as fh:
                 body = fh.read()
-            if len(body) == rec["size"] and hashlib.sha256(body).hexdigest() == rec["sha256"]:
+            if (rec["url"] == url and len(body) == rec["size"]
+                    and hashlib.sha256(body).hexdigest() == rec["sha256"]):
                 return parse(body)
         except (RequestFailed, ValueError, KeyError, TypeError, OSError):
             pass
     for stale in (path, meta):                  # missing, altered or unparsable: fetch again
         if os.path.exists(stale):
             os.remove(stale)
-    body = fetch(url, timeout=timeout, need_length=need_length)
+    body = fetch(url, timeout=timeout)
     rows = parse(body)
     d = os.path.dirname(path) or "."
     fd, tmp = tempfile.mkstemp(dir=d, suffix=".part")
@@ -764,7 +790,7 @@ def peaks(exp_id, genome, threshold="05", expected=None, cache="chip-atlas-cache
                    lambda body: _parse_peaks(body, exp_id, threshold, sizes, expected))
 
 
-def target_genes(antigen, genome, distance=5):
+def target_genes(antigen, genome, distance=5, cache="chip-atlas-cache"):
     """Target-gene table: genes x experiments of MACS2 scores within +/- distance kb of each TSS."""
     _check(genome=genome)
     if distance not in DISTANCES:
@@ -794,10 +820,14 @@ def target_genes(antigen, genome, distance=5):
                           "string": float(f[-1])}
         except ValueError:
             raise RequestFailed(f"{antigen}: line {n} is not numeric") from None
-    first = experiments[0].split("|")[0]       # the file names neither assembly nor window: check one column
-    rec = experiment(first, genome)
-    if rec["agSubClass"] != antigen:
-        raise RequestFailed(f"{antigen}: column {first} is {rec['agSubClass']} on {genome}")
+    try:                                        # the file names neither assembly nor window
+        listed = {i for ids in antigen_experiments(antigen, genome, cache).values() for i in ids}
+    except NotFound:
+        raise RequestFailed(f"{antigen}: target table downloaded, but the antigen list has no "
+                            f"{genome} experiments for it, so its assembly cannot be confirmed") from None
+    stray = [c for c in experiments if c.split("|")[0] not in listed]
+    if stray:
+        raise RequestFailed(f"{antigen}: columns not listed for {genome}: {stray[:3]}")
     return experiments, rows
 
 
@@ -830,8 +860,12 @@ def antigen_experiments(antigen, genome, cache="chip-atlas-cache"):
     _check(genome=genome)
     os.makedirs(cache, exist_ok=True)
     rows = _cached(f"{DATA}/metadata/antigenList.tab", os.path.join(cache, "antigenList.tab"),
-                   _parse_antigen_list, timeout=600, need_length=True)
+                   _parse_antigen_list, timeout=600)
     hits = {cls: ids for g, cls, ag, ids in rows if g == genome and ag == antigen}
+    if not hits:                                # a cached list may predate the antigen: refetch once
+        rows = _cached(f"{DATA}/metadata/antigenList.tab", os.path.join(cache, "antigenList.tab"),
+                       _parse_antigen_list, timeout=600, refresh=True)
+        hits = {cls: ids for g, cls, ag, ids in rows if g == genome and ag == antigen}
     if not hits:
         raise NotFound(f"no {genome} experiments for antigen {antigen!r} (names are exact and case-sensitive)")
     return hits
@@ -890,7 +924,8 @@ class Reply(io.BytesIO):
     def __init__(self, body, status=200, length=None):
         super().__init__(body); self.status = status
         self.headers = email.message.Message()
-        self.headers["Content-Length"] = str(len(body) if length is None else length)
+        if length != "omit":
+            self.headers["Content-Length"] = str(len(body) if length is None else length)
     def __enter__(self): return self
     def __exit__(self, *a): self.close()
 def stub(body=b"", status=200, length=None, http_error=None):
@@ -906,6 +941,7 @@ good = (b'[{"expid":"SRX018625","genome":"hg38","agClass":"TFs and others","agSu
 stub(good); check(ca.experiment("SRX018625", "hg38")["agSubClass"] == "HNF4A", "stub: a well-formed record is accepted")
 stub(http_error=503); raises(ca.RequestFailed, lambda: ca.experiment("SRX018625", "hg38"), "stub: HTTP 503 after retries")
 stub(good, length=len(good) + 50); raises(ca.RequestFailed, lambda: ca.experiment("SRX018625", "hg38"), "stub: a truncated body")
+stub(good, length="omit"); raises(ca.RequestFailed, lambda: ca.experiment("SRX018625", "hg38"), "stub: a body without Content-Length", "Content-Length")
 stub(b"<html>maintenance</html>"); raises(ca.RequestFailed, lambda: ca.experiment("SRX018625", "hg38"), "stub: an HTML page instead of JSON")
 stub(b"{}"); raises(ca.RequestFailed, lambda: ca.experiment("SRX018625", "hg38"), "stub: an object instead of a list")
 stub(good.replace(b"SRX018625", b"SRX018626")); raises(ca.RequestFailed, lambda: ca.experiment("SRX018625", "hg38"), "stub: a record for another experiment")
@@ -924,8 +960,18 @@ raises(ca.RequestFailed, lambda: ca._parse_peaks(row.replace("\t20\t", f"\t{size
 check(len(ca._parse_peaks(("track type=narrowPeak\n" + row).encode(), "SRX018625", "05", sizes)) == 1, "stub: a UCSC track line is skipped")
 raises(ca.RequestFailed, lambda: ca._parse_peaks(b"", "SRX018625", "05"), "stub: a zero-byte peak file")
 check(ca._parse_peaks(b"", "SRX018625", "05", expected=0) == [], "stub: a zero-byte file is accepted only when the metadata says no peaks")
+raises(ca.RequestFailed, lambda: ca._parse_peaks(b"\n\n", "SRX018625", "05"), "stub: a blank peak file")
+raises(ca.RequestFailed, lambda: ca._parse_peaks(b"track type=narrowPeak\n", "SRX018625", "05"), "stub: a peak file with only a track line")
 stub(good.replace(b'"genome":"hg38"', b'"genome":""')); raises(ca.RequestFailed, lambda: ca.experiment("SRX018625", "hg38"), "stub: a record with a blank assembly")
 stub(b"Target_genes\tHNF4A|Average\tSRX018625|Hep_G2\tSTRING\n"); raises(ca.RequestFailed, lambda: ca.target_genes("HNF4A", "hg38", 1), "stub: a header-only target table", "no genes")
+stub(b"Target_genes\tHNF4A|Average\tSRX018625|Hep_G2\tSRX0000001|Other\tSTRING\nALB\t5\t10\t0\t0\n")
+raises(ca.RequestFailed, lambda: ca.target_genes("HNF4A", "hg38", 1), "stub: a target-table column not listed for this assembly", "not listed for hg38")
+real_ae = ca.antigen_experiments
+def no_antigen(*a, **k): raise ca.NotFound("stub")
+ca.antigen_experiments = no_antigen
+stub(b"Target_genes\tHNF4A|Average\tSRX018625|Hep_G2\tSTRING\nALB\t10\t10\t0\n")
+raises(ca.RequestFailed, lambda: ca.target_genes("HNF4A", "hg38", 1), "stub: a table whose assembly cannot be confirmed is not NotFound", "cannot be confirmed")
+ca.antigen_experiments = real_ae
 lst = "Genome\tAntigen_class\tAntigen\tNum_data\tID\n" + "hg38\tHistone\tH3K4me3\t2\tSRX1,SRX2\n" * 1000
 check(len(ca._parse_antigen_list(lst.encode())) == 1000, "stub: a well-formed antigen list is accepted")
 raises(ca.RequestFailed, lambda: ca._parse_antigen_list(lst.replace("\t2\t", "\t3\t").encode()), "stub: an antigen-list count that disagrees with its ids")
@@ -940,6 +986,23 @@ first = lines[0].split(b"\t"); altered = b"\t".join([first[0], str(int(first[1])
 open(path, "wb").write(altered + body[len(lines[0]):])           # same size, one coordinate changed
 check(len(open(path, "rb").read()) == len(body) and ca.peaks("SRX018625", "hg38", "05")[0] == p05[0],
       "a same-size altered cache is caught by its sha256 and fetched again")
+import json, os, shutil, hashlib
+h19 = ca.chrom_sizes("hg19")                 # keep only hg38 peaks that would also parse as hg19
+kept = b"".join(l for l in open(path, "rb").read().splitlines(keepends=True)
+                if l.split(b"\t")[0].decode() in h19 and int(l.split(b"\t")[2]) <= h19[l.split(b"\t")[0].decode()])
+open("chip-atlas-cache/hg19.SRX018625.05.bed", "wb").write(kept)
+json.dump({"url": ca.DATA + "/hg38/eachData/bed05/SRX018625.05.bed", "size": len(kept), "sha256": hashlib.sha256(kept).hexdigest()},
+          open("chip-atlas-cache/hg19.SRX018625.05.bed.json", "w"))   # an intact pair, filed under the wrong name
+ca.peaks("SRX018625", "hg19", "05")
+check(json.load(open("chip-atlas-cache/hg19.SRX018625.05.bed.json"))["url"].endswith("/hg19/eachData/bed05/SRX018625.05.bed"),
+      "an hg38 file misplaced under the hg19 name is not served; hg19 is fetched")
+os.makedirs("stale-cache", exist_ok=True)
+stale = ("Genome\tAntigen_class\tAntigen\tNum_data\tID\n" + "hg38\tHistone\tH3K4me3\t1\tSRX1\n" * 1000).encode()
+open("stale-cache/antigenList.tab", "wb").write(stale)
+json.dump({"url": ca.DATA + "/metadata/antigenList.tab", "size": len(stale), "sha256": hashlib.sha256(stale).hexdigest()},
+          open("stale-cache/antigenList.tab.json", "w"))
+check("SRX018625" in ca.antigen_experiments("HNF4A", "hg38", cache="stale-cache")["TFs and others"],
+      "a cached antigen list that lacks the antigen is downloaded again before NotFound")
 print("all checks passed")
 EOF
 ```
