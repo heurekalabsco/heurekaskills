@@ -66,8 +66,9 @@ Conditions and the Resource Terms and Conditions signed when applying (see
   the v15 dictionary. A participant can have many rows in a linked table.
 - **The data dictionary** is an Excel workbook, one sheet per data area, read with the standard
   library: cells are mapped by column letter, a blank header cell raises rather than shifting
-  columns, phonetic annotations in rich text are ignored, and date-formatted cells are converted
-  to ISO dates (v15 has none). Seven sheets share one
+  columns, phonetic annotations in rich text are ignored, Excel's `_xHHHH_` escapes are decoded,
+  and date-formatted cells are converted to ISO dates using the workbook's 1900 or 1904 epoch
+  (v15 has none). Seven sheets share one
   13-column layout for table variables: `entity, name, type, primary_key_type, coding_name,
   is_sparse_coding, is_multi_select, referenced_entity_field, relationship, folder_path, title,
   units, description`. The `genetic_data` sheet has its own 14-column layout, describing files
@@ -111,7 +112,11 @@ GENETIC_COLS = ["Dataset", "name", "type", "category", "entity", "file", "file_n
                 "coding_name", "level", "field_type", "vcf_field", "units", "values", "description"]
 XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 CURRENT = f"{DOCS}/data-releases/current-data-release.md"
-SHEETS = {"participant", "questionnaire", "genetic_data"}  # sheets every dictionary release so far has carried
+SHEETS = {"participant", "questionnaire", "clinic_measurements", "poct_lipid_profile", "lipids_clinical_chemistry",
+          "participant_geographies", "linked_nhse_health_records", "genetic_data"}  # the v15 sheet set
+MIN_VARIABLES = 1000  # v15 has 1,209; a much smaller workbook is not the dictionary
+HEADLINE = {"participants with completed baseline health questionnaires", "participants with clinic measurements data",
+            "participants with genotype array data and imputed genotype data", "participants successfully linked to an NHS number"}
 
 
 class NotFound(Exception):
@@ -212,11 +217,11 @@ def _date(day, month, year):
         raise LayoutChanged(f"impossible date {day} {month} {year}: {e}")
 
 
-BULLET = re.compile(r"^\s*[*-]\s+(.*)$")
-COUNT = re.compile(r"^(?:\*\*)?([\d,]+)(?:\*\*)? (participants? .+?)(?:&#x20;)?\s*$")  # Release 14 bolds the number
+BULLET = re.compile(r"^\s*(?:[*-]|\d+[.)])\s+(.*)$")
+COUNT = re.compile(r"^(?:\*\*)?(\d{1,3}(?:,\d{3})*)(?:\*\*)? (participants? .+?)(?:&#x20;)?\s*$")  # Release 14 bolds the number
 
 
-def _counts(lines, minimum=1):
+def _counts(lines):
     """Every bullet in a block must be '<number> participants ...'; anything else raises. Returns label -> count."""
     out = {}
     for line in lines:
@@ -230,8 +235,6 @@ def _counts(lines, minimum=1):
         if label in out:
             raise LayoutChanged(f"count label repeated: {label!r}")
         out[label] = int(m[1].replace(",", ""))
-    if len(out) < minimum:
-        raise LayoutChanged(f"expected at least {minimum} participant-count bullets, found {len(out)}")
     return out
 
 
@@ -256,15 +259,19 @@ def current_release(text=None):
     if not m:
         raise LayoutChanged("current-release page: release sentence not in the expected form")
     section = _block(lines, hits[0] + 1)
-    dates = [re.search(r"released on (?:the )?(\d{1,2})(?:st|nd|rd|th)? of ([A-Z][a-z]+) (\d{4})", l) for l in section]
+    dates = [re.search(r"(?:was |It was )?released on (?:the )?(\d{1,2})(?:st|nd|rd|th)? of ([A-Z][a-z]+) (\d{4})", l)
+             for l in section if not re.search(r"\bdue\b", l)]
     dates = [d for d in dates if d]
     if len(dates) != 1:
         raise LayoutChanged(f"current-release section: expected one release date, found {len(dates)}")
     released = _date(*dates[0].groups())
     if (dates[0][2], dates[0][3]) != (m[3], m[4]):
         raise LayoutChanged(f"release date {released} disagrees with the release month {m[3]} {m[4]}")
-    return {"number": int(m[1]), "url": m[2], "month": f"{m[3]} {m[4]}",
-            "released": released, "counts": _counts(section, minimum=3)}
+    counts = _counts(section)
+    missing = HEADLINE - set(counts)
+    if missing:
+        raise LayoutChanged(f"current-release section lacks headline counts: {sorted(missing)}")
+    return {"number": int(m[1]), "url": m[2], "month": f"{m[3]} {m[4]}", "released": released, "counts": counts}
 
 
 def release(number, rows=None):
@@ -278,17 +285,20 @@ def release(number, rows=None):
     if len(title) != 1:
         raise LayoutChanged(f"Release {number}: page title not found")
     intro = " ".join(_block(lines, title[0] + 1))
-    d = re.search(r"(?:available to researchers on|released on) (\d{1,2})(?:st|nd|rd|th)? (?:of )?([A-Z][a-z]+) (\d{4})", intro)
-    if not d:
-        raise LayoutChanged(f"Release {number}: release date not in the page's opening line")
+    found = re.findall(r"(?:available to researchers on|released on) (\d{1,2})(?:st|nd|rd|th)? (?:of )?([A-Z][a-z]+) (\d{4})", intro)
+    ordinals = {int(o) for o in re.findall(r"\b(\d+)(?:st|nd|rd|th) data releas", intro)}
+    if len(found) != 1 or (ordinals and ordinals != {number}):
+        raise LayoutChanged(f"Release {number}: expected one release date for this release in the opening line, "
+                            f"found {len(found)} (ordinals {sorted(ordinals)})")
+    d = found[0]
     inc = [i for i, l in enumerate(lines) if l.startswith("### What data is included")]
     if len(inc) != 1:
         raise LayoutChanged(f"Release {number}: no 'What data is included' section")
     try:
-        counts = _counts(_block(lines, inc[0] + 1), minimum=0)
+        counts = _counts(_block(lines, inc[0] + 1))
     except LayoutChanged:
         counts = None  # this page's bullets are not all "<number> participants ..." (Release 14): read it by hand
-    return {"number": number, "url": hits[0]["url"], "released": _date(*d.groups()), "counts": counts}
+    return {"number": number, "url": hits[0]["url"], "released": _date(*d), "counts": counts}
 
 
 class _Links(html.parser.HTMLParser):
@@ -324,7 +334,8 @@ def _sha(path):
 def _valid(path):
     """True if the file parses as a dictionary with the expected sheets."""
     try:
-        return SHEETS <= {f["sheet"] for f in dictionary(path)}
+        fields = dictionary(path)
+        return SHEETS <= {f["sheet"] for f in fields} and len(fields) >= MIN_VARIABLES
     except (LayoutChanged, zipfile.BadZipFile, KeyError, ET.ParseError, OSError):
         return False
 
@@ -381,10 +392,11 @@ def _col(ref):
 
 
 def _text(node):
-    """Visible text of a shared or inline string: plain <t> and rich-run <r><t>, never phonetic <rPh>."""
+    """Visible text of a shared or inline string: plain <t> and rich-run <r><t>, never phonetic <rPh>.
+    Excel's _xHHHH_ escapes (e.g. _x000D_ for a carriage return) are decoded."""
     parts = [t.text or "" for t in node.findall(M + "t")]
     parts += [t.text or "" for r in node.findall(M + "r") for t in r.findall(M + "t")]
-    return "".join(parts)
+    return re.sub(r"_x([0-9A-Fa-f]{4})_", lambda m: chr(int(m[1], 16)), "".join(parts))
 
 
 DATE_FMTS = set(range(14, 23)) | {45, 46, 47}
@@ -412,8 +424,11 @@ def dictionary(path):
         shared = [_text(si) for si in ET.fromstring(z.read("xl/sharedStrings.xml"))] if "xl/sharedStrings.xml" in names else []
         dates = _date_styles(z)
         rels = {r.get("Id"): r.get("Target") for r in ET.fromstring(z.read("xl/_rels/workbook.xml.rels"))}
+        wb = ET.fromstring(z.read("xl/workbook.xml"))
+        pr = wb.find(M + "workbookPr")
+        epoch = datetime.date(1904, 1, 1) if pr is not None and pr.get("date1904") in ("1", "true") else datetime.date(1899, 12, 30)
         out = []
-        for sheet in ET.fromstring(z.read("xl/workbook.xml")).find(M + "sheets"):
+        for sheet in wb.find(M + "sheets"):
             name, rid = sheet.get("name"), sheet.get(REL + "id")
             if rid not in rels or _target(rels[rid]) not in names:
                 raise LayoutChanged(f"sheet {name!r}: worksheet part not found")
@@ -428,7 +443,7 @@ def dictionary(path):
                         isn = c.find(M + "is")
                         val = _text(isn) if isn is not None else ""
                     elif v is not None and c.get("s") and int(c.get("s")) in dates and t in (None, "n"):
-                        val = (datetime.date(1899, 12, 30) + datetime.timedelta(days=float(v.text))).isoformat()
+                        val = (epoch + datetime.timedelta(days=float(v.text))).isoformat()
                     else:
                         val = v.text if v is not None else None
                     cells[_col(c.get("r"))] = (val or "").strip()
@@ -473,16 +488,19 @@ Three traps the helper handles:
 - **A missing page answers HTTP 200.** GitBook serves `# Page Not Found` as Markdown with status
   200. `fetch` turns that into `NotFound`; a plain status check would read it as a real page.
 - **The headline counts are prose, not data.** The helper reads only the current release's own
-  section (from its release sentence to the next heading), and every bullet there must be
-  "<number> participants ...", or it raises `LayoutChanged`. Counts are keyed by label (the clause
-  before any comma, because the two pages word the qualifiers differently), and the date must be
-  the section's own and a real calendar date. It does not guess.
+  section (from its release sentence to the next heading). Every bullet there (`*`, `-` or
+  numbered) must be "<number> participants ..." with properly grouped digits, the four headline
+  labels (questionnaire, clinic measurements, genotype, NHS linkage) must all be present, and
+  anything else raises `LayoutChanged`. Counts are keyed by label (the clause
+  before any comma, because the two pages word the qualifiers differently). The date must be the
+  section's own explicit "released on" statement (a "due" date is ignored) and a real calendar
+  date; on a release page, the opening line must name only that release. It does not guess.
 - **The dictionary link changes every release.** It is a hashed URL on OFH's file host, linked
   from the research site's *Data and cohort* page. `dictionary_link()` reads real `<a href>` links
   only and expects exactly one. The workbook itself carries no version string (its README sheet
   has none, and its properties hold only a sensitivity label), so the version is the filename's;
-  the helper instead checks that the file parses as a dictionary with the expected sheets before
-  caching it.
+  the helper instead checks, before caching, that the file parses as a dictionary with every v15
+  sheet and at least 1,000 variables.
 - **Only a complete answer counts.** `fetch` accepts HTTP 200 only, checks the length, strips a
   byte-order mark before its HTML and Page Not Found checks, and the index's *Current data release*
   entry must point to the expected page.
@@ -651,7 +669,11 @@ GENETIC_COLS = ["Dataset", "name", "type", "category", "entity", "file", "file_n
                 "coding_name", "level", "field_type", "vcf_field", "units", "values", "description"]
 XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 CURRENT = f"{DOCS}/data-releases/current-data-release.md"
-SHEETS = {"participant", "questionnaire", "genetic_data"}  # sheets every dictionary release so far has carried
+SHEETS = {"participant", "questionnaire", "clinic_measurements", "poct_lipid_profile", "lipids_clinical_chemistry",
+          "participant_geographies", "linked_nhse_health_records", "genetic_data"}  # the v15 sheet set
+MIN_VARIABLES = 1000  # v15 has 1,209; a much smaller workbook is not the dictionary
+HEADLINE = {"participants with completed baseline health questionnaires", "participants with clinic measurements data",
+            "participants with genotype array data and imputed genotype data", "participants successfully linked to an NHS number"}
 
 
 class NotFound(Exception):
@@ -752,11 +774,11 @@ def _date(day, month, year):
         raise LayoutChanged(f"impossible date {day} {month} {year}: {e}")
 
 
-BULLET = re.compile(r"^\s*[*-]\s+(.*)$")
-COUNT = re.compile(r"^(?:\*\*)?([\d,]+)(?:\*\*)? (participants? .+?)(?:&#x20;)?\s*$")  # Release 14 bolds the number
+BULLET = re.compile(r"^\s*(?:[*-]|\d+[.)])\s+(.*)$")
+COUNT = re.compile(r"^(?:\*\*)?(\d{1,3}(?:,\d{3})*)(?:\*\*)? (participants? .+?)(?:&#x20;)?\s*$")  # Release 14 bolds the number
 
 
-def _counts(lines, minimum=1):
+def _counts(lines):
     """Every bullet in a block must be '<number> participants ...'; anything else raises. Returns label -> count."""
     out = {}
     for line in lines:
@@ -770,8 +792,6 @@ def _counts(lines, minimum=1):
         if label in out:
             raise LayoutChanged(f"count label repeated: {label!r}")
         out[label] = int(m[1].replace(",", ""))
-    if len(out) < minimum:
-        raise LayoutChanged(f"expected at least {minimum} participant-count bullets, found {len(out)}")
     return out
 
 
@@ -796,15 +816,19 @@ def current_release(text=None):
     if not m:
         raise LayoutChanged("current-release page: release sentence not in the expected form")
     section = _block(lines, hits[0] + 1)
-    dates = [re.search(r"released on (?:the )?(\d{1,2})(?:st|nd|rd|th)? of ([A-Z][a-z]+) (\d{4})", l) for l in section]
+    dates = [re.search(r"(?:was |It was )?released on (?:the )?(\d{1,2})(?:st|nd|rd|th)? of ([A-Z][a-z]+) (\d{4})", l)
+             for l in section if not re.search(r"\bdue\b", l)]
     dates = [d for d in dates if d]
     if len(dates) != 1:
         raise LayoutChanged(f"current-release section: expected one release date, found {len(dates)}")
     released = _date(*dates[0].groups())
     if (dates[0][2], dates[0][3]) != (m[3], m[4]):
         raise LayoutChanged(f"release date {released} disagrees with the release month {m[3]} {m[4]}")
-    return {"number": int(m[1]), "url": m[2], "month": f"{m[3]} {m[4]}",
-            "released": released, "counts": _counts(section, minimum=3)}
+    counts = _counts(section)
+    missing = HEADLINE - set(counts)
+    if missing:
+        raise LayoutChanged(f"current-release section lacks headline counts: {sorted(missing)}")
+    return {"number": int(m[1]), "url": m[2], "month": f"{m[3]} {m[4]}", "released": released, "counts": counts}
 
 
 def release(number, rows=None):
@@ -818,17 +842,20 @@ def release(number, rows=None):
     if len(title) != 1:
         raise LayoutChanged(f"Release {number}: page title not found")
     intro = " ".join(_block(lines, title[0] + 1))
-    d = re.search(r"(?:available to researchers on|released on) (\d{1,2})(?:st|nd|rd|th)? (?:of )?([A-Z][a-z]+) (\d{4})", intro)
-    if not d:
-        raise LayoutChanged(f"Release {number}: release date not in the page's opening line")
+    found = re.findall(r"(?:available to researchers on|released on) (\d{1,2})(?:st|nd|rd|th)? (?:of )?([A-Z][a-z]+) (\d{4})", intro)
+    ordinals = {int(o) for o in re.findall(r"\b(\d+)(?:st|nd|rd|th) data releas", intro)}
+    if len(found) != 1 or (ordinals and ordinals != {number}):
+        raise LayoutChanged(f"Release {number}: expected one release date for this release in the opening line, "
+                            f"found {len(found)} (ordinals {sorted(ordinals)})")
+    d = found[0]
     inc = [i for i, l in enumerate(lines) if l.startswith("### What data is included")]
     if len(inc) != 1:
         raise LayoutChanged(f"Release {number}: no 'What data is included' section")
     try:
-        counts = _counts(_block(lines, inc[0] + 1), minimum=0)
+        counts = _counts(_block(lines, inc[0] + 1))
     except LayoutChanged:
         counts = None  # this page's bullets are not all "<number> participants ..." (Release 14): read it by hand
-    return {"number": number, "url": hits[0]["url"], "released": _date(*d.groups()), "counts": counts}
+    return {"number": number, "url": hits[0]["url"], "released": _date(*d), "counts": counts}
 
 
 class _Links(html.parser.HTMLParser):
@@ -864,7 +891,8 @@ def _sha(path):
 def _valid(path):
     """True if the file parses as a dictionary with the expected sheets."""
     try:
-        return SHEETS <= {f["sheet"] for f in dictionary(path)}
+        fields = dictionary(path)
+        return SHEETS <= {f["sheet"] for f in fields} and len(fields) >= MIN_VARIABLES
     except (LayoutChanged, zipfile.BadZipFile, KeyError, ET.ParseError, OSError):
         return False
 
@@ -921,10 +949,11 @@ def _col(ref):
 
 
 def _text(node):
-    """Visible text of a shared or inline string: plain <t> and rich-run <r><t>, never phonetic <rPh>."""
+    """Visible text of a shared or inline string: plain <t> and rich-run <r><t>, never phonetic <rPh>.
+    Excel's _xHHHH_ escapes (e.g. _x000D_ for a carriage return) are decoded."""
     parts = [t.text or "" for t in node.findall(M + "t")]
     parts += [t.text or "" for r in node.findall(M + "r") for t in r.findall(M + "t")]
-    return "".join(parts)
+    return re.sub(r"_x([0-9A-Fa-f]{4})_", lambda m: chr(int(m[1], 16)), "".join(parts))
 
 
 DATE_FMTS = set(range(14, 23)) | {45, 46, 47}
@@ -952,8 +981,11 @@ def dictionary(path):
         shared = [_text(si) for si in ET.fromstring(z.read("xl/sharedStrings.xml"))] if "xl/sharedStrings.xml" in names else []
         dates = _date_styles(z)
         rels = {r.get("Id"): r.get("Target") for r in ET.fromstring(z.read("xl/_rels/workbook.xml.rels"))}
+        wb = ET.fromstring(z.read("xl/workbook.xml"))
+        pr = wb.find(M + "workbookPr")
+        epoch = datetime.date(1904, 1, 1) if pr is not None and pr.get("date1904") in ("1", "true") else datetime.date(1899, 12, 30)
         out = []
-        for sheet in ET.fromstring(z.read("xl/workbook.xml")).find(M + "sheets"):
+        for sheet in wb.find(M + "sheets"):
             name, rid = sheet.get("name"), sheet.get(REL + "id")
             if rid not in rels or _target(rels[rid]) not in names:
                 raise LayoutChanged(f"sheet {name!r}: worksheet part not found")
@@ -968,7 +1000,7 @@ def dictionary(path):
                         isn = c.find(M + "is")
                         val = _text(isn) if isn is not None else ""
                     elif v is not None and c.get("s") and int(c.get("s")) in dates and t in (None, "n"):
-                        val = (datetime.date(1899, 12, 30) + datetime.timedelta(days=float(v.text))).isoformat()
+                        val = (epoch + datetime.timedelta(days=float(v.text))).isoformat()
                     else:
                         val = v.text if v is not None else None
                     cells[_col(c.get("r"))] = (val or "").strip()
@@ -1118,21 +1150,26 @@ expect(ofh.LayoutChanged, lambda: ofh.index(good_index.replace("Current data rel
        "an index without 'Current data release' raises LayoutChanged")
 expect(ofh.LayoutChanged, lambda: ofh.index(good_index.replace(ofh.CURRENT, ofh.DOCS + "/welcome.md")),
        "a 'Current data release' entry pointing elsewhere raises LayoutChanged")
+H = sorted(ofh.HEADLINE)
 page_ok = ("Release 14 was released on 28th of May 2026.\n\n"
            "The current data release is [Release 16](https://ourfuturehealth.gitbook.io/our-future-health/r.md) (May 2027).\n"
-           "It was released on 2nd of May 2027 and includes:\n\n* 1 participants a\n- 2 participants b\n* 3 participants c\n\n"
+           "The next release is due to be released on 1st of November 2027.\n"
+           "It was released on 2nd of May 2027 and includes:\n\n"
+           f"* 1,000 {H[0]}\n- 2 {H[1]}\n1. 3 {H[2]}\n* 4 {H[3]}, of which 3 have a record\n\n"
            "### 2026 data releases\n\n* 9 participants in an older release\n")
 got = ofh.current_release(page_ok)
-check(got["released"] == "2027-05-02" and got["counts"] == {"participants a": 1, "participants b": 2, "participants c": 3},
-      "a current-release page parses: its own date, both bullet styles, nothing from later headings")
-expect(ofh.LayoutChanged, lambda: ofh.current_release(page_ok.replace("2nd of May", "31st of May").replace("(May 2027)", "(May 2027)").replace("31st of May 2027", "31st of June 2027").replace("(May 2027)", "(June 2027)")),
+check(got["released"] == "2027-05-02" and got["counts"] == {H[0]: 1000, H[1]: 2, H[2]: 3, H[3]: 4},
+      "a current-release page parses: its own released date (not 'due'), *, - and numbered bullets, nothing from later headings")
+expect(ofh.LayoutChanged, lambda: ofh.current_release(page_ok.replace(f"* 4 {H[3]}, of which 3 have a record\n", "")),
+       "a missing headline count raises LayoutChanged")
+expect(ofh.LayoutChanged, lambda: ofh.current_release(page_ok.replace("1,000", "10,00")),
+       "a badly grouped number raises LayoutChanged")
+expect(ofh.LayoutChanged, lambda: ofh.current_release(page_ok.replace("2nd of May 2027", "31st of June 2027").replace("(May 2027)", "(June 2027)")),
        "an impossible release date (31 June) raises LayoutChanged")
-expect(ofh.LayoutChanged, lambda: ofh.current_release(page_ok.replace("* 3 participants c\n", "* 3 participants c\n* about three more participants\n")),
+expect(ofh.LayoutChanged, lambda: ofh.current_release(page_ok.replace("1. 3 ", "1. 3 ").replace("\n\n### 2026", "\n* about three more participants\n\n### 2026")),
        "a bullet that is not a count raises LayoutChanged (it is not skipped)")
 expect(ofh.LayoutChanged, lambda: ofh.current_release(page_ok.replace("current data release is", "latest is")),
        "a current-release page without the release sentence raises LayoutChanged")
-expect(ofh.LayoutChanged, lambda: ofh.current_release(page_ok.replace("* 3 participants c\n", "")),
-       "fewer than three headline counts raises LayoutChanged")
 one = '<a href="https://a.storyblok.com/f/1/x/aa/our_future_health_data_dictionary_v16.xlsx">'
 check(ofh.dictionary_link(one) == (16, "https://a.storyblok.com/f/1/x/aa/our_future_health_data_dictionary_v16.xlsx"),
       "one dictionary link parses")
@@ -1142,20 +1179,31 @@ expect(ofh.LayoutChanged, lambda: ofh.dictionary_link(one.replace("<a href=", "<
 expect(ofh.LayoutChanged, lambda: ofh.dictionary_link(one + one.replace("v16", "v17")),
        "two dictionary links raise LayoutChanged")
 expect(ValueError, lambda: ofh.page("https://example.org/x.md"), "page() refuses a URL off the docs site")
+real_page = ofh.page
+stub_rows = [{"title": "Release 16", "url": ofh.DOCS + "/r16.md", "description": "", "depth": 1}]
+ofh.page = lambda u: "# Release 16\n\nInformation about the 15th data release, made available to researchers on 3 December 2026\n\n### What data is included\n"
+expect(ofh.LayoutChanged, lambda: ofh.release(16, stub_rows), "a release page whose opening line names another release raises")
+ofh.page = lambda u: "# Release 16\n\nMade available to researchers on 3 May 2027; the previous data was released on 3 December 2026\n\n### What data is included\n"
+expect(ofh.LayoutChanged, lambda: ofh.release(16, stub_rows), "two release dates in the opening line raise (ambiguous)")
+ofh.page = real_page
 
 
-def make_xlsx(path, header, rows, target="worksheets/sheet1.xml", extra_sheets=()):
+def make_xlsx(path, header, rows, target="worksheets/sheet1.xml", extra_sheets=(), date1904=False, raw_cells=""):
     cell = lambda ref, v: "" if v is None else f'<c r="{ref}" t="inlineStr"><is><t>{v}</t></is></c>'
     col = lambda i: chr(65 + i)
-    body = "".join(f'<row r="{r + 1}">' + "".join(cell(f"{col(i)}{r + 1}", v) for i, v in enumerate(vals)) + "</row>"
-                   for r, vals in enumerate([header] + rows))
+    body = "".join(f'<row r="{r + 1}">' + "".join(cell(f"{col(i)}{r + 1}", v) for i, v in enumerate(vals))
+                   + (raw_cells if r == 1 else "") + "</row>" for r, vals in enumerate([header] + rows))
     sheets = '<sheet name="participant" sheetId="1" r:id="rId1"/>' + "".join(
         f'<sheet name="{n}" sheetId="{i + 2}" r:id="rId{i + 2}"/>' for i, n in enumerate(extra_sheets))
     relx = f'<Relationship Id="rId1" Target="{target}"/>' + "".join(
         f'<Relationship Id="rId{i + 2}" Target="worksheets/sheet1.xml"/>' for i, _ in enumerate(extra_sheets))
     ns = 'xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"'
     with zipfile.ZipFile(path, "w") as z:
-        z.writestr("xl/workbook.xml", f'<workbook {ns}><sheets>{sheets}</sheets></workbook>')
+        pr = '<workbookPr date1904="1"/>' if date1904 else ""
+        z.writestr("xl/workbook.xml", f'<workbook {ns}>{pr}<sheets>{sheets}</sheets></workbook>')
+        if raw_cells:
+            z.writestr("xl/styles.xml", '<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
+                       '<cellXfs count="2"><xf numFmtId="0"/><xf numFmtId="14"/></cellXfs></styleSheet>')
         z.writestr("xl/_rels/workbook.xml.rels", '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
                    f'{relx}</Relationships>')
         z.writestr("xl/worksheets/sheet1.xml", f'<worksheet {ns}><sheetData>{body}</sheetData></worksheet>')
@@ -1180,12 +1228,22 @@ with zipfile.ZipFile(x) as zin, zipfile.ZipFile(rich, "w") as zout:
             data = data.replace(b"<is><t>PID</t></is>", b"<is><r><t>P</t></r><r><t>ID</t></r><rPh sb=\"0\" eb=\"1\"><t>PHON</t></rPh></is>", 1)
         zout.writestr(item, data)
 check([f["name"] for f in ofh.dictionary(rich)] == ["PID"], "rich-text runs join and phonetic runs are ignored")
+row = ["participant", "PID", "string", "global", "", "", "", "", "", "", "", ""]
+make_xlsx(x, ofh.ENTITY_COLS, [row], raw_cells='<c r="M2" s="1"><v>0</v></c>')
+check(ofh.dictionary(x)[0]["description"] == "1899-12-30", "a date-formatted cell uses the 1900 epoch by default")
+make_xlsx(x, ofh.ENTITY_COLS, [row], raw_cells='<c r="M2" s="1"><v>0</v></c>', date1904=True)
+check(ofh.dictionary(x)[0]["description"] == "1904-01-01", "date1904 workbooks use the 1904 epoch")
+make_xlsx(x, ofh.ENTITY_COLS, [["participant", "PID", "string", "global"] + [""] * 8 + ["line one_x000D__x000A_line two"]])
+check(ofh.dictionary(x)[0]["description"] == "line one\r\nline two", "Excel _xHHHH_ escapes are decoded")
 
 # cache: only a full dictionary is cached; a corrupt copy is replaced; a failed refresh never leaves a usable bad pair
 target = os.path.join(work, "cache.xlsx")
 make_xlsx(target, ofh.ENTITY_COLS, [["participant", "PID", "string", "global"] + [""] * 9],
           extra_sheets=("questionnaire", "genetic_data_skip"))
 bad_layout = open(target, "rb").read()
+make_xlsx(target + ".few", ofh.ENTITY_COLS, [["participant", "PID", "string", "global"] + [""] * 9],
+          extra_sheets=tuple(sorted(ofh.SHEETS - {"participant"})))
+check(not ofh._valid(target + ".few"), "a workbook with every v15 sheet but too few variables is not valid")
 ofh.fetch = lambda u, kind, tries=3: (bad_layout, {})
 expect(ofh.RequestFailed, lambda: ofh.download("https://example.org/c.xlsx", target + ".new"),
        "a workbook missing the expected sheets is refused before caching")
@@ -1261,12 +1319,14 @@ ok   lipids_clinical_chemistry.TC is documented in mmol/L
 all checks passed
 ```
 
-Each guard in the helper was broken in turn (27 mutations, among them: HTTP 200 only, truncation,
+Each guard in the helper was broken in turn (34 mutations, among them: HTTP 200 only, truncation,
 content type, zip magic, BOM stripping, HTML labelled as Markdown, Page Not Found, unknown index
 line, the current-release entry's path, real calendar dates, non-count bullets, `-` bullets, the
-section boundary, a date from the section's own sentence, real `<a href>` links only, a blank
-header cell, absolute worksheet targets, phonetic runs, validating before caching, the cache hash
-and deleting the cache before a refresh). Try it failed on every one.
+section boundary, a date from the section's own sentence, the headline-label set, numbered
+bullets, comma grouping, ignoring "due" dates, the release page's own ordinal, real `<a href>`
+links only, a blank header cell, absolute worksheet targets, phonetic runs, `_xHHHH_` escapes,
+the 1904 epoch, the variable floor, validating before caching, the cache hash and deleting the
+cache before a refresh). Try it failed on every one.
 
 ## Sources
 
