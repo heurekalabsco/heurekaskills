@@ -13,7 +13,7 @@ datasets: [https://zenodo.org/api/records/22920452, https://zenodo.org/api/recor
 allowed-tools: Read, Write, Edit, Bash
 verified:
   date: 2026-12-14
-  against: Zenodo record 22920452 version 1.0.0 (v-1.0.0.zip, 861,243,889 bytes, md5 3b66f33df039f4ff306019f73ea9efe9), members read by HTTP range and CRC-checked / Python 3.14.6 standard library
+  against: Zenodo record 22920452 version 1.0.0 (v-1.0.0.zip, 861,243,889 bytes, md5 3b66f33df039f4ff306019f73ea9efe9), members read by HTTP range through zipfile, central directory pinned by SHA-256 / Python 3.14.6 standard library
   executed: 3
   unverified: 0
 ---
@@ -103,157 +103,202 @@ PubChem or ChEMBL, look the `canSMILES` up with the `pubchem` skill.
 ## Setup: a helper that reads one file at a time
 
 The zip is 861 MB, and Zenodo served it at about 75 KB/s on 2026-12-14, so a full download
-takes hours. The helper reads only the members you ask for, with HTTP range requests:
-it reads the zip's central directory, fetches one member's compressed bytes, inflates them,
-and checks the member's size and CRC-32 against the directory. Before any of that it checks the
-record: version 1.0.0, licence `cc-by-4.0`, one file of the pinned name, size and md5. A newer
-version stops with an error instead of silently changing which rows the splits point at.
+takes hours. The helper reads only the members you ask for. It wraps the remote zip in a
+seekable file whose every read is one HTTP range request, and hands that to the standard
+library's `zipfile`, which reads the central directory, checks each member's local header
+against it, and checks the member's length and CRC-32 as it inflates. A range reply must be
+`206` with exactly the requested `Content-Range`, and the helper never reads more than one byte
+past the requested length, so a misbehaving server cannot make it download the whole file.
 
-Fetched members are cached in `./pdo_cache/` with a sidecar holding their size and SHA-256; a
-cached copy is reused only if both match. Small members take about a second; `response.tsv`
-(14 MB in the zip) took 3 to 12 minutes on 2026-12-14, depending on Zenodo's speed. Python 3.11 or later, standard library only.
+**Tying the bytes to the pinned archive.** Before reading any member the helper checks the
+record: version 1.0.0, licence `cc-by-4.0`, one file of the pinned name, size and md5. Zenodo
+sends no `ETag` on range replies, so the helper also hashes the zip's central directory (its
+last 136,330 bytes, which hold every member's name, size and CRC-32) and requires the pinned
+SHA-256. Every member is then CRC-checked against that directory. A newer version, or bytes
+from a different archive, stop with an error instead of silently changing which rows the
+splits point at.
+
+Fetched members are cached in `./pdo_cache/` (or `$PDO_CACHE`) under a key derived from the
+member's exact path, with a sidecar holding the path, size and SHA-256; a cached copy is reused
+only if all of them match, so even a key collision could not return another member's bytes. Small members take a second or two; `response.tsv` (14 MB in the
+zip) took 3 to 12 minutes on 2026-12-14, depending on Zenodo's speed. Python 3.11 or later,
+standard library only.
 
 ```bash
 [ -e pdo.py ] && { echo "pdo.py already exists here; not overwriting it"; exit 1; }
 cat > pdo.py <<'EOF'
-"""IMPROVE PDO_DRP helper: read members of the Zenodo zip by HTTP range, verified."""
-import csv, hashlib, http.client, io, json, math, os, struct, tempfile, time, urllib.error, urllib.request, zlib
+"""IMPROVE PDO_DRP helper: read single members of the pinned Zenodo zip by verified HTTP range."""
+import csv, hashlib, http.client, io, json, math, os, tempfile, time, urllib.error, urllib.request, zipfile, zlib
 
 RECORD = "https://zenodo.org/api/records/22920452"
 ZIP = RECORD + "/files/v-1.0.0.zip/content"
 PIN = {"version": "1.0.0", "key": "v-1.0.0.zip", "size": 861243889,
-       "md5": "3b66f33df039f4ff306019f73ea9efe9", "license": "cc-by-4.0"}
+       "md5": "3b66f33df039f4ff306019f73ea9efe9", "license": "cc-by-4.0",
+       # SHA-256 of the zip's central directory and end record (its last 136,330 bytes),
+       # which hold every member's name, size and CRC-32. Zenodo sends no ETag on range
+       # replies, so this is what ties the bytes we read to the pinned archive.
+       "cd_sha256": "63efe6d04cffecbae96eda87228355b596cf04635caa8f2690875f29f1a82f0a"}
 PREFIX = "v-1.0.0/"
 CACHE = os.environ.get("PDO_CACHE", os.path.join(os.getcwd(), "pdo_cache"))
 RESPONSE_HEADER = ["source", "improve_sample_id", "improve_chem_id", "study", "auc", "ic50",
                    "aac1", "auc1", "dss1", "r2fit", "ec50", "ec50_se", "einf", "einf_se",
                    "hs", "hs_se", "e0", "e0_se"]
+SE_FIELDS = {"ec50_se", "einf_se", "hs_se", "e0_se"}
 PDO_STUDIES = ("Pilot 1", "IMPROVE dataset 1", "IMPROVE dataset 2", "IMPROVE dataset 3")
 
 
 class PDOError(RuntimeError):
-    """A request failed or a reply was not what this pinned record serves."""
+    """A request failed, or a reply or file was not what the pinned record serves."""
 
 
 class NotFound(PDOError):
-    """The member or index file is not in the pinned zip."""
+    """The member is not in the pinned zip."""
 
 
-def _get(url, headers=None, want=200, timeout=300, tries=4):
+def _open(url, headers=None, timeout=300):
+    req = urllib.request.Request(url, headers={"User-Agent": "heurekaskills-improve-pdo/1.0", **(headers or {})})
+    return urllib.request.urlopen(req, timeout=timeout)
+
+
+def _retry(fn, what, tries=4):
     for k in range(tries):
         try:
-            req = urllib.request.Request(url, headers={"User-Agent": "heurekaskills-improve-pdo/1.0", **(headers or {})})
-            with urllib.request.urlopen(req, timeout=timeout) as r:
-                if r.status != want:
-                    raise PDOError(f"{url}: HTTP {r.status}, expected {want}")
-                return r.read(), r.headers
+            return fn()
         except urllib.error.HTTPError as e:
             if e.code in (429, 500, 502, 503, 504) and k < tries - 1:
                 time.sleep(5 * (k + 1)); continue
-            raise PDOError(f"{url}: HTTP {e.code}") from e
+            raise PDOError(f"{what}: HTTP {e.code}") from e
         except (OSError, http.client.HTTPException) as e:
             if k < tries - 1:
                 time.sleep(5 * (k + 1)); continue
-            raise PDOError(f"{url}: {e!r}") from e
+            raise PDOError(f"{what}: {e!r}") from e
+
+
+_RECORD = None
 
 
 def record():
-    """The Zenodo record, checked against the pinned version, licence and file."""
-    body, _ = _get(RECORD)
+    """The Zenodo record, checked against the pinned version, licence and file (once per process)."""
+    global _RECORD
+    if _RECORD is not None:
+        return _RECORD
+    def go():
+        with _open(RECORD) as r:
+            if r.status != 200:
+                raise PDOError(f"record: HTTP {r.status}")
+            return r.read()
     try:
-        r = json.loads(body)
+        rec = json.loads(_retry(go, "record"))
     except ValueError as e:
         raise PDOError("record reply is not JSON") from e
-    m = r.get("metadata") or {}
-    files = r.get("files") or []
-    got = {"version": m.get("version"), "license": (m.get("license") or {}).get("id"),
-           "files": [(f.get("key"), f.get("size"), f.get("checksum")) for f in files]}
-    want = {"version": PIN["version"], "license": PIN["license"],
+    m = rec.get("metadata") or {}
+    got = {"status": rec.get("status"), "version": m.get("version"), "license": (m.get("license") or {}).get("id"),
+           "files": [(f.get("key"), f.get("size"), f.get("checksum")) for f in rec.get("files") or []]}
+    want = {"status": "published", "version": PIN["version"], "license": PIN["license"],
             "files": [(PIN["key"], PIN["size"], "md5:" + PIN["md5"])]}
-    if r.get("status") != "published" or got != want:
+    if got != want:
         raise PDOError(f"record differs from the pinned version 1.0.0: {got}")
-    return r
+    _RECORD = rec
+    return rec
 
 
-def _range(a, b):
-    data, h = _get(ZIP, {"Range": f"bytes={a}-{b}"}, want=206)
-    cr = h.get("Content-Range", "")
-    if cr != f"bytes {a}-{b}/{PIN['size']}" or len(data) != b - a + 1:
-        raise PDOError(f"range {a}-{b}: got {cr!r}, {len(data)} bytes")
-    return data
+class RangeFile(io.RawIOBase):
+    """A read-only, seekable view of the remote zip; every read is one capped Range request."""
+
+    def __init__(self, url=ZIP, size=PIN["size"]):
+        self.url, self.size, self.pos = url, size, 0
+
+    def readable(self): return True
+    def seekable(self): return True
+    def tell(self): return self.pos
+
+    def seek(self, off, whence=0):
+        self.pos = off if whence == 0 else (self.pos + off if whence == 1 else self.size + off)
+        if self.pos < 0:
+            raise ValueError("negative seek")
+        return self.pos
+
+    def readinto(self, buf):
+        if self.pos >= self.size or not len(buf):
+            return 0
+        a, n = self.pos, min(len(buf), self.size - self.pos)
+        b = a + n - 1
+        def go():
+            with _open(self.url, {"Range": f"bytes={a}-{b}"}) as r:
+                if r.status != 206:
+                    raise PDOError(f"range {a}-{b}: HTTP {r.status}, expected 206")
+                cr = r.headers.get("Content-Range", "")
+                if cr != f"bytes {a}-{b}/{self.size}":
+                    raise PDOError(f"range {a}-{b}: Content-Range {cr!r}")
+                data = r.read(n + 1)            # never more than one byte past what we asked for
+                if len(data) > n:
+                    raise PDOError(f"range {a}-{b}: {len(data)} bytes, expected {n}")
+                if len(data) < n:               # a short body: the connection dropped; retried
+                    raise ConnectionError(f"range {a}-{b}: {len(data)} of {n} bytes")
+                return data
+        data = _retry(go, f"range {a}-{b}")
+        buf[:n] = data
+        self.pos += n
+        return n
 
 
-_DIR = None
+_ZIP = None
 
 
-def directory():
-    """Map member name -> (local header offset, compressed size, size, crc, method)."""
-    global _DIR
-    if _DIR is not None:
-        return _DIR
-    n = PIN["size"]
-    tail = _range(n - 65557, n - 1)
-    i = tail.rfind(b"PK\x05\x06")
-    if i < 0:
-        raise PDOError("end-of-central-directory record not found")
-    count, cd_size, cd_off = struct.unpack("<HII", tail[i + 10:i + 20])
-    cd = _range(cd_off, cd_off + cd_size - 1)
-    out, p = {}, 0
-    for _ in range(count):
-        if cd[p:p + 4] != b"PK\x01\x02":
-            raise PDOError(f"bad central-directory entry at {p}")
-        method, crc, csize, size, nlen, xlen, clen = struct.unpack("<H4xIIIHHH", cd[p + 10:p + 34])
-        off = struct.unpack("<I", cd[p + 42:p + 46])[0]
-        name = cd[p + 46:p + 46 + nlen].decode("utf-8")
-        out[name] = (off, csize, size, crc, method)
-        p += 46 + nlen + xlen + clen
-    if len(out) != count:
-        raise PDOError("duplicate member names in the zip")
-    _DIR = out
-    return out
+def archive():
+    """The pinned zip, opened over HTTP range, with its central directory checked by hash."""
+    global _ZIP
+    if _ZIP is not None:
+        return _ZIP
+    record()
+    fh = io.BufferedReader(RangeFile(), buffer_size=1 << 20)
+    try:
+        zf = zipfile.ZipFile(fh)
+    except zipfile.BadZipFile as e:
+        raise PDOError(f"not a readable zip: {e}") from e
+    fh.seek(zf.start_dir)
+    tail = fh.read()
+    if hashlib.sha256(tail).hexdigest() != PIN["cd_sha256"]:
+        raise PDOError("the zip's central directory is not the pinned archive's")
+    _ZIP = zf
+    return zf
 
 
-def _cache_paths(name):
-    safe = name[len(PREFIX):].replace("/", "__")
-    return os.path.join(CACHE, safe), os.path.join(CACHE, safe + ".sha256.json")
+def _cache_paths(full):
+    key = hashlib.sha256(full.encode()).hexdigest()[:24]
+    base = os.path.join(CACHE, key + "_" + os.path.basename(full))
+    return base, base + ".sha256.json"
+
+
+def read_member(zf, full):
+    """One member's bytes; zipfile checks local vs central headers, length and CRC-32."""
+    try:
+        return zf.read(full)
+    except KeyError:
+        raise NotFound(f"{full} is not in Zenodo record 22920452 v1.0.0") from None
+    except (zipfile.BadZipFile, zlib.error, EOFError, ValueError, NotImplementedError) as e:
+        raise PDOError(f"{full}: {e}") from e
 
 
 def member(name):
-    """Bytes of one member, CRC-checked; cached with a size+sha256 sidecar."""
+    """Bytes of one member, verified; cached under a key derived from its exact path."""
+    record()
     full = name if name.startswith(PREFIX) else PREFIX + name
     path, side = _cache_paths(full)
     try:
-        meta = json.load(open(side))
-        data = open(path, "rb").read()
-        if (isinstance(meta, dict) and meta.get("record_md5") == PIN["md5"]
+        with open(side) as fh:
+            meta = json.load(fh)
+        with open(path, "rb") as fh:
+            data = fh.read()
+        if (isinstance(meta, dict) and meta.get("member") == full and meta.get("cd_sha256") == PIN["cd_sha256"]
                 and meta.get("size") == len(data) and meta.get("sha256") == hashlib.sha256(data).hexdigest()):
             return data
     except (OSError, ValueError):
         pass
-    entries = directory()
-    if full not in entries:
-        raise NotFound(f"{full} is not in Zenodo record 22920452 v1.0.0")
-    off, csize, size, crc, method = entries[full]
-    head = _range(off, off + 29)
-    if head[:4] != b"PK\x03\x04":
-        raise PDOError(f"bad local header for {full}")
-    nlen, xlen = struct.unpack("<HH", head[26:30])
-    start = off + 30 + nlen + xlen
-    comp = _range(start, start + csize - 1) if csize else b""
-    if method == 8:
-        try:
-            data = zlib.decompress(comp, -15)
-        except zlib.error as e:
-            raise PDOError(f"{full}: compressed data is corrupt ({e})") from None
-    elif method == 0:
-        data = comp
-    else:
-        raise PDOError(f"{full}: unsupported compression {method}")
-    if len(data) != size or zlib.crc32(data) & 0xFFFFFFFF != crc:
-        raise PDOError(f"{full}: size or CRC mismatch")
+    data = read_member(archive(), full)
     os.makedirs(CACHE, exist_ok=True)
-    for target, payload in ((path, data), (side, json.dumps({"record_md5": PIN["md5"], "size": len(data),
-                                                              "sha256": hashlib.sha256(data).hexdigest()}).encode())):
+    meta = {"member": full, "cd_sha256": PIN["cd_sha256"], "size": len(data), "sha256": hashlib.sha256(data).hexdigest()}
+    for target, payload in ((path, data), (side, json.dumps(meta).encode())):
         fd, tmp = tempfile.mkstemp(dir=CACHE)
         try:
             with os.fdopen(fd, "wb") as fh:
@@ -266,12 +311,14 @@ def member(name):
     return data
 
 
-SE_FIELDS = {"ec50_se", "einf_se", "hs_se", "e0_se"}
+def _id(s, field, row):
+    if not s or s != s.strip():
+        raise PDOError(f"row {row}: {field}={s!r} is blank or has surrounding whitespace")
+    return s
 
 
 def _num(s, field, row):
-    """Blank -> None. 'inf' is allowed only in the curve-fit standard-error columns, where the
-    fit could not bound the parameter; any other non-finite value or non-number is an error."""
+    """Blank -> None. Infinity (including overflow like 1e9999) only in the four SE columns."""
     if s == "":
         return None
     try:
@@ -283,86 +330,104 @@ def _num(s, field, row):
     return v
 
 
-def response():
-    """y_data/response.tsv as a list of dicts (auc always present, other fields None when blank)."""
-    text = member("y_data/response.tsv").decode("utf-8")
-    rows = list(csv.reader(io.StringIO(text), delimiter="\t"))
-    if not rows or rows[0] != RESPONSE_HEADER:
-        raise PDOError(f"unexpected response.tsv header: {rows[0] if rows else None}")
-    out = []
+def _table(name, header, delimiter="\t"):
+    text = member(name).decode("utf-8")
+    rows = list(csv.reader(io.StringIO(text), delimiter=delimiter))
+    if not rows or rows[0] != header:
+        raise PDOError(f"{name}: unexpected header {rows[0][:6] if rows else None}")
     for i, r in enumerate(rows[1:]):
-        if len(r) != len(RESPONSE_HEADER):
-            raise PDOError(f"row {i}: {len(r)} fields")
+        if len(r) != len(header):
+            raise PDOError(f"{name} row {i}: {len(r)} fields, expected {len(header)}")
+    if len(rows) < 2:
+        raise PDOError(f"{name}: no rows")
+    return rows[1:]
+
+
+def response():
+    """y_data/response.tsv as a list of dicts; auc always present and within 0-1."""
+    out = []
+    for i, r in enumerate(_table("y_data/response.tsv", RESPONSE_HEADER)):
         d = dict(zip(RESPONSE_HEADER, r))
-        if not d["source"] or not d["improve_sample_id"] or not d["improve_chem_id"]:
-            raise PDOError(f"row {i}: blank identifier")
+        for f in ("source", "improve_sample_id", "improve_chem_id"):
+            _id(d[f], f, i)
         for f in RESPONSE_HEADER[4:]:
             d[f] = _num(d[f], f, i)
         if d["auc"] is None or not 0.0 <= d["auc"] <= 1.0:
             raise PDOError(f"row {i}: auc {d['auc']} outside 0-1")
         out.append(d)
-    if not out:
-        raise PDOError("response.tsv has no rows")
     return out
-
-
-def split(kind, name, n_rows):
-    """Row indices (0-based positions in response.tsv's data rows) from one split file."""
-    if kind not in ("random", "cancer-blind"):
-        raise ValueError("kind must be 'random' or 'cancer-blind'")
-    text = member(f"splits/{kind}/{name}").decode("utf-8")
-    ids = []
-    for tok in text.split():
-        if not tok.isdigit():
-            raise PDOError(f"{name}: {tok!r} is not a row index")
-        ids.append(int(tok))
-    if len(set(ids)) != len(ids):
-        raise PDOError(f"{name}: repeated row index")
-    if any(i >= n_rows for i in ids):
-        raise PDOError(f"{name}: index past the {n_rows} rows of response.tsv")
-    return ids
 
 
 def drugs():
-    """x_data/drug_SMILES.tsv keyed by improve_chem_id (one row each)."""
-    rows = list(csv.DictReader(io.StringIO(member("x_data/drug_SMILES.tsv").decode("utf-8")), delimiter="\t"))
-    if not rows or list(rows[0]) != ["improve_chem_id", "SMILES", "canSMILES"]:
-        raise PDOError("unexpected drug_SMILES.tsv header")
+    """x_data/drug_SMILES.tsv keyed by improve_chem_id (exactly one row each)."""
     out = {}
-    for r in rows:
-        if not r["improve_chem_id"] or not r["canSMILES"] or r["improve_chem_id"] in out:
-            raise PDOError(f"bad or repeated drug row: {r}")
-        out[r["improve_chem_id"]] = r
+    for i, r in enumerate(_table("x_data/drug_SMILES.tsv", ["improve_chem_id", "SMILES", "canSMILES"])):
+        cid = _id(r[0], "improve_chem_id", i)
+        if not r[2] or cid in out:
+            raise PDOError(f"drug row {i}: blank structure or repeated id {cid}")
+        out[cid] = {"improve_chem_id": cid, "SMILES": r[1], "canSMILES": r[2]}
     return out
+
+
+def models():
+    """DepMap ModelIDs (ACH-...) from x_data/Model.csv."""
+    text = member("x_data/Model.csv").decode("utf-8")
+    rows = list(csv.reader(io.StringIO(text)))
+    if not rows or rows[0][:1] != ["ModelID"]:
+        raise PDOError("Model.csv: unexpected header")
+    ids = [_id(r[0], "ModelID", i) for i, r in enumerate(rows[1:])]
+    if not ids or len(set(ids)) != len(ids):
+        raise PDOError("Model.csv: empty or repeated ModelID")
+    return set(ids)
+
+
+def split(kind, name, rows, study=None):
+    """Row positions (0-based, into response()'s rows) from one split file, checked."""
+    if kind not in ("random", "cancer-blind"):
+        raise ValueError("kind must be 'random' or 'cancer-blind'")
+    ids = []
+    for tok in member(f"splits/{kind}/{name}").decode("utf-8").split():
+        if not tok.isdigit():
+            raise PDOError(f"{name}: {tok!r} is not a row position")
+        ids.append(int(tok))
+    if not ids:
+        raise PDOError(f"{name}: empty split")
+    if len(set(ids)) != len(ids):
+        raise PDOError(f"{name}: repeated row position")
+    if any(i >= len(rows) for i in ids):
+        raise PDOError(f"{name}: position past the {len(rows)} rows of response.tsv")
+    if study is not None and any(rows[i]["source"] != study for i in ids):
+        raise PDOError(f"{name}: rows from outside {study!r}")
+    return ids
 EOF
 python3 -c "import pdo; print('pdo helper ready')"
 ```
 
-`PDOError` means a request failed or a reply was not what the pinned record serves.
+`PDOError` means a request failed or a reply or file was not what the pinned record serves.
 `NotFound` means only that the member name is not in the zip. Neither is ever turned into an
-empty result.
+empty result. Identifiers with surrounding whitespace, extra or missing fields, and `NaN` or
+infinity outside the four standard-error columns all raise `PDOError`.
 
 ## Organoid responses and a benchmark split
 
 ```python
 import collections, pdo
 
-pdo.record()                                   # stops if the record is not v1.0.0 as pinned
 rows = pdo.response()                          # 468,725 dicts; minutes the first time, cached after
 drugs = pdo.drugs()
 
 organoid = [r for r in rows if r["source"] in pdo.PDO_STUDIES
             and not r["improve_sample_id"].startswith("ACH-")]
-by_study = collections.Counter(r["source"] for r in organoid)
-print("organoid rows:", dict(by_study))
+print("organoid rows:", dict(collections.Counter(r["source"] for r in organoid)))
 
-test = pdo.split("cancer-blind", "Pilot 1_split_0_test_ids.txt", len(rows))
+test = pdo.split("cancer-blind", "Pilot 1_split_0_test_ids.txt", rows, study="Pilot 1")
 sample = rows[test[0]]
 print("Pilot 1 split 0 test:", len(test), "rows; first:", sample["improve_sample_id"],
       sample["improve_chem_id"], f"auc {sample['auc']:.4f}", drugs[sample["improve_chem_id"]]["canSMILES"])
 ```
 
-On 2026-12-14 this printed:
+`split(..., study=...)` refuses an empty file, a position past the table, and any row from a
+different study. On 2026-12-14 this printed:
 
 ```text
 organoid rows: {'IMPROVE dataset 1': 400, 'IMPROVE dataset 2': 200, 'IMPROVE dataset 3': 1000, 'Pilot 1': 1316}
@@ -385,154 +450,189 @@ verified the same way.
 ## Try it
 
 **Data.** Zenodo record 22920452 version 1.0.0 (CC BY 4.0, open): its metadata, the zip's
-central directory, and four members read by range: `response.tsv` (14 MB compressed),
-`drug_SMILES.tsv`, and two split files. Last confirmed reachable 2026-12-14. A run took 3 to 13
-minutes that day, almost all of it fetching `response.tsv`.
+central directory, and members read by range: `response.tsv` (14 MB compressed),
+`drug_SMILES.tsv`, `Model.csv` and three split files. Last confirmed reachable 2026-12-14. A run
+took 3 to 13 minutes that day, almost all of it fetching `response.tsv`.
 
-**Run.** The block works in a fresh temporary directory, writes its own copy of the helper, and
-writes nothing elsewhere.
+**Run.** The block works in a fresh temporary directory, uses its own cache there whatever
+`PDO_CACHE` says, writes its own copy of the helper, and writes nothing elsewhere.
 
 ```bash
 d=$(mktemp -d) || exit 1; cd "$d" || exit 1
+export PDO_CACHE="$d/pdo_cache"
 cat > pdo.py <<'EOF'
-"""IMPROVE PDO_DRP helper: read members of the Zenodo zip by HTTP range, verified."""
-import csv, hashlib, http.client, io, json, math, os, struct, tempfile, time, urllib.error, urllib.request, zlib
+"""IMPROVE PDO_DRP helper: read single members of the pinned Zenodo zip by verified HTTP range."""
+import csv, hashlib, http.client, io, json, math, os, tempfile, time, urllib.error, urllib.request, zipfile, zlib
 
 RECORD = "https://zenodo.org/api/records/22920452"
 ZIP = RECORD + "/files/v-1.0.0.zip/content"
 PIN = {"version": "1.0.0", "key": "v-1.0.0.zip", "size": 861243889,
-       "md5": "3b66f33df039f4ff306019f73ea9efe9", "license": "cc-by-4.0"}
+       "md5": "3b66f33df039f4ff306019f73ea9efe9", "license": "cc-by-4.0",
+       # SHA-256 of the zip's central directory and end record (its last 136,330 bytes),
+       # which hold every member's name, size and CRC-32. Zenodo sends no ETag on range
+       # replies, so this is what ties the bytes we read to the pinned archive.
+       "cd_sha256": "63efe6d04cffecbae96eda87228355b596cf04635caa8f2690875f29f1a82f0a"}
 PREFIX = "v-1.0.0/"
 CACHE = os.environ.get("PDO_CACHE", os.path.join(os.getcwd(), "pdo_cache"))
 RESPONSE_HEADER = ["source", "improve_sample_id", "improve_chem_id", "study", "auc", "ic50",
                    "aac1", "auc1", "dss1", "r2fit", "ec50", "ec50_se", "einf", "einf_se",
                    "hs", "hs_se", "e0", "e0_se"]
+SE_FIELDS = {"ec50_se", "einf_se", "hs_se", "e0_se"}
 PDO_STUDIES = ("Pilot 1", "IMPROVE dataset 1", "IMPROVE dataset 2", "IMPROVE dataset 3")
 
 
 class PDOError(RuntimeError):
-    """A request failed or a reply was not what this pinned record serves."""
+    """A request failed, or a reply or file was not what the pinned record serves."""
 
 
 class NotFound(PDOError):
-    """The member or index file is not in the pinned zip."""
+    """The member is not in the pinned zip."""
 
 
-def _get(url, headers=None, want=200, timeout=300, tries=4):
+def _open(url, headers=None, timeout=300):
+    req = urllib.request.Request(url, headers={"User-Agent": "heurekaskills-improve-pdo/1.0", **(headers or {})})
+    return urllib.request.urlopen(req, timeout=timeout)
+
+
+def _retry(fn, what, tries=4):
     for k in range(tries):
         try:
-            req = urllib.request.Request(url, headers={"User-Agent": "heurekaskills-improve-pdo/1.0", **(headers or {})})
-            with urllib.request.urlopen(req, timeout=timeout) as r:
-                if r.status != want:
-                    raise PDOError(f"{url}: HTTP {r.status}, expected {want}")
-                return r.read(), r.headers
+            return fn()
         except urllib.error.HTTPError as e:
             if e.code in (429, 500, 502, 503, 504) and k < tries - 1:
                 time.sleep(5 * (k + 1)); continue
-            raise PDOError(f"{url}: HTTP {e.code}") from e
+            raise PDOError(f"{what}: HTTP {e.code}") from e
         except (OSError, http.client.HTTPException) as e:
             if k < tries - 1:
                 time.sleep(5 * (k + 1)); continue
-            raise PDOError(f"{url}: {e!r}") from e
+            raise PDOError(f"{what}: {e!r}") from e
+
+
+_RECORD = None
 
 
 def record():
-    """The Zenodo record, checked against the pinned version, licence and file."""
-    body, _ = _get(RECORD)
+    """The Zenodo record, checked against the pinned version, licence and file (once per process)."""
+    global _RECORD
+    if _RECORD is not None:
+        return _RECORD
+    def go():
+        with _open(RECORD) as r:
+            if r.status != 200:
+                raise PDOError(f"record: HTTP {r.status}")
+            return r.read()
     try:
-        r = json.loads(body)
+        rec = json.loads(_retry(go, "record"))
     except ValueError as e:
         raise PDOError("record reply is not JSON") from e
-    m = r.get("metadata") or {}
-    files = r.get("files") or []
-    got = {"version": m.get("version"), "license": (m.get("license") or {}).get("id"),
-           "files": [(f.get("key"), f.get("size"), f.get("checksum")) for f in files]}
-    want = {"version": PIN["version"], "license": PIN["license"],
+    m = rec.get("metadata") or {}
+    got = {"status": rec.get("status"), "version": m.get("version"), "license": (m.get("license") or {}).get("id"),
+           "files": [(f.get("key"), f.get("size"), f.get("checksum")) for f in rec.get("files") or []]}
+    want = {"status": "published", "version": PIN["version"], "license": PIN["license"],
             "files": [(PIN["key"], PIN["size"], "md5:" + PIN["md5"])]}
-    if r.get("status") != "published" or got != want:
+    if got != want:
         raise PDOError(f"record differs from the pinned version 1.0.0: {got}")
-    return r
+    _RECORD = rec
+    return rec
 
 
-def _range(a, b):
-    data, h = _get(ZIP, {"Range": f"bytes={a}-{b}"}, want=206)
-    cr = h.get("Content-Range", "")
-    if cr != f"bytes {a}-{b}/{PIN['size']}" or len(data) != b - a + 1:
-        raise PDOError(f"range {a}-{b}: got {cr!r}, {len(data)} bytes")
-    return data
+class RangeFile(io.RawIOBase):
+    """A read-only, seekable view of the remote zip; every read is one capped Range request."""
+
+    def __init__(self, url=ZIP, size=PIN["size"]):
+        self.url, self.size, self.pos = url, size, 0
+
+    def readable(self): return True
+    def seekable(self): return True
+    def tell(self): return self.pos
+
+    def seek(self, off, whence=0):
+        self.pos = off if whence == 0 else (self.pos + off if whence == 1 else self.size + off)
+        if self.pos < 0:
+            raise ValueError("negative seek")
+        return self.pos
+
+    def readinto(self, buf):
+        if self.pos >= self.size or not len(buf):
+            return 0
+        a, n = self.pos, min(len(buf), self.size - self.pos)
+        b = a + n - 1
+        def go():
+            with _open(self.url, {"Range": f"bytes={a}-{b}"}) as r:
+                if r.status != 206:
+                    raise PDOError(f"range {a}-{b}: HTTP {r.status}, expected 206")
+                cr = r.headers.get("Content-Range", "")
+                if cr != f"bytes {a}-{b}/{self.size}":
+                    raise PDOError(f"range {a}-{b}: Content-Range {cr!r}")
+                data = r.read(n + 1)            # never more than one byte past what we asked for
+                if len(data) > n:
+                    raise PDOError(f"range {a}-{b}: {len(data)} bytes, expected {n}")
+                if len(data) < n:               # a short body: the connection dropped; retried
+                    raise ConnectionError(f"range {a}-{b}: {len(data)} of {n} bytes")
+                return data
+        data = _retry(go, f"range {a}-{b}")
+        buf[:n] = data
+        self.pos += n
+        return n
 
 
-_DIR = None
+_ZIP = None
 
 
-def directory():
-    """Map member name -> (local header offset, compressed size, size, crc, method)."""
-    global _DIR
-    if _DIR is not None:
-        return _DIR
-    n = PIN["size"]
-    tail = _range(n - 65557, n - 1)
-    i = tail.rfind(b"PK\x05\x06")
-    if i < 0:
-        raise PDOError("end-of-central-directory record not found")
-    count, cd_size, cd_off = struct.unpack("<HII", tail[i + 10:i + 20])
-    cd = _range(cd_off, cd_off + cd_size - 1)
-    out, p = {}, 0
-    for _ in range(count):
-        if cd[p:p + 4] != b"PK\x01\x02":
-            raise PDOError(f"bad central-directory entry at {p}")
-        method, crc, csize, size, nlen, xlen, clen = struct.unpack("<H4xIIIHHH", cd[p + 10:p + 34])
-        off = struct.unpack("<I", cd[p + 42:p + 46])[0]
-        name = cd[p + 46:p + 46 + nlen].decode("utf-8")
-        out[name] = (off, csize, size, crc, method)
-        p += 46 + nlen + xlen + clen
-    if len(out) != count:
-        raise PDOError("duplicate member names in the zip")
-    _DIR = out
-    return out
+def archive():
+    """The pinned zip, opened over HTTP range, with its central directory checked by hash."""
+    global _ZIP
+    if _ZIP is not None:
+        return _ZIP
+    record()
+    fh = io.BufferedReader(RangeFile(), buffer_size=1 << 20)
+    try:
+        zf = zipfile.ZipFile(fh)
+    except zipfile.BadZipFile as e:
+        raise PDOError(f"not a readable zip: {e}") from e
+    fh.seek(zf.start_dir)
+    tail = fh.read()
+    if hashlib.sha256(tail).hexdigest() != PIN["cd_sha256"]:
+        raise PDOError("the zip's central directory is not the pinned archive's")
+    _ZIP = zf
+    return zf
 
 
-def _cache_paths(name):
-    safe = name[len(PREFIX):].replace("/", "__")
-    return os.path.join(CACHE, safe), os.path.join(CACHE, safe + ".sha256.json")
+def _cache_paths(full):
+    key = hashlib.sha256(full.encode()).hexdigest()[:24]
+    base = os.path.join(CACHE, key + "_" + os.path.basename(full))
+    return base, base + ".sha256.json"
+
+
+def read_member(zf, full):
+    """One member's bytes; zipfile checks local vs central headers, length and CRC-32."""
+    try:
+        return zf.read(full)
+    except KeyError:
+        raise NotFound(f"{full} is not in Zenodo record 22920452 v1.0.0") from None
+    except (zipfile.BadZipFile, zlib.error, EOFError, ValueError, NotImplementedError) as e:
+        raise PDOError(f"{full}: {e}") from e
 
 
 def member(name):
-    """Bytes of one member, CRC-checked; cached with a size+sha256 sidecar."""
+    """Bytes of one member, verified; cached under a key derived from its exact path."""
+    record()
     full = name if name.startswith(PREFIX) else PREFIX + name
     path, side = _cache_paths(full)
     try:
-        meta = json.load(open(side))
-        data = open(path, "rb").read()
-        if (isinstance(meta, dict) and meta.get("record_md5") == PIN["md5"]
+        with open(side) as fh:
+            meta = json.load(fh)
+        with open(path, "rb") as fh:
+            data = fh.read()
+        if (isinstance(meta, dict) and meta.get("member") == full and meta.get("cd_sha256") == PIN["cd_sha256"]
                 and meta.get("size") == len(data) and meta.get("sha256") == hashlib.sha256(data).hexdigest()):
             return data
     except (OSError, ValueError):
         pass
-    entries = directory()
-    if full not in entries:
-        raise NotFound(f"{full} is not in Zenodo record 22920452 v1.0.0")
-    off, csize, size, crc, method = entries[full]
-    head = _range(off, off + 29)
-    if head[:4] != b"PK\x03\x04":
-        raise PDOError(f"bad local header for {full}")
-    nlen, xlen = struct.unpack("<HH", head[26:30])
-    start = off + 30 + nlen + xlen
-    comp = _range(start, start + csize - 1) if csize else b""
-    if method == 8:
-        try:
-            data = zlib.decompress(comp, -15)
-        except zlib.error as e:
-            raise PDOError(f"{full}: compressed data is corrupt ({e})") from None
-    elif method == 0:
-        data = comp
-    else:
-        raise PDOError(f"{full}: unsupported compression {method}")
-    if len(data) != size or zlib.crc32(data) & 0xFFFFFFFF != crc:
-        raise PDOError(f"{full}: size or CRC mismatch")
+    data = read_member(archive(), full)
     os.makedirs(CACHE, exist_ok=True)
-    for target, payload in ((path, data), (side, json.dumps({"record_md5": PIN["md5"], "size": len(data),
-                                                              "sha256": hashlib.sha256(data).hexdigest()}).encode())):
+    meta = {"member": full, "cd_sha256": PIN["cd_sha256"], "size": len(data), "sha256": hashlib.sha256(data).hexdigest()}
+    for target, payload in ((path, data), (side, json.dumps(meta).encode())):
         fd, tmp = tempfile.mkstemp(dir=CACHE)
         try:
             with os.fdopen(fd, "wb") as fh:
@@ -545,12 +645,14 @@ def member(name):
     return data
 
 
-SE_FIELDS = {"ec50_se", "einf_se", "hs_se", "e0_se"}
+def _id(s, field, row):
+    if not s or s != s.strip():
+        raise PDOError(f"row {row}: {field}={s!r} is blank or has surrounding whitespace")
+    return s
 
 
 def _num(s, field, row):
-    """Blank -> None. 'inf' is allowed only in the curve-fit standard-error columns, where the
-    fit could not bound the parameter; any other non-finite value or non-number is an error."""
+    """Blank -> None. Infinity (including overflow like 1e9999) only in the four SE columns."""
     if s == "":
         return None
     try:
@@ -562,70 +664,99 @@ def _num(s, field, row):
     return v
 
 
-def response():
-    """y_data/response.tsv as a list of dicts (auc always present, other fields None when blank)."""
-    text = member("y_data/response.tsv").decode("utf-8")
-    rows = list(csv.reader(io.StringIO(text), delimiter="\t"))
-    if not rows or rows[0] != RESPONSE_HEADER:
-        raise PDOError(f"unexpected response.tsv header: {rows[0] if rows else None}")
-    out = []
+def _table(name, header, delimiter="\t"):
+    text = member(name).decode("utf-8")
+    rows = list(csv.reader(io.StringIO(text), delimiter=delimiter))
+    if not rows or rows[0] != header:
+        raise PDOError(f"{name}: unexpected header {rows[0][:6] if rows else None}")
     for i, r in enumerate(rows[1:]):
-        if len(r) != len(RESPONSE_HEADER):
-            raise PDOError(f"row {i}: {len(r)} fields")
+        if len(r) != len(header):
+            raise PDOError(f"{name} row {i}: {len(r)} fields, expected {len(header)}")
+    if len(rows) < 2:
+        raise PDOError(f"{name}: no rows")
+    return rows[1:]
+
+
+def response():
+    """y_data/response.tsv as a list of dicts; auc always present and within 0-1."""
+    out = []
+    for i, r in enumerate(_table("y_data/response.tsv", RESPONSE_HEADER)):
         d = dict(zip(RESPONSE_HEADER, r))
-        if not d["source"] or not d["improve_sample_id"] or not d["improve_chem_id"]:
-            raise PDOError(f"row {i}: blank identifier")
+        for f in ("source", "improve_sample_id", "improve_chem_id"):
+            _id(d[f], f, i)
         for f in RESPONSE_HEADER[4:]:
             d[f] = _num(d[f], f, i)
         if d["auc"] is None or not 0.0 <= d["auc"] <= 1.0:
             raise PDOError(f"row {i}: auc {d['auc']} outside 0-1")
         out.append(d)
-    if not out:
-        raise PDOError("response.tsv has no rows")
     return out
-
-
-def split(kind, name, n_rows):
-    """Row indices (0-based positions in response.tsv's data rows) from one split file."""
-    if kind not in ("random", "cancer-blind"):
-        raise ValueError("kind must be 'random' or 'cancer-blind'")
-    text = member(f"splits/{kind}/{name}").decode("utf-8")
-    ids = []
-    for tok in text.split():
-        if not tok.isdigit():
-            raise PDOError(f"{name}: {tok!r} is not a row index")
-        ids.append(int(tok))
-    if len(set(ids)) != len(ids):
-        raise PDOError(f"{name}: repeated row index")
-    if any(i >= n_rows for i in ids):
-        raise PDOError(f"{name}: index past the {n_rows} rows of response.tsv")
-    return ids
 
 
 def drugs():
-    """x_data/drug_SMILES.tsv keyed by improve_chem_id (one row each)."""
-    rows = list(csv.DictReader(io.StringIO(member("x_data/drug_SMILES.tsv").decode("utf-8")), delimiter="\t"))
-    if not rows or list(rows[0]) != ["improve_chem_id", "SMILES", "canSMILES"]:
-        raise PDOError("unexpected drug_SMILES.tsv header")
+    """x_data/drug_SMILES.tsv keyed by improve_chem_id (exactly one row each)."""
     out = {}
-    for r in rows:
-        if not r["improve_chem_id"] or not r["canSMILES"] or r["improve_chem_id"] in out:
-            raise PDOError(f"bad or repeated drug row: {r}")
-        out[r["improve_chem_id"]] = r
+    for i, r in enumerate(_table("x_data/drug_SMILES.tsv", ["improve_chem_id", "SMILES", "canSMILES"])):
+        cid = _id(r[0], "improve_chem_id", i)
+        if not r[2] or cid in out:
+            raise PDOError(f"drug row {i}: blank structure or repeated id {cid}")
+        out[cid] = {"improve_chem_id": cid, "SMILES": r[1], "canSMILES": r[2]}
     return out
+
+
+def models():
+    """DepMap ModelIDs (ACH-...) from x_data/Model.csv."""
+    text = member("x_data/Model.csv").decode("utf-8")
+    rows = list(csv.reader(io.StringIO(text)))
+    if not rows or rows[0][:1] != ["ModelID"]:
+        raise PDOError("Model.csv: unexpected header")
+    ids = [_id(r[0], "ModelID", i) for i, r in enumerate(rows[1:])]
+    if not ids or len(set(ids)) != len(ids):
+        raise PDOError("Model.csv: empty or repeated ModelID")
+    return set(ids)
+
+
+def split(kind, name, rows, study=None):
+    """Row positions (0-based, into response()'s rows) from one split file, checked."""
+    if kind not in ("random", "cancer-blind"):
+        raise ValueError("kind must be 'random' or 'cancer-blind'")
+    ids = []
+    for tok in member(f"splits/{kind}/{name}").decode("utf-8").split():
+        if not tok.isdigit():
+            raise PDOError(f"{name}: {tok!r} is not a row position")
+        ids.append(int(tok))
+    if not ids:
+        raise PDOError(f"{name}: empty split")
+    if len(set(ids)) != len(ids):
+        raise PDOError(f"{name}: repeated row position")
+    if any(i >= len(rows) for i in ids):
+        raise PDOError(f"{name}: position past the {len(rows)} rows of response.tsv")
+    if study is not None and any(rows[i]["source"] != study for i in ids):
+        raise PDOError(f"{name}: rows from outside {study!r}")
+    return ids
 EOF
 python3 - <<'EOF'
-import collections, json, os, pdo
+import collections, io, json, struct, tempfile, zipfile, zlib
+import pdo
 
 def check(cond, msg):
     if not cond:
         raise SystemExit("FAILED: " + msg)
     print("ok  ", msg)
 
-rec = pdo.record()
-check(rec["metadata"]["version"] == "1.0.0", "the record is version 1.0.0 with the pinned file and licence")
-entries = pdo.directory()
-check(len(entries) == 993 and "v-1.0.0/y_data/response.tsv" in entries, "the zip has 993 members including response.tsv")
+def raises(exc, fn, msg, text=None):
+    try:
+        fn()
+    except exc as e:
+        check(text is None or text in str(e), msg)
+        return
+    except Exception as e:
+        check(False, f"{msg} (raised {type(e).__name__}: {e})")
+    check(False, msg)
+
+check(pdo.record()["metadata"]["version"] == "1.0.0", "the record is version 1.0.0 with the pinned file and licence")
+zf = pdo.archive()
+check(len(zf.infolist()) == 993 and "v-1.0.0/y_data/response.tsv" in zf.namelist(),
+      "the zip opens over range, its central directory matches the pinned hash, 993 members")
 
 rows = pdo.response()
 check(len(rows) == 468725, "response.tsv has 468,725 rows")
@@ -638,46 +769,86 @@ check(len(org) == 2916 and len({r["improve_sample_id"] for r in org}) == 57
 r = rows[467409]
 check((r["source"], r["improve_sample_id"], r["improve_chem_id"], r["auc"]) == ("Pilot 1", "CO-060", "Drug_538", 0.903),
       "row 467409 is Pilot 1, CO-060, Drug_538, auc 0.903")
-r = rows[465529]
-check((r["source"], r["improve_sample_id"], r["improve_chem_id"], r["auc"]) == ("IMPROVE dataset 1", "PDM-2", "Drug_573", 0.6347),
-      "row 465529 is the first IMPROVE dataset 1 organoid row")
-check(sum(1 for r in rows if r["ec50_se"] == float("inf")) == 4 and all(0 <= r["auc"] <= 1 for r in rows),
-      "auc is always 0-1; ec50_se is inf in exactly four rows")
+check(sum(1 for r in rows if r["ec50_se"] == float("inf")) == 4, "ec50_se is infinite in exactly four rows")
 
-ccl = pdo.split("cancer-blind", "IMPROVE dataset 1_ccl_ids.txt", len(rows))
+ccl = pdo.split("cancer-blind", "IMPROVE dataset 1_ccl_ids.txt", rows, study="IMPROVE dataset 1")
 check(len(ccl) == 200 and min(ccl) == 465329 and max(ccl) == 465528
-      and all(rows[i]["source"] == "IMPROVE dataset 1" and rows[i]["improve_sample_id"].startswith("ACH-") for i in ccl),
-      "IMPROVE dataset 1 cell-line split: 200 rows, all ACH- cell lines in that study")
-pil = pdo.split("cancer-blind", "Pilot 1_pdo_ids.txt", len(rows))
-check(len(pil) == 1316 and collections.Counter(rows[i]["improve_sample_id"].split("-")[0] for i in pil)
-      == {"CO": 644, "HN": 560, "CR": 112}, "Pilot 1 organoid split: 1,316 rows of CO, HN and CR organoids")
+      and all(rows[i]["improve_sample_id"].startswith("ACH-") for i in ccl),
+      "IMPROVE dataset 1 cell-line split: rows 465329-465528, all ACH- cell lines")
+pil = pdo.split("cancer-blind", "Pilot 1_pdo_ids.txt", rows, study="Pilot 1")
+check(collections.Counter(rows[i]["improve_sample_id"].split("-")[0] for i in pil) == {"CO": 644, "HN": 560, "CR": 112},
+      "Pilot 1 organoid split: 1,316 rows of CO, HN and CR organoids")
+test = pdo.split("cancer-blind", "Pilot 1_split_0_test_ids.txt", rows, study="Pilot 1")
+check(len(test) == 112 and rows[test[0]]["improve_sample_id"] == "CO-031", "the example's test split: 112 Pilot 1 rows, first CO-031")
+raises(pdo.PDOError, lambda: pdo.split("cancer-blind", "Pilot 1_pdo_ids.txt", rows, study="IMPROVE dataset 1"),
+       "a split checked against the wrong study is refused", "outside")
+raises(pdo.PDOError, lambda: pdo.split("cancer-blind", "Pilot 1_pdo_ids.txt", rows[:1000]),
+       "a split position past the end of the table is refused", "past the")
 
 drugs = pdo.drugs()
 check(len(drugs) == 1563 and drugs["Drug_883"]["canSMILES"].startswith("C#Cc1cccc(Nc2ncnc3cc(OCCOC)"),
       "1,563 compounds; Drug_883 is erlotinib's structure")
+check({r["improve_chem_id"] for r in org} <= set(drugs), "every organoid compound has a structure in drug_SMILES.tsv")
+models = pdo.models()
+check({r["improve_sample_id"] for r in rows if r["improve_sample_id"].startswith("ACH-")} <= models,
+      "every cell-line id in response.tsv joins Model.csv")
 
-# failure paths, without the network
-try:
-    pdo.member("x_data/no_such_file.tsv"); check(False, "a missing member raises NotFound")
-except pdo.NotFound:
-    check(True, "a missing member raises NotFound")
-try:
-    pdo.split("cancer-blind", "Pilot 1_pdo_ids.txt", 100); check(False, "an index past the table raises")
-except pdo.PDOError as e:
-    check("past the" in str(e), "an index past the table raises")
+raises(pdo.NotFound, lambda: pdo.member("x_data/no_such_file.tsv"), "a missing member raises NotFound")
+raises(pdo.NotFound, lambda: pdo.member("x_data__drug_SMILES.tsv"),
+       "a path that differs only in its separators is a different, missing member")
 path, side = pdo._cache_paths("v-1.0.0/x_data/drug_SMILES.tsv")
 good = open(path, "rb").read()
 with open(path, "wb") as fh:
     fh.write(good.replace(b"Drug_883", b"Drug_884", 1))
 check(pdo.member("x_data/drug_SMILES.tsv") == good, "a corrupted cache file is detected and fetched again")
-real_get = pdo._get
-pdo._get = lambda url, *a, **k: (json.dumps({"status": "published", "metadata": {"version": "2.0.0",
-          "license": {"id": "cc-by-4.0"}}, "files": []}).encode(), {})
-try:
-    pdo.record(); check(False, "a newer record version stops")
-except pdo.PDOError:
-    check(True, "a newer record version stops")
-pdo._get = real_get
+
+# stubbed failures, without the network
+rec = json.loads(json.dumps(pdo.record()))
+rec["metadata"]["version"] = "2.0.0"
+real_open, real_record = pdo._open, pdo._RECORD
+class Reply(io.BytesIO):
+    def __init__(self, body, status=200, headers=None):
+        super().__init__(body); self.status = status; self.headers = headers or {}
+        self.asked = []
+    def read(self, n=-1):
+        self.asked.append(n); return super().read(n)
+    def __enter__(self): return self
+    def __exit__(self, *a): return False
+pdo._RECORD = None
+pdo._open = lambda url, headers=None, timeout=300: Reply(json.dumps(rec).encode())
+raises(pdo.PDOError, pdo.record, "a record whose only change is a newer version stops", "differs")
+big = Reply(b"x" * 100000, 206, {"Content-Range": "bytes 0-99999/861243889"})
+pdo._open = lambda url, headers=None, timeout=300: big
+raises(pdo.PDOError, lambda: pdo.RangeFile().readinto(bytearray(30)), "a 206 for the wrong range is refused", "Content-Range")
+over = Reply(b"x" * 100000, 206, {"Content-Range": "bytes 0-29/861243889"})
+pdo._open = lambda url, headers=None, timeout=300: over
+raises(pdo.PDOError, lambda: pdo.RangeFile().readinto(bytearray(30)), "an over-long body is refused", "bytes, expected")
+check(over.asked == [31], "the helper reads at most one byte past the requested length")
+replies = [Reply(b"x" * 10, 206, {"Content-Range": "bytes 0-29/861243889"}),
+           Reply(b"y" * 30, 206, {"Content-Range": "bytes 0-29/861243889"})]
+pdo._open = lambda url, headers=None, timeout=300: replies.pop(0)
+real_sleep, pdo.time.sleep = pdo.time.sleep, lambda s: None
+buf30 = bytearray(30)
+check(pdo.RangeFile().readinto(buf30) == 30 and bytes(buf30) == b"y" * 30, "a short body is retried, not accepted or failed")
+pdo.time.sleep = real_sleep
+pdo._open, pdo._RECORD = real_open, real_record
+
+small = io.BytesIO()
+with zipfile.ZipFile(small, "w", zipfile.ZIP_DEFLATED) as z:
+    z.writestr("v-1.0.0/a.txt", "a")
+small = small.getvalue()
+real_rf, real_zip, real_pin = pdo.RangeFile, pdo._ZIP, dict(pdo.PIN)
+pdo.RangeFile = lambda: io.BytesIO(small)
+pdo._ZIP = None
+raises(pdo.PDOError, pdo.archive, "a zip whose central directory differs from the pinned one stops", "central directory")
+import hashlib
+start = zipfile.ZipFile(io.BytesIO(small)).start_dir
+pdo.PIN["cd_sha256"] = hashlib.sha256(small[start:]).hexdigest()
+pdo._ZIP = None
+check(pdo.archive().namelist() == ["v-1.0.0/a.txt"], "the same zip opens when its directory hash is the pinned one (control)")
+pdo.RangeFile, pdo._ZIP = real_rf, real_zip
+pdo.PIN.clear(); pdo.PIN.update(real_pin)
+
 real_member = pdo.member
 good_head = "\t".join(pdo.RESPONSE_HEADER)
 good_row = "Pilot 1\tCO-060\tDrug_538\t\t0.903" + "\t" * 13
@@ -686,42 +857,28 @@ check(len(pdo.response()) == 1, "a well-formed one-row table parses (control for
 for label, text in [
         ("a renamed column stops", good_head.replace("\tauc\t", "\tAUC\t") + "\n" + good_row + "\n"),
         ("an auc outside 0-1 stops", good_head + "\n" + good_row.replace("\t0.903", "\t1.5") + "\n"),
-        ("NaN in ic50 stops", good_head + "\n" + good_row.replace("\t0.903\t", "\t0.903\tnan", 1) + "\n")]:
+        ("NaN in ic50 stops", good_head + "\n" + good_row.replace("\t0.903\t", "\t0.903\tnan", 1) + "\n"),
+        ("overflow to infinity outside the SE columns stops", good_head + "\n" + good_row.replace("\t0.903\t", "\t0.903\t1e9999", 1) + "\n"),
+        ("an id with a leading space stops", good_head + "\n" + good_row.replace("CO-060", " CO-060") + "\n"),
+        ("an extra field stops", good_head + "\n" + good_row + "\textra\n")]:
     pdo.member = lambda name, t=text: t.encode()
-    try:
-        pdo.response(); check(False, label)
-    except pdo.PDOError:
-        check(True, label)
+    raises(pdo.PDOError, pdo.response, label)
 pdo.member = lambda name: b"improve_chem_id\tSMILES\tcanSMILES\nDrug_1\tC\tC\nDrug_1\tCC\tCC\n"
-try:
-    pdo.drugs(); check(False, "a repeated compound id stops")
-except pdo.PDOError:
-    check(True, "a repeated compound id stops")
+raises(pdo.PDOError, pdo.drugs, "a repeated compound id stops")
+pdo.member = lambda name: b"improve_chem_id\tSMILES\tcanSMILES\nDrug_1\tC\tC\nDrug_2\tCC\tCC\tx\n"
+raises(pdo.PDOError, pdo.drugs, "an extra field in drug_SMILES.tsv stops")
+pdo.member = lambda name: b""
+raises(pdo.PDOError, lambda: pdo.split("random", "x.txt", rows), "an empty split file stops", "empty")
 pdo.member = real_member
 
-import struct, tempfile, zlib
-real_range, real_dir, real_cache, real_get = pdo._range, pdo.directory, pdo.CACHE, pdo._get
-pdo._get = lambda url, *a, **k: (b"x" * 30, {"Content-Range": "bytes 0-29/999"})
-try:
-    real_range(0, 29); check(False, "a range reply for the wrong file size stops")
-except pdo.PDOError:
-    check(True, "a range reply for the wrong file size stops")
-pdo._get = real_get
-payload = b"improve_chem_id\tSMILES\tcanSMILES\n"
-comp = zlib.compressobj(9, zlib.DEFLATED, -15)
-comp = comp.compress(payload) + comp.flush()
-header = b"PK\x03\x04" + b"\0" * 22 + struct.pack("<HH", 0, 0)
-pdo._range = lambda a, b: header if a == 0 else comp
-pdo.CACHE = tempfile.mkdtemp(dir=".")
-pdo.directory = lambda: {"v-1.0.0/x": (0, len(comp), len(payload), zlib.crc32(payload) & 0xFFFFFFFF, 8)}
-check(pdo.member("x") == payload, "a member with a matching CRC is returned (control)")
-pdo.CACHE = tempfile.mkdtemp(dir=".")
-pdo.directory = lambda: {"v-1.0.0/x": (0, len(comp), len(payload), (zlib.crc32(payload) + 1) & 0xFFFFFFFF, 8)}
-try:
-    pdo.member("x"); check(False, "a member whose CRC does not match stops")
-except pdo.PDOError:
-    check(True, "a member whose CRC does not match stops")
-pdo._range, pdo.directory, pdo.CACHE = real_range, real_dir, real_cache
+buf = io.BytesIO()
+with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
+    z.writestr("v-1.0.0/x.tsv", "improve_chem_id\tSMILES\tcanSMILES\n" * 50)
+check(pdo.read_member(zipfile.ZipFile(io.BytesIO(buf.getvalue())), "v-1.0.0/x.tsv").startswith(b"improve_chem_id"),
+      "a well-formed member reads (control)")
+bad = bytearray(buf.getvalue()); bad[60] ^= 0xFF
+raises(pdo.PDOError, lambda: pdo.read_member(zipfile.ZipFile(io.BytesIO(bytes(bad))), "v-1.0.0/x.tsv"),
+       "a member whose bytes were altered stops (CRC or inflate error)")
 print("all checks passed")
 EOF
 ```
