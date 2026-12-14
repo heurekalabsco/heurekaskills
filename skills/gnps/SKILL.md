@@ -85,7 +85,7 @@ import it.
 ```bash
 cat > gnps.py <<'PYEOF'
 """GNPS2 spectral libraries: spectra by accession, peaks by USI, per-library licence class."""
-import hashlib, http.client, json, math, os, re, tempfile, time
+import hashlib, http.client, json, math, os, re, struct, tempfile, time
 import urllib.error, urllib.parse, urllib.request
 
 LIB = "https://library.gnps2.org"
@@ -244,18 +244,21 @@ def usi_peaks(usi):
     out = {"usi": usi, "precursor_mz": _num(d.get("precursor_mz"), f"{usi} precursor_mz"),
            "precursor_charge": d.get("precursor_charge"), "splash": d.get("splash"), "peaks": peaks}
     if lib:
-        rec = spectrum(lib.group(2))
+        try:
+            rec = spectrum(lib.group(2))
+        except NotFound:
+            raise GNPSError(f"{usi}: endpoints disagree: the resolver returned a spectrum, the library says not found")
         if rec["library"] != lib.group(1):
             raise GNPSError(f"{usi}: {lib.group(2)} belongs to {rec['library']}, not {lib.group(1)}")
         if abs(rec["precursor_mz"] - out["precursor_mz"]) > 1e-6 or len(rec["peaks"]) != len(peaks) or \
-                any(abs(a[0] - b[0]) > MZ_TOL or a[1] != b[1] for a, b in zip(rec["peaks"], peaks)):
+                any(f32(a[0]) != b[0] or a[1] != b[1] for a, b in zip(rec["peaks"], peaks)):
             raise GNPSError(f"{usi}: the resolver's spectrum differs from the library record")
     return out
 
 
-# float32 carries about 7 significant digits: at m/z 2,000 one unit in the last place is
-# 1.2e-4. Library records give six decimals, so agreement within 2e-4 is the same peak.
-MZ_TOL = 2e-4
+def f32(x):
+    """x rounded to float32, the precision the USI resolver serves m/z in."""
+    return struct.unpack("f", struct.pack("f", x))[0]
 
 
 def library_list():
@@ -401,13 +404,17 @@ def download_library(name, dest="gnps_cache"):
         if got != int(want):
             raise GNPSError(f"{url}: got {got} of {want} bytes")
         _check_export(tmp, name, counts[name])
+        meta = {"size": os.path.getsize(tmp), "sha256": _sha256(tmp), "url": url, "version": version}
+        sfd, stmp = tempfile.mkstemp(dir=dest, suffix=".side")
+        with os.fdopen(sfd, "w") as f:
+            json.dump(meta, f)
         os.replace(tmp, path)
+        os.replace(stmp, side)
     except BaseException:
-        if os.path.exists(tmp):
-            os.remove(tmp)
+        for p in [tmp] + ([stmp] if "stmp" in locals() else []):
+            if os.path.exists(p):
+                os.remove(p)
         raise
-    with open(side, "w") as f:
-        json.dump({"size": os.path.getsize(path), "sha256": _sha256(path), "url": url, "version": version}, f)
     return _check_export(path, name, counts[name])
 PYEOF
 python3 -B -c "import gnps; print('gnps helper ready')"
@@ -423,8 +430,11 @@ Traps it handles:
 - **The USI resolver's answer names no spectrum, and for library USIs it reads only the
   accession**: `mzspec:GNPS:NOTALIB:accession:CCMSLIB00000001547` returns that spectrum. So the
   helper validates the USI format locally and, for a library USI, fetches the library record and
-  requires the same library, the same precursor and the same peaks (m/z within 2e-4, the float32
-  rounding at m/z 2,000). Only the resolver's exact `{"error": {"code": 404, "message": "Unknown GNPS
+  requires the same library, the same precursor and the same peaks: each library m/z rounded to
+  float32 must equal the resolver's value exactly (`f32()`; the resolver serves float32), and the
+  intensities must be equal. If the resolver returns a spectrum the library says doesn't exist, the
+  helper raises `GNPSError` ("endpoints disagree"). A MassIVE USI has no library record behind it,
+  so its reply, which doesn't identify the scan, is trusted to the resolver. Only the resolver's exact `{"error": {"code": 404, "message": "Unknown GNPS
   library USI"}}` is `NotFound`; any other error, including MassIVE files the resolver can't reach
   (it answered 502 and 503 for some in testing), is `GNPSError`.
 - **The two peak sources round differently.** The library record's `peaks_json` gives m/z to six
@@ -441,7 +451,7 @@ import gnps
 types = gnps.library_types()
 for acc in ("CCMSLIB00000001547", "CCMSLIB00000204741", "CCMSLIB00013641562"):
     s = gnps.spectrum(acc)
-    lic, why = gnps.licence(s["library"], types)
+    lic, why = gnps.licence(s["library"], types, s["licence_field"])
     print(acc, "|", s["library"], "|", s["compound"], "|", s["adduct"], round(s["precursor_mz"], 4),
           "|", len(s["peaks"]), "peaks |", lic or "—", "|", why)
 try:
@@ -517,7 +527,8 @@ GNPS publishes no checksum (the `ETag` is a modification-time/size tag), so `dow
 checks the body against `Content-Length`, parses it, requires the spectrum count to equal the
 knowledgebase's `spectra_count` for that library, unique well-formed `SPECTRUMID`s that all belong to
 that library, and a valid peak list on every record. It writes to a temporary file and renames it
-only after those checks, and records size, SHA-256, `ETag` and `Last-Modified` beside it. A cached
+only after those checks, and records size, SHA-256, `ETag` and `Last-Modified` beside it, taken from
+that temporary file and that response, with the record file replaced atomically too. A cached
 copy is reused only when its size and hash still match and a `HEAD` request shows the same `ETag` and
 `Last-Modified`; otherwise, or if the sidecar is missing or malformed, the library is fetched again.
 If the `HEAD` request fails the helper raises rather than reuse a copy it can't confirm is current. Records keep the knowledgebase's metadata (`COMPOUND_NAME`, `ADDUCT`,
@@ -545,14 +556,14 @@ print(len(recs), "spectra |", gnps.licence("MMV_NEGATIVE", types)[0], "|",
 (0.5 MB), and the MassIVE USI `mzspec:MSV000082796:KP_108_Positive:scan:1974`. No account is needed.
 It fails at once if the type list is gone or no longer lists `MASSBANK` as imported and
 `GNPS-DRUG-ANALOG` as propagated. **Run:** the block writes its own copy of the helper in a fresh
-directory and checks it, including eighteen stubbed failing answers and stale, damaged, short,
+directory and checks it, including nineteen stubbed failing answers and stale, damaged, short,
 mixed, truncated and boolean-peak library files. **Expect:** `all checks passed`.
 
 ```bash
 d=$(mktemp -d) || exit 1; cd "$d" || exit 1
 cat > gnps.py <<'PYEOF'
 """GNPS2 spectral libraries: spectra by accession, peaks by USI, per-library licence class."""
-import hashlib, http.client, json, math, os, re, tempfile, time
+import hashlib, http.client, json, math, os, re, struct, tempfile, time
 import urllib.error, urllib.parse, urllib.request
 
 LIB = "https://library.gnps2.org"
@@ -711,18 +722,21 @@ def usi_peaks(usi):
     out = {"usi": usi, "precursor_mz": _num(d.get("precursor_mz"), f"{usi} precursor_mz"),
            "precursor_charge": d.get("precursor_charge"), "splash": d.get("splash"), "peaks": peaks}
     if lib:
-        rec = spectrum(lib.group(2))
+        try:
+            rec = spectrum(lib.group(2))
+        except NotFound:
+            raise GNPSError(f"{usi}: endpoints disagree: the resolver returned a spectrum, the library says not found")
         if rec["library"] != lib.group(1):
             raise GNPSError(f"{usi}: {lib.group(2)} belongs to {rec['library']}, not {lib.group(1)}")
         if abs(rec["precursor_mz"] - out["precursor_mz"]) > 1e-6 or len(rec["peaks"]) != len(peaks) or \
-                any(abs(a[0] - b[0]) > MZ_TOL or a[1] != b[1] for a, b in zip(rec["peaks"], peaks)):
+                any(f32(a[0]) != b[0] or a[1] != b[1] for a, b in zip(rec["peaks"], peaks)):
             raise GNPSError(f"{usi}: the resolver's spectrum differs from the library record")
     return out
 
 
-# float32 carries about 7 significant digits: at m/z 2,000 one unit in the last place is
-# 1.2e-4. Library records give six decimals, so agreement within 2e-4 is the same peak.
-MZ_TOL = 2e-4
+def f32(x):
+    """x rounded to float32, the precision the USI resolver serves m/z in."""
+    return struct.unpack("f", struct.pack("f", x))[0]
 
 
 def library_list():
@@ -868,13 +882,17 @@ def download_library(name, dest="gnps_cache"):
         if got != int(want):
             raise GNPSError(f"{url}: got {got} of {want} bytes")
         _check_export(tmp, name, counts[name])
+        meta = {"size": os.path.getsize(tmp), "sha256": _sha256(tmp), "url": url, "version": version}
+        sfd, stmp = tempfile.mkstemp(dir=dest, suffix=".side")
+        with os.fdopen(sfd, "w") as f:
+            json.dump(meta, f)
         os.replace(tmp, path)
+        os.replace(stmp, side)
     except BaseException:
-        if os.path.exists(tmp):
-            os.remove(tmp)
+        for p in [tmp] + ([stmp] if "stmp" in locals() else []):
+            if os.path.exists(p):
+                os.remove(p)
         raise
-    with open(side, "w") as f:
-        json.dump({"size": os.path.getsize(path), "sha256": _sha256(path), "url": url, "version": version}, f)
     return _check_export(path, name, counts[name])
 PYEOF
 cat > check.py <<'PYEOF'
@@ -895,7 +913,7 @@ if abs(s["precursor_mz"] - 981.540394196091) > 1e-6 or len(s["peaks"]) < 100:
     raise SystemExit(f"FAIL precursor or peaks: {s['precursor_mz']} {len(s['peaks'])}")
 u = gnps.usi_peaks("mzspec:GNPS:GNPS-LIBRARY:accession:CCMSLIB00000001547")
 if abs(u["precursor_mz"] - s["precursor_mz"]) > 1e-6 or len(u["peaks"]) != len(s["peaks"]) or any(
-        abs(a[0] - b[0]) > gnps.MZ_TOL or a[1] != b[1] for a, b in zip(s["peaks"], u["peaks"])):
+        gnps.f32(a[0]) != b[0] or a[1] != b[1] for a, b in zip(s["peaks"], u["peaks"])):
     raise SystemExit("FAIL the USI precursor or peaks differ from the library record's")
 try:                                         # the resolver ignores the library name; the helper does not
     gnps.usi_peaks("mzspec:GNPS:MASSBANK:accession:CCMSLIB00000001547")
@@ -904,8 +922,10 @@ except gnps.GNPSError as e:
     if "belongs to GNPS-LIBRARY" not in str(e):
         raise SystemExit(f"FAIL wrong-library USI refused for the wrong reason: {e}")
 m = gnps.usi_peaks("mzspec:MSV000082796:KP_108_Positive:scan:1974")
-if len(m["peaks"]) != 263 or abs(m["precursor_mz"] - 412.3227) > 1e-3:
-    raise SystemExit(f"FAIL MassIVE USI: {len(m['peaks'])} peaks, precursor {m['precursor_mz']}")
+expect = {0: (100.08106231689453, 44.0), 2: (102.09112548828125, 388.918701171875), 262: (1535.0162353515625, 25.0)}
+if len(m["peaks"]) != 263 or abs(m["precursor_mz"] - 412.322692871094) > 1e-9 or \
+        any(m["peaks"][i] != v for i, v in expect.items()) or max(m["peaks"], key=lambda p: p[1]) != (412.3233642578125, 3738.6015625):
+    raise SystemExit(f"FAIL MassIVE USI: {len(m['peaks'])} peaks, precursor {m['precursor_mz']}, first {m['peaks'][:1]}")
 print("ok   CCMSLIB00000001547: identity, precursor and", len(s["peaks"]), "peaks agree with the USI resolver;",
       "a wrong-library USI is refused; the MassIVE USI resolves")
 
@@ -1035,8 +1055,12 @@ usi_good = json.loads(real(gnps.USI + "?usi1=mzspec:GNPS:GNPS-LIBRARY:accession:
 def usi_stub(obj):                       # the resolver answers obj; the library record stays real
     body = json.dumps(obj).encode()
     gnps._get = lambda url, **k: (200, body) if url.startswith(gnps.USI) else real(url, **k)
-def shifted():
-    d = json.loads(json.dumps(usi_good)); d["peaks"] = [[p[0] + 0.0009, p[1]] for p in d["peaks"]]; usi_stub(d)
+def shifted():                           # one float32 step is enough to be a different value
+    d = json.loads(json.dumps(usi_good)); d["peaks"][5][0] = d["peaks"][5][0] + 0.0001; usi_stub(d)
+def no_record():                         # the resolver answers; the library says not found
+    body = json.dumps(usi_good).encode()
+    gnps._get = lambda url, **k: (200, body) if url.startswith(gnps.USI) else \
+        (404, json.dumps({"SpectrumID": "CCMSLIB00000001547", "error": "not found"}).encode())
 def other_prec():
     d = json.loads(json.dumps(usi_good)); d["precursor_mz"] = 123.0; usi_stub(d)
 cases = [
@@ -1054,6 +1078,7 @@ cases = [
     ("USI 404 with another message", lambda: stub(404, {"error": {"code": 404, "message": "resolver route retired"}}), lambda: gnps.usi_peaks("mzspec:GNPS:GNPS-LIBRARY:accession:CCMSLIB00000001547")),
     ("USI 400 for a well-formed USI", lambda: stub(400, {"error": {"code": 400, "message": "backend configuration invalid"}}), lambda: gnps.usi_peaks("mzspec:GNPS:GNPS-LIBRARY:accession:CCMSLIB00000001547")),
     ("USI shifted peaks", lambda: shifted(), lambda: gnps.usi_peaks("mzspec:GNPS:GNPS-LIBRARY:accession:CCMSLIB00000001547")),
+    ("USI spectrum but no library record", lambda: no_record(), lambda: gnps.usi_peaks("mzspec:GNPS:GNPS-LIBRARY:accession:CCMSLIB00000001547")),
     ("USI other precursor", lambda: other_prec(), lambda: gnps.usi_peaks("mzspec:GNPS:GNPS-LIBRARY:accession:CCMSLIB00000001547")),
     ("USI HTTP 503", lambda: stub(503, {"error": {"code": 503, "message": "busy"}}), lambda: gnps.usi_peaks("mzspec:GNPS:GNPS-LIBRARY:accession:CCMSLIB00000001547")),
     ("duplicate library type", lambda: stub(200, [{"library": "A", "type": "GNPS"}, {"library": "A", "type": "IMPORT"}]), gnps.library_types),
@@ -1082,7 +1107,7 @@ ok   CCMSLIB00000001547: identity, precursor and 218 peaks agree with the USI re
 ok   licence: GNPS-LIBRARY is CC0; MASSBANK (import), GNPS-DRUG-ANALOG (propagated) and unlisted libraries are excluded, each with its reason; a spectrum's own licence overrides
 ok   unknown accession and USI are NotFound; malformed ones are refused
 ok   MMV_NEGATIVE: 47 spectra, matching the library list; stale, damaged, short, mixed, truncated or boolean-peak copies are refused
-ok   18 malformed or failing answers raise GNPSError
+ok   19 malformed or failing answers raise GNPSError
 all checks passed
 ```
 
