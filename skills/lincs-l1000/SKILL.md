@@ -228,8 +228,13 @@ that key, then every signature with those ids.
 ```python
 from collections import defaultdict
 
+INCHIKEY = re.compile(r"[A-Z]{14}-[A-Z]{10}-[A-Z]")
+
+
 def compound_ids(perts, inchi_key):
     """pert_ids whose full InChIKey matches: the structure, not the name, is the join key."""
+    if not inchi_key or not INCHIKEY.fullmatch(inchi_key):
+        raise ValueError(f"{inchi_key!r}: no structure key; this compound can't be joined by InChIKey")
     return sorted({p["pert_id"] for p in perts if p["pert_type"] == "trt_cp" and p["inchi_key"] == inchi_key})
 
 def signatures_for(sigs, pert_ids):
@@ -293,8 +298,9 @@ hours for Phase II (it took 2 h 12 min on 2026-12-13). The block uses one connec
 resumes a partial file only when the
 server confirms the offset (`206` with a matching `Content-Range`; otherwise it starts the part
 over). It backs off on `429`/`503`, restarts on `416`, and retries dropped or truncated reads.
-It checks the SHA-512 before unzipping, and it treats an existing `.gctx` as done only if a
-marker written after a verified unzip matches both the manifest hash and the file size. Run it
+It checks the SHA-512 before unzipping, hashes the unzipped GCTX with SHA-256 as it writes
+it, and records both hashes and the size in a `.verified` marker. An existing `.gctx` counts as
+done only if that marker matches the manifest hash and the file size. Run it
 in the same session after the metadata block, which defines `GEO`, `checksums` and the imports.
 
 This block and the next cover **Phase II**. For Phase I, set `NAME` to
@@ -307,7 +313,7 @@ import hashlib, http.client, shutil, time
 NAME = "GSE70138_Broad_LINCS_Level5_COMPZ_n118050x12328_2017-03-06.gctx.gz"   # Phase II, 5.4 GB
 URL = f"{GEO}/GSE70nnn/GSE70138/suppl/{NAME}"
 gz, gctx = f"lincs/{NAME}", f"lincs/{NAME[:-3]}"
-mark = gctx + ".verified"          # "<SHA-512 of the gz> <size of the gctx>", written after a clean unzip
+mark = gctx + ".verified"          # "<SHA-512 of the gz> <gctx size> <gctx SHA-256>", written at unzip
 
 
 def download(url, path, size):
@@ -343,8 +349,9 @@ def download(url, path, size):
 
 
 want = checksums("phase2")[NAME]
-done = (os.path.exists(gctx) and os.path.exists(mark)
-        and open(mark).read().split() == [want, str(os.path.getsize(gctx))])
+recorded = open(mark).read().split() if os.path.exists(mark) else []
+done = (os.path.exists(gctx) and len(recorded) == 3
+        and recorded[:2] == [want, str(os.path.getsize(gctx))])
 if not done:
     if not os.path.exists(gz):
         with urllib.request.urlopen(urllib.request.Request(URL, method="HEAD"), timeout=60) as r:
@@ -355,11 +362,14 @@ if not done:
     if digest != want:
         os.remove(gz)
         raise RuntimeError(f"{NAME}: SHA-512 does not match GSE70138_SHA512SUMS; deleted, run again")
+    unzipped = hashlib.sha256()
     with gzip.open(gz, "rb") as src, open(gctx + ".tmp", "wb") as out:   # GCTX is HDF5: unzip it once
-        shutil.copyfileobj(src, out, 1 << 24)
+        while chunk := src.read(1 << 24):
+            unzipped.update(chunk)
+            out.write(chunk)
     os.replace(gctx + ".tmp", gctx)
     with open(mark, "w") as fh:
-        fh.write(f"{want} {os.path.getsize(gctx)}\n")
+        fh.write(f"{want} {os.path.getsize(gctx)} {unzipped.hexdigest()}\n")
     os.remove(gz)
 print(gctx, f"{os.path.getsize(gctx) / 1e9:.1f} GB, verified against GEO's SHA-512")
 ```
@@ -373,31 +383,53 @@ loading the matrix. Install it once:
 python3 -m venv lincs-env && . lincs-env/bin/activate && python3 -m pip install "cmapPy==4.0.1"
 ```
 
+The block refuses to read a GCTX without a `.verified` marker whose size matches the file. By
+default it checks the size only; set `FULL_CHECK = True` to re-hash the whole 5.8 GB file
+against the marker's SHA-256 first, which catches a same-size corruption. It selects signatures
+for **every** `pert_id` the InChIKey resolves to, not just the first registration, and prints
+which ones it used. `compound_ids` refuses a missing or placeholder key rather than matching
+every compound that has none.
+
 Column ids are `sig_id`s; row ids are Entrez gene ids **as strings**. Ask for the 978 landmark
 rows unless you need the inferred genes: those are imputed from the landmarks, so they add
-dimensions without adding independent measurements. Run this after the metadata block, in the
-same session, with the environment active.
+dimensions without adding independent measurements. Run this after the metadata and compound blocks, in
+the same session, with the environment active.
 
 ```python
+import hashlib
 from cmapPy.pandasGEXpress.parse import parse
 
+FULL_CHECK = False        # True re-hashes the 5.8 GB GCTX against its marker first (slow)
 gctx = "lincs/GSE70138_Broad_LINCS_Level5_COMPZ_n118050x12328_2017-03-06.gctx"
+try:
+    _, size, sha256 = open(gctx + ".verified").read().split()
+except (OSError, ValueError):
+    raise SystemExit("no verification marker for the GCTX; run the download block first") from None
+if os.path.getsize(gctx) != int(size):
+    raise SystemExit("the GCTX is not the size it was when verified; run the download block again")
+if FULL_CHECK:
+    with open(gctx, "rb") as fh:
+        if hashlib.file_digest(fh, "sha256").hexdigest() != sha256:
+            raise SystemExit("the GCTX has changed since it was verified; delete it and download again")
+
 paths = get_metadata("phase2")
+perts = read_table(paths["pert"], ["pert_id", "pert_type", "inchi_key"])
 sigs = read_table(paths["sig"], ["sig_id", "pert_id", "cell_id", "pert_idose", "pert_itime"])
 genes = read_table(paths["gene"], ["pr_gene_id", "pr_gene_symbol", "pr_is_lm"])
 symbol = {g["pr_gene_id"]: g["pr_gene_symbol"] for g in genes}
 landmark = [g["pr_gene_id"] for g in genes if g["pr_is_lm"] == "1"]          # the 978 measured genes
 
-chosen = [s for s in sigs if s["pert_id"] == "BRD-K81418486" and s["cell_id"] == "MCF7"
-          and s["pert_itime"] == "24 h"]
+pert_ids = set(compound_ids(perts, "WAEXFXRVDQXREF-UHFFFAOYSA-N"))           # every registration
+chosen = [s for s in signatures_for(sigs, pert_ids) if s["cell_id"] == "MCF7" and s["pert_itime"] == "24 h"]
 wanted = [s["sig_id"] for s in chosen]                                      # key on sig_id, always
 if not wanted:
-    raise SystemExit("no signatures match that pert_id, cell line and time; nothing to rank")
+    raise SystemExit("no signatures match that compound, cell line and time; nothing to rank")
 gct = parse(gctx, cid=wanted, rid=landmark)          # reads only these columns and rows
 z = gct.data_df                                      # rows: Entrez ids (strings), columns: sig_id, values: z
 if sorted(z.columns) != sorted(wanted) or len(z.index) != len(landmark):
     raise RuntimeError(f"asked for {len(wanted)} x {len(landmark)}, got {z.shape}")
-print(z.shape, "| doses", sorted({s["pert_idose"] for s in chosen}, key=lambda d: float(d.split()[0])))
+print(f"pert_ids {sorted(pert_ids)} | matrix {z.shape} | doses",
+      sorted({s["pert_idose"] for s in chosen}, key=lambda d: float(d.split()[0])))
 mean = z.mean(axis=1).sort_values()
 print("most down:", [symbol[g] for g in mean.index[:8]])
 print("most up:  ", [symbol[g] for g in mean.index[-8:][::-1]])
@@ -407,7 +439,7 @@ Output on 2026-12-13, on the downloaded Phase II file (9 vorinostat signatures i
 24 h, across six doses and two plates):
 
 ```text
-(978, 9) | doses ['0.04 um', '0.12 um', '0.37 um', '1.11 um', '3.33 um', '10.0 um']
+pert_ids ['BRD-K81418486'] | matrix (978, 9) | doses ['0.04 um', '0.12 um', '0.37 um', '1.11 um', '3.33 um', '10.0 um']
 most down: ['ADI1', 'PCBD1', 'XBP1', 'NRIP1', 'SPR', 'PUF60', 'BDH1', 'MYC']
 most up:   ['ALDOC', 'HMOX1', 'STX1A', 'FOXO4', 'GRN', 'NPC1', 'POLD4', 'MCOLN1']
 ```
