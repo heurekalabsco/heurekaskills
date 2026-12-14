@@ -87,7 +87,11 @@ Write the helper once (Python standard library only). It distinguishes three out
 (`404 Genome not found`, or `400 Taxon <your taxon> not found`); a result; or `GTDBError` for anything else (HTTP errors, timeouts, a short or non-JSON body, a
 card for a different genome, a lineage missing or blank at any rank, a quality block that is
 not there). A failure is never reported as "not in GTDB". `history()` also checks that the
-card and the newest history row agree, so the two answers come from one release.
+card and the newest history row agree (rows are sorted by release number, not response order),
+so the two answers come from one release, and returns that card with the rows.
+`taxon_genomes()` reads the taxon card again after fetching the list and refuses the result if
+it changed. During a GTDB release rollover the API's endpoints can briefly disagree; re-run if
+a consistency check fails.
 
 ```bash
 (set -o noclobber; cat > gtdb.py <<'PYEOF'
@@ -219,9 +223,15 @@ def genome(accession):
     }
 
 
+def _release_key(rel):
+    major, _, minor = rel[1:].partition(".")
+    return (int(major), int(minor or 0))
+
+
 def history(accession):
-    """The genome's GTDB species in every release, newest first, e.g. R232, R226, ..., R86.2.
-    The newest row must agree with the current card, so both answers come from one release."""
+    """(card, rows): the genome's current card and its GTDB species in every release, sorted
+    newest first by release number (R232, R226, ..., R86.2). The newest row must agree with
+    the card, so both answers come from one release."""
     card = genome(accession)    # an unknown accession gives 200 [] below, so prove it exists first
     rows = call(f"genome/{accession}/taxon-history")
     if not isinstance(rows, list) or not rows:
@@ -231,11 +241,16 @@ def history(accession):
         if not isinstance(r, dict) or not re.fullmatch(r"R\d+(\.\d+)?", str(r.get("release"))):
             raise GTDBError(f"bad taxon-history row {r!r}")
         out.append({"release": r["release"], **_lineage([r.get(k) for k in RANKS])})
-    if len({r["release"] for r in out}) != len(out):
-        raise GTDBError(f"taxon-history repeats a release: {[r['release'] for r in out]}")
+    by_release = {}
+    for r in out:
+        prev = by_release.setdefault(r["release"], r)
+        if prev != r:
+            raise GTDBError(f"taxon-history gives two lineages for {r['release']}")
+    out = sorted(by_release.values(), key=lambda r: _release_key(r["release"]), reverse=True)
     if {k: out[0][k] for k in RANKS} != card["gtdb"]:
-        raise GTDBError(f"card and newest history row ({out[0]['release']}) disagree for {accession}")
-    return out
+        raise GTDBError(f"card and newest history row ({out[0]['release']}) disagree for "
+                        f"{accession}; during a release rollover, re-run")
+    return card, out
 
 
 def _taxon_card(taxon):
@@ -271,6 +286,8 @@ def taxon_genomes(taxon, reps_only=False):
         raise ValueError(f"not a GTDB taxon name: {taxon!r}")
     n = _taxon_card(taxon)               # an unknown taxon gives 200 [] below, so check it first
     every = _genome_list(taxon, reps=False)
+    if _taxon_card(taxon) != n:          # the card again: a rollover between calls shows here
+        raise GTDBError(f"{taxon}: the card changed while the list was fetched; re-run")
     if len(every) != n:
         raise GTDBError(f"{taxon}: got {len(every)} genomes, card says {n}")
     if not reps_only:
@@ -392,13 +409,13 @@ GTDB has placed it in every release:
 ```python
 import gtdb
 
-g = gtdb.genome("GCF_000005845.2")          # E. coli K-12 MG1655
+g, hist = gtdb.history("GCF_000005845.2")   # E. coli K-12 MG1655: card + history
 print(g["gtdb_ids"])
 print("GTDB:", ";".join(g["gtdb"].values()))
 print("NCBI:", ";".join(v or "(blank)" for v in g["ncbi"].values()))   # NCBI may leave ranks blank
 print("species rep:", g["species_rep"], "| this genome is the rep:", g["is_species_rep"])
 print("CheckM2 completeness / contamination:", g["checkm2_completeness"], g["checkm2_contamination"])
-for row in gtdb.history("GCF_000005845.2"):
+for row in hist:
     print(row["release"], row["g"], row["s"])
 ```
 
@@ -645,9 +662,15 @@ def genome(accession):
     }
 
 
+def _release_key(rel):
+    major, _, minor = rel[1:].partition(".")
+    return (int(major), int(minor or 0))
+
+
 def history(accession):
-    """The genome's GTDB species in every release, newest first, e.g. R232, R226, ..., R86.2.
-    The newest row must agree with the current card, so both answers come from one release."""
+    """(card, rows): the genome's current card and its GTDB species in every release, sorted
+    newest first by release number (R232, R226, ..., R86.2). The newest row must agree with
+    the card, so both answers come from one release."""
     card = genome(accession)    # an unknown accession gives 200 [] below, so prove it exists first
     rows = call(f"genome/{accession}/taxon-history")
     if not isinstance(rows, list) or not rows:
@@ -657,11 +680,16 @@ def history(accession):
         if not isinstance(r, dict) or not re.fullmatch(r"R\d+(\.\d+)?", str(r.get("release"))):
             raise GTDBError(f"bad taxon-history row {r!r}")
         out.append({"release": r["release"], **_lineage([r.get(k) for k in RANKS])})
-    if len({r["release"] for r in out}) != len(out):
-        raise GTDBError(f"taxon-history repeats a release: {[r['release'] for r in out]}")
+    by_release = {}
+    for r in out:
+        prev = by_release.setdefault(r["release"], r)
+        if prev != r:
+            raise GTDBError(f"taxon-history gives two lineages for {r['release']}")
+    out = sorted(by_release.values(), key=lambda r: _release_key(r["release"]), reverse=True)
     if {k: out[0][k] for k in RANKS} != card["gtdb"]:
-        raise GTDBError(f"card and newest history row ({out[0]['release']}) disagree for {accession}")
-    return out
+        raise GTDBError(f"card and newest history row ({out[0]['release']}) disagree for "
+                        f"{accession}; during a release rollover, re-run")
+    return card, out
 
 
 def _taxon_card(taxon):
@@ -697,6 +725,8 @@ def taxon_genomes(taxon, reps_only=False):
         raise ValueError(f"not a GTDB taxon name: {taxon!r}")
     n = _taxon_card(taxon)               # an unknown taxon gives 200 [] below, so check it first
     every = _genome_list(taxon, reps=False)
+    if _taxon_card(taxon) != n:          # the card again: a rollover between calls shows here
+        raise GTDBError(f"{taxon}: the card changed while the list was fetched; re-run")
     if len(every) != n:
         raise GTDBError(f"{taxon}: got {len(every)} genomes, card says {n}")
     if not reps_only:
@@ -805,21 +835,23 @@ MMAR = "GCF_000011585.1"               # Methanococcus maripaludis S2, an archae
 
 # 1. Releases: report drift between the current API/latest files and the pinned release.
 latest, date = gtdb.latest_release()
-hist = gtdb.history(K12_GCF)           # also checks the card agrees with the newest history row
+card, hist = gtdb.history(K12_GCF)     # also checks the card agrees with the newest history row
 if hist[0]["release"] != f"R{latest}":
     raise SystemExit(f"API newest release {hist[0]['release']} != latest files v{latest}")
 note = "" if latest == RELEASE else f" (drift: page pinned to R{RELEASE})"
 ok(f"API and latest files both on R{latest} ({date}){note}")
 
 # 2. Identity: the card for either id names both, explicitly.
-a, b = gtdb.genome(K12_GCF), gtdb.genome(K12_GCA)
+a, b = card, gtdb.genome(K12_GCA)
 if a["gtdb_ids"] != [K12_GCA, K12_GCF] or b["gtdb_ids"] != [K12_GCA, K12_GCF] or a["gtdb"] != b["gtdb"]:
     raise SystemExit(f"cards differ: {a['gtdb_ids']} {b['gtdb_ids']}")
 if a["ncbi"]["s"] != "s__Escherichia coli" or a["gtdb"]["d"] != "d__Bacteria":
     raise SystemExit(f"unexpected lineage for K-12: {a['ncbi']} {a['gtdb']}")
 ok("the cards for GCF_000005845.2 and GCA_000005845.2 both name both ids; NCBI says s__Escherichia coli")
 
-# 3. History reaches back to R80, one row per release.
+# 3. History reaches back to R80, one row per release, sorted newest first by release number.
+if [r["release"] for r in hist] != sorted((r["release"] for r in hist), key=gtdb._release_key, reverse=True):
+    raise SystemExit("history is not sorted by release number")
 rels = [r["release"] for r in hist]
 if rels[-1] != "R80" or f"R{RELEASE}" not in rels:
     raise SystemExit(f"history releases {rels}")
@@ -847,7 +879,7 @@ ok("an unknown genome, its history, and an unknown taxon raise NotFound")
 # 6. Pinned release file: MD5-checked, and it agrees with the API's history row for that release.
 path = gtdb.taxonomy_file(RELEASE, "ar53")
 tax = gtdb.read_taxonomy(path)
-row = next(r for r in gtdb.history(MMAR) if r["release"] == f"R{RELEASE}")
+row = next(r for r in gtdb.history(MMAR)[1] if r["release"] == f"R{RELEASE}")
 if tax[f"RS_{MMAR}"] != {k: row[k] for k in gtdb.RANKS}:
     raise SystemExit(f"R{RELEASE} file and API history disagree for {MMAR}")
 ok(f"ar53_taxonomy_r{RELEASE}: {len(tax)} genomes; RS_{MMAR} matches the API's R{RELEASE} row "
@@ -930,12 +962,14 @@ cases = [
     ("non-JSON body", (Resp(b"<html>maintenance</html>"),), gtdb.call, "meta/version"),
     ("history row with a number for a rank", (Resp(json.dumps(real_card).encode()), Resp(json.dumps([{"release": "R232", **{r: 1 for r in gtdb.RANKS}}]).encode())), gtdb.history, K12_GCF),
     ("genus name without its g__ prefix", (card(gtdbGenus="Escherichia"),), gtdb.genome, K12_GCF),
-    ("species card answering a genus request", (Resp(json.dumps({**taxon_card, "rank": "Species", "nGenomes": 2}).encode()), Resp(json.dumps(["GCA_000000001.1", "GCA_000000002.1"]).encode())), gtdb.taxon_genomes, "g__Escherichia"),
+    ("species card answering a genus request", (Resp(json.dumps({**taxon_card, "rank": "Species", "nGenomes": 2}).encode()), Resp(json.dumps(["GCA_000000001.1", "GCA_000000002.1"]).encode()), Resp(json.dumps({**taxon_card, "rank": "Species", "nGenomes": 2}).encode())), gtdb.taxon_genomes, "g__Escherichia"),
     ("newest history row disagreeing with the card", (Resp(json.dumps(real_card).encode()), Resp(json.dumps([{"release": "R232", "d": "d__Bacteria", "p": "p__P", "c": "c__C", "o": "o__O", "f": "f__F", "g": "g__Other", "s": "s__Other x"}]).encode())), gtdb.history, K12_GCF),
-    ("a species with two representatives", (Resp(json.dumps({"nGenomes": 2, "rank": "Species", "higherRanks": ["d__A", "p__B", "c__C", "o__D", "f__E", "g__F"]}).encode()), Resp(json.dumps(["GCA_000000001.1", "GCA_000000002.1"]).encode()), Resp(json.dumps(["GCA_000000001.1", "GCA_000000002.1"]).encode())), gtdb.taxon_genomes, "s__F x", True),
+    ("two lineages for one release", (Resp(json.dumps(real_card).encode()), Resp(json.dumps([{"release": "R232", **{r: real_card["metadataTaxonomy"]["gtdb" + n] for r, n in zip(gtdb.RANKS, ("Domain", "Phylum", "Class", "Order", "Family", "Genus", "Species"))}}, {"release": "R232", "d": "d__Bacteria", "p": "p__P", "c": "c__C", "o": "o__O", "f": "f__F", "g": "g__X", "s": "s__X y"}]).encode())), gtdb.history, K12_GCF),
+    ("the taxon card changing while the list was fetched", (Resp(json.dumps({**taxon_card, "nGenomes": 2}).encode()), Resp(json.dumps(["GCA_000000001.1", "GCA_000000002.1"]).encode()), Resp(json.dumps({**taxon_card, "nGenomes": 3}).encode())), gtdb.taxon_genomes, "g__Escherichia"),
+    ("a species with two representatives", (Resp(json.dumps({"nGenomes": 2, "rank": "Species", "higherRanks": ["d__A", "p__B", "c__C", "o__D", "f__E", "g__F"]}).encode()), Resp(json.dumps(["GCA_000000001.1", "GCA_000000002.1"]).encode()), Resp(json.dumps({"nGenomes": 2, "rank": "Species", "higherRanks": ["d__A", "p__B", "c__C", "o__D", "f__E", "g__F"]}).encode()), Resp(json.dumps(["GCA_000000001.1", "GCA_000000002.1"]).encode())), gtdb.taxon_genomes, "s__F x", True),
     ("'Genome not found' from the genomes list", (Resp(json.dumps(taxon_card).encode()), err(404, {"detail": "Genome not found"})), gtdb.taxon_genomes, "g__Escherichia"),
     ("a not-found naming another taxon", (err(400, {"detail": "Taxon g__Other not found"}),), gtdb.taxon_genomes, "g__Escherichia"),
-    ("representatives outside the taxon", (Resp(json.dumps({**taxon_card, "nGenomes": 2}).encode()), Resp(json.dumps(["GCA_000000001.1", "GCA_000000002.1"]).encode()), Resp(json.dumps(["GCA_000000003.1"]).encode())), gtdb.taxon_genomes, "g__Escherichia", True),
+    ("representatives outside the taxon", (Resp(json.dumps({**taxon_card, "nGenomes": 2}).encode()), Resp(json.dumps(["GCA_000000001.1", "GCA_000000002.1"]).encode()), Resp(json.dumps({**taxon_card, "nGenomes": 2}).encode()), Resp(json.dumps(["GCA_000000003.1"]).encode())), gtdb.taxon_genomes, "g__Escherichia", True),
     ("malformed VERSION.txt", (Resp(b"not a version"),), gtdb.latest_release),
 ]
 for label, answers, fn, *args in cases:
@@ -949,10 +983,23 @@ finally:
     urllib.request.urlopen = real
 ok(f"{len(cases)} stubbed failures raise GTDBError, never NotFound; the unchanged card passes")
 
+# History rows served out of order come back sorted by release number, newest (matching the
+# card) first.
+k12_rows = [{"release": r["release"], **{k: r[k] for k in gtdb.RANKS}} for r in hist]
+serve(Resp(json.dumps(real_card).encode()), Resp(json.dumps(list(reversed(k12_rows))).encode()))
+try:
+    _, got = gtdb.history(K12_GCF)
+finally:
+    urllib.request.urlopen = real
+if [r["release"] for r in got] != [r["release"] for r in hist] or got[0]["release"] != hist[0]["release"]:
+    raise SystemExit(f"reversed history not re-sorted: {[r['release'] for r in got]}")
+ok("history served oldest-first is returned newest-first by release number")
+
 # A genome list shorter than the card's count is refused after the list was fetched.
 seen.clear()
 serve(Resp(json.dumps({**taxon_card, "nGenomes": 3}).encode()),
-      Resp(json.dumps(["GCA_000000001.1", "GCA_000000002.1"]).encode()))
+      Resp(json.dumps(["GCA_000000001.1", "GCA_000000002.1"]).encode()),
+      Resp(json.dumps({**taxon_card, "nGenomes": 3}).encode()))
 try:
     gtdb.taxon_genomes("g__Escherichia"); raise SystemExit("short list accepted")
 except gtdb.NotFound:
@@ -1001,7 +1048,8 @@ ok   ar53_taxonomy_r232: 22343 genomes; RS_GCF_000011585.1 matches the API's R23
 ok   release_dir maps R232 to release232/232.0 and refuses R86.2 naming release86/86.2
 ok   a corrupted cache file was replaced by a verified download
 ok   a failed re-download leaves the cached file in place, and the next call repairs it
-ok   18 stubbed failures raise GTDBError, never NotFound; the unchanged card passes
+ok   20 stubbed failures raise GTDBError, never NotFound; the unchanged card passes
+ok   history served oldest-first is returned newest-first by release number
 ok   a genome list shorter than the taxon's count is refused, after the list was fetched
 ok   a body shorter than its Content-Length is refused
 ok   taxonomy files with a repeated genome, a short lineage, a blank rank or an RS_GCA id are refused
