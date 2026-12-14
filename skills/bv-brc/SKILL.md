@@ -9,7 +9,7 @@ tags: [public-data, microbiology, pathogens, antimicrobial-resistance, genomics]
 covers: [bv-brc, bvbrc, patric, ird, vipr, bacterial genomes, viral genomes, pathogen genomics, antimicrobial resistance, amr, amr phenotype, mic, antibiogram, susceptibility testing, clsi, eucast, genome_amr, genome_feature, sp_gene, specialty genes, card, vfdb, virulence factor, patric_id, fig id, rql, niaid, escherichia coli, k-12]
 papers: [PMID:36350631]
 access: [open]
-datasets: ["https://www.bv-brc.org/api/genome/?eq(genome_id,%22511145.12%22)&select(genome_id,genome_name,genome_length)&limit(1)", "https://www.bv-brc.org/api/genome_feature/?and(eq(genome_id,%22511145.12%22),eq(annotation,%22PATRIC%22),eq(gene,%22gyrA%22))&select(feature_id,patric_id)&limit(5)", "https://www.bv-brc.org/api/genome_amr/?and(eq(genome_id,%22562.56783%22),eq(evidence,%22Laboratory%20Method%22))&select(id,antibiotic,resistant_phenotype)&limit(25)", "https://www.bv-brc.org/api/sp_gene/?and(eq(genome_id,%22511145.12%22),eq(property,%22Antibiotic%20Resistance%22))&select(id,gene,source)&limit(25)", "https://www.bv-brc.org/api/genome_amr/?and(eq(antibiotic,%22ciprofloxacin%22),eq(evidence,%22Laboratory%20Method%22))&select(id)&sort(+id)&limit(1,25000)", "https://www.bv-brc.org/api/genome_sequence/?eq(genome_id,%22511145.12%22)&sort(+sequence_id)&limit(1)&http_accept=application/dna+fasta"]
+datasets: ["https://www.bv-brc.org/api/genome/?eq(genome_id,%22511145.12%22)&select(genome_id,genome_name,genome_length)&limit(1)", "https://www.bv-brc.org/api/genome_feature/?and(eq(genome_id,%22511145.12%22),eq(annotation,%22PATRIC%22),eq(gene,%22gyrA%22))&select(feature_id,patric_id)&limit(5)", "https://www.bv-brc.org/api/genome_amr/?and(eq(genome_id,%22562.56783%22),eq(evidence,%22Laboratory%20Method%22))&select(id,antibiotic,resistant_phenotype)&limit(25)", "https://www.bv-brc.org/api/sp_gene/?and(eq(genome_id,%22511145.12%22),eq(property,%22Antibiotic%20Resistance%22))&select(id,gene,source)&limit(25)", "https://www.bv-brc.org/api/genome_amr/?and(eq(antibiotic,%22ciprofloxacin%22),eq(evidence,%22Laboratory%20Method%22))&select(id)&sort(+id)&limit(1,25000)", "https://www.bv-brc.org/api/genome_sequence/?eq(genome_id,%22511145.12%22)&sort(+sequence_id)&limit(1)&http_accept=application/dna%2Bfasta"]
 allowed-tools: Read, Write, Edit, Bash
 verified:
   date: 2026-12-13
@@ -98,9 +98,14 @@ Each of these fails silently unless you check for it; the helper below checks al
   matched 14,244 genomes. Filter on identifiers (`genome_id`, `taxon_id`) and on the
   controlled fields used here (`antibiotic`, `evidence`, `property`, `annotation`, `gene`),
   and check the returned value, as the helper does.
-- **The index can change while you page.** A large query takes several requests; the helper
-  requires the sort keys to rise strictly across pages and re-reads the first page at the end,
-  refusing the result if the total or the first key moved.
+- **The index can change while you page.** A large query takes several requests. The helper
+  adds `lt(date_modified,"<start time>")` to every page, so records added or changed during the
+  run are left out of all pages alike, and a record that changes after it was counted moves the
+  total, which is refused. Every record in these five collections carries `date_modified` (the
+  filtered and unfiltered totals agreed on 2026-12-13). The helper also requires the sort keys
+  to rise strictly and re-reads the first page at the end. The date must be written with
+  milliseconds and its colons encoded (`"2026-12-13T00%3A00%3A00.000Z"`): without them RQL reads
+  the colon as a converter and answers 400.
 - **An unknown id is an empty success**: `eq(genome_id,"0000.0")` answers HTTP 200 with
   `[]` and `items 0-0/0`. That is the only shape that means "not found". A misspelt *field* is
   HTTP 400 with a Solr message, an unknown collection is 404, and both are failures.
@@ -136,7 +141,7 @@ class BVBRCError(Exception):
 
 def gid(genome_id):
     """Check a genome id's documented form before it reaches a query."""
-    if not isinstance(genome_id, str) or not GENOME_ID.match(genome_id):
+    if not isinstance(genome_id, str) or not GENOME_ID.fullmatch(genome_id):
         raise ValueError(f"genome id must look like '511145.12', got {genome_id!r}")
     return genome_id
 
@@ -211,15 +216,23 @@ def page(collection, rql, select, sort, offset=0, limit=None):
     return recs, end, total
 
 
+def snapshot():
+    """Now, as an RQL date value: records modified after it are left out of every page."""
+    return q(time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime()))
+
+
 def fetch_all(collection, rql, select, key):
     """Every record matching rql, paged by the server's 25,000 cap and checked complete.
 
-    Pages are sorted by `key` (which must identify a record), and the keys must rise strictly
-    across every page boundary. At the end the first page is asked for again: if the total or
-    the first key moved, the index changed while paging and the result is refused.
+    Every page carries the same `lt(date_modified, <start>)` filter, so a record added or
+    changed during the run is left out of all pages alike, and one that changes after it was
+    counted moves the total, which is refused. Pages are sorted by `key` (which must identify a
+    record), and the keys must rise strictly across every page boundary. At the end the first
+    page is asked for again: if the total or the first key moved, the result is refused.
     """
     if key not in select:
         raise ValueError(f"key {key!r} must be selected")
+    rql = f"and({rql},lt(date_modified,{snapshot()}))"
     sort = f"+{key}"
     out, last, total0, offset = [], None, None, 0
     while True:
@@ -368,9 +381,9 @@ def fasta(genome_id, path):
     want = {c["accession"]: int(c["length"]) for c in contigs}
     if len(want) != len(contigs) or len(want) != int(g["contigs"]) or sum(want.values()) != int(g["genome_length"]):
         raise BVBRCError(f"{genome_id}: contig records do not match the genome's contigs and length")
-    records, offset = [], 0
+    records, offset, since = [], 0, snapshot()
     while True:
-        url = (f"{API}/genome_sequence/?eq(genome_id,{q(genome_id)})&sort(+sequence_id)"
+        url = (f"{API}/genome_sequence/?and(eq(genome_id,{q(genome_id)}),lt(date_modified,{since}))&sort(+sequence_id)"
                f"&limit({FASTA_PAGE},{offset})")
         status, headers, body = _open(url, accept="application/dna+fasta")
         try:
@@ -419,8 +432,8 @@ for f in bvbrc.features("511145.12", gene="gyrA"):
     print(" ", f["patric_id"], f["refseq_locus_tag"], f["accession"], f["start"], f["end"], f["strand"], "|", f["product"])
 
 for r in bvbrc.amr(genome_id="511145.12", antibiotic="ciprofloxacin"):
-    print("  predicted:", r["computational_method"], r["computational_method_version"], "|",
-          bvbrc.result(r), "|", r["computational_method_performance"])
+    print("  predicted:", r.get("computational_method"), r.get("computational_method_version"), "|",
+          bvbrc.result(r), "|", r.get("computational_method_performance"))
 
 for r in bvbrc.amr(genome_id="562.56783", evidence="Laboratory Method")[:3]:
     print("  measured: ", r["genome_id"], r["antibiotic"], bvbrc.result(r), "|",
@@ -537,7 +550,7 @@ class BVBRCError(Exception):
 
 def gid(genome_id):
     """Check a genome id's documented form before it reaches a query."""
-    if not isinstance(genome_id, str) or not GENOME_ID.match(genome_id):
+    if not isinstance(genome_id, str) or not GENOME_ID.fullmatch(genome_id):
         raise ValueError(f"genome id must look like '511145.12', got {genome_id!r}")
     return genome_id
 
@@ -612,15 +625,23 @@ def page(collection, rql, select, sort, offset=0, limit=None):
     return recs, end, total
 
 
+def snapshot():
+    """Now, as an RQL date value: records modified after it are left out of every page."""
+    return q(time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime()))
+
+
 def fetch_all(collection, rql, select, key):
     """Every record matching rql, paged by the server's 25,000 cap and checked complete.
 
-    Pages are sorted by `key` (which must identify a record), and the keys must rise strictly
-    across every page boundary. At the end the first page is asked for again: if the total or
-    the first key moved, the index changed while paging and the result is refused.
+    Every page carries the same `lt(date_modified, <start>)` filter, so a record added or
+    changed during the run is left out of all pages alike, and one that changes after it was
+    counted moves the total, which is refused. Pages are sorted by `key` (which must identify a
+    record), and the keys must rise strictly across every page boundary. At the end the first
+    page is asked for again: if the total or the first key moved, the result is refused.
     """
     if key not in select:
         raise ValueError(f"key {key!r} must be selected")
+    rql = f"and({rql},lt(date_modified,{snapshot()}))"
     sort = f"+{key}"
     out, last, total0, offset = [], None, None, 0
     while True:
@@ -769,9 +790,9 @@ def fasta(genome_id, path):
     want = {c["accession"]: int(c["length"]) for c in contigs}
     if len(want) != len(contigs) or len(want) != int(g["contigs"]) or sum(want.values()) != int(g["genome_length"]):
         raise BVBRCError(f"{genome_id}: contig records do not match the genome's contigs and length")
-    records, offset = [], 0
+    records, offset, since = [], 0, snapshot()
     while True:
-        url = (f"{API}/genome_sequence/?eq(genome_id,{q(genome_id)})&sort(+sequence_id)"
+        url = (f"{API}/genome_sequence/?and(eq(genome_id,{q(genome_id)}),lt(date_modified,{since}))&sort(+sequence_id)"
                f"&limit({FASTA_PAGE},{offset})")
         status, headers, body = _open(url, accept="application/dna+fasta")
         try:
@@ -832,7 +853,7 @@ if [(f["patric_id"], f["refseq_locus_tag"], f["strand"], f["annotation"]) for f 
 ok("gyrA is fig|511145.12.peg.2320 (b2231, minus strand, PATRIC annotation)")
 
 refuses(bvbrc.NotFound, lambda: bvbrc.genome("0000.0"), "an unknown genome id")
-for bad in (None, "", " 511145.12", "511145"):
+for bad in (None, "", " 511145.12", "511145.12\n", "511145"):
     refuses(ValueError, lambda bad=bad: bvbrc.genome(bad), f"genome id {bad!r}")
 ok("an unknown genome id is NotFound; None, empty, padded and malformed ids are ValueError")
 
@@ -877,7 +898,10 @@ big = bvbrc.amr(antibiotic="ciprofloxacin", evidence="Laboratory Method")
 ids = [r["id"] for r in big]
 if len(big) <= bvbrc.PAGE or ids != sorted(set(ids)) or {r["evidence"] for r in big} != {"Laboratory Method"}:
     raise SystemExit(f"paging check: {len(big)} records")
-ok(f"paged {len(big)} laboratory ciprofloxacin records past the 25,000 cap, keys strictly ascending, all laboratory")
+_, _, before2020 = bvbrc.page("genome_amr", f"and(eq(antibiotic,{bvbrc.q('ciprofloxacin')}),eq(evidence,{bvbrc.q('Laboratory Method')}),lt(date_modified,{bvbrc.q('2020-01-01T00:00:00.000Z')}))", ["id"], "+id", 0, 1)
+if not 0 < before2020 < len(big):
+    raise SystemExit(f"the date_modified snapshot filter has no effect: {before2020} before 2020 vs {len(big)} now")
+ok(f"paged {len(big)} laboratory ciprofloxacin records past the 25,000 cap, keys strictly ascending, all laboratory; snapshot filter live ({before2020} modified before 2020)")
 
 # Download verified against the contig records.
 info = bvbrc.fasta("511145.12", "k12.fna")
@@ -946,19 +970,36 @@ expect(lambda: bvbrc.amr(genome_id="9.9", evidence="Laboratory Method"), "comput
 route(("genome_amr", (200, cr(0, 1, 1), b'[{"id":"u1","genome_id":"9.9","antibiotic":"ciprofloxacin","evidence":"Manual"}]')))
 expect(lambda: bvbrc.amr(genome_id="9.9"), "unknown evidence type")
 
-GEN = ("genome/?eq", (200, cr(0, 1, 1), b'[{"genome_id":"9.9","genome_length":12,"contigs":2}]'))
-META = ("genome_sequence/?eq(genome_id,%229.9%22)&select", (200, cr(0, 2, 2), b'[{"sequence_id":"c1","accession":"c1","length":8,"genome_id":"9.9"},{"sequence_id":"c2","accession":"c2","length":4,"genome_id":"9.9"}]'))
-META1 = ("genome_sequence/?eq(genome_id,%229.9%22)&select(sequence_id)", (200, cr(0, 1, 2), b'[{"sequence_id":"c1"}]'))
+GEN = ("genome/?and(eq(genome_id,%229.9%22)", (200, cr(0, 1, 1), b'[{"genome_id":"9.9","genome_length":12,"contigs":2}]'))
+META = ("select(sequence_id,accession", (200, cr(0, 2, 2), b'[{"sequence_id":"c1","accession":"c1","length":8,"genome_id":"9.9"},{"sequence_id":"c2","accession":"c2","length":4,"genome_id":"9.9"}]'))
+META1 = ("select(sequence_id)&sort", (200, cr(0, 1, 2), b'[{"sequence_id":"c1"}]'))
 for label, body in (("garbage before the first header", b"junk\n>accn|c1\nACGTACGT\n>accn|c2\nACGT\n"),
                     ("a header inside a sequence line", b">accn|c1\nACGT>accn|c2\nACGT\n"),
                     ("an inline > in a sequence", b">accn|c1\nACGT>CGT\n>accn|c2\nACGT\n"),
                     ("a FASTA shorter than its records", b">accn|c1\nACGTACG\n>accn|c2\nACGT\n")):
     route(META1, META, GEN, ("sort(+sequence_id)&limit", (200, cr(0, 2, 2), body)))
     expect(lambda: bvbrc.fasta("9.9", "stub.fna"), label)
-route(META1, ("genome_sequence/?eq(genome_id,%229.9%22)&select", (200, cr(0, 2, 2), b'[{"sequence_id":"c1","accession":"c1","length":8,"genome_id":"8.8"},{"sequence_id":"c2","accession":"c2","length":4,"genome_id":"9.9"}]')), GEN)
+route(META1, ("select(sequence_id,accession", (200, cr(0, 2, 2), b'[{"sequence_id":"c1","accession":"c1","length":8,"genome_id":"8.8"},{"sequence_id":"c2","accession":"c2","length":4,"genome_id":"9.9"}]')), GEN)
 expect(lambda: bvbrc.fasta("9.9", "stub.fna"), "contig metadata from another genome")
 if os.path.exists("stub.fna") or [f for f in os.listdir(".") if f.endswith(".part")]:
     raise SystemExit("a refused download left a file behind")
+
+# Every page, and every FASTA request, carries the same date_modified snapshot.
+seen = []
+def recorder(url, accept="application/json", tries=4):
+    seen.append(url)
+    if "sort(+sequence_id)&limit" in url and "select(" not in url:
+        return (200, cr(0, 2, 2), b">accn|c1\nACGTACGT\n>accn|c2\nACGT\n")
+    for frag, resp in (META1, META, GEN):
+        if frag in url:
+            return resp
+    raise SystemExit(f"stub: unrouted url {url}")
+bvbrc._open = recorder
+bvbrc.fasta("9.9", "snap.fna")
+stamps = {u.split("lt(date_modified,")[1].split(")")[0] for u in seen if "lt(date_modified," in u}
+if len(seen) < 4 or any("lt(date_modified," not in u for u in seen) or len(stamps) > 2:
+    raise SystemExit(f"not every request carried the snapshot filter: {seen}")
+ok("every page and FASTA request carries a lt(date_modified, start) snapshot")
 
 # Valid shapes that must be accepted: CRLF line endings, and a FASTA paged one contig at a time.
 route(META1, META, GEN, ("sort(+sequence_id)&limit", (200, cr(0, 2, 2), b">accn|c1\r\nACGTACGT\r\n>accn|c2\r\nACGT\r\n")))
@@ -983,8 +1024,9 @@ ok   gyrA is fig|511145.12.peg.2320 (b2231, minus strand, PATRIC annotation)
 ok   an unknown genome id is NotFound; None, empty, padded and malformed ids are ValueError
 ok   evidence kept apart (K-12: 63 predicted records); 562.56783 ciprofloxacin measured Resistant by EUCAST disk diffusion; measurements keep sign and unit
 ok   207 resistance-gene hits quoted, 0 unquoted (only the property filter differs); quotes and backslashes escaped; parentheses refused
-ok   paged 79115 laboratory ciprofloxacin records past the 25,000 cap, keys strictly ascending, all laboratory
+ok   paged 79115 laboratory ciprofloxacin records past the 25,000 cap, keys strictly ascending, all laboratory; snapshot filter live (21455 modified before 2020)
 ok   FASTA verified: 1 contig, 4,639,675 bases, renamed into place
+ok   every page and FASTA request carries a lt(date_modified, start) snapshot
 ok   24 malformed answers raise BVBRCError; CRLF and a paged FASTA are accepted
 observed 2026-12-13: K-12 63 predicted AMR records, 207 resistance-gene hits; 79115 lab ciprofloxacin records
 all checks passed
