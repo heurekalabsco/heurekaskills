@@ -9,7 +9,7 @@ tags: [public-data, microbiology, pathogens, antimicrobial-resistance, genomics]
 covers: [bv-brc, bvbrc, patric, ird, vipr, bacterial genomes, viral genomes, pathogen genomics, antimicrobial resistance, amr, amr phenotype, mic, antibiogram, susceptibility testing, clsi, eucast, genome_amr, genome_feature, sp_gene, specialty genes, card, vfdb, virulence factor, patric_id, fig id, rql, niaid, escherichia coli, k-12]
 papers: [PMID:36350631]
 access: [open]
-datasets: ["https://www.bv-brc.org/api/genome/?eq(genome_id,%22511145.12%22)&select(genome_id,genome_name,genome_length)&limit(1)", "https://www.bv-brc.org/api/genome_feature/?and(eq(genome_id,%22511145.12%22),eq(annotation,%22PATRIC%22),eq(gene,%22gyrA%22))&select(feature_id,patric_id)&limit(5)", "https://www.bv-brc.org/api/genome_amr/?and(eq(genome_id,%22562.56783%22),eq(evidence,%22Laboratory%20Method%22))&select(id,antibiotic,resistant_phenotype)&limit(25)", "https://www.bv-brc.org/api/sp_gene/?and(eq(genome_id,%22511145.12%22),eq(property,%22Antibiotic%20Resistance%22))&select(id,gene,source)&limit(25)", "https://www.bv-brc.org/api/genome_sequence/?eq(genome_id,%22511145.12%22)&select(sequence_id,accession,length)&limit(10)"]
+datasets: ["https://www.bv-brc.org/api/genome/?eq(genome_id,%22511145.12%22)&select(genome_id,genome_name,genome_length)&limit(1)", "https://www.bv-brc.org/api/genome_feature/?and(eq(genome_id,%22511145.12%22),eq(annotation,%22PATRIC%22),eq(gene,%22gyrA%22))&select(feature_id,patric_id)&limit(5)", "https://www.bv-brc.org/api/genome_amr/?and(eq(genome_id,%22562.56783%22),eq(evidence,%22Laboratory%20Method%22))&select(id,antibiotic,resistant_phenotype)&limit(25)", "https://www.bv-brc.org/api/sp_gene/?and(eq(genome_id,%22511145.12%22),eq(property,%22Antibiotic%20Resistance%22))&select(id,gene,source)&limit(25)", "https://www.bv-brc.org/api/genome_amr/?and(eq(antibiotic,%22ciprofloxacin%22),eq(evidence,%22Laboratory%20Method%22))&select(id)&sort(+id)&limit(1,25000)", "https://www.bv-brc.org/api/genome_sequence/?eq(genome_id,%22511145.12%22)&sort(+sequence_id)&limit(1)&http_accept=application/dna+fasta"]
 allowed-tools: Read, Write, Edit, Bash
 verified:
   date: 2026-12-13
@@ -68,9 +68,13 @@ or recorded phenotype describes an isolate in a study, not a patient.
 | `genome_sequence` | one contig or chromosome | `sequence_id` / `accession` |
 
 A missing field is left out of the record entirely (it isn't sent as `null`), so read optional
-fields with `.get()`. `genome_amr` in particular: of 79,115 laboratory ciprofloxacin records,
-30,213 carry no `resistant_phenotype` at all and 4,638 carry an empty one — they report an MIC
-(`measurement_value`, `measurement_unit`, `measurement_sign` such as `<=`) without an S/I/R call.
+fields with `.get()`. In `genome_amr` a record can carry an S/I/R call (`resistant_phenotype`),
+a measurement (`measurement_value` with `measurement_unit` and sometimes a `measurement_sign`
+such as `<=`), or both. Of 79,115 laboratory ciprofloxacin records on 2026-12-13, 34,851 have no
+call; every one of them reports a measurement instead — 34,751 in mg/L (MICs), 21 in mm
+(disk-diffusion zones) and 79 with no unit. A measurement is not a call: whether 0.5 mg/L is
+resistant depends on the organism and on the testing standard's breakpoints. `result()` in the
+helper prints each record in its own terms and never turns one into the other.
 `laboratory_typing_method` and `testing_standard` are **free text as submitted** (`CLSI` and
 `clsi`, `CLSI, EUCAST`, panel names, even `Computational Prediction` under a laboratory record);
 this skill returns them as written rather than guessing a normalisation.
@@ -86,7 +90,17 @@ Each of these fails silently unless you check for it; the helper below checks al
   overlap or skip.
 - **Quote values in RQL.** `eq(property,Antibiotic Resistance)` unquoted returns **zero**
   records, with HTTP 200; `eq(property,"Antibiotic Resistance")` returns 207 for K-12. Some
-  fields tolerate the unquoted form and some don't, so quote every value.
+  fields tolerate the unquoted form and some don't, so quote every value, escaping `\` and `"`
+  inside it. **Parentheses can't be matched at all**: a value such as
+  `DNA gyrase subunit A (EC 5.99.1.3)` gives HTTP 400 quoted, escaped or double-encoded, so the
+  helper refuses such values rather than sending them.
+- **Free-text fields match loosely.** `genome_name` is tokenised: `eq(genome_name,"A\"B")`
+  matched 14,244 genomes. Filter on identifiers (`genome_id`, `taxon_id`) and on the
+  controlled fields used here (`antibiotic`, `evidence`, `property`, `annotation`, `gene`),
+  and check the returned value, as the helper does.
+- **The index can change while you page.** A large query takes several requests; the helper
+  requires the sort keys to rise strictly across pages and re-reads the first page at the end,
+  refusing the result if the total or the first key moved.
 - **An unknown id is an empty success**: `eq(genome_id,"0000.0")` answers HTTP 200 with
   `[]` and `items 0-0/0`. That is the only shape that means "not found". A misspelt *field* is
   HTTP 400 with a Solr message, an unknown collection is 404, and both are failures.
@@ -106,7 +120,9 @@ import http.client, json, os, re, socket, tempfile, time, urllib.error, urllib.p
 API = "https://www.bv-brc.org/api"
 UA = "heurekaskills-bv-brc/1.0 (+https://heurekaskills.com/bv-brc/)"  # urllib's default UA gets 403
 PAGE = 25000                                   # the server's per-request cap; it truncates silently
+FASTA_PAGE = PAGE                              # contigs per FASTA request
 EVIDENCE = {"Laboratory Method", "Computational Method"}
+GENOME_ID = re.compile(r"^\d+\.\d+$")          # <taxon_id>.<n>, a string
 _RANGE = re.compile(r"^items (\d+)-(\d+)/(\d+)$")
 
 
@@ -118,9 +134,24 @@ class BVBRCError(Exception):
     """The request failed or the answer was malformed. Never means 'none found'."""
 
 
+def gid(genome_id):
+    """Check a genome id's documented form before it reaches a query."""
+    if not isinstance(genome_id, str) or not GENOME_ID.match(genome_id):
+        raise ValueError(f"genome id must look like '511145.12', got {genome_id!r}")
+    return genome_id
+
+
 def q(value):
-    """Quote an RQL value. Unquoted values containing a space can silently match nothing."""
-    return urllib.parse.quote(f'"{value}"', safe="")
+    """Quote an RQL value: escape backslash and double quote, wrap in quotes, URL-encode.
+
+    Unquoted values containing a space silently match nothing. BV-BRC's parser rejects
+    parentheses inside a value however they are escaped, so those are refused here.
+    """
+    if not isinstance(value, str) or not value:
+        raise ValueError(f"RQL value must be a non-empty string, got {value!r}")
+    if "(" in value or ")" in value:
+        raise ValueError(f"BV-BRC's RQL cannot match a value containing parentheses: {value!r}")
+    return urllib.parse.quote('"' + value.replace("\\", "\\\\").replace('"', '\\"') + '"', safe="")
 
 
 def _open(url, accept="application/json", tries=4):
@@ -145,65 +176,84 @@ def _open(url, accept="application/json", tries=4):
             raise BVBRCError(f"request failed for {url}: {e}") from None
 
 
-def page(collection, rql, select, sort, offset=0, limit=PAGE):
-    """One page: (records, start, end, total), with the Content-Range checked against the body."""
-    url = f"{API}/{collection}/?{rql}&select({','.join(select)})&sort({sort})&limit({limit},{offset})"
-    status, headers, body = _open(url)
-    if status != 200:
-        raise BVBRCError(f"HTTP {status} for {url}")
+def _range(headers, url, offset, n, limit):
+    """Parse Content-Range and check it against the rows actually returned."""
     cr = {k.lower(): v for k, v in headers.items()}.get("content-range", "")
     m = _RANGE.match(cr.strip())
     if not m:
         raise BVBRCError(f"missing or malformed Content-Range {cr!r} for {url}")
     start, end, total = map(int, m.groups())
+    problems = [why for bad, why in (
+        (start != offset or end - start != n, f"range does not match the {n} rows returned at offset {offset}"),
+        (end > total, "range ends past the total"),
+        (n > limit, f"more rows than the limit {limit}"),
+        (end < total and n != limit, "a short page before the end"),
+    ) if bad]
+    if problems:
+        raise BVBRCError(f"Content-Range {cr!r}: {problems[0]}")
+    return end, total
+
+
+def page(collection, rql, select, sort, offset=0, limit=None):
+    """One page: (records, end, total), with the Content-Range checked against the body."""
+    limit = PAGE if limit is None else limit
+    url = f"{API}/{collection}/?{rql}&select({','.join(select)})&sort({sort})&limit({limit},{offset})"
+    status, headers, body = _open(url)
+    if status != 200:
+        raise BVBRCError(f"HTTP {status} for {url}")
     try:
         recs = json.loads(body)
     except ValueError:
         raise BVBRCError(f"non-JSON body for {url}: {body[:120]!r}") from None
     if not isinstance(recs, list) or not all(isinstance(r, dict) for r in recs):
         raise BVBRCError(f"expected a JSON list of records for {url}")
-    if start != offset or end - start != len(recs):
-        raise BVBRCError(f"Content-Range {cr!r} disagrees with {len(recs)} records at offset {offset}")
-    return recs, start, end, total
+    end, total = _range(headers, url, offset, len(recs), limit)
+    return recs, end, total
 
 
-def fetch_all(collection, rql, select, sort, key):
+def fetch_all(collection, rql, select, key):
     """Every record matching rql, paged by the server's 25,000 cap and checked complete.
 
-    `sort` must give a stable order and `key` must identify a record, so a page that repeats or
-    drops rows is caught instead of returned.
+    Pages are sorted by `key` (which must identify a record), and the keys must rise strictly
+    across every page boundary. At the end the first page is asked for again: if the total or
+    the first key moved, the index changed while paging and the result is refused.
     """
     if key not in select:
         raise ValueError(f"key {key!r} must be selected")
-    out, seen, total0, offset = [], set(), None, 0
+    sort = f"+{key}"
+    out, last, total0, offset = [], None, None, 0
     while True:
-        recs, _, end, total = page(collection, rql, select, sort, offset)
+        recs, end, total = page(collection, rql, select, sort, offset)
         if total0 is None:
             total0 = total
         elif total != total0:
             raise BVBRCError(f"{collection}: total changed from {total0} to {total} while paging")
         for r in recs:
             k = r.get(key)
-            if k in (None, ""):
-                raise BVBRCError(f"{collection}: record without {key}")
-            if k in seen:
-                raise BVBRCError(f"{collection}: {key} {k} repeated across pages")
-            seen.add(k)
+            if not isinstance(k, str) or not k:
+                raise BVBRCError(f"{collection}: record without a string {key}")
+            if last is not None and not k > last:
+                raise BVBRCError(f"{collection}: {key} {k!r} does not follow {last!r} under sort({sort})")
+            last = k
             out.append(r)
-        if end >= total or not recs:
+        if end >= total:
             break
         offset = end
-    if len(out) != total0:
-        raise BVBRCError(f"{collection}: collected {len(out)} of {total0} records")
+    # Contiguous ranges that stop at the total mean len(out) == total0 by construction.
+    if out:
+        again, _, total = page(collection, rql, [key], sort, 0, 1)
+        if total != total0 or not again or again[0].get(key) != out[0][key]:
+            raise BVBRCError(f"{collection}: the index changed while paging; retry")
     return out
 
 
 def genome(genome_id):
     """The genome record. NotFound only for a well-formed empty answer; the id must match."""
+    gid(genome_id)
     recs = fetch_all("genome", f"eq(genome_id,{q(genome_id)})",
                      ["genome_id", "genome_name", "taxon_id", "genome_status", "genome_length",
                       "contigs", "assembly_accession", "genome_quality", "owner", "public"],
-                     "+genome_id", "genome_id")
+                     "genome_id")
     if not recs:
         raise NotFound(f"genome {genome_id}")
     if len(recs) != 1 or recs[0]["genome_id"] != genome_id:
@@ -212,13 +262,15 @@ def genome(genome_id):
 
 
 def amr(genome_id=None, antibiotic=None, evidence=None):
-    """AMR phenotype records with their evidence kept apart, never merged.
+    """AMR records with their evidence kept apart, never merged.
 
     Laboratory records carry a typing method and testing standard; computational ones carry the
     model, its version and its stated performance. Free-text fields are returned as written.
     """
     if evidence is not None and evidence not in EVIDENCE:
         raise ValueError(f"evidence must be one of {sorted(EVIDENCE)}")
+    if genome_id is not None:
+        gid(genome_id)
     terms = [f"eq({f},{q(v)})" for f, v in (("genome_id", genome_id), ("antibiotic", antibiotic),
                                               ("evidence", evidence)) if v is not None]
     if not terms:
@@ -226,36 +278,49 @@ def amr(genome_id=None, antibiotic=None, evidence=None):
     rql = terms[0] if len(terms) == 1 else f"and({','.join(terms)})"
     recs = fetch_all("genome_amr", rql,
                      ["id", "genome_id", "genome_name", "antibiotic", "evidence", "resistant_phenotype",
-                      "measurement_sign", "measurement_value", "measurement_unit",
+                      "measurement", "measurement_sign", "measurement_value", "measurement_unit",
                       "laboratory_typing_method", "testing_standard", "testing_standard_year",
                       "computational_method", "computational_method_version",
                       "computational_method_performance", "pmid"],
-                     "+id", "id")
+                     "id")
     for r in recs:
         if r.get("evidence") not in EVIDENCE:
             raise BVBRCError(f"AMR record {r['id']}: unexpected evidence {r.get('evidence')!r}")
-        if genome_id is not None and r.get("genome_id") != genome_id:
-            raise BVBRCError(f"AMR record {r['id']} is for {r.get('genome_id')}, not {genome_id}")
-        if antibiotic is not None and r.get("antibiotic") != antibiotic:
-            raise BVBRCError(f"AMR record {r['id']} is for {r.get('antibiotic')!r}, not {antibiotic!r}")
+        for f, v in (("genome_id", genome_id), ("antibiotic", antibiotic), ("evidence", evidence)):
+            if v is not None and r.get(f) != v:
+                raise BVBRCError(f"AMR record {r['id']}: {f} is {r.get(f)!r}, not {v!r}")
     return recs
+
+
+def result(r):
+    """What an AMR record says, in its own terms: the S/I/R call, the measurement, or both."""
+    call = r.get("resistant_phenotype") or None
+    value = r.get("measurement_value")
+    meas = None
+    if value not in (None, ""):
+        sign = r.get("measurement_sign") or ""
+        meas = f"{sign}{value} {r.get('measurement_unit') or '(no unit)'}".strip()
+    if call and meas:
+        return f"{call} ({meas})"
+    return call or meas or "no call and no measurement"
 
 
 def features(genome_id, gene=None, annotation="PATRIC"):
     """Genome features from one annotation source, each checked to belong to the genome."""
+    gid(genome_id)
     terms = [f"eq(genome_id,{q(genome_id)})", f"eq(annotation,{q(annotation)})"]
     if gene is not None:
         terms.append(f"eq(gene,{q(gene)})")
     recs = fetch_all("genome_feature", f"and({','.join(terms)})",
-                     ["feature_id", "patric_id", "genome_id", "refseq_locus_tag", "gene", "product",
-                      "feature_type", "accession", "start", "end", "strand"],
-                     "+feature_id", "feature_id")
+                     ["feature_id", "patric_id", "genome_id", "annotation", "refseq_locus_tag", "gene",
+                      "product", "feature_type", "accession", "start", "end", "strand"],
+                     "feature_id")
     for r in recs:
-        if r.get("genome_id") != genome_id:
-            raise BVBRCError(f"feature {r['feature_id']} belongs to {r.get('genome_id')}")
+        if r.get("genome_id") != genome_id or r.get("annotation") != annotation:
+            raise BVBRCError(f"feature {r['feature_id']}: genome {r.get('genome_id')}, annotation {r.get('annotation')!r}")
         pid = r.get("patric_id")
-        if annotation == "PATRIC" and pid and not pid.startswith(f"fig|{genome_id}."):
-            raise BVBRCError(f"feature {r['feature_id']}: patric_id {pid} is not in genome {genome_id}")
+        if pid and not pid.startswith(f"fig|{r['genome_id']}."):
+            raise BVBRCError(f"feature {r['feature_id']}: patric_id {pid} is not in genome {r['genome_id']}")
         if gene is not None and r.get("gene") != gene:
             raise BVBRCError(f"feature {r['feature_id']} is gene {r.get('gene')!r}, not {gene!r}")
     return recs
@@ -263,45 +328,75 @@ def features(genome_id, gene=None, annotation="PATRIC"):
 
 def specialty_genes(genome_id, prop):
     """Specialty-gene hits (e.g. property 'Antibiotic Resistance') with source and evidence kept."""
+    gid(genome_id)
     recs = fetch_all("sp_gene", f"and(eq(genome_id,{q(genome_id)}),eq(property,{q(prop)}))",
                      ["id", "genome_id", "patric_id", "gene", "product", "property", "source",
                       "source_id", "evidence", "identity", "query_coverage", "subject_coverage"],
-                     "+id", "id")
+                     "id")
     for r in recs:
         if r.get("genome_id") != genome_id or r.get("property") != prop:
             raise BVBRCError(f"sp_gene {r['id']}: wrong genome or property")
+        pid = r.get("patric_id")
+        if pid and not pid.startswith(f"fig|{genome_id}."):
+            raise BVBRCError(f"sp_gene {r['id']}: patric_id {pid} is not in genome {genome_id}")
     return recs
 
 
+def _parse_fasta(text, genome_id):
+    """Strict FASTA: starts with '>', headers only at line starts; returns [(accession, seq)]."""
+    text = text.replace("\r\n", "\n")
+    if not text.startswith(">"):
+        raise BVBRCError(f"{genome_id}: FASTA does not start with a header")
+    out = []
+    for rec in ("\n" + text).split("\n>")[1:]:
+        head, _, seq = rec.partition("\n")
+        acc = head.split()[0].removeprefix("accn|") if head.split() else ""
+        seq = seq.replace("\n", "")
+        if not acc or not re.fullmatch(r"[A-Za-z*-]*", seq):
+            raise BVBRCError(f"{genome_id}: malformed FASTA record {acc!r}")
+        out.append((acc, seq))
+    return out
+
+
 def fasta(genome_id, path):
-    """Download a genome's contigs as FASTA, verified against the contig records, then renamed."""
+    """Download a genome's contigs as FASTA, paged and verified against the contig records."""
     g = genome(genome_id)
     contigs = fetch_all("genome_sequence", f"eq(genome_id,{q(genome_id)})",
-                        ["sequence_id", "accession", "length", "genome_id"], "+sequence_id", "sequence_id")
+                        ["sequence_id", "accession", "length", "genome_id"], "sequence_id")
+    if any(c.get("genome_id") != genome_id for c in contigs):
+        raise BVBRCError(f"{genome_id}: a contig record belongs to another genome")
     want = {c["accession"]: int(c["length"]) for c in contigs}
-    if len(want) != len(contigs) or sum(want.values()) != int(g["genome_length"]):
-        raise BVBRCError(f"{genome_id}: contig records do not add up to genome_length")
-    url = f"{API}/genome_sequence/?eq(genome_id,{q(genome_id)})&sort(+sequence_id)&limit({PAGE})"
-    status, _, body = _open(url, accept="application/dna+fasta")
-    try:
-        text = body.decode("ascii")
-    except UnicodeDecodeError:
-        raise BVBRCError(f"{genome_id}: FASTA is not ASCII") from None
+    if len(want) != len(contigs) or len(want) != int(g["contigs"]) or sum(want.values()) != int(g["genome_length"]):
+        raise BVBRCError(f"{genome_id}: contig records do not match the genome's contigs and length")
+    records, offset = [], 0
+    while True:
+        url = (f"{API}/genome_sequence/?eq(genome_id,{q(genome_id)})&sort(+sequence_id)"
+               f"&limit({FASTA_PAGE},{offset})")
+        status, headers, body = _open(url, accept="application/dna+fasta")
+        try:
+            part = _parse_fasta(body.decode("ascii"), genome_id) if body else []
+        except UnicodeDecodeError:
+            raise BVBRCError(f"{genome_id}: FASTA is not ASCII") from None
+        end, total = _range(headers, url, offset, len(part), FASTA_PAGE)
+        records += part
+        if end >= total:
+            break
+        offset = end
     got = {}
-    for rec in text.split(">")[1:]:
-        head, _, seq = rec.partition("\n")
-        acc = head.split()[0].removeprefix("accn|")
-        seq = seq.replace("\n", "")
-        if acc in got or not re.fullmatch(r"[ACGTRYKMSWBDHVNacgtrykmswbdhvn]*", seq):
-            raise BVBRCError(f"{genome_id}: repeated or invalid contig {acc}")
+    for acc, seq in records:
+        if acc in got:
+            raise BVBRCError(f"{genome_id}: contig {acc} appears twice")
         got[acc] = len(seq)
     if got != want:
-        raise BVBRCError(f"{genome_id}: FASTA contigs {len(got)} do not match the records {len(want)}")
+        raise BVBRCError(f"{genome_id}: FASTA has {len(got)} contigs that do not match the {len(want)} records")
     d = os.path.dirname(os.path.abspath(path)) or "."
     fd, tmp = tempfile.mkstemp(dir=d, suffix=".part")
     try:
         with os.fdopen(fd, "w") as f:
-            f.write(text)
+            for acc, seq in records:
+                f.write(f">{acc}\n")
+                for i in range(0, len(seq), 80):
+                    f.write(seq[i:i + 80] + "\n")
         os.replace(tmp, path)
     except BaseException:
         if os.path.exists(tmp):
@@ -325,11 +420,10 @@ for f in bvbrc.features("511145.12", gene="gyrA"):
 
 for r in bvbrc.amr(genome_id="511145.12", antibiotic="ciprofloxacin"):
     print("  predicted:", r["computational_method"], r["computational_method_version"], "|",
-          r.get("resistant_phenotype") or f'{r.get("measurement_value")} {r.get("measurement_unit")}',
-          "|", r["computational_method_performance"])
+          bvbrc.result(r), "|", r["computational_method_performance"])
 
 for r in bvbrc.amr(genome_id="562.56783", evidence="Laboratory Method")[:3]:
-    print("  measured: ", r["genome_id"], r["antibiotic"], r.get("resistant_phenotype"), "|",
+    print("  measured: ", r["genome_id"], r["antibiotic"], bvbrc.result(r), "|",
           r.get("laboratory_typing_method"), r.get("testing_standard"), "| PMID", r.get("pmid"))
 ```
 
@@ -363,7 +457,8 @@ for h in hits:
               "| identity", h.get("identity"), "coverage", h.get("query_coverage"))
 
 cip = bvbrc.amr(antibiotic="ciprofloxacin", evidence="Laboratory Method")
-print(len(cip), collections.Counter(r.get("resistant_phenotype") for r in cip).most_common(4))
+kind = lambda r: r.get("resistant_phenotype") or (f'measurement in {r.get("measurement_unit") or "no unit"}' if r.get("measurement_value") else "neither")
+print(len(cip), collections.Counter(kind(r) for r in cip).most_common(6))
 ```
 
 Printed on 2026-12-13:
@@ -373,13 +468,14 @@ Printed on 2026-12-13:
   fig|511145.12.peg.480 acrB PATRIC  | K-mer Search | identity None coverage None
   fig|511145.12.peg.480 acrB CARD 1104 | RGI: protein homolog model | identity 100 coverage 100
   fig|511145.12.peg.480 acrB CARD ABG77966.1 | BLAT | identity 92 coverage 99
-79115 [(None, 30213), ('Susceptible', 24348), ('Resistant', 17661), ('', 4638)]
+79115 [('measurement in mg/L', 34751), ('Susceptible', 24348), ('Resistant', 17661), ('Intermediate', 1274), ('Nonsusceptible', 980), ('measurement in no unit', 79)]
 ```
 
 A CARD hit appears once per evidence method (BLAT against a CARD protein, and CARD's own
 RGI model), so count genes, not rows, when you want "how many resistance genes". PATRIC's own
 hits come from a k-mer search and carry no identity or coverage, and their `source_id` is
-empty. `None` in the phenotype counts is a record with only an MIC.
+empty. A record counted as a measurement carries no S/I/R call; don't read it as susceptible
+or resistant without the breakpoints of its testing standard.
 
 ## Get the files
 
@@ -398,6 +494,11 @@ Printed on 2026-12-13:
 ```text
 {'contigs': 1, 'bases': 4639675}
 ```
+
+The two last entries in `datasets:` are there for the nightly probe: one is the second page
+(records 25,000 onwards) of the cross-genome query above, the other asks for FASTA through
+`http_accept=application/dna+fasta`, so the probe, which sends `Accept: */*`, gets the FASTA
+response rather than the JSON record.
 
 Bulk copies of every genome's FASTA, GFF and feature tables are on BV-BRC's FTP server
 (`ftp://ftp.bvbrc.org/genomes/<genome_id>/`). It speaks FTP rather than HTTPS, so it isn't
@@ -420,7 +521,9 @@ import http.client, json, os, re, socket, tempfile, time, urllib.error, urllib.p
 API = "https://www.bv-brc.org/api"
 UA = "heurekaskills-bv-brc/1.0 (+https://heurekaskills.com/bv-brc/)"  # urllib's default UA gets 403
 PAGE = 25000                                   # the server's per-request cap; it truncates silently
+FASTA_PAGE = PAGE                              # contigs per FASTA request
 EVIDENCE = {"Laboratory Method", "Computational Method"}
+GENOME_ID = re.compile(r"^\d+\.\d+$")          # <taxon_id>.<n>, a string
 _RANGE = re.compile(r"^items (\d+)-(\d+)/(\d+)$")
 
 
@@ -432,9 +535,24 @@ class BVBRCError(Exception):
     """The request failed or the answer was malformed. Never means 'none found'."""
 
 
+def gid(genome_id):
+    """Check a genome id's documented form before it reaches a query."""
+    if not isinstance(genome_id, str) or not GENOME_ID.match(genome_id):
+        raise ValueError(f"genome id must look like '511145.12', got {genome_id!r}")
+    return genome_id
+
+
 def q(value):
-    """Quote an RQL value. Unquoted values containing a space can silently match nothing."""
-    return urllib.parse.quote(f'"{value}"', safe="")
+    """Quote an RQL value: escape backslash and double quote, wrap in quotes, URL-encode.
+
+    Unquoted values containing a space silently match nothing. BV-BRC's parser rejects
+    parentheses inside a value however they are escaped, so those are refused here.
+    """
+    if not isinstance(value, str) or not value:
+        raise ValueError(f"RQL value must be a non-empty string, got {value!r}")
+    if "(" in value or ")" in value:
+        raise ValueError(f"BV-BRC's RQL cannot match a value containing parentheses: {value!r}")
+    return urllib.parse.quote('"' + value.replace("\\", "\\\\").replace('"', '\\"') + '"', safe="")
 
 
 def _open(url, accept="application/json", tries=4):
@@ -459,65 +577,84 @@ def _open(url, accept="application/json", tries=4):
             raise BVBRCError(f"request failed for {url}: {e}") from None
 
 
-def page(collection, rql, select, sort, offset=0, limit=PAGE):
-    """One page: (records, start, end, total), with the Content-Range checked against the body."""
-    url = f"{API}/{collection}/?{rql}&select({','.join(select)})&sort({sort})&limit({limit},{offset})"
-    status, headers, body = _open(url)
-    if status != 200:
-        raise BVBRCError(f"HTTP {status} for {url}")
+def _range(headers, url, offset, n, limit):
+    """Parse Content-Range and check it against the rows actually returned."""
     cr = {k.lower(): v for k, v in headers.items()}.get("content-range", "")
     m = _RANGE.match(cr.strip())
     if not m:
         raise BVBRCError(f"missing or malformed Content-Range {cr!r} for {url}")
     start, end, total = map(int, m.groups())
+    problems = [why for bad, why in (
+        (start != offset or end - start != n, f"range does not match the {n} rows returned at offset {offset}"),
+        (end > total, "range ends past the total"),
+        (n > limit, f"more rows than the limit {limit}"),
+        (end < total and n != limit, "a short page before the end"),
+    ) if bad]
+    if problems:
+        raise BVBRCError(f"Content-Range {cr!r}: {problems[0]}")
+    return end, total
+
+
+def page(collection, rql, select, sort, offset=0, limit=None):
+    """One page: (records, end, total), with the Content-Range checked against the body."""
+    limit = PAGE if limit is None else limit
+    url = f"{API}/{collection}/?{rql}&select({','.join(select)})&sort({sort})&limit({limit},{offset})"
+    status, headers, body = _open(url)
+    if status != 200:
+        raise BVBRCError(f"HTTP {status} for {url}")
     try:
         recs = json.loads(body)
     except ValueError:
         raise BVBRCError(f"non-JSON body for {url}: {body[:120]!r}") from None
     if not isinstance(recs, list) or not all(isinstance(r, dict) for r in recs):
         raise BVBRCError(f"expected a JSON list of records for {url}")
-    if start != offset or end - start != len(recs):
-        raise BVBRCError(f"Content-Range {cr!r} disagrees with {len(recs)} records at offset {offset}")
-    return recs, start, end, total
+    end, total = _range(headers, url, offset, len(recs), limit)
+    return recs, end, total
 
 
-def fetch_all(collection, rql, select, sort, key):
+def fetch_all(collection, rql, select, key):
     """Every record matching rql, paged by the server's 25,000 cap and checked complete.
 
-    `sort` must give a stable order and `key` must identify a record, so a page that repeats or
-    drops rows is caught instead of returned.
+    Pages are sorted by `key` (which must identify a record), and the keys must rise strictly
+    across every page boundary. At the end the first page is asked for again: if the total or
+    the first key moved, the index changed while paging and the result is refused.
     """
     if key not in select:
         raise ValueError(f"key {key!r} must be selected")
-    out, seen, total0, offset = [], set(), None, 0
+    sort = f"+{key}"
+    out, last, total0, offset = [], None, None, 0
     while True:
-        recs, _, end, total = page(collection, rql, select, sort, offset)
+        recs, end, total = page(collection, rql, select, sort, offset)
         if total0 is None:
             total0 = total
         elif total != total0:
             raise BVBRCError(f"{collection}: total changed from {total0} to {total} while paging")
         for r in recs:
             k = r.get(key)
-            if k in (None, ""):
-                raise BVBRCError(f"{collection}: record without {key}")
-            if k in seen:
-                raise BVBRCError(f"{collection}: {key} {k} repeated across pages")
-            seen.add(k)
+            if not isinstance(k, str) or not k:
+                raise BVBRCError(f"{collection}: record without a string {key}")
+            if last is not None and not k > last:
+                raise BVBRCError(f"{collection}: {key} {k!r} does not follow {last!r} under sort({sort})")
+            last = k
             out.append(r)
-        if end >= total or not recs:
+        if end >= total:
             break
         offset = end
-    if len(out) != total0:
-        raise BVBRCError(f"{collection}: collected {len(out)} of {total0} records")
+    # Contiguous ranges that stop at the total mean len(out) == total0 by construction.
+    if out:
+        again, _, total = page(collection, rql, [key], sort, 0, 1)
+        if total != total0 or not again or again[0].get(key) != out[0][key]:
+            raise BVBRCError(f"{collection}: the index changed while paging; retry")
     return out
 
 
 def genome(genome_id):
     """The genome record. NotFound only for a well-formed empty answer; the id must match."""
+    gid(genome_id)
     recs = fetch_all("genome", f"eq(genome_id,{q(genome_id)})",
                      ["genome_id", "genome_name", "taxon_id", "genome_status", "genome_length",
                       "contigs", "assembly_accession", "genome_quality", "owner", "public"],
-                     "+genome_id", "genome_id")
+                     "genome_id")
     if not recs:
         raise NotFound(f"genome {genome_id}")
     if len(recs) != 1 or recs[0]["genome_id"] != genome_id:
@@ -526,13 +663,15 @@ def genome(genome_id):
 
 
 def amr(genome_id=None, antibiotic=None, evidence=None):
-    """AMR phenotype records with their evidence kept apart, never merged.
+    """AMR records with their evidence kept apart, never merged.
 
     Laboratory records carry a typing method and testing standard; computational ones carry the
     model, its version and its stated performance. Free-text fields are returned as written.
     """
     if evidence is not None and evidence not in EVIDENCE:
         raise ValueError(f"evidence must be one of {sorted(EVIDENCE)}")
+    if genome_id is not None:
+        gid(genome_id)
     terms = [f"eq({f},{q(v)})" for f, v in (("genome_id", genome_id), ("antibiotic", antibiotic),
                                               ("evidence", evidence)) if v is not None]
     if not terms:
@@ -540,36 +679,49 @@ def amr(genome_id=None, antibiotic=None, evidence=None):
     rql = terms[0] if len(terms) == 1 else f"and({','.join(terms)})"
     recs = fetch_all("genome_amr", rql,
                      ["id", "genome_id", "genome_name", "antibiotic", "evidence", "resistant_phenotype",
-                      "measurement_sign", "measurement_value", "measurement_unit",
+                      "measurement", "measurement_sign", "measurement_value", "measurement_unit",
                       "laboratory_typing_method", "testing_standard", "testing_standard_year",
                       "computational_method", "computational_method_version",
                       "computational_method_performance", "pmid"],
-                     "+id", "id")
+                     "id")
     for r in recs:
         if r.get("evidence") not in EVIDENCE:
             raise BVBRCError(f"AMR record {r['id']}: unexpected evidence {r.get('evidence')!r}")
-        if genome_id is not None and r.get("genome_id") != genome_id:
-            raise BVBRCError(f"AMR record {r['id']} is for {r.get('genome_id')}, not {genome_id}")
-        if antibiotic is not None and r.get("antibiotic") != antibiotic:
-            raise BVBRCError(f"AMR record {r['id']} is for {r.get('antibiotic')!r}, not {antibiotic!r}")
+        for f, v in (("genome_id", genome_id), ("antibiotic", antibiotic), ("evidence", evidence)):
+            if v is not None and r.get(f) != v:
+                raise BVBRCError(f"AMR record {r['id']}: {f} is {r.get(f)!r}, not {v!r}")
     return recs
+
+
+def result(r):
+    """What an AMR record says, in its own terms: the S/I/R call, the measurement, or both."""
+    call = r.get("resistant_phenotype") or None
+    value = r.get("measurement_value")
+    meas = None
+    if value not in (None, ""):
+        sign = r.get("measurement_sign") or ""
+        meas = f"{sign}{value} {r.get('measurement_unit') or '(no unit)'}".strip()
+    if call and meas:
+        return f"{call} ({meas})"
+    return call or meas or "no call and no measurement"
 
 
 def features(genome_id, gene=None, annotation="PATRIC"):
     """Genome features from one annotation source, each checked to belong to the genome."""
+    gid(genome_id)
     terms = [f"eq(genome_id,{q(genome_id)})", f"eq(annotation,{q(annotation)})"]
     if gene is not None:
         terms.append(f"eq(gene,{q(gene)})")
     recs = fetch_all("genome_feature", f"and({','.join(terms)})",
-                     ["feature_id", "patric_id", "genome_id", "refseq_locus_tag", "gene", "product",
-                      "feature_type", "accession", "start", "end", "strand"],
-                     "+feature_id", "feature_id")
+                     ["feature_id", "patric_id", "genome_id", "annotation", "refseq_locus_tag", "gene",
+                      "product", "feature_type", "accession", "start", "end", "strand"],
+                     "feature_id")
     for r in recs:
-        if r.get("genome_id") != genome_id:
-            raise BVBRCError(f"feature {r['feature_id']} belongs to {r.get('genome_id')}")
+        if r.get("genome_id") != genome_id or r.get("annotation") != annotation:
+            raise BVBRCError(f"feature {r['feature_id']}: genome {r.get('genome_id')}, annotation {r.get('annotation')!r}")
         pid = r.get("patric_id")
-        if annotation == "PATRIC" and pid and not pid.startswith(f"fig|{genome_id}."):
-            raise BVBRCError(f"feature {r['feature_id']}: patric_id {pid} is not in genome {genome_id}")
+        if pid and not pid.startswith(f"fig|{r['genome_id']}."):
+            raise BVBRCError(f"feature {r['feature_id']}: patric_id {pid} is not in genome {r['genome_id']}")
         if gene is not None and r.get("gene") != gene:
             raise BVBRCError(f"feature {r['feature_id']} is gene {r.get('gene')!r}, not {gene!r}")
     return recs
@@ -577,45 +729,75 @@ def features(genome_id, gene=None, annotation="PATRIC"):
 
 def specialty_genes(genome_id, prop):
     """Specialty-gene hits (e.g. property 'Antibiotic Resistance') with source and evidence kept."""
+    gid(genome_id)
     recs = fetch_all("sp_gene", f"and(eq(genome_id,{q(genome_id)}),eq(property,{q(prop)}))",
                      ["id", "genome_id", "patric_id", "gene", "product", "property", "source",
                       "source_id", "evidence", "identity", "query_coverage", "subject_coverage"],
-                     "+id", "id")
+                     "id")
     for r in recs:
         if r.get("genome_id") != genome_id or r.get("property") != prop:
             raise BVBRCError(f"sp_gene {r['id']}: wrong genome or property")
+        pid = r.get("patric_id")
+        if pid and not pid.startswith(f"fig|{genome_id}."):
+            raise BVBRCError(f"sp_gene {r['id']}: patric_id {pid} is not in genome {genome_id}")
     return recs
 
 
+def _parse_fasta(text, genome_id):
+    """Strict FASTA: starts with '>', headers only at line starts; returns [(accession, seq)]."""
+    text = text.replace("\r\n", "\n")
+    if not text.startswith(">"):
+        raise BVBRCError(f"{genome_id}: FASTA does not start with a header")
+    out = []
+    for rec in ("\n" + text).split("\n>")[1:]:
+        head, _, seq = rec.partition("\n")
+        acc = head.split()[0].removeprefix("accn|") if head.split() else ""
+        seq = seq.replace("\n", "")
+        if not acc or not re.fullmatch(r"[A-Za-z*-]*", seq):
+            raise BVBRCError(f"{genome_id}: malformed FASTA record {acc!r}")
+        out.append((acc, seq))
+    return out
+
+
 def fasta(genome_id, path):
-    """Download a genome's contigs as FASTA, verified against the contig records, then renamed."""
+    """Download a genome's contigs as FASTA, paged and verified against the contig records."""
     g = genome(genome_id)
     contigs = fetch_all("genome_sequence", f"eq(genome_id,{q(genome_id)})",
-                        ["sequence_id", "accession", "length", "genome_id"], "+sequence_id", "sequence_id")
+                        ["sequence_id", "accession", "length", "genome_id"], "sequence_id")
+    if any(c.get("genome_id") != genome_id for c in contigs):
+        raise BVBRCError(f"{genome_id}: a contig record belongs to another genome")
     want = {c["accession"]: int(c["length"]) for c in contigs}
-    if len(want) != len(contigs) or sum(want.values()) != int(g["genome_length"]):
-        raise BVBRCError(f"{genome_id}: contig records do not add up to genome_length")
-    url = f"{API}/genome_sequence/?eq(genome_id,{q(genome_id)})&sort(+sequence_id)&limit({PAGE})"
-    status, _, body = _open(url, accept="application/dna+fasta")
-    try:
-        text = body.decode("ascii")
-    except UnicodeDecodeError:
-        raise BVBRCError(f"{genome_id}: FASTA is not ASCII") from None
+    if len(want) != len(contigs) or len(want) != int(g["contigs"]) or sum(want.values()) != int(g["genome_length"]):
+        raise BVBRCError(f"{genome_id}: contig records do not match the genome's contigs and length")
+    records, offset = [], 0
+    while True:
+        url = (f"{API}/genome_sequence/?eq(genome_id,{q(genome_id)})&sort(+sequence_id)"
+               f"&limit({FASTA_PAGE},{offset})")
+        status, headers, body = _open(url, accept="application/dna+fasta")
+        try:
+            part = _parse_fasta(body.decode("ascii"), genome_id) if body else []
+        except UnicodeDecodeError:
+            raise BVBRCError(f"{genome_id}: FASTA is not ASCII") from None
+        end, total = _range(headers, url, offset, len(part), FASTA_PAGE)
+        records += part
+        if end >= total:
+            break
+        offset = end
     got = {}
-    for rec in text.split(">")[1:]:
-        head, _, seq = rec.partition("\n")
-        acc = head.split()[0].removeprefix("accn|")
-        seq = seq.replace("\n", "")
-        if acc in got or not re.fullmatch(r"[ACGTRYKMSWBDHVNacgtrykmswbdhvn]*", seq):
-            raise BVBRCError(f"{genome_id}: repeated or invalid contig {acc}")
+    for acc, seq in records:
+        if acc in got:
+            raise BVBRCError(f"{genome_id}: contig {acc} appears twice")
         got[acc] = len(seq)
     if got != want:
-        raise BVBRCError(f"{genome_id}: FASTA contigs {len(got)} do not match the records {len(want)}")
+        raise BVBRCError(f"{genome_id}: FASTA has {len(got)} contigs that do not match the {len(want)} records")
     d = os.path.dirname(os.path.abspath(path)) or "."
     fd, tmp = tempfile.mkstemp(dir=d, suffix=".part")
     try:
         with os.fdopen(fd, "w") as f:
-            f.write(text)
+            for acc, seq in records:
+                f.write(f">{acc}\n")
+                for i in range(0, len(seq), 80):
+                    f.write(seq[i:i + 80] + "\n")
         os.replace(tmp, path)
     except BaseException:
         if os.path.exists(tmp):
@@ -624,156 +806,171 @@ def fasta(genome_id, path):
     return {"contigs": len(got), "bases": sum(got.values())}
 PYEOF
 python3 - <<'EOF'
-import collections, json, os, bvbrc
+import collections, os, urllib.parse, bvbrc
 
 ok = lambda m: print("ok  ", m)
+def refuses(exc, fn, label, why=None):
+    try:
+        fn()
+    except exc as e:
+        if why and why not in str(e):
+            raise SystemExit(f"{label}: raised for the wrong reason: {e}")
+        return
+    except Exception as e:
+        raise SystemExit(f"{label}: raised {type(e).__name__} instead of {exc.__name__}: {e}")
+    raise SystemExit(f"{label}: was accepted")
 
 # Live: exact identity, not "something came back".
 g = bvbrc.genome("511145.12")
-if (g["genome_id"], g["taxon_id"], g["genome_length"], g["assembly_accession"]) != ("511145.12", 511145, 4639675, "GCA_000005845.2"):
+if (g["genome_id"], g["taxon_id"], g["genome_length"], g["contigs"], g["assembly_accession"]) != ("511145.12", 511145, 4639675, 1, "GCA_000005845.2"):
     raise SystemExit(f"K-12 genome record changed: {g}")
-ok("genome 511145.12 is K-12 MG1655, 4,639,675 bp, GCA_000005845.2")
+ok("genome 511145.12 is K-12 MG1655, 1 contig, 4,639,675 bp, GCA_000005845.2")
 
 gyra = bvbrc.features("511145.12", gene="gyrA")
-if [(f["patric_id"], f["refseq_locus_tag"], f["strand"]) for f in gyra] != [("fig|511145.12.peg.2320", "b2231", "-")]:
+if [(f["patric_id"], f["refseq_locus_tag"], f["strand"], f["annotation"]) for f in gyra] != [("fig|511145.12.peg.2320", "b2231", "-", "PATRIC")]:
     raise SystemExit(f"gyrA lookup changed: {gyra}")
-ok("gyrA is fig|511145.12.peg.2320 (b2231, minus strand)")
+ok("gyrA is fig|511145.12.peg.2320 (b2231, minus strand, PATRIC annotation)")
 
-try:
-    bvbrc.genome("0000.0")
-    raise SystemExit("an unknown genome id must raise NotFound")
-except bvbrc.NotFound:
-    ok("an unknown genome id is NotFound")
+refuses(bvbrc.NotFound, lambda: bvbrc.genome("0000.0"), "an unknown genome id")
+for bad in (None, "", " 511145.12", "511145"):
+    refuses(ValueError, lambda bad=bad: bvbrc.genome(bad), f"genome id {bad!r}")
+ok("an unknown genome id is NotFound; None, empty, padded and malformed ids are ValueError")
 
-# Evidence stays separate and every record names its method.
+# Evidence stays separate, every record names its method, and a measurement is not a call.
 k12 = bvbrc.amr(genome_id="511145.12")
 if not k12 or {r["evidence"] for r in k12} != {"Computational Method"} or not all(r.get("computational_method") for r in k12):
     raise SystemExit("K-12 AMR records should all be model predictions naming their model")
 lab = bvbrc.amr(genome_id="562.56783", evidence="Laboratory Method")
 cip = [r for r in lab if r["antibiotic"] == "ciprofloxacin"]
-if len(cip) != 1 or (cip[0].get("resistant_phenotype"), cip[0].get("laboratory_typing_method"), cip[0].get("testing_standard")) != ("Resistant", "Disk diffusion", "EUCAST"):
+if len(cip) != 1 or (bvbrc.result(cip[0]), cip[0].get("laboratory_typing_method"), cip[0].get("testing_standard")) != ("Resistant", "Disk diffusion", "EUCAST"):
     raise SystemExit(f"562.56783 ciprofloxacin laboratory record changed: {cip}")
-if any(r["genome_id"] != "562.56783" or r["evidence"] != "Laboratory Method" for r in lab):
-    raise SystemExit("laboratory query returned a foreign or computational record")
-ok(f"evidence kept apart: K-12 {len(k12)} predicted records; 562.56783 ciprofloxacin measured Resistant by EUCAST disk diffusion")
+mic = [r for r in k12 if r["antibiotic"] == "ciprofloxacin" and r.get("measurement_value")]
+if [bvbrc.result(r) for r in mic] != ["0.25 mg/L"]:
+    raise SystemExit(f"K-12 predicted ciprofloxacin MIC changed: {[bvbrc.result(r) for r in mic]}")
+for rec, want in (({"measurement_sign": "<=", "measurement_value": "0.25", "measurement_unit": "mg/L"}, "<=0.25 mg/L"),
+                  ({"measurement_value": "18", "measurement_unit": "mm"}, "18 mm"),
+                  ({"resistant_phenotype": "Resistant", "measurement_sign": ">", "measurement_value": "4", "measurement_unit": "mg/L"}, "Resistant (>4 mg/L)"),
+                  ({}, "no call and no measurement")):
+    if bvbrc.result(rec) != want:
+        raise SystemExit(f"result({rec}) gave {bvbrc.result(rec)!r}, want {want!r}")
+ok(f"evidence kept apart (K-12: {len(k12)} predicted records); 562.56783 ciprofloxacin measured Resistant by EUCAST disk diffusion; measurements keep sign and unit")
 
-# Quoting: the quoted form finds what the unquoted form silently misses.
+# Quoting: vary only the property filter, and check the filter is honoured in the rows.
 hits = bvbrc.specialty_genes("511145.12", "Antibiotic Resistance")
+if not hits or any(h["property"] != "Antibiotic Resistance" for h in hits):
+    raise SystemExit("specialty-gene rows ignored the property filter")
 genes = {h["gene"] for h in hits if h["source"] == "CARD"}
 if not {"acrB", "tolC", "marA", "emrE"} <= genes:
     raise SystemExit(f"K-12 CARD hits lost known efflux genes: {sorted(genes)[:10]}")
-recs, _, _, total = bvbrc.page("sp_gene", "and(eq(genome_id,511145.12),eq(property,Antibiotic%20Resistance))", ["id"], "+id", limit=1)
-if total != 0 or total == len(hits):
-    raise SystemExit("expected the unquoted spaced value to match nothing (the documented trap)")
-ok(f"{len(hits)} resistance-gene hits with quoting; 0 without it")
+G = bvbrc.q("511145.12")
+_, _, quoted = bvbrc.page("sp_gene", f"and(eq(genome_id,{G}),eq(property,{bvbrc.q('Antibiotic Resistance')}))", ["id"], "+id", 0, 1)
+_, _, unquoted = bvbrc.page("sp_gene", f"and(eq(genome_id,{G}),eq(property,Antibiotic%20Resistance))", ["id"], "+id", 0, 1)
+if quoted != len(hits) or unquoted != 0:
+    raise SystemExit(f"quoting check: quoted {quoted}, unquoted {unquoted}, collected {len(hits)}")
+if urllib.parse.unquote(bvbrc.q('A"B\\')) != '"A\\"B\\\\"':
+    raise SystemExit(f"q() does not escape quotes and backslashes: {urllib.parse.unquote(bvbrc.q(chr(65)))}")
+refuses(ValueError, lambda: bvbrc.q("DNA gyrase subunit A (EC 5.99.1.3)"), "a value with parentheses")
+ok(f"{len(hits)} resistance-gene hits quoted, 0 unquoted (only the property filter differs); quotes and backslashes escaped; parentheses refused")
 
-# Paging past the 25,000 cap, checked complete and without repeats.
+# Paging past the 25,000 cap, checked complete, strictly ascending, re-read at the end.
 big = bvbrc.amr(antibiotic="ciprofloxacin", evidence="Laboratory Method")
-if len(big) <= bvbrc.PAGE or len({r["id"] for r in big}) != len(big):
+ids = [r["id"] for r in big]
+if len(big) <= bvbrc.PAGE or ids != sorted(set(ids)) or {r["evidence"] for r in big} != {"Laboratory Method"}:
     raise SystemExit(f"paging check: {len(big)} records")
-ok(f"paged {len(big)} laboratory ciprofloxacin records past the 25,000 cap, no repeats")
+ok(f"paged {len(big)} laboratory ciprofloxacin records past the 25,000 cap, keys strictly ascending, all laboratory")
 
 # Download verified against the contig records.
 info = bvbrc.fasta("511145.12", "k12.fna")
-if info != {"contigs": 1, "bases": 4639675} or not open("k12.fna").read(5000).startswith(">accn|NC_000913"):
+if info != {"contigs": 1, "bases": 4639675} or not open("k12.fna").read(200).startswith(">NC_000913\nagcttttcatt"):
     raise SystemExit(f"FASTA check failed: {info}")
 if [f for f in os.listdir(".") if f.endswith(".part")]:
     raise SystemExit("a temporary download was left behind")
 ok("FASTA verified: 1 contig, 4,639,675 bases, renamed into place")
 
-# Stubbed failure shapes: each must raise BVBRCError, never come back as empty or NotFound.
-real = bvbrc._open
-def stub(status, headers, body):
-    bvbrc._open = lambda url, accept="application/json", tries=4: (status, headers, body)
-cases = {
-    "missing Content-Range": (200, {}, b"[]"),
-    "Content-Range disagrees with body": (200, {"Content-Range": "items 0-2/2"}, b'[{"genome_id":"1.1"}]'),
-    "non-JSON body": (200, {"Content-Range": "items 0-0/0"}, b"<html>maintenance</html>"),
-    "object instead of list": (200, {"Content-Range": "items 0-0/0"}, b'{"error":"x"}'),
-    "record without key": (200, {"Content-Range": "items 0-1/1"}, b'[{"genome_name":"x"}]'),
-    "short collection": (200, {"Content-Range": "items 0-1/2"}, b'[{"genome_id":"511145.12"}]'),
-    "foreign genome": (200, {"Content-Range": "items 0-1/1"}, b'[{"genome_id":"511145.1"}]'),
-}
-for name, (s, h, b) in cases.items():
-    stub(s, h, b)
-    try:
-        bvbrc.genome("511145.12")
-        raise SystemExit(f"stub '{name}' was accepted")
-    except bvbrc.NotFound:
-        raise SystemExit(f"stub '{name}' was read as NotFound")
-    except bvbrc.BVBRCError:
-        pass
-stub(200, {"Content-Range": "items 0-1/1"}, b'[{"id":"u1","genome_id":"511145.12","antibiotic":"ciprofloxacin","evidence":"Manual"}]')
-try:
-    bvbrc.amr(genome_id="511145.12")
-    raise SystemExit("an unknown evidence type was accepted")
-except bvbrc.BVBRCError:
-    pass
-# Multi-page and download stubs: a repeated record across pages, a foreign feature, a FASTA that
-# doesn't match its contig records.
-def router(routes):
+# Stubbed failure shapes. Each must raise BVBRCError (never come back as data or NotFound).
+real, real_page = bvbrc._open, bvbrc.PAGE
+def route(*routes):
     def fake(url, accept="application/json", tries=4):
         for frag, resp in routes:
-            if frag in url and (resp[0] != "fasta" or accept != "application/json"):
-                return resp[1] if resp[0] == "fasta" else resp
-        raise AssertionError(f"unrouted stub url {url}")
+            if frag in url:
+                return resp
+        raise SystemExit(f"stub: unrouted url {url}")
     bvbrc._open = fake
-GEN = (200, {"Content-Range": "items 0-1/1"}, b'[{"genome_id":"9.9","genome_length":10}]')
-CONTIG = (200, {"Content-Range": "items 0-1/1"}, b'[{"sequence_id":"c1","accession":"c1","length":10,"genome_id":"9.9"}]')
-more = 0
-router([("limit(25000,0)", (200, {"Content-Range": "items 0-1/2"}, b'[{"feature_id":"f1","genome_id":"9.9"}]')),
-        ("limit(25000,1)", (200, {"Content-Range": "items 1-2/2"}, b'[{"feature_id":"f1","genome_id":"9.9"}]'))])
-try:
-    bvbrc.features("9.9"); raise SystemExit("a record repeated across pages was accepted")
-except bvbrc.BVBRCError:
-    more += 1
-router([("genome_feature", (200, {"Content-Range": "items 0-1/1"}, b'[{"feature_id":"f1","genome_id":"8.8"}]'))])
-try:
-    bvbrc.features("9.9"); raise SystemExit("a feature from another genome was accepted")
-except bvbrc.BVBRCError:
-    more += 1
-router([("limit(25000,0)", (200, {"Content-Range": "items 0-1/2"}, b'[{"feature_id":"f1","genome_id":"9.9"}]')),
-        ("limit(25000,1)", (200, {"Content-Range": "items 1-2/3"}, b'[{"feature_id":"f2","genome_id":"9.9"}]')),
-        ("limit(25000,2)", (200, {"Content-Range": "items 2-3/3"}, b'[{"feature_id":"f3","genome_id":"9.9"}]'))])
-try:
-    bvbrc.features("9.9"); raise SystemExit("a total that changed while paging was accepted")
-except bvbrc.BVBRCError as e:
-    if "total changed" not in str(e):
-        raise SystemExit(f"a changing total was caught for the wrong reason: {e}")
-    more += 1
-router([("limit(25000,0)", (200, {"Content-Range": "items 0-1/2"}, b'[{"feature_id":"f1","genome_id":"9.9"}]')),
-        ("limit(25000,1)", (200, {"Content-Range": "items 1-1/2"}, b'[]'))])
-try:
-    bvbrc.features("9.9"); raise SystemExit("a collection that stopped short was accepted")
-except bvbrc.BVBRCError:
-    more += 1
-for label, cr, body in (("Content-Range claiming more rows than the body", "items 0-2/2", b'[{"genome_id":"9.9"}]'),
-                        ("an object where a list belongs", "items 0-1/1", b'{"genome_id":"9.9"}')):
-    bvbrc._open = lambda url, accept="application/json", tries=4, cr=cr, body=body: (200, {"Content-Range": cr}, body)
-    try:
-        bvbrc.page("genome", "eq(genome_id,%229.9%22)", ["genome_id"], "+genome_id"); raise SystemExit(f"page() accepted {label}")
-    except bvbrc.BVBRCError:
-        more += 1
-router([("genome_sequence/?eq(genome_id,%229.9%22)&sort", ("fasta", (200, {}, b">accn|c1 x\nACGTACGT\n"))),
-        ("genome_sequence", CONTIG), ("genome/", GEN)])
-try:
-    bvbrc.fasta("9.9", "stub.fna"); raise SystemExit("a FASTA shorter than its contig record was accepted")
-except bvbrc.BVBRCError:
-    more += 1
+def cr(a, b, t):
+    return {"Content-Range": f"items {a}-{b}/{t}"}
+n = 0
+def expect(fn, label, why=None):
+    global n
+    refuses(bvbrc.BVBRCError, fn, label, why); n += 1
+
+K = "eq(genome_id,%22511145.12%22)"
+for label, resp, why in (("missing Content-Range", (200, {}, b"[]"), "Content-Range"),
+                         ("non-JSON body", (200, cr(0, 0, 0), b"<html>maintenance</html>"), "non-JSON"),
+                         ("object instead of list", (200, cr(0, 1, 1), b'{"genome_id":"511145.12"}'), "list of records"),
+                         ("record without key", (200, cr(0, 1, 1), b'[{"genome_name":"x"}]'), "without a string"),
+                         ("range claiming more rows than the body", (200, cr(0, 2, 2), b'[{"genome_id":"511145.12"}]'), "does not match"),
+                         ("range with end past total", (200, cr(0, 1, 0), b'[{"genome_id":"511145.12"}]'), "past the total"),
+                         ("short page before the end", (200, cr(0, 1, 2), b'[{"genome_id":"511145.12"}]'), "short page"),
+                         ("foreign genome", (200, cr(0, 1, 1), b'[{"genome_id":"511145.1"}]'), "expected exactly")):
+    route((K, resp))
+    expect(lambda: bvbrc.genome("511145.12"), label, why)
+route(("x", (200, cr(0, 2, 5), b'[{"id":"a"},{"id":"b"}]')))
+expect(lambda: bvbrc.page("genome_amr", "x", ["id"], "+id", 0, 1), "more rows than the limit", "more rows than the limit")
+
+# Paging stubs, with the page size shrunk to one row so a boundary is crossed.
+bvbrc.PAGE = 1
+FEAT = lambda fid: ('[{"feature_id":"%s","genome_id":"9.9","annotation":"PATRIC"}]' % fid).encode()
+AGAIN = "select(feature_id)&sort"          # the final re-read selects only the key
+route((AGAIN, (200, cr(0, 1, 2), FEAT("f2"))), ("limit(1,0)", (200, cr(0, 1, 2), FEAT("f2"))),
+      ("limit(1,1)", (200, cr(1, 2, 2), FEAT("f1"))))
+expect(lambda: bvbrc.features("9.9"), "keys descending across a page boundary", "does not follow")
+route((AGAIN, (200, cr(0, 1, 2), FEAT("f1"))), ("limit(1,0)", (200, cr(0, 1, 2), FEAT("f2"))),
+      ("limit(1,1)", (200, cr(1, 2, 2), FEAT("f4"))))
+expect(lambda: bvbrc.features("9.9"), "index changed while paging", "index changed")
+route((AGAIN, (200, cr(0, 1, 3), FEAT("f1"))), ("limit(1,0)", (200, cr(0, 1, 2), FEAT("f1"))),
+      ("limit(1,1)", (200, cr(1, 2, 3), FEAT("f2"))))
+expect(lambda: bvbrc.features("9.9"), "total changed while paging", "total changed")
+route((AGAIN, (200, cr(0, 1, 2), FEAT("f1"))), ("limit(1,0)", (200, cr(0, 1, 2), FEAT("f1"))),
+      ("limit(1,1)", (200, cr(1, 1, 2), b"[]")))
+expect(lambda: bvbrc.features("9.9"), "a collection that stopped short", "short page")
+bvbrc.PAGE = real_page
+for label, body in (("feature from another genome", b'[{"feature_id":"f1","genome_id":"8.8","annotation":"PATRIC"}]'),
+                    ("RefSeq row in a PATRIC lookup", b'[{"feature_id":"f1","genome_id":"9.9","annotation":"RefSeq"}]'),
+                    ("patric_id from another genome", b'[{"feature_id":"f1","genome_id":"9.9","annotation":"PATRIC","patric_id":"fig|8.8.peg.1"}]')):
+    route(("genome_feature", (200, cr(0, 1, 1), body)))
+    expect(lambda: bvbrc.features("9.9"), label)
+route(("sp_gene", (200, cr(0, 1, 1), b'[{"id":"s1","genome_id":"9.9","property":"Antibiotic Resistance","patric_id":"fig|8.8.peg.1"}]')))
+expect(lambda: bvbrc.specialty_genes("9.9", "Antibiotic Resistance"), "specialty hit with a foreign patric_id")
+route(("genome_amr", (200, cr(0, 1, 1), b'[{"id":"u1","genome_id":"9.9","antibiotic":"ciprofloxacin","evidence":"Computational Method"}]')))
+expect(lambda: bvbrc.amr(genome_id="9.9", evidence="Laboratory Method"), "computational row in a laboratory query")
+route(("genome_amr", (200, cr(0, 1, 1), b'[{"id":"u1","genome_id":"9.9","antibiotic":"ciprofloxacin","evidence":"Manual"}]')))
+expect(lambda: bvbrc.amr(genome_id="9.9"), "unknown evidence type")
+
+GEN = ("genome/?eq", (200, cr(0, 1, 1), b'[{"genome_id":"9.9","genome_length":12,"contigs":2}]'))
+META = ("genome_sequence/?eq(genome_id,%229.9%22)&select", (200, cr(0, 2, 2), b'[{"sequence_id":"c1","accession":"c1","length":8,"genome_id":"9.9"},{"sequence_id":"c2","accession":"c2","length":4,"genome_id":"9.9"}]'))
+META1 = ("genome_sequence/?eq(genome_id,%229.9%22)&select(sequence_id)", (200, cr(0, 1, 2), b'[{"sequence_id":"c1"}]'))
+for label, body in (("garbage before the first header", b"junk\n>accn|c1\nACGTACGT\n>accn|c2\nACGT\n"),
+                    ("a header inside a sequence line", b">accn|c1\nACGT>accn|c2\nACGT\n"),
+                    ("an inline > in a sequence", b">accn|c1\nACGT>CGT\n>accn|c2\nACGT\n"),
+                    ("a FASTA shorter than its records", b">accn|c1\nACGTACG\n>accn|c2\nACGT\n")):
+    route(META1, META, GEN, ("sort(+sequence_id)&limit", (200, cr(0, 2, 2), body)))
+    expect(lambda: bvbrc.fasta("9.9", "stub.fna"), label)
+route(META1, ("genome_sequence/?eq(genome_id,%229.9%22)&select", (200, cr(0, 2, 2), b'[{"sequence_id":"c1","accession":"c1","length":8,"genome_id":"8.8"},{"sequence_id":"c2","accession":"c2","length":4,"genome_id":"9.9"}]')), GEN)
+expect(lambda: bvbrc.fasta("9.9", "stub.fna"), "contig metadata from another genome")
 if os.path.exists("stub.fna") or [f for f in os.listdir(".") if f.endswith(".part")]:
     raise SystemExit("a refused download left a file behind")
-bvbrc._open = real
-ok(f"{len(cases) + 1 + more} malformed answers raise BVBRCError")
 
-# A real 403 (no User-Agent) is a failure, not "none found".
-import urllib.request, urllib.error
-try:
-    urllib.request.urlopen(f"{bvbrc.API}/genome/?eq(genome_id,%22511145.12%22)&limit(1)", timeout=60)
-    print("note: the default User-Agent was accepted today")
-except urllib.error.HTTPError as e:
-    if e.code != 403:
-        raise SystemExit(f"default User-Agent gave HTTP {e.code}")
-    ok("the default Python User-Agent is refused with 403; the helper's is not")
+# Valid shapes that must be accepted: CRLF line endings, and a FASTA paged one contig at a time.
+route(META1, META, GEN, ("sort(+sequence_id)&limit", (200, cr(0, 2, 2), b">accn|c1\r\nACGTACGT\r\n>accn|c2\r\nACGT\r\n")))
+if bvbrc.fasta("9.9", "crlf.fna") != {"contigs": 2, "bases": 12}:
+    raise SystemExit("CRLF FASTA was not read correctly")
+bvbrc.FASTA_PAGE = 1
+route(META1, META, GEN, ("sort(+sequence_id)&limit(1,0)", (200, cr(0, 1, 2), b">accn|c1\nACGTACGT\n")),
+      ("sort(+sequence_id)&limit(1,1)", (200, cr(1, 2, 2), b">accn|c2\nACGT\n")))
+if bvbrc.fasta("9.9", "paged.fna") != {"contigs": 2, "bases": 12} or open("paged.fna").read() != ">c1\nACGTACGT\n>c2\nACGT\n":
+    raise SystemExit("a FASTA paged past the cap was not assembled correctly")
+bvbrc.FASTA_PAGE, bvbrc._open = real_page, real
+ok(f"{n} malformed answers raise BVBRCError; CRLF and a paged FASTA are accepted")
 
 print(f"observed 2026-12-13: K-12 {len(k12)} predicted AMR records, {len(hits)} resistance-gene hits; {len(big)} lab ciprofloxacin records")
 print("all checks passed")
@@ -781,15 +978,14 @@ EOF
 ```
 
 ```text
-ok   genome 511145.12 is K-12 MG1655, 4,639,675 bp, GCA_000005845.2
-ok   gyrA is fig|511145.12.peg.2320 (b2231, minus strand)
-ok   an unknown genome id is NotFound
-ok   evidence kept apart: K-12 63 predicted records; 562.56783 ciprofloxacin measured Resistant by EUCAST disk diffusion
-ok   207 resistance-gene hits with quoting; 0 without it
-ok   paged 79115 laboratory ciprofloxacin records past the 25,000 cap, no repeats
+ok   genome 511145.12 is K-12 MG1655, 1 contig, 4,639,675 bp, GCA_000005845.2
+ok   gyrA is fig|511145.12.peg.2320 (b2231, minus strand, PATRIC annotation)
+ok   an unknown genome id is NotFound; None, empty, padded and malformed ids are ValueError
+ok   evidence kept apart (K-12: 63 predicted records); 562.56783 ciprofloxacin measured Resistant by EUCAST disk diffusion; measurements keep sign and unit
+ok   207 resistance-gene hits quoted, 0 unquoted (only the property filter differs); quotes and backslashes escaped; parentheses refused
+ok   paged 79115 laboratory ciprofloxacin records past the 25,000 cap, keys strictly ascending, all laboratory
 ok   FASTA verified: 1 contig, 4,639,675 bases, renamed into place
-ok   15 malformed answers raise BVBRCError
-ok   the default Python User-Agent is refused with 403; the helper's is not
+ok   24 malformed answers raise BVBRCError; CRLF and a paged FASTA are accepted
 observed 2026-12-13: K-12 63 predicted AMR records, 207 resistance-gene hits; 79115 lab ciprofloxacin records
 all checks passed
 ```
