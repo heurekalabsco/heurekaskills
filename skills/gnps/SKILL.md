@@ -68,7 +68,10 @@ knowledgebase's 109 libraries on 2026-12-14:
 | `IMPORT` | 10 | 276,031 | the source resource's licence: excluded here (for MassBank use the `massbank` skill, which reads each record's licence) |
 | not in the type list | 13 | 867,501 | not stated: excluded |
 
-So `commercial_ok()` accepts only spectra from `GNPS`-type libraries. "By default" means a
+So `commercial_ok()` accepts only spectra from `GNPS`-type libraries, unless a spectrum carries its
+own licence field: none did when this was written, but if one appears it overrides the library
+default, and anything other than a single CC0, CC BY or CC BY-SA value excludes the spectrum. A
+library missing from the type list is reported as unlisted, a reason of its own. "By default" means a
 contributor could in principle have agreed other terms; GNPS publishes none, so this skill takes
 the stated default. If the type list disappears or stops parsing, the helper raises rather than
 guessing. Cite GNPS (Wang et al. 2016) when you use it, and credit the contributing lab where the
@@ -90,6 +93,12 @@ USI = "https://metabolomics-usi.gnps2.org/json/"
 TYPES = "https://external.gnps2.org/gnpslibrary.json"   # library -> GNPS / GNPS-PROPOGATED / IMPORT
 UA = {"User-Agent": "heurekaskills-gnps/1.0"}
 ACC = re.compile(r"CCMSLIB\d{11}")
+# mzspec:<collection>:<run or library>:<scan|index|nativeId|accession>:<value>[:<interpretation>]
+USI_RE = re.compile(r"mzspec:([^:\s]+):([^:\s]+):(scan|index|nativeId|accession):([^:\s]+)(?::\S+)?")
+LIB_USI = re.compile(r"mzspec:GNPS:([^:\s]+):accession:(CCMSLIB\d{11})")
+# Licence strings this skill counts as allowing commercial use (SPDX-style or as written).
+COMMERCIAL = {"CC0", "CC0-1.0", "CC0 1.0", "CC-BY-4.0", "CC BY", "CC BY 4.0", "CC-BY", "CC-BY-SA-4.0",
+              "CC BY-SA", "CC BY-SA 4.0", "CC-BY-SA"}
 
 
 class GNPSError(Exception):
@@ -133,9 +142,14 @@ def _json(status, body, url):
 
 
 def _num(x, what):
-    try:
+    if type(x) is str:                       # metadata fields arrive as strings
+        try:
+            v = float(x)
+        except ValueError:
+            raise GNPSError(f"{what}: not a number: {x!r}")
+    elif type(x) in (int, float):            # bool is a subclass of int: refused here
         v = float(x)
-    except (TypeError, ValueError):
+    else:
         raise GNPSError(f"{what}: not a number: {x!r}")
     if not math.isfinite(v):
         raise GNPSError(f"{what}: not finite: {x!r}")
@@ -187,7 +201,12 @@ def spectrum(acc):
         raw = json.loads(si.get("peaks_json"))
     except (TypeError, ValueError):
         raise GNPSError(f"{url}: peaks_json is not a JSON peak list")
+    # No GNPS spectrum carried a licence field when this was written; keep any that appears,
+    # because it overrides the library default (see licence()).
+    lic = sorted({str(v).strip() for d_ in (a, si) for k, v in d_.items()
+                  if "licen" in k.lower() and v is not None and str(v).strip()})
     return {
+        "licence_field": lic,
         "accession": acc,
         "library": library,
         "compound": _str(a.get("Compound_Name")),
@@ -201,22 +220,42 @@ def spectrum(acc):
 
 
 def usi_peaks(usi):
-    """Peaks and precursor for any USI through the GNPS2 resolver (m/z returned as float32)."""
+    """Peaks and precursor for a USI through the GNPS2 resolver (m/z returned as float32).
+
+    The resolver's answer names no spectrum, and for GNPS library USIs it looks up only the
+    accession (any library name is accepted). So a library USI is checked against the library
+    record: same library, same precursor, same peaks to float32 precision.
+    """
+    if not isinstance(usi, str) or not USI_RE.fullmatch(usi):
+        raise ValueError(f"not a USI: {usi!r}")
+    lib = LIB_USI.fullmatch(usi)
+    if usi.startswith("mzspec:GNPS:") and not lib:
+        raise ValueError(f"GNPS library USIs are mzspec:GNPS:<LIBRARY>:accession:CCMSLIB...: {usi!r}")
     url = USI + "?" + urllib.parse.urlencode({"usi1": usi})
     status, body = _get(url)
     d = _json(status, body, url)
-    err = d.get("error") if isinstance(d, dict) else None
-    if status == 404 and isinstance(err, dict) and err.get("code") == 404:
-        raise NotFound(f"{usi}: {err.get('message')}")
-    if status == 400 and isinstance(err, dict):
-        raise ValueError(f"{usi}: {err.get('message')}")
-    if status != 200 or not isinstance(d, dict):
-        raise GNPSError(f"{url}: HTTP {status}")
+    if lib and status == 404 and d == {"error": {"code": 404, "message": "Unknown GNPS library USI"}}:
+        raise NotFound(usi)
+    if status != 200 or not isinstance(d, dict) or "error" in d:
+        raise GNPSError(f"{url}: HTTP {status}: {d.get('error') if isinstance(d, dict) else d!r}")
     peaks = _peaks(d.get("peaks"), usi)
-    if d.get("n_peaks") != len(peaks):
+    if type(d.get("n_peaks")) is not int or d["n_peaks"] != len(peaks):
         raise GNPSError(f"{usi}: n_peaks {d.get('n_peaks')!r} but {len(peaks)} peaks")
-    return {"usi": usi, "precursor_mz": _num(d.get("precursor_mz"), f"{usi} precursor_mz"),
-            "precursor_charge": d.get("precursor_charge"), "splash": d.get("splash"), "peaks": peaks}
+    out = {"usi": usi, "precursor_mz": _num(d.get("precursor_mz"), f"{usi} precursor_mz"),
+           "precursor_charge": d.get("precursor_charge"), "splash": d.get("splash"), "peaks": peaks}
+    if lib:
+        rec = spectrum(lib.group(2))
+        if rec["library"] != lib.group(1):
+            raise GNPSError(f"{usi}: {lib.group(2)} belongs to {rec['library']}, not {lib.group(1)}")
+        if abs(rec["precursor_mz"] - out["precursor_mz"]) > 1e-6 or len(rec["peaks"]) != len(peaks) or \
+                any(abs(a[0] - b[0]) > MZ_TOL or a[1] != b[1] for a, b in zip(rec["peaks"], peaks)):
+            raise GNPSError(f"{usi}: the resolver's spectrum differs from the library record")
+    return out
+
+
+# float32 carries about 7 significant digits: at m/z 2,000 one unit in the last place is
+# 1.2e-4. Library records give six decimals, so agreement within 2e-4 is the same peak.
+MZ_TOL = 2e-4
 
 
 def library_list():
@@ -252,8 +291,13 @@ def library_types():
     return out
 
 
-def licence(library, types):
-    """(licence or None, reason). Only spectra contributed directly to GNPS are stated as CC0."""
+def licence(library, types, field=()):
+    """(licence or None, reason). A spectrum's own licence field overrides the library default;
+    otherwise only spectra contributed directly to GNPS are stated as CC0."""
+    if field:
+        if len(field) == 1 and field[0] in COMMERCIAL:
+            return field[0], "the spectrum's own licence field"
+        return None, f"the spectrum's own licence field {list(field)!r} is not one this skill counts as commercial-use"
     ty = types.get(library)
     if ty == "GNPS":
         return "CC0-1.0", "contributed directly to GNPS (CC0 by default)"
@@ -265,7 +309,7 @@ def licence(library, types):
 
 
 def commercial_ok(spec, types):
-    return licence(spec["library"], types)[0] == "CC0-1.0"
+    return licence(spec["library"], types, spec.get("licence_field", ()))[0] is not None
 
 
 def _sha256(path):
@@ -298,6 +342,23 @@ def _check_export(path, name, expected):
     return recs
 
 
+def _version(url):
+    """[ETag, Last-Modified] of the export now. A cached copy is reused only while these match."""
+    req = urllib.request.Request(url, headers=UA, method="HEAD")
+    try:
+        with urllib.request.urlopen(req, timeout=60) as r:
+            if r.status != 200:
+                raise GNPSError(f"{url}: HEAD {r.status}")
+            v = [r.headers.get("ETag"), r.headers.get("Last-Modified")]
+    except urllib.error.HTTPError as e:
+        raise GNPSError(f"{url}: HEAD {e.code}")
+    except (OSError, http.client.HTTPException) as e:
+        raise GNPSError(f"{url}: HEAD failed: {e}")
+    if v == [None, None]:
+        raise GNPSError(f"{url}: no ETag or Last-Modified to tell whether the export changed")
+    return v
+
+
 def download_library(name, dest="gnps_cache"):
     """A whole library as JSON, checked against its advertised size and spectrum count."""
     counts = library_list()
@@ -306,18 +367,19 @@ def download_library(name, dest="gnps_cache"):
     os.makedirs(dest, exist_ok=True)
     path = os.path.join(dest, f"{name}.json")
     side = path + ".sha256.json"
+    url = f"{LIB}/api/libraries/{urllib.parse.quote(name, safe='')}/json"
     if os.path.exists(path) and os.path.exists(side):
         try:
             with open(side) as f:
                 meta = json.load(f)
-            if meta.get("size") == os.path.getsize(path) and meta.get("sha256") == _sha256(path):
+            if isinstance(meta, dict) and meta.get("size") == os.path.getsize(path) \
+                    and meta.get("sha256") == _sha256(path) and meta.get("version") == _version(url):
                 return _check_export(path, name, counts[name])
         except (OSError, ValueError, GNPSError):
             pass
         for p in (path, side):              # failed a check: fetch it again
             if os.path.exists(p):
                 os.remove(p)
-    url = f"{LIB}/api/libraries/{urllib.parse.quote(name, safe='')}/json"
     fd, tmp = tempfile.mkstemp(dir=dest, suffix=".part")
     try:
         with os.fdopen(fd, "wb") as out:
@@ -325,6 +387,7 @@ def download_library(name, dest="gnps_cache"):
             try:
                 with urllib.request.urlopen(req, timeout=600) as r:
                     want = r.headers.get("Content-Length")
+                    version = [r.headers.get("ETag"), r.headers.get("Last-Modified")]
                     if r.status != 200 or want is None:
                         raise GNPSError(f"{url}: HTTP {r.status}, Content-Length {want!r}")
                     got = 0
@@ -344,7 +407,7 @@ def download_library(name, dest="gnps_cache"):
             os.remove(tmp)
         raise
     with open(side, "w") as f:
-        json.dump({"size": os.path.getsize(path), "sha256": _sha256(path), "url": url}, f)
+        json.dump({"size": os.path.getsize(path), "sha256": _sha256(path), "url": url, "version": version}, f)
     return _check_export(path, name, counts[name])
 PYEOF
 python3 -B -c "import gnps; print('gnps helper ready')"
@@ -357,6 +420,13 @@ Traps it handles:
 - **An unknown accession is a 404 with the exact body `{"SpectrumID": ..., "error": "not found"}`**;
   only that answer becomes `NotFound`. Any other 404, a 5xx after retries, or a body of the wrong
   shape is `GNPSError`, never "no such spectrum".
+- **The USI resolver's answer names no spectrum, and for library USIs it reads only the
+  accession**: `mzspec:GNPS:NOTALIB:accession:CCMSLIB00000001547` returns that spectrum. So the
+  helper validates the USI format locally and, for a library USI, fetches the library record and
+  requires the same library, the same precursor and the same peaks (m/z within 2e-4, the float32
+  rounding at m/z 2,000). Only the resolver's exact `{"error": {"code": 404, "message": "Unknown GNPS
+  library USI"}}` is `NotFound`; any other error, including MassIVE files the resolver can't reach
+  (it answered 502 and 503 for some in testing), is `GNPSError`.
 - **The two peak sources round differently.** The library record's `peaks_json` gives m/z to six
   decimals (`289.286377`); the USI resolver returns the same values as float32 expanded to doubles
   (`289.286376953125`). Quote the library record when precision matters.
@@ -397,12 +467,9 @@ import gnps
 
 for usi in ("mzspec:GNPS:GNPS-LIBRARY:accession:CCMSLIB00000001547",
             "mzspec:MSV000082796:KP_108_Positive:scan:1974"):
-    try:
-        u = gnps.usi_peaks(usi)
-        top = max(u["peaks"], key=lambda p: p[1])
-        print(usi, "|", len(u["peaks"]), "peaks | precursor", u["precursor_mz"], "| base peak m/z", top[0])
-    except gnps.GNPSError as e:          # the resolver sometimes answers 503 for MassIVE files
-        print(usi, "| not resolved now:", e)
+    u = gnps.usi_peaks(usi)              # GNPSError if the resolver can't serve it now
+    top = max(u["peaks"], key=lambda p: p[1])
+    print(usi, "|", len(u["peaks"]), "peaks | precursor", u["precursor_mz"], "| base peak m/z", top[0])
 ```
 
 ```text
@@ -450,8 +517,10 @@ GNPS publishes no checksum (the `ETag` is a modification-time/size tag), so `dow
 checks the body against `Content-Length`, parses it, requires the spectrum count to equal the
 knowledgebase's `spectra_count` for that library, unique well-formed `SPECTRUMID`s that all belong to
 that library, and a valid peak list on every record. It writes to a temporary file and renames it
-only after those checks, and records size and SHA-256 beside it; a cached copy that no longer
-matches is fetched again. Records keep the knowledgebase's metadata (`COMPOUND_NAME`, `ADDUCT`,
+only after those checks, and records size, SHA-256, `ETag` and `Last-Modified` beside it. A cached
+copy is reused only when its size and hash still match and a `HEAD` request shows the same `ETag` and
+`Last-Modified`; otherwise, or if the sidecar is missing or malformed, the library is fetched again.
+If the `HEAD` request fails the helper raises rather than reuse a copy it can't confirm is current. Records keep the knowledgebase's metadata (`COMPOUND_NAME`, `ADDUCT`,
 `PEPMASS`, `SMILES`, `INCHI`, `SPLASH`, ChemOnt and NPClassifier classes); the name as deposited is
 under `normalization.original`.
 
@@ -473,8 +542,11 @@ print(len(recs), "spectra |", gnps.licence("MMV_NEGATIVE", types)[0], "|",
 **Data:** the live GNPS2 knowledgebase and USI resolver: the GNPS-LIBRARY spectrum
 `CCMSLIB00000001547`, a spectrum from the imported `MASSBANK` library and one from the propagated
 `GNPS-DRUG-ANALOG` library, GNPS's library-type list, and the 47-spectrum `MMV_NEGATIVE` library
-(0.5 MB). No account is needed. **Run:** the block writes its own copy of the helper in a fresh
-directory and checks it, including fourteen stubbed failing answers and four damaged or truncated library files. **Expect:** `all checks passed`.
+(0.5 MB), and the MassIVE USI `mzspec:MSV000082796:KP_108_Positive:scan:1974`. No account is needed.
+It fails at once if the type list is gone or no longer lists `MASSBANK` as imported and
+`GNPS-DRUG-ANALOG` as propagated. **Run:** the block writes its own copy of the helper in a fresh
+directory and checks it, including eighteen stubbed failing answers and stale, damaged, short,
+mixed, truncated and boolean-peak library files. **Expect:** `all checks passed`.
 
 ```bash
 d=$(mktemp -d) || exit 1; cd "$d" || exit 1
@@ -488,6 +560,12 @@ USI = "https://metabolomics-usi.gnps2.org/json/"
 TYPES = "https://external.gnps2.org/gnpslibrary.json"   # library -> GNPS / GNPS-PROPOGATED / IMPORT
 UA = {"User-Agent": "heurekaskills-gnps/1.0"}
 ACC = re.compile(r"CCMSLIB\d{11}")
+# mzspec:<collection>:<run or library>:<scan|index|nativeId|accession>:<value>[:<interpretation>]
+USI_RE = re.compile(r"mzspec:([^:\s]+):([^:\s]+):(scan|index|nativeId|accession):([^:\s]+)(?::\S+)?")
+LIB_USI = re.compile(r"mzspec:GNPS:([^:\s]+):accession:(CCMSLIB\d{11})")
+# Licence strings this skill counts as allowing commercial use (SPDX-style or as written).
+COMMERCIAL = {"CC0", "CC0-1.0", "CC0 1.0", "CC-BY-4.0", "CC BY", "CC BY 4.0", "CC-BY", "CC-BY-SA-4.0",
+              "CC BY-SA", "CC BY-SA 4.0", "CC-BY-SA"}
 
 
 class GNPSError(Exception):
@@ -531,9 +609,14 @@ def _json(status, body, url):
 
 
 def _num(x, what):
-    try:
+    if type(x) is str:                       # metadata fields arrive as strings
+        try:
+            v = float(x)
+        except ValueError:
+            raise GNPSError(f"{what}: not a number: {x!r}")
+    elif type(x) in (int, float):            # bool is a subclass of int: refused here
         v = float(x)
-    except (TypeError, ValueError):
+    else:
         raise GNPSError(f"{what}: not a number: {x!r}")
     if not math.isfinite(v):
         raise GNPSError(f"{what}: not finite: {x!r}")
@@ -585,7 +668,12 @@ def spectrum(acc):
         raw = json.loads(si.get("peaks_json"))
     except (TypeError, ValueError):
         raise GNPSError(f"{url}: peaks_json is not a JSON peak list")
+    # No GNPS spectrum carried a licence field when this was written; keep any that appears,
+    # because it overrides the library default (see licence()).
+    lic = sorted({str(v).strip() for d_ in (a, si) for k, v in d_.items()
+                  if "licen" in k.lower() and v is not None and str(v).strip()})
     return {
+        "licence_field": lic,
         "accession": acc,
         "library": library,
         "compound": _str(a.get("Compound_Name")),
@@ -599,22 +687,42 @@ def spectrum(acc):
 
 
 def usi_peaks(usi):
-    """Peaks and precursor for any USI through the GNPS2 resolver (m/z returned as float32)."""
+    """Peaks and precursor for a USI through the GNPS2 resolver (m/z returned as float32).
+
+    The resolver's answer names no spectrum, and for GNPS library USIs it looks up only the
+    accession (any library name is accepted). So a library USI is checked against the library
+    record: same library, same precursor, same peaks to float32 precision.
+    """
+    if not isinstance(usi, str) or not USI_RE.fullmatch(usi):
+        raise ValueError(f"not a USI: {usi!r}")
+    lib = LIB_USI.fullmatch(usi)
+    if usi.startswith("mzspec:GNPS:") and not lib:
+        raise ValueError(f"GNPS library USIs are mzspec:GNPS:<LIBRARY>:accession:CCMSLIB...: {usi!r}")
     url = USI + "?" + urllib.parse.urlencode({"usi1": usi})
     status, body = _get(url)
     d = _json(status, body, url)
-    err = d.get("error") if isinstance(d, dict) else None
-    if status == 404 and isinstance(err, dict) and err.get("code") == 404:
-        raise NotFound(f"{usi}: {err.get('message')}")
-    if status == 400 and isinstance(err, dict):
-        raise ValueError(f"{usi}: {err.get('message')}")
-    if status != 200 or not isinstance(d, dict):
-        raise GNPSError(f"{url}: HTTP {status}")
+    if lib and status == 404 and d == {"error": {"code": 404, "message": "Unknown GNPS library USI"}}:
+        raise NotFound(usi)
+    if status != 200 or not isinstance(d, dict) or "error" in d:
+        raise GNPSError(f"{url}: HTTP {status}: {d.get('error') if isinstance(d, dict) else d!r}")
     peaks = _peaks(d.get("peaks"), usi)
-    if d.get("n_peaks") != len(peaks):
+    if type(d.get("n_peaks")) is not int or d["n_peaks"] != len(peaks):
         raise GNPSError(f"{usi}: n_peaks {d.get('n_peaks')!r} but {len(peaks)} peaks")
-    return {"usi": usi, "precursor_mz": _num(d.get("precursor_mz"), f"{usi} precursor_mz"),
-            "precursor_charge": d.get("precursor_charge"), "splash": d.get("splash"), "peaks": peaks}
+    out = {"usi": usi, "precursor_mz": _num(d.get("precursor_mz"), f"{usi} precursor_mz"),
+           "precursor_charge": d.get("precursor_charge"), "splash": d.get("splash"), "peaks": peaks}
+    if lib:
+        rec = spectrum(lib.group(2))
+        if rec["library"] != lib.group(1):
+            raise GNPSError(f"{usi}: {lib.group(2)} belongs to {rec['library']}, not {lib.group(1)}")
+        if abs(rec["precursor_mz"] - out["precursor_mz"]) > 1e-6 or len(rec["peaks"]) != len(peaks) or \
+                any(abs(a[0] - b[0]) > MZ_TOL or a[1] != b[1] for a, b in zip(rec["peaks"], peaks)):
+            raise GNPSError(f"{usi}: the resolver's spectrum differs from the library record")
+    return out
+
+
+# float32 carries about 7 significant digits: at m/z 2,000 one unit in the last place is
+# 1.2e-4. Library records give six decimals, so agreement within 2e-4 is the same peak.
+MZ_TOL = 2e-4
 
 
 def library_list():
@@ -650,8 +758,13 @@ def library_types():
     return out
 
 
-def licence(library, types):
-    """(licence or None, reason). Only spectra contributed directly to GNPS are stated as CC0."""
+def licence(library, types, field=()):
+    """(licence or None, reason). A spectrum's own licence field overrides the library default;
+    otherwise only spectra contributed directly to GNPS are stated as CC0."""
+    if field:
+        if len(field) == 1 and field[0] in COMMERCIAL:
+            return field[0], "the spectrum's own licence field"
+        return None, f"the spectrum's own licence field {list(field)!r} is not one this skill counts as commercial-use"
     ty = types.get(library)
     if ty == "GNPS":
         return "CC0-1.0", "contributed directly to GNPS (CC0 by default)"
@@ -663,7 +776,7 @@ def licence(library, types):
 
 
 def commercial_ok(spec, types):
-    return licence(spec["library"], types)[0] == "CC0-1.0"
+    return licence(spec["library"], types, spec.get("licence_field", ()))[0] is not None
 
 
 def _sha256(path):
@@ -696,6 +809,23 @@ def _check_export(path, name, expected):
     return recs
 
 
+def _version(url):
+    """[ETag, Last-Modified] of the export now. A cached copy is reused only while these match."""
+    req = urllib.request.Request(url, headers=UA, method="HEAD")
+    try:
+        with urllib.request.urlopen(req, timeout=60) as r:
+            if r.status != 200:
+                raise GNPSError(f"{url}: HEAD {r.status}")
+            v = [r.headers.get("ETag"), r.headers.get("Last-Modified")]
+    except urllib.error.HTTPError as e:
+        raise GNPSError(f"{url}: HEAD {e.code}")
+    except (OSError, http.client.HTTPException) as e:
+        raise GNPSError(f"{url}: HEAD failed: {e}")
+    if v == [None, None]:
+        raise GNPSError(f"{url}: no ETag or Last-Modified to tell whether the export changed")
+    return v
+
+
 def download_library(name, dest="gnps_cache"):
     """A whole library as JSON, checked against its advertised size and spectrum count."""
     counts = library_list()
@@ -704,18 +834,19 @@ def download_library(name, dest="gnps_cache"):
     os.makedirs(dest, exist_ok=True)
     path = os.path.join(dest, f"{name}.json")
     side = path + ".sha256.json"
+    url = f"{LIB}/api/libraries/{urllib.parse.quote(name, safe='')}/json"
     if os.path.exists(path) and os.path.exists(side):
         try:
             with open(side) as f:
                 meta = json.load(f)
-            if meta.get("size") == os.path.getsize(path) and meta.get("sha256") == _sha256(path):
+            if isinstance(meta, dict) and meta.get("size") == os.path.getsize(path) \
+                    and meta.get("sha256") == _sha256(path) and meta.get("version") == _version(url):
                 return _check_export(path, name, counts[name])
         except (OSError, ValueError, GNPSError):
             pass
         for p in (path, side):              # failed a check: fetch it again
             if os.path.exists(p):
                 os.remove(p)
-    url = f"{LIB}/api/libraries/{urllib.parse.quote(name, safe='')}/json"
     fd, tmp = tempfile.mkstemp(dir=dest, suffix=".part")
     try:
         with os.fdopen(fd, "wb") as out:
@@ -723,6 +854,7 @@ def download_library(name, dest="gnps_cache"):
             try:
                 with urllib.request.urlopen(req, timeout=600) as r:
                     want = r.headers.get("Content-Length")
+                    version = [r.headers.get("ETag"), r.headers.get("Last-Modified")]
                     if r.status != 200 or want is None:
                         raise GNPSError(f"{url}: HTTP {r.status}, Content-Length {want!r}")
                     got = 0
@@ -742,13 +874,18 @@ def download_library(name, dest="gnps_cache"):
             os.remove(tmp)
         raise
     with open(side, "w") as f:
-        json.dump({"size": os.path.getsize(path), "sha256": _sha256(path), "url": url}, f)
+        json.dump({"size": os.path.getsize(path), "sha256": _sha256(path), "url": url, "version": version}, f)
     return _check_export(path, name, counts[name])
 PYEOF
 cat > check.py <<'PYEOF'
 import json, os, gnps
 
 T = gnps.library_types()
+# The type list is the licence source: it must hold the libraries the checks rely on, each with
+# its own type (present, not merely absent), or the run fails here.
+want = {"GNPS-LIBRARY": "GNPS", "MASSBANK": "IMPORT", "GNPS-DRUG-ANALOG": "GNPS-PROPOGATED", "MMV_NEGATIVE": "GNPS"}
+if {k: T.get(k) for k in want} != want or len(T) < 90:
+    raise SystemExit(f"FAIL library-type list: {len(T)} entries, {({k: T.get(k) for k in want})}")
 
 # 1. A known spectrum: exact identity, library, compound, precursor, and the same peaks as the USI resolver.
 s = gnps.spectrum("CCMSLIB00000001547")
@@ -757,19 +894,35 @@ if (s["accession"], s["library"], s["compound"]) != ("CCMSLIB00000001547", "GNPS
 if abs(s["precursor_mz"] - 981.540394196091) > 1e-6 or len(s["peaks"]) < 100:
     raise SystemExit(f"FAIL precursor or peaks: {s['precursor_mz']} {len(s['peaks'])}")
 u = gnps.usi_peaks("mzspec:GNPS:GNPS-LIBRARY:accession:CCMSLIB00000001547")
-if len(u["peaks"]) != len(s["peaks"]) or any(
-        abs(a[0] - b[0]) > 1e-3 or a[1] != b[1] for a, b in zip(s["peaks"], u["peaks"])):
-    raise SystemExit("FAIL the USI peaks differ from the library record's peaks")
-print("ok   CCMSLIB00000001547: identity, precursor and", len(s["peaks"]), "peaks agree with the USI resolver")
+if abs(u["precursor_mz"] - s["precursor_mz"]) > 1e-6 or len(u["peaks"]) != len(s["peaks"]) or any(
+        abs(a[0] - b[0]) > gnps.MZ_TOL or a[1] != b[1] for a, b in zip(s["peaks"], u["peaks"])):
+    raise SystemExit("FAIL the USI precursor or peaks differ from the library record's")
+try:                                         # the resolver ignores the library name; the helper does not
+    gnps.usi_peaks("mzspec:GNPS:MASSBANK:accession:CCMSLIB00000001547")
+    raise SystemExit("FAIL a USI naming the wrong library was accepted")
+except gnps.GNPSError as e:
+    if "belongs to GNPS-LIBRARY" not in str(e):
+        raise SystemExit(f"FAIL wrong-library USI refused for the wrong reason: {e}")
+m = gnps.usi_peaks("mzspec:MSV000082796:KP_108_Positive:scan:1974")
+if len(m["peaks"]) != 263 or abs(m["precursor_mz"] - 412.3227) > 1e-3:
+    raise SystemExit(f"FAIL MassIVE USI: {len(m['peaks'])} peaks, precursor {m['precursor_mz']}")
+print("ok   CCMSLIB00000001547: identity, precursor and", len(s["peaks"]), "peaks agree with the USI resolver;",
+      "a wrong-library USI is refused; the MassIVE USI resolves")
 
 # 2. Licence classes: a direct GNPS contribution, an import and a propagated spectrum.
 three = [s, gnps.spectrum("CCMSLIB00000204741"), gnps.spectrum("CCMSLIB00013641562")]
 classes = [(x["library"], gnps.licence(x["library"], T)[0]) for x in three]
 if classes != [("GNPS-LIBRARY", "CC0-1.0"), ("MASSBANK", None), ("GNPS-DRUG-ANALOG", None)]:
     raise SystemExit(f"FAIL licence classes: {classes}")
+reasons = [gnps.licence(lib, T)[1] for lib in ("MASSBANK", "GNPS-DRUG-ANALOG", "NO-SUCH-LIBRARY")]
+if not (reasons[0].startswith("imported") and "GNPS-PROPOGATED" in reasons[1] and "not in GNPS's type list" in reasons[2]):
+    raise SystemExit(f"FAIL licence reasons: {reasons}")
+nc = dict(s, licence_field=["CC-BY-NC-4.0"]); by = dict(s, licence_field=["CC-BY-4.0"])
+if gnps.commercial_ok(nc, T) or not gnps.commercial_ok(by, T) or s["licence_field"] != []:
+    raise SystemExit("FAIL a spectrum's own licence field did not override the library default")
 if [x["accession"] for x in three if gnps.commercial_ok(x, T)] != ["CCMSLIB00000001547"]:
     raise SystemExit("FAIL commercial filter")
-print("ok   licence: GNPS-LIBRARY is CC0; MASSBANK (import) and GNPS-DRUG-ANALOG (propagated) are excluded")
+print("ok   licence: GNPS-LIBRARY is CC0; MASSBANK (import), GNPS-DRUG-ANALOG (propagated) and unlisted libraries are excluded, each with its reason; a spectrum's own licence overrides")
 
 # 3. Documented not-found answers, and bad input refused before any request.
 for call, arg in ((gnps.spectrum, "CCMSLIB99999999999"),
@@ -779,7 +932,8 @@ for call, arg in ((gnps.spectrum, "CCMSLIB99999999999"),
         raise SystemExit(f"FAIL {arg} returned a result")
     except gnps.NotFound:
         pass
-for call, arg in ((gnps.spectrum, "CCMSLIB0001"), (gnps.usi_peaks, "garbage")):
+for call, arg in ((gnps.spectrum, "CCMSLIB0001"), (gnps.usi_peaks, "garbage"),
+                  (gnps.usi_peaks, "mzspec:GNPS:GNPS-LIBRARY:scan:1")):
     try:
         call(arg)
         raise SystemExit(f"FAIL {arg!r} was accepted")
@@ -803,6 +957,16 @@ open("cache/MMV_NEGATIVE.json", "wb").write(raw)
 if len(gnps.download_library("MMV_NEGATIVE", "cache")) != L["MMV_NEGATIVE"] or \
         gnps._sha256("cache/MMV_NEGATIVE.json") != good_sha:
     raise SystemExit("FAIL a damaged cache was not fetched again")
+sc = "cache/MMV_NEGATIVE.json.sha256.json"
+meta = json.load(open(sc)); meta["version"] = ["\"older-etag\"", "Mon, 01 Jan 2024 00:00:00 GMT"]
+json.dump(meta, open(sc, "w"))
+before = os.path.getmtime("cache/MMV_NEGATIVE.json")
+gnps.download_library("MMV_NEGATIVE", "cache")
+if os.path.getmtime("cache/MMV_NEGATIVE.json") == before:
+    raise SystemExit("FAIL a cached copy older than the upstream export was reused")
+json.dump([], open(sc, "w"))                                 # a malformed sidecar: refetch, no crash
+if len(gnps.download_library("MMV_NEGATIVE", "cache")) != L["MMV_NEGATIVE"] or not isinstance(json.load(open(sc)), dict):
+    raise SystemExit("FAIL a malformed sidecar did not lead to a fresh download")
 short = json.load(open("cache/MMV_NEGATIVE.json"))[:-1]   # one spectrum short of the listed count
 json.dump(short, open("short.json", "w"))
 try:
@@ -838,7 +1002,15 @@ finally:
     gnps.urllib.request.urlopen = real_open
 if [f for f in os.listdir("cut") if f.endswith((".part", ".json"))]:
     raise SystemExit("FAIL a truncated download left a file behind")
-print("ok   MMV_NEGATIVE:", len(ids), "spectra, matching the library list; damaged, short, mixed or truncated copies are refused")
+bools = json.load(open("cache/MMV_NEGATIVE.json")); bools[0]["peaks"] = [[True, False]]
+json.dump(bools, open("bools.json", "w"))
+try:
+    gnps._check_export("bools.json", "MMV_NEGATIVE", L["MMV_NEGATIVE"])
+    raise SystemExit("FAIL boolean peak values were accepted")
+except gnps.GNPSError:
+    pass
+print("ok   MMV_NEGATIVE:", len(ids), "spectra, matching the library list; stale, damaged, short, mixed,",
+      "truncated or boolean-peak copies are refused")
 
 # 5. Stubbed answers: each must raise GNPSError, never a result or NotFound.
 real = gnps._get
@@ -858,6 +1030,15 @@ def variant(**change):
         elif k == "lib":
             d["annotations"][0]["library_membership"] = v
     return d
+MSV = "mzspec:MSV000082796:KP_108_Positive:scan:1974"   # no library record behind it: the resolver alone
+usi_good = json.loads(real(gnps.USI + "?usi1=mzspec:GNPS:GNPS-LIBRARY:accession:CCMSLIB00000001547")[1])
+def usi_stub(obj):                       # the resolver answers obj; the library record stays real
+    body = json.dumps(obj).encode()
+    gnps._get = lambda url, **k: (200, body) if url.startswith(gnps.USI) else real(url, **k)
+def shifted():
+    d = json.loads(json.dumps(usi_good)); d["peaks"] = [[p[0] + 0.0009, p[1]] for p in d["peaks"]]; usi_stub(d)
+def other_prec():
+    d = json.loads(json.dumps(usi_good)); d["precursor_mz"] = 123.0; usi_stub(d)
 cases = [
     ("HTML page with HTTP 200", lambda: stub(200, b"<!DOCTYPE html><html></html>"), lambda: gnps.spectrum("CCMSLIB00000001547")),
     ("404 with another error", lambda: stub(404, {"error": "database unavailable"}), lambda: gnps.spectrum("CCMSLIB00000001547")),
@@ -868,8 +1049,12 @@ cases = [
     ("no library", lambda: stub(200, variant(lib="")), lambda: gnps.spectrum("CCMSLIB00000001547")),
     ("empty peaks", lambda: stub(200, variant(peaks="[]")), lambda: gnps.spectrum("CCMSLIB00000001547")),
     ("NaN peak", lambda: stub(200, variant(peaks="[[100.0, NaN]]")), lambda: gnps.spectrum("CCMSLIB00000001547")),
-    ("USI n_peaks mismatch", lambda: stub(200, {"n_peaks": 3, "peaks": [[100.0, 1.0]], "precursor_mz": 200.0}), lambda: gnps.usi_peaks("mzspec:GNPS:GNPS-LIBRARY:accession:CCMSLIB00000001547")),
-    ("USI HTTP 500 with a valid body", lambda: stub(500, {"n_peaks": 1, "peaks": [[100.0, 1.0]], "precursor_mz": 200.0}), lambda: gnps.usi_peaks("mzspec:GNPS:GNPS-LIBRARY:accession:CCMSLIB00000001547")),
+    ("USI n_peaks mismatch", lambda: stub(200, {"n_peaks": 3, "peaks": [[100.0, 1.0]], "precursor_mz": 200.0}), lambda: gnps.usi_peaks(MSV)),
+    ("USI HTTP 500 with a valid body", lambda: stub(500, {"n_peaks": 1, "peaks": [[100.0, 1.0]], "precursor_mz": 200.0}), lambda: gnps.usi_peaks(MSV)),
+    ("USI 404 with another message", lambda: stub(404, {"error": {"code": 404, "message": "resolver route retired"}}), lambda: gnps.usi_peaks("mzspec:GNPS:GNPS-LIBRARY:accession:CCMSLIB00000001547")),
+    ("USI 400 for a well-formed USI", lambda: stub(400, {"error": {"code": 400, "message": "backend configuration invalid"}}), lambda: gnps.usi_peaks("mzspec:GNPS:GNPS-LIBRARY:accession:CCMSLIB00000001547")),
+    ("USI shifted peaks", lambda: shifted(), lambda: gnps.usi_peaks("mzspec:GNPS:GNPS-LIBRARY:accession:CCMSLIB00000001547")),
+    ("USI other precursor", lambda: other_prec(), lambda: gnps.usi_peaks("mzspec:GNPS:GNPS-LIBRARY:accession:CCMSLIB00000001547")),
     ("USI HTTP 503", lambda: stub(503, {"error": {"code": 503, "message": "busy"}}), lambda: gnps.usi_peaks("mzspec:GNPS:GNPS-LIBRARY:accession:CCMSLIB00000001547")),
     ("duplicate library type", lambda: stub(200, [{"library": "A", "type": "GNPS"}, {"library": "A", "type": "IMPORT"}]), gnps.library_types),
     ("non-integer count", lambda: stub(200, [{"name": "A", "spectra_count": True}]), gnps.library_list),
@@ -893,17 +1078,17 @@ python3 -B check.py
 ```
 
 ```text
-ok   CCMSLIB00000001547: identity, precursor and 218 peaks agree with the USI resolver
-ok   licence: GNPS-LIBRARY is CC0; MASSBANK (import) and GNPS-DRUG-ANALOG (propagated) are excluded
+ok   CCMSLIB00000001547: identity, precursor and 218 peaks agree with the USI resolver; a wrong-library USI is refused; the MassIVE USI resolves
+ok   licence: GNPS-LIBRARY is CC0; MASSBANK (import), GNPS-DRUG-ANALOG (propagated) and unlisted libraries are excluded, each with its reason; a spectrum's own licence overrides
 ok   unknown accession and USI are NotFound; malformed ones are refused
-ok   MMV_NEGATIVE: 47 spectra, matching the library list; damaged, short, mixed or truncated copies are refused
-ok   14 malformed or failing answers raise GNPSError
+ok   MMV_NEGATIVE: 47 spectra, matching the library list; stale, damaged, short, mixed, truncated or boolean-peak copies are refused
+ok   18 malformed or failing answers raise GNPSError
 all checks passed
 ```
 
-The checks fail if the helper is broken: 21 guards were each removed in turn and the block failed
-for 20 of them (2026-12-14). The exception is the parse check in `_json`, which only sharpens the
-error message; the shape checks behind it still raise `GNPSError`. They don't assert library or spectrum counts that
+The checks fail if the helper is broken: 27 guards were each removed in turn and the block failed
+for every one of them (2026-12-14). The parse check in `_json` was left out of that count: removing
+it only changes the error message, because the shape checks behind it still raise `GNPSError`. They don't assert library or spectrum counts that
 change between releases, only the identities, the licence classes and the internal agreements.
 
 ## Sources
