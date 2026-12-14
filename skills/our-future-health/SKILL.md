@@ -64,7 +64,10 @@ Conditions and the Resource Terms and Conditions signed when applying (see
 - **Joins.** `participant.PID` is the global key. Every other table carries `PID` with
   `referenced_entity_field = participant:PID` and `relationship = many_to_one`: all 24 of them in
   the v15 dictionary. A participant can have many rows in a linked table.
-- **The data dictionary** is an Excel workbook, one sheet per data area. Seven sheets share one
+- **The data dictionary** is an Excel workbook, one sheet per data area, read with the standard
+  library: cells are mapped by column letter, a blank header cell raises rather than shifting
+  columns, phonetic annotations in rich text are ignored, and date-formatted cells are converted
+  to ISO dates (v15 has none). Seven sheets share one
   13-column layout for table variables: `entity, name, type, primary_key_type, coding_name,
   is_sparse_coding, is_multi_select, referenced_entity_field, relationship, folder_path, title,
   units, description`. The `genetic_data` sheet has its own 14-column layout, describing files
@@ -93,7 +96,7 @@ Write the helper once (Python standard library only):
 cat > ofh.py <<'PYEOF'
 """Our Future Health open documentation: release pages, the docs index, the data dictionary.
 Standard library only. Reads what OFH publishes openly; never touches participant data."""
-import hashlib, http.client, json, os, re, socket, tempfile, time, urllib.error, urllib.request, zipfile
+import datetime, hashlib, html.parser, http.client, json, os, re, socket, tempfile, time, urllib.error, urllib.request, zipfile
 import xml.etree.ElementTree as ET
 
 DOCS = "https://ourfuturehealth.gitbook.io/our-future-health"
@@ -107,6 +110,8 @@ ENTITY_COLS = ["entity", "name", "type", "primary_key_type", "coding_name", "is_
 GENETIC_COLS = ["Dataset", "name", "type", "category", "entity", "file", "file_name",
                 "coding_name", "level", "field_type", "vcf_field", "units", "values", "description"]
 XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+CURRENT = f"{DOCS}/data-releases/current-data-release.md"
+SHEETS = {"participant", "questionnaire", "genetic_data"}  # sheets every dictionary release so far has carried
 
 
 class NotFound(Exception):
@@ -127,6 +132,8 @@ def fetch(url, kind, tries=3):
     for attempt in range(tries):
         try:
             with urllib.request.urlopen(urllib.request.Request(url, headers=UA), timeout=60) as r:
+                if r.status != 200:
+                    raise RequestFailed(f"{url}: HTTP {r.status}, expected 200")
                 ctype = (r.headers.get("Content-Type") or "").split(";")[0].strip().lower()
                 length = r.headers.get("Content-Length")
                 body = r.read()
@@ -151,7 +158,7 @@ def fetch(url, kind, tries=3):
             raise RequestFailed(f"{url}: not a zip/xlsx body")
         return body, headers
     try:
-        text = body.decode("utf-8")
+        text = body.decode("utf-8-sig")  # drops a leading BOM, which would hide the checks below
     except UnicodeDecodeError as e:
         raise RequestFailed(f"{url}: not UTF-8 ({e})")
     if kind == "md":
@@ -182,8 +189,9 @@ def index(text=None):
             raise LayoutChanged(f"llms.txt line {n} not understood: {line[:80]!r}")
         rows.append({"title": m["title"].strip(), "url": m["url"],
                      "description": (m["desc"] or "").strip(), "depth": len(m["indent"]) // 2})
-    if not rows or not any(r["title"] == "Current data release" for r in rows):
-        raise LayoutChanged("llms.txt has no 'Current data release' entry")
+    cur = [r for r in rows if r["title"] == "Current data release"]
+    if len(cur) != 1 or cur[0]["url"] != CURRENT:
+        raise LayoutChanged(f"llms.txt: expected one 'Current data release' entry pointing to {CURRENT}")
     return rows
 
 
@@ -198,29 +206,65 @@ def page(url):
 def _date(day, month, year):
     if month not in MONTHS:
         raise LayoutChanged(f"unknown month {month!r}")
-    return f"{int(year):04d}-{MONTHS.index(month) + 1:02d}-{int(day):02d}"
+    try:
+        return datetime.date(int(year), MONTHS.index(month) + 1, int(day)).isoformat()
+    except ValueError as e:
+        raise LayoutChanged(f"impossible date {day} {month} {year}: {e}")
 
 
-COUNT = re.compile(r"^\* ([\d,]+) (participants? .+?)(?:&#x20;)?\s*$")
+BULLET = re.compile(r"^\s*[*-]\s+(.*)$")
+COUNT = re.compile(r"^(?:\*\*)?([\d,]+)(?:\*\*)? (participants? .+?)(?:&#x20;)?\s*$")  # Release 14 bolds the number
 
 
-def _counts(text, minimum=3):
-    out = [(int(m[1].replace(",", "")), m[2].strip()) for m in map(COUNT.match, text.splitlines()) if m]
+def _counts(lines, minimum=1):
+    """Every bullet in a block must be '<number> participants ...'; anything else raises. Returns label -> count."""
+    out = {}
+    for line in lines:
+        b = BULLET.match(line)
+        if not b:
+            continue
+        m = COUNT.match(b[1].strip())
+        if not m:
+            raise LayoutChanged(f"count bullet not understood: {line.strip()[:80]!r}")
+        label = m[2].split(",")[0].strip()  # the clause before any qualifier; the two pages word qualifiers differently
+        if label in out:
+            raise LayoutChanged(f"count label repeated: {label!r}")
+        out[label] = int(m[1].replace(",", ""))
     if len(out) < minimum:
-        raise LayoutChanged(f"expected participant-count bullets, found {len(out)}")
+        raise LayoutChanged(f"expected at least {minimum} participant-count bullets, found {len(out)}")
+    return out
+
+
+def _block(lines, start):
+    """Lines from start up to (not including) the next heading, horizontal rule or file embed."""
+    out = []
+    for line in lines[start:]:
+        if line.startswith("#") or line.strip() in ("***", "---") or line.startswith("{%"):
+            break
+        out.append(line)
     return out
 
 
 def current_release(text=None):
     """Release number, page URL, release date and headline counts from 'Current data release'."""
-    text = page(f"{DOCS}/data-releases/current-data-release.md") if text is None else text
-    m = re.search(r"The current data release is \[Release (\d+)\]\((https://[^)\s]+\.md)\) \(([A-Z][a-z]+) (\d{4})\)", text)
-    d = re.search(r"released on (?:the )?(\d{1,2})(?:st|nd|rd|th)? of ([A-Z][a-z]+) (\d{4})", text)
-    if not m or not d:
-        raise LayoutChanged("current-release page: release sentence or release date not found")
-    head = text.split("### [", 1)[0]  # headline section only, before the per-year lists
+    text = page(CURRENT) if text is None else text
+    lines = text.splitlines()
+    hits = [i for i, l in enumerate(lines) if re.search(r"The current data release is \[Release \d+\]", l)]
+    if len(hits) != 1:
+        raise LayoutChanged(f"current-release page: expected one release sentence, found {len(hits)}")
+    m = re.search(r"The current data release is \[Release (\d+)\]\((https://[^)\s]+\.md)\) \(([A-Z][a-z]+) (\d{4})\)", lines[hits[0]])
+    if not m:
+        raise LayoutChanged("current-release page: release sentence not in the expected form")
+    section = _block(lines, hits[0] + 1)
+    dates = [re.search(r"released on (?:the )?(\d{1,2})(?:st|nd|rd|th)? of ([A-Z][a-z]+) (\d{4})", l) for l in section]
+    dates = [d for d in dates if d]
+    if len(dates) != 1:
+        raise LayoutChanged(f"current-release section: expected one release date, found {len(dates)}")
+    released = _date(*dates[0].groups())
+    if (dates[0][2], dates[0][3]) != (m[3], m[4]):
+        raise LayoutChanged(f"release date {released} disagrees with the release month {m[3]} {m[4]}")
     return {"number": int(m[1]), "url": m[2], "month": f"{m[3]} {m[4]}",
-            "released": _date(*d.groups()), "counts": _counts(head)}
+            "released": released, "counts": _counts(section, minimum=3)}
 
 
 def release(number, rows=None):
@@ -229,24 +273,44 @@ def release(number, rows=None):
     hits = [r for r in rows if r["title"] == f"Release {number}"]
     if len(hits) != 1:
         raise NotFound(f"Release {number}: {len(hits)} index entries")
-    text = page(hits[0]["url"])
-    d = re.search(r"(?:available to researchers on|released on) (\d{1,2})(?:st|nd|rd|th)? (?:of )?([A-Z][a-z]+) (\d{4})", text)
+    lines = page(hits[0]["url"]).splitlines()
+    title = [i for i, l in enumerate(lines) if l.strip() == f"# Release {number}"]
+    if len(title) != 1:
+        raise LayoutChanged(f"Release {number}: page title not found")
+    intro = " ".join(_block(lines, title[0] + 1))
+    d = re.search(r"(?:available to researchers on|released on) (\d{1,2})(?:st|nd|rd|th)? (?:of )?([A-Z][a-z]+) (\d{4})", intro)
     if not d:
-        raise LayoutChanged(f"Release {number}: release date not found")
-    section = text.split("### What data is included", 1)
-    if len(section) != 2:
+        raise LayoutChanged(f"Release {number}: release date not in the page's opening line")
+    inc = [i for i, l in enumerate(lines) if l.startswith("### What data is included")]
+    if len(inc) != 1:
         raise LayoutChanged(f"Release {number}: no 'What data is included' section")
-    return {"number": number, "url": hits[0]["url"], "released": _date(*d.groups()),
-            "counts": _counts(section[1].split("\n#", 1)[0], minimum=0)}  # older pages state counts in prose
+    try:
+        counts = _counts(_block(lines, inc[0] + 1), minimum=0)
+    except LayoutChanged:
+        counts = None  # this page's bullets are not all "<number> participants ..." (Release 14): read it by hand
+    return {"number": number, "url": hits[0]["url"], "released": _date(*d.groups()), "counts": counts}
 
 
-def dictionary_link(html=None):
+class _Links(html.parser.HTMLParser):
+    """Collects href values of real <a> elements (comments and data-href are ignored by construction)."""
+    def __init__(self):
+        super().__init__()
+        self.hrefs = []
+
+    def handle_starttag(self, tag, attrs):
+        if tag == "a":
+            self.hrefs += [v for k, v in attrs if k == "href" and v]
+
+
+def dictionary_link(html_text=None):
     """(version, URL) of the data dictionary linked from the research site's Data and cohort page."""
-    html = fetch(DATA_PAGE, "html") if html is None else html
-    links = sorted(set(re.findall(r'href="(https://[^"]+/our_future_health_data_dictionary_v(\d+)\.xlsx)"', html)))
+    html_text = fetch(DATA_PAGE, "html") if html_text is None else html_text
+    p = _Links()
+    p.feed(html_text)
+    links = sorted({(int(m[2]), m[1]) for m in (re.fullmatch(r"(https://\S+/our_future_health_data_dictionary_v(\d+)\.xlsx)", h) for h in p.hrefs) if m})
     if len(links) != 1:
         raise LayoutChanged(f"expected one data-dictionary link, found {len(links)}")
-    return int(links[0][1]), links[0][0]
+    return links[0]
 
 
 def _sha(path):
@@ -257,35 +321,44 @@ def _sha(path):
     return h.hexdigest()
 
 
+def _valid(path):
+    """True if the file parses as a dictionary with the expected sheets."""
+    try:
+        return SHEETS <= {f["sheet"] for f in dictionary(path)}
+    except (LayoutChanged, zipfile.BadZipFile, KeyError, ET.ParseError, OSError):
+        return False
+
+
 def download(url, path):
-    """Save an xlsx once: verified against its sidecar on reuse, replaced atomically on refresh."""
+    """Save the dictionary once. Reused only if its digest matches and it parses; else fetched again.
+    A new copy is validated in full before it replaces anything."""
     side = path + ".sha256.json"
     if os.path.exists(path) and os.path.exists(side):
         try:
             meta = json.load(open(side))
             if (isinstance(meta, dict) and meta.get("url") == url and meta.get("size") == os.path.getsize(path)
-                    and meta.get("sha256") == _sha(path) and zipfile.is_zipfile(path)):
+                    and meta.get("sha256") == _sha(path) and _valid(path)):
                 return path
         except (ValueError, OSError):
             pass
     body, headers = fetch(url, "xlsx")
-    fd, tmp = tempfile.mkstemp(dir=os.path.dirname(os.path.abspath(path)), suffix=".part")
+    folder = os.path.dirname(os.path.abspath(path))
+    fd, tmp = tempfile.mkstemp(dir=folder, suffix=".part")
     tmp2 = None
     try:
         with os.fdopen(fd, "wb") as f:
             f.write(body)
-        with zipfile.ZipFile(tmp) as z:
-            if "xl/workbook.xml" not in z.namelist() or z.testzip() is not None:
-                raise RequestFailed(f"{url}: damaged workbook")
+        if not _valid(tmp):
+            raise RequestFailed(f"{url}: not a readable data dictionary")
         meta = {"url": url, "size": len(body), "sha256": hashlib.sha256(body).hexdigest(),
                 "etag": headers.get("etag"), "last_modified": headers.get("last-modified")}
-        fd2, tmp2 = tempfile.mkstemp(dir=os.path.dirname(os.path.abspath(path)), suffix=".json")
+        fd2, tmp2 = tempfile.mkstemp(dir=folder, suffix=".json")
         with os.fdopen(fd2, "w") as f:
             json.dump(meta, f)
+        # Workbook first, then its digest. If the second step fails, the digest no longer matches
+        # the workbook, so the next call fetches again: a mismatched pair is never reused.
         os.replace(tmp, path)
         os.replace(tmp2, side)
-    except zipfile.BadZipFile as e:
-        raise RequestFailed(f"{url}: not a valid workbook ({e})")
     finally:
         for t in (tmp, tmp2):
             if t and os.path.exists(t):
@@ -298,45 +371,84 @@ REL = "{http://schemas.openxmlformats.org/officeDocument/2006/relationships}"
 
 
 def _col(ref):
+    letters = re.match(r"[A-Z]+", ref or "")
+    if not letters:
+        raise LayoutChanged(f"cell without a column reference: {ref!r}")
     n = 0
-    for ch in re.match(r"[A-Z]+", ref).group():
+    for ch in letters.group():
         n = n * 26 + ord(ch) - 64
     return n - 1
 
 
+def _text(node):
+    """Visible text of a shared or inline string: plain <t> and rich-run <r><t>, never phonetic <rPh>."""
+    parts = [t.text or "" for t in node.findall(M + "t")]
+    parts += [t.text or "" for r in node.findall(M + "r") for t in r.findall(M + "t")]
+    return "".join(parts)
+
+
+DATE_FMTS = set(range(14, 23)) | {45, 46, 47}
+
+
+def _date_styles(z):
+    if "xl/styles.xml" not in z.namelist():
+        return set()
+    st = ET.fromstring(z.read("xl/styles.xml"))
+    custom = {int(n.get("numFmtId")) for n in st.iter(M + "numFmt")
+              if re.search(r"[dmy]", re.sub(r'"[^"]*"|\[[^]]*\]', "", n.get("formatCode") or ""), re.I)}
+    xfs = st.find(M + "cellXfs")
+    return {i for i, x in enumerate(xfs if xfs is not None else []) if int(x.get("numFmtId", 0)) in DATE_FMTS | custom}
+
+
+def _target(t):
+    return t.lstrip("/") if t.startswith("/") else "xl/" + t
+
+
 def dictionary(path):
-    """Every documented variable as a dict: sheet plus that sheet's header fields. Header layout is checked."""
+    """Every documented variable as a dict: sheet plus that sheet's header fields. Layout is checked:
+    a blank header, a value under no header, or an unknown header layout raises LayoutChanged."""
     with zipfile.ZipFile(path) as z:
-        shared = []
-        if "xl/sharedStrings.xml" in z.namelist():
-            shared = ["".join(t.text or "" for t in si.iter(M + "t"))
-                      for si in ET.fromstring(z.read("xl/sharedStrings.xml"))]
+        names = set(z.namelist())
+        shared = [_text(si) for si in ET.fromstring(z.read("xl/sharedStrings.xml"))] if "xl/sharedStrings.xml" in names else []
+        dates = _date_styles(z)
         rels = {r.get("Id"): r.get("Target") for r in ET.fromstring(z.read("xl/_rels/workbook.xml.rels"))}
         out = []
         for sheet in ET.fromstring(z.read("xl/workbook.xml")).find(M + "sheets"):
-            name = sheet.get("name")
+            name, rid = sheet.get("name"), sheet.get(REL + "id")
+            if rid not in rels or _target(rels[rid]) not in names:
+                raise LayoutChanged(f"sheet {name!r}: worksheet part not found")
             grid = []
-            for row in ET.fromstring(z.read("xl/" + rels[sheet.get(REL + "id")])).iter(M + "row"):
+            for row in ET.fromstring(z.read(_target(rels[rid]))).iter(M + "row"):
                 cells = {}
                 for c in row.findall(M + "c"):
                     v, t = c.find(M + "v"), c.get("t")
                     if t == "s" and v is not None:
                         val = shared[int(v.text)]
                     elif t == "inlineStr":
-                        val = "".join(x.text or "" for x in c.iter(M + "t"))
+                        isn = c.find(M + "is")
+                        val = _text(isn) if isn is not None else ""
+                    elif v is not None and c.get("s") and int(c.get("s")) in dates and t in (None, "n"):
+                        val = (datetime.date(1899, 12, 30) + datetime.timedelta(days=float(v.text))).isoformat()
                     else:
                         val = v.text if v is not None else None
                     cells[_col(c.get("r"))] = (val or "").strip()
-                grid.append([cells.get(i, "") for i in range(max(cells, default=-1) + 1)])
+                grid.append(cells)
             if name == "README":
                 continue
-            header = [h for h in grid[0] if h] if grid else []
+            head = grid[0] if grid else {}
+            used = sorted(k for k, v in head.items() if v)
+            if used != list(range(len(used))):
+                raise LayoutChanged(f"sheet {name!r}: blank or missing header cell")
+            header = [head[k] for k in used]
             if header not in (ENTITY_COLS, GENETIC_COLS):
                 raise LayoutChanged(f"sheet {name!r}: header {header[:4]}... not a known layout")
             for i, cells in enumerate(grid[1:], 2):
-                if not any(cells):
+                if not any(cells.values()):
                     continue
-                rec = dict(zip(header, cells + [""] * (len(header) - len(cells))))
+                stray = [k for k, v in cells.items() if v and k >= len(header)]
+                if stray:
+                    raise LayoutChanged(f"sheet {name!r} row {i}: value outside the header columns")
+                rec = {h: cells.get(k, "") for k, h in enumerate(header)}
                 if not rec["name"] or not rec["type"]:
                     raise LayoutChanged(f"sheet {name!r} row {i}: missing name or type")
                 rec["sheet"] = name
@@ -360,12 +472,20 @@ Three traps the helper handles:
 
 - **A missing page answers HTTP 200.** GitBook serves `# Page Not Found` as Markdown with status
   200. `fetch` turns that into `NotFound`; a plain status check would read it as a real page.
-- **The headline counts are prose, not data.** The helper parses the bullet list under the
-  release sentence, and raises `LayoutChanged` if the sentence or the bullets move. It does not
-  guess.
+- **The headline counts are prose, not data.** The helper reads only the current release's own
+  section (from its release sentence to the next heading), and every bullet there must be
+  "<number> participants ...", or it raises `LayoutChanged`. Counts are keyed by label (the clause
+  before any comma, because the two pages word the qualifiers differently), and the date must be
+  the section's own and a real calendar date. It does not guess.
 - **The dictionary link changes every release.** It is a hashed URL on OFH's file host, linked
-  from the research site's *Data and cohort* page. `dictionary_link()` finds it there and expects
-  exactly one.
+  from the research site's *Data and cohort* page. `dictionary_link()` reads real `<a href>` links
+  only and expects exactly one. The workbook itself carries no version string (its README sheet
+  has none, and its properties hold only a sensitivity label), so the version is the filename's;
+  the helper instead checks that the file parses as a dictionary with the expected sheets before
+  caching it.
+- **Only a complete answer counts.** `fetch` accepts HTTP 200 only, checks the length, strips a
+  byte-order mark before its HTML and Page Not Found checks, and the index's *Current data release*
+  entry must point to the expected page.
 
 ```python
 import ofh
@@ -373,13 +493,12 @@ import ofh
 rows = ofh.index()
 cur = ofh.current_release()
 print(f"Release {cur['number']} ({cur['month']}), released {cur['released']}")
-for n, label in cur["counts"]:
-    print(f"  {n:>10,}  {label[:90]}")
+for label, n in cur["counts"].items():
+    print(f"  {n:>10,}  {label}")
 
-# the release page should agree with the summary page
+# the release page should agree with the summary page, label by label
 rel = ofh.release(cur["number"], rows)
-print("release page agrees:", rel["released"] == cur["released"]
-      and {c for c, _ in rel["counts"]} == {c for c, _ in cur["counts"]})
+print("release page agrees:", rel["released"] == cur["released"] and rel["counts"] == cur["counts"])
 
 # when did recent releases land?
 for n in range(cur["number"], cur["number"] - 4, -1):
@@ -396,7 +515,7 @@ Release 15 (December 2026), released 2026-12-03
      265,990  participants with lipids and clinical chemistry data
    2,213,747  participants with geographical data
      753,861  participants with genotype array data and imputed genotype data
-   2,520,368  participants successfully linked to an NHS number, of which 2,475,189 participants have at
+   2,520,368  participants successfully linked to an NHS number
 release page agrees: True
   Release 15: 2026-12-03
   Release 14: 2026-05-28
@@ -404,8 +523,11 @@ release page agrees: True
   Release 12: 2025-09-17
 ```
 
-`release(n)` parses the release date for Release 5 onward. Release 4's page has no "What data is
-included" section and raises `LayoutChanged`; read it by hand.
+`release(n)` parses the release date for Release 5 onward. Its `counts` are a dict only when every
+bullet in the page's "What data is included" section is a participant count: `{}` for Releases
+5–13, which state counts in prose, and `None` for Release 14, whose bullets mix counts with
+sentences. Read those pages by hand. Release 4's page has no "What data is included" section and
+raises `LayoutChanged`. `current_release()` is strict: a bullet that is not a count raises.
 
 ## Find variables in the data dictionary
 
@@ -514,7 +636,7 @@ d=$(mktemp -d) || exit 1; cd "$d" || exit 1
 cat > ofh.py <<'PYEOF'
 """Our Future Health open documentation: release pages, the docs index, the data dictionary.
 Standard library only. Reads what OFH publishes openly; never touches participant data."""
-import hashlib, http.client, json, os, re, socket, tempfile, time, urllib.error, urllib.request, zipfile
+import datetime, hashlib, html.parser, http.client, json, os, re, socket, tempfile, time, urllib.error, urllib.request, zipfile
 import xml.etree.ElementTree as ET
 
 DOCS = "https://ourfuturehealth.gitbook.io/our-future-health"
@@ -528,6 +650,8 @@ ENTITY_COLS = ["entity", "name", "type", "primary_key_type", "coding_name", "is_
 GENETIC_COLS = ["Dataset", "name", "type", "category", "entity", "file", "file_name",
                 "coding_name", "level", "field_type", "vcf_field", "units", "values", "description"]
 XLSX = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+CURRENT = f"{DOCS}/data-releases/current-data-release.md"
+SHEETS = {"participant", "questionnaire", "genetic_data"}  # sheets every dictionary release so far has carried
 
 
 class NotFound(Exception):
@@ -548,6 +672,8 @@ def fetch(url, kind, tries=3):
     for attempt in range(tries):
         try:
             with urllib.request.urlopen(urllib.request.Request(url, headers=UA), timeout=60) as r:
+                if r.status != 200:
+                    raise RequestFailed(f"{url}: HTTP {r.status}, expected 200")
                 ctype = (r.headers.get("Content-Type") or "").split(";")[0].strip().lower()
                 length = r.headers.get("Content-Length")
                 body = r.read()
@@ -572,7 +698,7 @@ def fetch(url, kind, tries=3):
             raise RequestFailed(f"{url}: not a zip/xlsx body")
         return body, headers
     try:
-        text = body.decode("utf-8")
+        text = body.decode("utf-8-sig")  # drops a leading BOM, which would hide the checks below
     except UnicodeDecodeError as e:
         raise RequestFailed(f"{url}: not UTF-8 ({e})")
     if kind == "md":
@@ -603,8 +729,9 @@ def index(text=None):
             raise LayoutChanged(f"llms.txt line {n} not understood: {line[:80]!r}")
         rows.append({"title": m["title"].strip(), "url": m["url"],
                      "description": (m["desc"] or "").strip(), "depth": len(m["indent"]) // 2})
-    if not rows or not any(r["title"] == "Current data release" for r in rows):
-        raise LayoutChanged("llms.txt has no 'Current data release' entry")
+    cur = [r for r in rows if r["title"] == "Current data release"]
+    if len(cur) != 1 or cur[0]["url"] != CURRENT:
+        raise LayoutChanged(f"llms.txt: expected one 'Current data release' entry pointing to {CURRENT}")
     return rows
 
 
@@ -619,29 +746,65 @@ def page(url):
 def _date(day, month, year):
     if month not in MONTHS:
         raise LayoutChanged(f"unknown month {month!r}")
-    return f"{int(year):04d}-{MONTHS.index(month) + 1:02d}-{int(day):02d}"
+    try:
+        return datetime.date(int(year), MONTHS.index(month) + 1, int(day)).isoformat()
+    except ValueError as e:
+        raise LayoutChanged(f"impossible date {day} {month} {year}: {e}")
 
 
-COUNT = re.compile(r"^\* ([\d,]+) (participants? .+?)(?:&#x20;)?\s*$")
+BULLET = re.compile(r"^\s*[*-]\s+(.*)$")
+COUNT = re.compile(r"^(?:\*\*)?([\d,]+)(?:\*\*)? (participants? .+?)(?:&#x20;)?\s*$")  # Release 14 bolds the number
 
 
-def _counts(text, minimum=3):
-    out = [(int(m[1].replace(",", "")), m[2].strip()) for m in map(COUNT.match, text.splitlines()) if m]
+def _counts(lines, minimum=1):
+    """Every bullet in a block must be '<number> participants ...'; anything else raises. Returns label -> count."""
+    out = {}
+    for line in lines:
+        b = BULLET.match(line)
+        if not b:
+            continue
+        m = COUNT.match(b[1].strip())
+        if not m:
+            raise LayoutChanged(f"count bullet not understood: {line.strip()[:80]!r}")
+        label = m[2].split(",")[0].strip()  # the clause before any qualifier; the two pages word qualifiers differently
+        if label in out:
+            raise LayoutChanged(f"count label repeated: {label!r}")
+        out[label] = int(m[1].replace(",", ""))
     if len(out) < minimum:
-        raise LayoutChanged(f"expected participant-count bullets, found {len(out)}")
+        raise LayoutChanged(f"expected at least {minimum} participant-count bullets, found {len(out)}")
+    return out
+
+
+def _block(lines, start):
+    """Lines from start up to (not including) the next heading, horizontal rule or file embed."""
+    out = []
+    for line in lines[start:]:
+        if line.startswith("#") or line.strip() in ("***", "---") or line.startswith("{%"):
+            break
+        out.append(line)
     return out
 
 
 def current_release(text=None):
     """Release number, page URL, release date and headline counts from 'Current data release'."""
-    text = page(f"{DOCS}/data-releases/current-data-release.md") if text is None else text
-    m = re.search(r"The current data release is \[Release (\d+)\]\((https://[^)\s]+\.md)\) \(([A-Z][a-z]+) (\d{4})\)", text)
-    d = re.search(r"released on (?:the )?(\d{1,2})(?:st|nd|rd|th)? of ([A-Z][a-z]+) (\d{4})", text)
-    if not m or not d:
-        raise LayoutChanged("current-release page: release sentence or release date not found")
-    head = text.split("### [", 1)[0]  # headline section only, before the per-year lists
+    text = page(CURRENT) if text is None else text
+    lines = text.splitlines()
+    hits = [i for i, l in enumerate(lines) if re.search(r"The current data release is \[Release \d+\]", l)]
+    if len(hits) != 1:
+        raise LayoutChanged(f"current-release page: expected one release sentence, found {len(hits)}")
+    m = re.search(r"The current data release is \[Release (\d+)\]\((https://[^)\s]+\.md)\) \(([A-Z][a-z]+) (\d{4})\)", lines[hits[0]])
+    if not m:
+        raise LayoutChanged("current-release page: release sentence not in the expected form")
+    section = _block(lines, hits[0] + 1)
+    dates = [re.search(r"released on (?:the )?(\d{1,2})(?:st|nd|rd|th)? of ([A-Z][a-z]+) (\d{4})", l) for l in section]
+    dates = [d for d in dates if d]
+    if len(dates) != 1:
+        raise LayoutChanged(f"current-release section: expected one release date, found {len(dates)}")
+    released = _date(*dates[0].groups())
+    if (dates[0][2], dates[0][3]) != (m[3], m[4]):
+        raise LayoutChanged(f"release date {released} disagrees with the release month {m[3]} {m[4]}")
     return {"number": int(m[1]), "url": m[2], "month": f"{m[3]} {m[4]}",
-            "released": _date(*d.groups()), "counts": _counts(head)}
+            "released": released, "counts": _counts(section, minimum=3)}
 
 
 def release(number, rows=None):
@@ -650,24 +813,44 @@ def release(number, rows=None):
     hits = [r for r in rows if r["title"] == f"Release {number}"]
     if len(hits) != 1:
         raise NotFound(f"Release {number}: {len(hits)} index entries")
-    text = page(hits[0]["url"])
-    d = re.search(r"(?:available to researchers on|released on) (\d{1,2})(?:st|nd|rd|th)? (?:of )?([A-Z][a-z]+) (\d{4})", text)
+    lines = page(hits[0]["url"]).splitlines()
+    title = [i for i, l in enumerate(lines) if l.strip() == f"# Release {number}"]
+    if len(title) != 1:
+        raise LayoutChanged(f"Release {number}: page title not found")
+    intro = " ".join(_block(lines, title[0] + 1))
+    d = re.search(r"(?:available to researchers on|released on) (\d{1,2})(?:st|nd|rd|th)? (?:of )?([A-Z][a-z]+) (\d{4})", intro)
     if not d:
-        raise LayoutChanged(f"Release {number}: release date not found")
-    section = text.split("### What data is included", 1)
-    if len(section) != 2:
+        raise LayoutChanged(f"Release {number}: release date not in the page's opening line")
+    inc = [i for i, l in enumerate(lines) if l.startswith("### What data is included")]
+    if len(inc) != 1:
         raise LayoutChanged(f"Release {number}: no 'What data is included' section")
-    return {"number": number, "url": hits[0]["url"], "released": _date(*d.groups()),
-            "counts": _counts(section[1].split("\n#", 1)[0], minimum=0)}  # older pages state counts in prose
+    try:
+        counts = _counts(_block(lines, inc[0] + 1), minimum=0)
+    except LayoutChanged:
+        counts = None  # this page's bullets are not all "<number> participants ..." (Release 14): read it by hand
+    return {"number": number, "url": hits[0]["url"], "released": _date(*d.groups()), "counts": counts}
 
 
-def dictionary_link(html=None):
+class _Links(html.parser.HTMLParser):
+    """Collects href values of real <a> elements (comments and data-href are ignored by construction)."""
+    def __init__(self):
+        super().__init__()
+        self.hrefs = []
+
+    def handle_starttag(self, tag, attrs):
+        if tag == "a":
+            self.hrefs += [v for k, v in attrs if k == "href" and v]
+
+
+def dictionary_link(html_text=None):
     """(version, URL) of the data dictionary linked from the research site's Data and cohort page."""
-    html = fetch(DATA_PAGE, "html") if html is None else html
-    links = sorted(set(re.findall(r'href="(https://[^"]+/our_future_health_data_dictionary_v(\d+)\.xlsx)"', html)))
+    html_text = fetch(DATA_PAGE, "html") if html_text is None else html_text
+    p = _Links()
+    p.feed(html_text)
+    links = sorted({(int(m[2]), m[1]) for m in (re.fullmatch(r"(https://\S+/our_future_health_data_dictionary_v(\d+)\.xlsx)", h) for h in p.hrefs) if m})
     if len(links) != 1:
         raise LayoutChanged(f"expected one data-dictionary link, found {len(links)}")
-    return int(links[0][1]), links[0][0]
+    return links[0]
 
 
 def _sha(path):
@@ -678,35 +861,44 @@ def _sha(path):
     return h.hexdigest()
 
 
+def _valid(path):
+    """True if the file parses as a dictionary with the expected sheets."""
+    try:
+        return SHEETS <= {f["sheet"] for f in dictionary(path)}
+    except (LayoutChanged, zipfile.BadZipFile, KeyError, ET.ParseError, OSError):
+        return False
+
+
 def download(url, path):
-    """Save an xlsx once: verified against its sidecar on reuse, replaced atomically on refresh."""
+    """Save the dictionary once. Reused only if its digest matches and it parses; else fetched again.
+    A new copy is validated in full before it replaces anything."""
     side = path + ".sha256.json"
     if os.path.exists(path) and os.path.exists(side):
         try:
             meta = json.load(open(side))
             if (isinstance(meta, dict) and meta.get("url") == url and meta.get("size") == os.path.getsize(path)
-                    and meta.get("sha256") == _sha(path) and zipfile.is_zipfile(path)):
+                    and meta.get("sha256") == _sha(path) and _valid(path)):
                 return path
         except (ValueError, OSError):
             pass
     body, headers = fetch(url, "xlsx")
-    fd, tmp = tempfile.mkstemp(dir=os.path.dirname(os.path.abspath(path)), suffix=".part")
+    folder = os.path.dirname(os.path.abspath(path))
+    fd, tmp = tempfile.mkstemp(dir=folder, suffix=".part")
     tmp2 = None
     try:
         with os.fdopen(fd, "wb") as f:
             f.write(body)
-        with zipfile.ZipFile(tmp) as z:
-            if "xl/workbook.xml" not in z.namelist() or z.testzip() is not None:
-                raise RequestFailed(f"{url}: damaged workbook")
+        if not _valid(tmp):
+            raise RequestFailed(f"{url}: not a readable data dictionary")
         meta = {"url": url, "size": len(body), "sha256": hashlib.sha256(body).hexdigest(),
                 "etag": headers.get("etag"), "last_modified": headers.get("last-modified")}
-        fd2, tmp2 = tempfile.mkstemp(dir=os.path.dirname(os.path.abspath(path)), suffix=".json")
+        fd2, tmp2 = tempfile.mkstemp(dir=folder, suffix=".json")
         with os.fdopen(fd2, "w") as f:
             json.dump(meta, f)
+        # Workbook first, then its digest. If the second step fails, the digest no longer matches
+        # the workbook, so the next call fetches again: a mismatched pair is never reused.
         os.replace(tmp, path)
         os.replace(tmp2, side)
-    except zipfile.BadZipFile as e:
-        raise RequestFailed(f"{url}: not a valid workbook ({e})")
     finally:
         for t in (tmp, tmp2):
             if t and os.path.exists(t):
@@ -719,45 +911,84 @@ REL = "{http://schemas.openxmlformats.org/officeDocument/2006/relationships}"
 
 
 def _col(ref):
+    letters = re.match(r"[A-Z]+", ref or "")
+    if not letters:
+        raise LayoutChanged(f"cell without a column reference: {ref!r}")
     n = 0
-    for ch in re.match(r"[A-Z]+", ref).group():
+    for ch in letters.group():
         n = n * 26 + ord(ch) - 64
     return n - 1
 
 
+def _text(node):
+    """Visible text of a shared or inline string: plain <t> and rich-run <r><t>, never phonetic <rPh>."""
+    parts = [t.text or "" for t in node.findall(M + "t")]
+    parts += [t.text or "" for r in node.findall(M + "r") for t in r.findall(M + "t")]
+    return "".join(parts)
+
+
+DATE_FMTS = set(range(14, 23)) | {45, 46, 47}
+
+
+def _date_styles(z):
+    if "xl/styles.xml" not in z.namelist():
+        return set()
+    st = ET.fromstring(z.read("xl/styles.xml"))
+    custom = {int(n.get("numFmtId")) for n in st.iter(M + "numFmt")
+              if re.search(r"[dmy]", re.sub(r'"[^"]*"|\[[^]]*\]', "", n.get("formatCode") or ""), re.I)}
+    xfs = st.find(M + "cellXfs")
+    return {i for i, x in enumerate(xfs if xfs is not None else []) if int(x.get("numFmtId", 0)) in DATE_FMTS | custom}
+
+
+def _target(t):
+    return t.lstrip("/") if t.startswith("/") else "xl/" + t
+
+
 def dictionary(path):
-    """Every documented variable as a dict: sheet plus that sheet's header fields. Header layout is checked."""
+    """Every documented variable as a dict: sheet plus that sheet's header fields. Layout is checked:
+    a blank header, a value under no header, or an unknown header layout raises LayoutChanged."""
     with zipfile.ZipFile(path) as z:
-        shared = []
-        if "xl/sharedStrings.xml" in z.namelist():
-            shared = ["".join(t.text or "" for t in si.iter(M + "t"))
-                      for si in ET.fromstring(z.read("xl/sharedStrings.xml"))]
+        names = set(z.namelist())
+        shared = [_text(si) for si in ET.fromstring(z.read("xl/sharedStrings.xml"))] if "xl/sharedStrings.xml" in names else []
+        dates = _date_styles(z)
         rels = {r.get("Id"): r.get("Target") for r in ET.fromstring(z.read("xl/_rels/workbook.xml.rels"))}
         out = []
         for sheet in ET.fromstring(z.read("xl/workbook.xml")).find(M + "sheets"):
-            name = sheet.get("name")
+            name, rid = sheet.get("name"), sheet.get(REL + "id")
+            if rid not in rels or _target(rels[rid]) not in names:
+                raise LayoutChanged(f"sheet {name!r}: worksheet part not found")
             grid = []
-            for row in ET.fromstring(z.read("xl/" + rels[sheet.get(REL + "id")])).iter(M + "row"):
+            for row in ET.fromstring(z.read(_target(rels[rid]))).iter(M + "row"):
                 cells = {}
                 for c in row.findall(M + "c"):
                     v, t = c.find(M + "v"), c.get("t")
                     if t == "s" and v is not None:
                         val = shared[int(v.text)]
                     elif t == "inlineStr":
-                        val = "".join(x.text or "" for x in c.iter(M + "t"))
+                        isn = c.find(M + "is")
+                        val = _text(isn) if isn is not None else ""
+                    elif v is not None and c.get("s") and int(c.get("s")) in dates and t in (None, "n"):
+                        val = (datetime.date(1899, 12, 30) + datetime.timedelta(days=float(v.text))).isoformat()
                     else:
                         val = v.text if v is not None else None
                     cells[_col(c.get("r"))] = (val or "").strip()
-                grid.append([cells.get(i, "") for i in range(max(cells, default=-1) + 1)])
+                grid.append(cells)
             if name == "README":
                 continue
-            header = [h for h in grid[0] if h] if grid else []
+            head = grid[0] if grid else {}
+            used = sorted(k for k, v in head.items() if v)
+            if used != list(range(len(used))):
+                raise LayoutChanged(f"sheet {name!r}: blank or missing header cell")
+            header = [head[k] for k in used]
             if header not in (ENTITY_COLS, GENETIC_COLS):
                 raise LayoutChanged(f"sheet {name!r}: header {header[:4]}... not a known layout")
             for i, cells in enumerate(grid[1:], 2):
-                if not any(cells):
+                if not any(cells.values()):
                     continue
-                rec = dict(zip(header, cells + [""] * (len(header) - len(cells))))
+                stray = [k for k, v in cells.items() if v and k >= len(header)]
+                if stray:
+                    raise LayoutChanged(f"sheet {name!r} row {i}: value outside the header columns")
+                rec = {h: cells.get(k, "") for k, h in enumerate(header)}
                 if not rec["name"] or not rec["type"]:
                     raise LayoutChanged(f"sheet {name!r} row {i}: missing name or type")
                 rec["sheet"] = name
@@ -776,7 +1007,7 @@ def find(fields, entity=None, text=None):
 PYEOF
 cat > checks.py <<'PYEOF'
 """Try it checks for the our-future-health skill: live invariants, then stubbed failure paths."""
-import io, json, os, re, sys, tempfile, zipfile
+import datetime, io, json, os, re, sys, tempfile, zipfile
 import ofh
 
 ok = lambda msg: print("ok  ", msg)
@@ -804,14 +1035,20 @@ rows = ofh.index()
 cur = ofh.current_release()
 n = cur["number"]
 entry = [r for r in rows if r["title"] == f"Release {n}"]
-check(n >= 15 and re.fullmatch(r"\d{4}-\d{2}-\d{2}", cur["released"]), f"current release {n}, released {cur['released']}")
-check(all(r["url"].startswith(ofh.DOCS + "/") for r in rows) and len(entry) == 1 and entry[0]["url"] == cur["url"],
-      "every index link is on the docs site, and the index's Release entry is the page the current-release page names")
-check(len(cur["counts"]) >= 5 and any("genotype" in label for _, label in cur["counts"]),
-      f"{len(cur['counts'])} headline counts, one of them for genotype data")
+released = datetime.date.fromisoformat(cur["released"])
+check(n >= 15 and released >= datetime.date(2026, 12, 3) and cur["month"].endswith(str(released.year)),
+      f"current release {n}, released {cur['released']} (a real date, in the stated month)")
+check(all(r["url"].startswith(ofh.DOCS + "/") for r in rows) and len(entry) == 1 and entry[0]["url"] == cur["url"]
+      and [r["url"] for r in rows if r["title"] == "Current data release"] == [ofh.CURRENT],
+      "every index link is on the docs site; 'Current data release' and the Release entry point where expected")
+labels = ["participants with completed baseline health questionnaires", "participants with clinic measurements data",
+          "participants with genotype array data and imputed genotype data", "participants successfully linked to an NHS number"]
+check(all(cur["counts"].get(k, 0) > 0 for k in labels)
+      and cur["counts"][labels[2]] < cur["counts"][labels[1]] < cur["counts"][labels[0]],
+      f"{len(cur['counts'])} headline counts by label, genotype < clinic < questionnaire")
 rel = ofh.release(n, rows)
-check(rel["released"] == cur["released"] and {c for c, _ in rel["counts"]} == {c for c, _ in cur["counts"]},
-      "the release page carries the same date and the same headline counts")
+check(rel["released"] == cur["released"] and rel["counts"] == cur["counts"],
+      "the release page carries the same date and the same count under every label")
 expect(ofh.NotFound, lambda: ofh.page(f"{ofh.DOCS}/data-releases/2026-data-releases/release-99.md"),
        "a missing page (HTTP 200 'Page Not Found') raises NotFound")
 v, url = ofh.dictionary_link()
@@ -835,12 +1072,12 @@ real_fetch = ofh.fetch
 
 
 class Resp(io.BytesIO):
-    def __init__(self, body, ctype, length=None):
+    def __init__(self, body, ctype, length=None, status=200):
         super().__init__(body)
         self.headers = {"Content-Type": ctype}
         if length is not None:
             self.headers["Content-Length"] = str(length)
-        self.status = 200
+        self.status = status
 
     def __enter__(self):
         return self
@@ -866,16 +1103,32 @@ expect(ofh.RequestFailed, lambda: with_urlopen(Resp(b"<html><body>error</body></
        lambda: ofh.fetch(ofh.DOCS + "/x.md", "md")), "an HTML body labelled as Markdown raises RequestFailed")
 expect(ofh.RequestFailed, lambda: with_urlopen(Resp(b"# Release", "text/markdown", length=500),
        lambda: ofh.fetch(ofh.DOCS + "/x.md", "md")), "a truncated body raises RequestFailed")
+expect(ofh.RequestFailed, lambda: with_urlopen(Resp(b"# Our Future Health\n", "text/markdown", status=206),
+       lambda: ofh.fetch(ofh.DOCS + "/llms.txt", "md")), "a 206 partial response raises RequestFailed")
+expect(ofh.NotFound, lambda: with_urlopen(Resp("\ufeff# Page Not Found\n".encode(), "text/markdown"),
+       lambda: ofh.fetch(ofh.DOCS + "/x.md", "md")), "'Page Not Found' behind a BOM still raises NotFound")
+expect(ofh.RequestFailed, lambda: with_urlopen(Resp("\ufeff<html>x</html>".encode(), "text/markdown"),
+       lambda: ofh.fetch(ofh.DOCS + "/x.md", "md")), "HTML behind a BOM still raises RequestFailed")
 expect(ofh.RequestFailed, lambda: with_urlopen(Resp(b"not a zip", ofh.XLSX),
        lambda: ofh.fetch("https://example.org/d.xlsx", "xlsx")), "a non-zip body for an xlsx raises RequestFailed")
-good_index = "# Our Future Health\n\n## Pages\n\n- [Current data release](https://ourfuturehealth.gitbook.io/our-future-health/x.md): y\n"
+good_index = f"# Our Future Health\n\n## Pages\n\n- [Current data release]({ofh.CURRENT}): y\n"
 check(len(ofh.index(good_index)) == 1, "a minimal well-formed index parses")
 expect(ofh.LayoutChanged, lambda: ofh.index(good_index + "Something new\n"), "an unknown index line raises LayoutChanged")
 expect(ofh.LayoutChanged, lambda: ofh.index(good_index.replace("Current data release", "Releases")),
        "an index without 'Current data release' raises LayoutChanged")
-page_ok = ("The current data release is [Release 16](https://ourfuturehealth.gitbook.io/our-future-health/r.md) (May 2027).\n"
-           "It was released on 2nd of May 2027 and includes:\n\n* 1 participants a\n* 2 participants b\n* 3 participants c\n")
-check(ofh.current_release(page_ok)["released"] == "2027-05-02", "a well-formed current-release page parses")
+expect(ofh.LayoutChanged, lambda: ofh.index(good_index.replace(ofh.CURRENT, ofh.DOCS + "/welcome.md")),
+       "a 'Current data release' entry pointing elsewhere raises LayoutChanged")
+page_ok = ("Release 14 was released on 28th of May 2026.\n\n"
+           "The current data release is [Release 16](https://ourfuturehealth.gitbook.io/our-future-health/r.md) (May 2027).\n"
+           "It was released on 2nd of May 2027 and includes:\n\n* 1 participants a\n- 2 participants b\n* 3 participants c\n\n"
+           "### 2026 data releases\n\n* 9 participants in an older release\n")
+got = ofh.current_release(page_ok)
+check(got["released"] == "2027-05-02" and got["counts"] == {"participants a": 1, "participants b": 2, "participants c": 3},
+      "a current-release page parses: its own date, both bullet styles, nothing from later headings")
+expect(ofh.LayoutChanged, lambda: ofh.current_release(page_ok.replace("2nd of May", "31st of May").replace("(May 2027)", "(May 2027)").replace("31st of May 2027", "31st of June 2027").replace("(May 2027)", "(June 2027)")),
+       "an impossible release date (31 June) raises LayoutChanged")
+expect(ofh.LayoutChanged, lambda: ofh.current_release(page_ok.replace("* 3 participants c\n", "* 3 participants c\n* about three more participants\n")),
+       "a bullet that is not a count raises LayoutChanged (it is not skipped)")
 expect(ofh.LayoutChanged, lambda: ofh.current_release(page_ok.replace("current data release is", "latest is")),
        "a current-release page without the release sentence raises LayoutChanged")
 expect(ofh.LayoutChanged, lambda: ofh.current_release(page_ok.replace("* 3 participants c\n", "")),
@@ -884,21 +1137,27 @@ one = '<a href="https://a.storyblok.com/f/1/x/aa/our_future_health_data_dictiona
 check(ofh.dictionary_link(one) == (16, "https://a.storyblok.com/f/1/x/aa/our_future_health_data_dictionary_v16.xlsx"),
       "one dictionary link parses")
 expect(ofh.LayoutChanged, lambda: ofh.dictionary_link(""), "no dictionary link raises LayoutChanged")
+expect(ofh.LayoutChanged, lambda: ofh.dictionary_link("<!-- " + one + " -->"), "a commented-out link is not a dictionary link")
+expect(ofh.LayoutChanged, lambda: ofh.dictionary_link(one.replace("<a href=", "<span data-href=")), "a data-href attribute is not a dictionary link")
 expect(ofh.LayoutChanged, lambda: ofh.dictionary_link(one + one.replace("v16", "v17")),
        "two dictionary links raise LayoutChanged")
 expect(ValueError, lambda: ofh.page("https://example.org/x.md"), "page() refuses a URL off the docs site")
 
 
-def make_xlsx(path, header, rows):
-    cell = lambda ref, v: f'<c r="{ref}" t="inlineStr"><is><t>{v}</t></is></c>'
+def make_xlsx(path, header, rows, target="worksheets/sheet1.xml", extra_sheets=()):
+    cell = lambda ref, v: "" if v is None else f'<c r="{ref}" t="inlineStr"><is><t>{v}</t></is></c>'
     col = lambda i: chr(65 + i)
     body = "".join(f'<row r="{r + 1}">' + "".join(cell(f"{col(i)}{r + 1}", v) for i, v in enumerate(vals)) + "</row>"
                    for r, vals in enumerate([header] + rows))
+    sheets = '<sheet name="participant" sheetId="1" r:id="rId1"/>' + "".join(
+        f'<sheet name="{n}" sheetId="{i + 2}" r:id="rId{i + 2}"/>' for i, n in enumerate(extra_sheets))
+    relx = f'<Relationship Id="rId1" Target="{target}"/>' + "".join(
+        f'<Relationship Id="rId{i + 2}" Target="worksheets/sheet1.xml"/>' for i, _ in enumerate(extra_sheets))
     ns = 'xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"'
     with zipfile.ZipFile(path, "w") as z:
-        z.writestr("xl/workbook.xml", f'<workbook {ns}><sheets><sheet name="participant" sheetId="1" r:id="rId1"/></sheets></workbook>')
+        z.writestr("xl/workbook.xml", f'<workbook {ns}><sheets>{sheets}</sheets></workbook>')
         z.writestr("xl/_rels/workbook.xml.rels", '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
-                   '<Relationship Id="rId1" Target="worksheets/sheet1.xml"/></Relationships>')
+                   f'{relx}</Relationships>')
         z.writestr("xl/worksheets/sheet1.xml", f'<worksheet {ns}><sheetData>{body}</sheetData></worksheet>')
 
 
@@ -909,10 +1168,30 @@ make_xlsx(x, ofh.ENTITY_COLS[:-1] + ["notes"], [["participant", "PID", "string"]
 expect(ofh.LayoutChanged, lambda: ofh.dictionary(x), "a changed sheet header raises LayoutChanged")
 make_xlsx(x, ofh.ENTITY_COLS, [["participant", "", "string"]])
 expect(ofh.LayoutChanged, lambda: ofh.dictionary(x), "a variable row without a name raises LayoutChanged")
+make_xlsx(x, ofh.ENTITY_COLS[:3] + [None] + ofh.ENTITY_COLS[3:], [["participant", "PID", "string", "", "global"]])
+expect(ofh.LayoutChanged, lambda: ofh.dictionary(x), "a blank header cell raises (columns are never shifted)")
+make_xlsx(x, ofh.ENTITY_COLS, [["participant", "PID", "string", "global"] + [""] * 9], target="/xl/worksheets/sheet1.xml")
+check(ofh.dictionary(x)[0]["primary_key_type"] == "global", "an absolute worksheet target resolves")
+rich = os.path.join(work, "rich.xlsx")
+with zipfile.ZipFile(x) as zin, zipfile.ZipFile(rich, "w") as zout:
+    for item in zin.namelist():
+        data = zin.read(item)
+        if item.endswith("sheet1.xml"):
+            data = data.replace(b"<is><t>PID</t></is>", b"<is><r><t>P</t></r><r><t>ID</t></r><rPh sb=\"0\" eb=\"1\"><t>PHON</t></rPh></is>", 1)
+        zout.writestr(item, data)
+check([f["name"] for f in ofh.dictionary(rich)] == ["PID"], "rich-text runs join and phonetic runs are ignored")
 
-# cache: a corrupt cached copy is replaced; a failed refresh leaves the existing file alone
+# cache: only a full dictionary is cached; a corrupt copy is replaced; a failed refresh never leaves a usable bad pair
 target = os.path.join(work, "cache.xlsx")
-make_xlsx(target, ofh.ENTITY_COLS, [["participant", "PID", "string", "global"] + [""] * 9])
+make_xlsx(target, ofh.ENTITY_COLS, [["participant", "PID", "string", "global"] + [""] * 9],
+          extra_sheets=("questionnaire", "genetic_data_skip"))
+bad_layout = open(target, "rb").read()
+ofh.fetch = lambda u, kind, tries=3: (bad_layout, {})
+expect(ofh.RequestFailed, lambda: ofh.download("https://example.org/c.xlsx", target + ".new"),
+       "a workbook missing the expected sheets is refused before caching")
+check(not os.path.exists(target + ".new"), "and nothing is cached")
+real_valid = ofh._valid
+ofh._valid = lambda p: zipfile.is_zipfile(p)
 good = open(target, "rb").read()
 ofh.fetch = lambda u, kind, tries=3: (good, {"etag": "e1"})
 ofh.download("https://example.org/c.xlsx", target)
@@ -921,6 +1200,29 @@ with open(target, "r+b") as f:
     f.write(b"XX")
 ofh.download("https://example.org/c.xlsx", target)
 check(open(target, "rb").read() == good, "a corrupt cached copy (hash mismatch) is downloaded again")
+real_replace = ofh.os.replace
+calls = []
+
+
+def flaky(a, b):
+    calls.append(b)
+    if b.endswith(".sha256.json"):
+        raise OSError("stub: disk full on the second rename")
+    return real_replace(a, b)
+
+
+newer = good.replace(b"PID", b"PIX", 1)
+ofh.fetch = lambda u, kind, tries=3: (newer, {"etag": "e2"})
+ofh.os.replace = flaky
+expect(OSError, lambda: ofh.download("https://example.org/c2.xlsx", target), "a failure on the digest rename propagates")
+check(open(target, "rb").read() == newer and json.load(open(target + ".sha256.json"))["sha256"] != ofh._sha(target),
+      "it leaves the new workbook beside the old digest, a pair that no longer matches")
+ofh.os.replace = real_replace
+fetched = []
+ofh.fetch = lambda u, kind, tries=3: (fetched.append(u), (newer, {"etag": "e2"}))[1]
+ofh.download("https://example.org/c2.xlsx", target)
+check(fetched and json.load(open(target + ".sha256.json"))["sha256"] == ofh._sha(target),
+      "after a half-finished refresh the next call fetches again and the pair agrees")
 with open(target, "r+b") as f:
     f.seek(40)
     f.write(b"YY")
@@ -932,9 +1234,10 @@ def fail(*a, **k):
 
 
 ofh.fetch = fail
-expect(ofh.RequestFailed, lambda: ofh.download("https://example.org/c.xlsx", target), "a failed refresh raises RequestFailed")
-check(open(target, "rb").read() == damaged and not [p for p in os.listdir(work) if p.endswith((".part",))],
+expect(ofh.RequestFailed, lambda: ofh.download("https://example.org/c2.xlsx", target), "a failed refresh raises RequestFailed")
+check(open(target, "rb").read() == damaged and not [p for p in os.listdir(work) if p.endswith((".part", ".json")) and "sha256" not in p],
       "and leaves the existing file and no temp file behind")
+ofh._valid = real_valid
 ofh.fetch = real_fetch
 print("all checks passed")
 PYEOF
@@ -944,10 +1247,10 @@ PYTHONDONTWRITEBYTECODE=1 python3 -B checks.py
 Expected output (the release number, date and counts in the first lines are dated observations):
 
 ```text
-ok   current release 15, released 2026-12-03
-ok   every index link is on the docs site, and the index's Release entry is the page the current-release page names
-ok   7 headline counts, one of them for genotype data
-ok   the release page carries the same date and the same headline counts
+ok   current release 15, released 2026-12-03 (a real date, in the stated month)
+ok   every index link is on the docs site; 'Current data release' and the Release entry point where expected
+ok   7 headline counts by label, genotype < clinic < questionnaire
+ok   the release page carries the same date and the same count under every label
 ok   a missing page (HTTP 200 'Page Not Found') raises NotFound
 ok   the linked data dictionary is v15, matching release 15
 ok   1209 variables across 8 sheets
@@ -958,11 +1261,12 @@ ok   lipids_clinical_chemistry.TC is documented in mmol/L
 all checks passed
 ```
 
-Each guard in the helper was broken in turn (16 mutations: truncation, content type, zip magic,
-HTML labelled as Markdown, Page Not Found, unknown index line, missing current-release entry,
-missing release sentence, too few counts, more than one dictionary link, sheet header, nameless
-row, cache hash, deleting the cache before a refresh, the docs-URL guard and the release date).
-Try it failed on every one.
+Each guard in the helper was broken in turn (27 mutations, among them: HTTP 200 only, truncation,
+content type, zip magic, BOM stripping, HTML labelled as Markdown, Page Not Found, unknown index
+line, the current-release entry's path, real calendar dates, non-count bullets, `-` bullets, the
+section boundary, a date from the section's own sentence, real `<a href>` links only, a blank
+header cell, absolute worksheet targets, phonetic runs, validating before caching, the cache hash
+and deleting the cache before a refresh). Try it failed on every one.
 
 ## Sources
 
