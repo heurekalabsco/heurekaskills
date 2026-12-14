@@ -210,6 +210,8 @@ def _pages(path, key, params=None, body=None):
         q = dict(params or {}, limit=PAGE, page=page)
         status, doc = _json(f"{API}/{path}?{urllib.parse.urlencode(q)}", body)
         t = doc.get("total") if status == 200 and isinstance(doc, dict) else None
+        if isinstance(doc, dict) and doc.get("errors"):
+            raise AllianceError(f"{path} page {page}: the server reported errors: {doc['errors']}")
         if type(t) is not int or t < 0:
             raise AllianceError(f"{path} page {page}: HTTP {status}, no non-negative integer total")
         if total is None:
@@ -344,12 +346,19 @@ def diseases(curie, include_not=True):
         rows.append({
             "disease": r["object"]["curie"], "name": r["object"].get("name"), "relation": rel,
             "negated": "_not_" in f"_{rel}_", "via_orthology": "orthology" in rel,
-            "based_on": sorted(filter(None, (_ident(b) for b in r.get("basedOnGenes") or []))),
+            "based_on": _based_on(r, curie),
             "qualifiers": sorted(r.get("diseaseQualifiers") or []),
             "evidence": sorted((e["curie"], e.get("abbreviation")) for e in ev),
             "pmids": sorted({p.get("referencedCurie") for p in r.get("pubmedPublications") or [] if p.get("referencedCurie")}),
         })
     return rows
+
+
+def _based_on(r, curie):
+    ids = [_ident(b) for b in r.get("basedOnGenes") or []]
+    if any(not i for i in ids):
+        raise AllianceError(f"diseases {curie}: a basedOnGenes entry has no identifier")
+    return sorted(ids)
 
 
 def phenotypes(curie):
@@ -370,7 +379,10 @@ def phenotypes(curie):
             sid = _ident(s)
             if not sid:
                 raise AllianceError(f"phenotypes {curie}: annotation without a subject identifier")
-            terms = sorted(t["curie"] for t in a.get("phenotypeTerms") or [] if isinstance(t, dict) and t.get("curie"))
+            raw = a.get("phenotypeTerms") or []
+            if any(not isinstance(t, dict) or not t.get("curie") for t in raw):
+                raise AllianceError(f"phenotypes {curie}: a phenotype term has no curie")
+            terms = sorted(t["curie"] for t in raw)
             anns.append({"subject": sid, "subject_type": s.get("type"), "terms": terms})
         rows.append({"statement": r["phenotypeStatement"], "annotations": anns,
                      "terms": sorted({t for x in anns for t in x["terms"]})})
@@ -437,7 +449,7 @@ def fetch_file(meta, dest_dir="."):
 def read_tsv(path):
     """Header comment block (as a dict) and data rows of an Alliance bulk TSV."""
     meta, rows, header = {}, [], None
-    with gzip.open(path, "rt", encoding="utf-8", newline="") as f:
+    with gzip.open(path, "rt", encoding="utf-8") as f:   # universal newlines: CRLF and LF both parse
         for line in f:
             line = line.rstrip("\n")
             if line.startswith("#"):
@@ -728,6 +740,8 @@ def _pages(path, key, params=None, body=None):
         q = dict(params or {}, limit=PAGE, page=page)
         status, doc = _json(f"{API}/{path}?{urllib.parse.urlencode(q)}", body)
         t = doc.get("total") if status == 200 and isinstance(doc, dict) else None
+        if isinstance(doc, dict) and doc.get("errors"):
+            raise AllianceError(f"{path} page {page}: the server reported errors: {doc['errors']}")
         if type(t) is not int or t < 0:
             raise AllianceError(f"{path} page {page}: HTTP {status}, no non-negative integer total")
         if total is None:
@@ -862,12 +876,19 @@ def diseases(curie, include_not=True):
         rows.append({
             "disease": r["object"]["curie"], "name": r["object"].get("name"), "relation": rel,
             "negated": "_not_" in f"_{rel}_", "via_orthology": "orthology" in rel,
-            "based_on": sorted(filter(None, (_ident(b) for b in r.get("basedOnGenes") or []))),
+            "based_on": _based_on(r, curie),
             "qualifiers": sorted(r.get("diseaseQualifiers") or []),
             "evidence": sorted((e["curie"], e.get("abbreviation")) for e in ev),
             "pmids": sorted({p.get("referencedCurie") for p in r.get("pubmedPublications") or [] if p.get("referencedCurie")}),
         })
     return rows
+
+
+def _based_on(r, curie):
+    ids = [_ident(b) for b in r.get("basedOnGenes") or []]
+    if any(not i for i in ids):
+        raise AllianceError(f"diseases {curie}: a basedOnGenes entry has no identifier")
+    return sorted(ids)
 
 
 def phenotypes(curie):
@@ -888,7 +909,10 @@ def phenotypes(curie):
             sid = _ident(s)
             if not sid:
                 raise AllianceError(f"phenotypes {curie}: annotation without a subject identifier")
-            terms = sorted(t["curie"] for t in a.get("phenotypeTerms") or [] if isinstance(t, dict) and t.get("curie"))
+            raw = a.get("phenotypeTerms") or []
+            if any(not isinstance(t, dict) or not t.get("curie") for t in raw):
+                raise AllianceError(f"phenotypes {curie}: a phenotype term has no curie")
+            terms = sorted(t["curie"] for t in raw)
             anns.append({"subject": sid, "subject_type": s.get("type"), "terms": terms})
         rows.append({"statement": r["phenotypeStatement"], "annotations": anns,
                      "terms": sorted({t for x in anns for t in x["terms"]})})
@@ -955,7 +979,7 @@ def fetch_file(meta, dest_dir="."):
 def read_tsv(path):
     """Header comment block (as a dict) and data rows of an Alliance bulk TSV."""
     meta, rows, header = {}, [], None
-    with gzip.open(path, "rt", encoding="utf-8", newline="") as f:
+    with gzip.open(path, "rt", encoding="utf-8") as f:   # universal newlines: CRLF and LF both parse
         for line in f:
             line = line.rstrip("\n")
             if line.startswith("#"):
@@ -1114,6 +1138,21 @@ stub(G, page(1, [{"uniqueId": "p", "subject": {"primaryExternalId": "MGI:1"}, "p
 p = a.phenotypes("MGI:1")[0]; a._request = real
 check([(x["subject"], x["terms"]) for x in p["annotations"]] == [("MGI:10", ["MP:1"]), ("WB:var", ["MP:2"])],
       "each term stays with its own subject, and modInternalId identifies a subject")
+
+stub(G, J({"total": 0, "errors": ["search backend unavailable"]}))
+raises(a.AllianceError, lambda: a.orthologs("MGI:1", "all"), "an answer carrying errors is a failure, even with total 0")
+stub(G, page(1, [{"uniqueId": "p", "subject": {"primaryExternalId": "MGI:1"}, "phenotypeStatement": "s",
+                  "primaryAnnotations": [{"phenotypeAnnotationSubject": {"primaryExternalId": "MGI:10"}, "phenotypeTerms": [{"name": "no curie"}]}]}]))
+raises(a.AllianceError, lambda: a.phenotypes("MGI:1"), "a phenotype term without a curie is refused, not dropped")
+it2 = iter([G, J({"total": 1, "results": [{"uniqueId": "d", "subject": {"primaryExternalId": "MGI:1"}, "object": {"curie": "DOID:1"},
+             "generatedRelationString": "is_implicated_in", "basedOnGenes": [{"geneSymbol": {"displayText": "X"}}]}]})])
+a._request = lambda url, body=None, tries=4: next(it2)
+raises(a.AllianceError, lambda: a.diseases("MGI:1"), "a basedOnGenes entry without an id is refused, not dropped")
+crlf = "#Data type: Orthology\r\nGene1ID\tIsBestRevScore\r\nHGNC:1\tYes\r\n"
+with gzip.open("crlf.tsv.gz", "wt", newline="") as f:
+    f.write(crlf)
+_, hdr, rws = a.read_tsv("crlf.tsv.gz")
+check(hdr == ["Gene1ID", "IsBestRevScore"] and rws[0]["IsBestRevScore"] == "Yes", "a CRLF file parses without stray carriage returns")
 
 # --- bulk file guards
 os.makedirs("bad", exist_ok=True)
