@@ -9,7 +9,7 @@ tags: [public-data, epigenomics, gene-regulation, chip-seq, atac-seq]
 covers: [chip-atlas, chipatlas, chip-seq, atac-seq, dnase-seq, bisulfite-seq, wgbs, peak calling, macs2, narrowpeak, transcription factor binding, histone modification, chromatin accessibility, dna methylation, srx, sra experiment, target genes, colocalization, enrichment analysis, diff analysis, antigen, cell type, hg38, mm10, dbcls, peak browser, bigwig]
 papers: [PMID:30413482, PMID:35325188, PMID:38749504]
 access: [open]
-datasets: ["https://chip-atlas.org/data/exp_metadata.json?expid=SRX018625", https://chip-atlas.dbcls.jp/data/hg38/eachData/bed05/SRX018625.05.bed, https://chip-atlas.dbcls.jp/data/hg38/eachData/bed20/SRX018625.20.bed, https://chip-atlas.dbcls.jp/data/hg38/target/HNF4A.1.tsv, https://chip-atlas.dbcls.jp/data/metadata/antigenList.tab]
+datasets: ["https://chip-atlas.org/data/exp_metadata.json?expid=SRX018625", https://chip-atlas.dbcls.jp/data/hg38/eachData/bed05/SRX018625.05.bed, https://chip-atlas.dbcls.jp/data/hg38/eachData/bed20/SRX018625.20.bed, https://chip-atlas.dbcls.jp/data/hg38/target/HNF4A.1.tsv, https://chip-atlas.dbcls.jp/data/metadata/antigenList.tab, https://hgdownload.soe.ucsc.edu/goldenPath/hg38/bigZips/hg38.chrom.sizes]
 allowed-tools: Read, Write, Edit, Bash
 verified:
   date: 2026-12-14
@@ -46,7 +46,9 @@ What ChIP-Atlas adds next to the registry's neighbours:
 
 ChIP-Atlas states on its home page that "all data and analysis tools provided by ChIP-Atlas are
 licensed under CC-BY 4.0" and that attribution should be made to its publication. The source code
-is MIT. The underlying reads remain the submitters' public SRA, ENA and DDBJ deposits.
+is MIT. The underlying reads remain the submitters' public SRA, ENA and DDBJ deposits. The
+target-gene tables embed STRING v10 scores; if you use that column, also cite STRING (see the
+`string` skill for its terms and citation).
 
 ## The data model
 
@@ -61,16 +63,23 @@ is MIT. The underlying reads remain the submitters' public SRA, ENA and DDBJ dep
   `Input control`, `ATAC-Seq`, `DNase-seq`, `Bisulfite-Seq`, plus `Unclassified`,
   `No description` and `Annotation tracks`. The last three are not in the documentation's list
   but are in the data. Antigen names are exact and case-sensitive (`HNF4A`, not `hnf4a`).
-- **Thresholds** are file suffixes: `05`, `10` and `20` mean MACS2 q < 1e-5, 1e-10 and 1e-20. The
+- **Thresholds** are file suffixes: `05`, `10` and `20` mean MACS2 q < 1e-5, 1e-10 and 1e-20,
+  strictly: MACS2 2.1 keeps positions whose score is strictly above the cutoff, so every peak's
+  −log10 q is greater than 5, 10 or 20. No peak at exactly the boundary was seen in the files
+  checked (SRX018625: lowest −log10 q 6.12, 12.00, 24.25), and the helper rejects one. The
   Enrichment Analysis API uses MACS2 scores instead (50, 100, 200, 500, where score = −10 ×
   log10 q).
 - **Per-experiment peak files are 10-column MACS2 narrowPeak**, measured 2026-12-14: chrom,
   start, end, name (`SRX018625.05_peak_1`), score (int(−10 × log10 q)), `.`, fold enrichment,
   −log10 p, −log10 q, summit offset. The documentation still describes them as BED4, so
-  validate the columns rather than trusting either.
+  validate the columns rather than trusting either. The helper also requires finite numbers, a
+  `.` strand, a summit inside the interval, and an end no greater than the chromosome's length in
+  UCSC's `chrom.sizes` for that assembly. TAIR12 has no UCSC `chrom.sizes`, so its coordinates are
+  not bounds-checked.
 - **`readInfo`** for ChIP/ATAC/DNase-seq is reads, % mapped, % duplicates, and the number of
   peaks at q < 1e-5. That count equals the line count of the experiment's `05` peak file, which
-  makes it a free completeness check.
+  makes it a free completeness check: pass it as `expected=`. A zero-byte peak file is treated as
+  a failed download unless you pass `expected=0`.
 - **Not found looks like an empty answer.** The metadata route answers an unrecorded id with
   HTTP 200 and `[]`; the data host answers a missing file with 404. The site's `/data/search`
   route returned zero hits for every query tried on 2026-12-14 (`GATA2`, `HNF4A`, `SRX018625`),
@@ -93,14 +102,16 @@ cat > chipatlas.py <<'PYEOF'
 Standard library only. Every lookup ends one of three ways: a validated result, NotFound
 (ChIP-Atlas has no such record or file), or RequestFailed (no usable answer).
 """
-import http.client, json, os, re, tempfile, time, urllib.error, urllib.parse, urllib.request
+import hashlib, http.client, json, math, os, re, tempfile, time, urllib.error, urllib.parse, urllib.request
 
 SITE = "https://chip-atlas.org"
 DATA = "https://chip-atlas.dbcls.jp/data"
 UA = "heurekaskills-chip-atlas/1.0 (+https://heurekaskills.com/chip-atlas/)"
+UCSC = "https://hgdownload.soe.ucsc.edu/goldenPath/{g}/bigZips/{g}.chrom.sizes"
 
-GENOMES = {"hg38", "hg19", "mm10", "mm9", "rn6", "dm6", "dm3", "ce11", "ce10", "sacCer3", "TAIR12"}
-THRESHOLDS = {"05": 5, "10": 10, "20": 20}          # file suffix -> minimum -log10(MACS2 q)
+UCSC_GENOMES = {"hg38", "hg19", "mm10", "mm9", "rn6", "dm6", "dm3", "ce11", "ce10", "sacCer3"}
+GENOMES = UCSC_GENOMES | {"TAIR12"}      # TAIR12 has no UCSC chrom.sizes: coordinates not bounds-checked
+THRESHOLDS = {"05": 5, "10": 10, "20": 20}          # file suffix -> -log10(MACS2 q) must exceed this
 DISTANCES = {1, 5, 10}                              # target genes: kb either side of the TSS
 EXP_ID = re.compile(r"^[SED]RX\d+$")
 TRACK_ID = re.compile(r"^(?:[SED]RX\d+|ATT[0-9A-Za-z]+)$")   # antigenList also lists annotation tracks (ATT...)
@@ -125,7 +136,7 @@ def _check(exp_id=None, genome=None, threshold=None):
         raise ValueError(f"threshold must be one of {sorted(THRESHOLDS)}, got {threshold!r}")
 
 
-def fetch(url, data=None, tries=3, timeout=120):
+def fetch(url, data=None, tries=3, timeout=120, need_length=False):
     """Body of a 200 response. A 404 raises NotFound; anything else unusable raises RequestFailed."""
     last = "no attempt"
     for attempt in range(tries):
@@ -136,6 +147,8 @@ def fetch(url, data=None, tries=3, timeout=120):
                     raise RequestFailed(f"{url}: HTTP {r.status}")
                 body = r.read()
                 size = r.headers.get("Content-Length")
+                if size is None and need_length:
+                    raise RequestFailed(f"{url}: no Content-Length, so truncation cannot be detected")
                 if size is not None and int(size) != len(body):
                     raise http.client.IncompleteRead(body, int(size) - len(body))
                 return body
@@ -169,6 +182,8 @@ def experiment(exp_id, genome):
             raise RequestFailed(f"{exp_id}: record lacks {missing}")
         if r["expid"] != exp_id:
             raise RequestFailed(f"asked for {exp_id}, got a record for {r['expid']}")
+        if r["genome"] not in GENOMES:
+            raise RequestFailed(f"{exp_id}: record has assembly {r['genome']!r}")
     match = [r for r in rows if r["genome"] == genome]
     if not match:
         raise NotFound(f"{exp_id} has no {genome} processing; it has {sorted(r['genome'] for r in rows)}")
@@ -189,14 +204,37 @@ def read_info(record):
         raise RequestFailed(f"readInfo is not numeric: {record['readInfo']!r}") from None
 
 
-def _parse_peaks(body, exp_id, threshold):
+def chrom_sizes(genome, cache="chip-atlas-cache"):
+    """UCSC chromosome lengths for an assembly ChIP-Atlas shares with UCSC."""
+    _check(genome=genome)
+    if genome not in UCSC_GENOMES:
+        raise ValueError(f"{genome} has no UCSC chrom.sizes")
+    def parse(body):
+        sizes = {}
+        for line in body.decode("ascii").splitlines():
+            f = line.split("\t")
+            if len(f) != 2 or not f[1].isdigit():
+                raise RequestFailed(f"{genome}.chrom.sizes: malformed line {line[:60]!r}")
+            sizes[f[0]] = int(f[1])
+        if len(sizes) < 3:
+            raise RequestFailed(f"{genome}.chrom.sizes: only {len(sizes)} chromosomes")
+        return sizes
+    os.makedirs(cache, exist_ok=True)
+    return _cached(UCSC.format(g=genome), os.path.join(cache, f"{genome}.chrom.sizes"), parse)
+
+
+def _parse_peaks(body, exp_id, threshold, sizes=None, expected=None):
     """Validate a per-experiment MACS2 narrowPeak file; return its rows."""
     try:
         text = body.decode("ascii")
     except UnicodeDecodeError:
         raise RequestFailed(f"{exp_id}: peak file is not text") from None
+    if not text and expected != 0:
+        raise RequestFailed(f"{exp_id}: empty peak file (pass expected=0 only if the metadata says no peaks)")
     floor, prefix, out = THRESHOLDS[threshold], f"{exp_id}.{threshold}_peak_", []
-    for n, line in enumerate(text.splitlines(), 1):
+    for n, line in enumerate(text.split("\n"), 1):
+        if not line or line.startswith(("track", "browser", "#")):
+            continue
         f = line.split("\t")
         if len(f) != 10:
             raise RequestFailed(f"peak line {n}: {len(f)} columns, expected 10")
@@ -205,39 +243,48 @@ def _parse_peaks(body, exp_id, threshold):
             fold, p, q = float(f[6]), float(f[7]), float(f[8])
         except ValueError:
             raise RequestFailed(f"peak line {n}: non-numeric field") from None
-        if not f[0] or not 0 <= start < end or not f[3].startswith(prefix):
-            raise RequestFailed(f"peak line {n}: bad interval or name {f[3]!r}")
-        if q < floor:
-            raise RequestFailed(f"peak line {n}: -log10 q {q} below the {threshold} threshold")
+        if not all(math.isfinite(x) for x in (fold, p, q)):
+            raise RequestFailed(f"peak line {n}: non-finite value")
+        if not f[0] or not 0 <= start < end or not f[3].startswith(prefix) or f[5] != ".":
+            raise RequestFailed(f"peak line {n}: bad interval, name {f[3]!r} or strand {f[5]!r}")
+        if not 0 <= summit < end - start:
+            raise RequestFailed(f"peak line {n}: summit offset {summit} outside the interval")
+        if sizes is not None and (f[0] not in sizes or end > sizes[f[0]]):
+            raise RequestFailed(f"peak line {n}: {f[0]}:{end} is not inside this assembly")
+        if q <= floor:                          # MACS2 keeps scores strictly above the cutoff
+            raise RequestFailed(f"peak line {n}: -log10 q {q} not above the {threshold} threshold")
         out.append((f[0], start, end, score, fold, p, q, summit))
+    if expected is not None and len(out) != expected:
+        raise RequestFailed(f"{exp_id}: {len(out)} peaks, metadata reports {expected}")
     return out
 
 
-def _cached(url, path, parse, timeout=120):
-    """Parse the cached copy if it has its recorded size and parses; otherwise fetch, parse, store."""
-    meta = path + ".size"
+def _cached(url, path, parse, timeout=120, need_length=False):
+    """Reuse the cached copy only if its size and sha256 match the record made at download and it parses."""
+    meta = path + ".json"
     if os.path.exists(path) and os.path.exists(meta):
         try:
             with open(meta) as fh:
-                size = int(fh.read())
+                rec = json.load(fh)
             with open(path, "rb") as fh:
                 body = fh.read()
-            if len(body) == size:
+            if len(body) == rec["size"] and hashlib.sha256(body).hexdigest() == rec["sha256"]:
                 return parse(body)
-        except (RequestFailed, ValueError, OSError):
+        except (RequestFailed, ValueError, KeyError, TypeError, OSError):
             pass
-    for stale in (path, meta):                  # missing, short or unparsable: fetch again
+    for stale in (path, meta):                  # missing, altered or unparsable: fetch again
         if os.path.exists(stale):
             os.remove(stale)
-    body = fetch(url, timeout=timeout)
+    body = fetch(url, timeout=timeout, need_length=need_length)
     rows = parse(body)
-    fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path) or ".", suffix=".part")
+    d = os.path.dirname(path) or "."
+    fd, tmp = tempfile.mkstemp(dir=d, suffix=".part")
     try:
         with os.fdopen(fd, "wb") as fh:
             fh.write(body)
         os.replace(tmp, path)
         with open(meta, "w") as fh:
-            fh.write(str(len(body)))
+            json.dump({"url": url, "size": len(body), "sha256": hashlib.sha256(body).hexdigest()}, fh)
     except BaseException:
         if os.path.exists(tmp):
             os.remove(tmp)
@@ -245,13 +292,18 @@ def _cached(url, path, parse, timeout=120):
     return rows
 
 
-def peaks(exp_id, genome, threshold="05", cache="chip-atlas-cache"):
-    """MACS2 peaks of one experiment at one q-value threshold, cached after validation."""
+def peaks(exp_id, genome, threshold="05", expected=None, cache="chip-atlas-cache"):
+    """MACS2 peaks of one experiment at one q-value threshold, checked against the assembly.
+
+    expected: the peak count the metadata reports (readInfo's last field is the 05 count);
+    when given, a different count raises RequestFailed.
+    """
     _check(exp_id, genome, threshold)
+    sizes = chrom_sizes(genome, cache) if genome in UCSC_GENOMES else None
     os.makedirs(cache, exist_ok=True)
     return _cached(f"{DATA}/{genome}/eachData/bed{threshold}/{exp_id}.{threshold}.bed",
                    os.path.join(cache, f"{genome}.{exp_id}.{threshold}.bed"),
-                   lambda body: _parse_peaks(body, exp_id, threshold))
+                   lambda body: _parse_peaks(body, exp_id, threshold, sizes, expected))
 
 
 def target_genes(antigen, genome, distance=5):
@@ -273,6 +325,8 @@ def target_genes(antigen, genome, distance=5):
     if not experiments or not all(EXP_ID.match(c.split("|")[0]) for c in experiments):
         raise RequestFailed(f"{antigen}: experiment columns are not experiment ids")
     rows = {}
+    if len(lines) < 2:
+        raise RequestFailed(f"{antigen}: target table has a header and no genes")
     for n, line in enumerate(lines[1:], 2):
         f = line.split("\t")
         if len(f) != len(head):
@@ -282,6 +336,10 @@ def target_genes(antigen, genome, distance=5):
                           "string": float(f[-1])}
         except ValueError:
             raise RequestFailed(f"{antigen}: line {n} is not numeric") from None
+    first = experiments[0].split("|")[0]       # the file names neither assembly nor window: check one column
+    rec = experiment(first, genome)
+    if rec["agSubClass"] != antigen:
+        raise RequestFailed(f"{antigen}: column {first} is {rec['agSubClass']} on {genome}")
     return experiments, rows
 
 
@@ -314,7 +372,7 @@ def antigen_experiments(antigen, genome, cache="chip-atlas-cache"):
     _check(genome=genome)
     os.makedirs(cache, exist_ok=True)
     rows = _cached(f"{DATA}/metadata/antigenList.tab", os.path.join(cache, "antigenList.tab"),
-                   _parse_antigen_list, timeout=600)
+                   _parse_antigen_list, timeout=600, need_length=True)
     hits = {cls: ids for g, cls, ag, ids in rows if g == genome and ag == antigen}
     if not hits:
         raise NotFound(f"no {genome} experiments for antigen {antigen!r} (names are exact and case-sensitive)")
@@ -354,9 +412,9 @@ holds the curated cell-type description. Join on `expid` and `genome`, never on 
 ```python
 import chipatlas as ca
 
-p05 = ca.peaks("SRX018625", "hg38", "05")
-p20 = ca.peaks("SRX018625", "hg38", "20")
 info = ca.read_info(ca.experiment("SRX018625", "hg38"))
+p05 = ca.peaks("SRX018625", "hg38", "05", expected=info["peaks_q05"])
+p20 = ca.peaks("SRX018625", "hg38", "20")
 print(len(p05), "peaks at q<1e-5 (readInfo says", info["peaks_q05"], ")")
 print(len(p20), "peaks at q<1e-20; weakest -log10 q:", min(r[6] for r in p20))
 print(p05[0])
@@ -374,9 +432,19 @@ calls; a q < 1e-20 peak is not guaranteed to have the same boundaries as its q <
 
 ## Target genes and colocalization
 
-A target-gene table lists, for one antigen and assembly, each gene's MACS2 score within ±1, ±5 or
-±10 kb of its TSS in every experiment for that antigen. The `Average` column is the mean over the
-experiments, and the last column is STRING's protein–gene interaction score.
+A target-gene table lists, for one antigen and assembly, each protein-coding gene (UCSC refFlat
+TSSs) against every `TFs and others` experiment for that antigen, using peaks at q < 1e-5. Each
+cell is the highest MACS2 score among that experiment's peaks within ±1, ±5 or ±10 kb of the TSS,
+and 0 when it has none there (ChIP-Atlas documentation, section 5). `Average` is the mean of those
+cells over all the experiments, zeros included; this was checked on all 13,902 genes of the hg38
+HNF4A ±1 kb table. The last column, `STRING`, is a STRING v10 action score: it is non-zero only
+when STRING records the antigen's protein acting on the gene's expression (mode `expression`,
+antigen as the acting partner). It is a protein-association score, not a binding measurement, and
+it is not part of `Average`.
+
+The file names neither its assembly nor its window, which come only from the URL. The helper
+checks that the table has gene rows and that its first experiment column is recorded for this
+antigen on this assembly; it cannot check the window from the content.
 
 ```python
 import chipatlas as ca
@@ -477,7 +545,8 @@ Rows for `Annotation tracks` list track ids (`ATT…`), not experiments.
 ## Try it
 
 **Data:** live ChIP-Atlas (CC BY 4.0): the HNF4A ChIP-seq experiment SRX018625 in Hep G2 cells
-(hg38), its peak files at two thresholds, and the hg38 HNF4A target-gene table. Also an id that
+(hg38), its peak files at two thresholds, the hg38 HNF4A target-gene table, the antigen list
+(11 MB), and UCSC's hg38 `chrom.sizes`. Also an id that
 was never issued, and stubbed responses for the failure paths. **Run:** the block writes its own
 copy of the helper in a fresh directory and checks it; it takes a few minutes at the data host's
 speed. **Expect:** the invariants hold across releases. The two dated counts are observed values;
@@ -491,14 +560,16 @@ cat > chipatlas.py <<'PYEOF'
 Standard library only. Every lookup ends one of three ways: a validated result, NotFound
 (ChIP-Atlas has no such record or file), or RequestFailed (no usable answer).
 """
-import http.client, json, os, re, tempfile, time, urllib.error, urllib.parse, urllib.request
+import hashlib, http.client, json, math, os, re, tempfile, time, urllib.error, urllib.parse, urllib.request
 
 SITE = "https://chip-atlas.org"
 DATA = "https://chip-atlas.dbcls.jp/data"
 UA = "heurekaskills-chip-atlas/1.0 (+https://heurekaskills.com/chip-atlas/)"
+UCSC = "https://hgdownload.soe.ucsc.edu/goldenPath/{g}/bigZips/{g}.chrom.sizes"
 
-GENOMES = {"hg38", "hg19", "mm10", "mm9", "rn6", "dm6", "dm3", "ce11", "ce10", "sacCer3", "TAIR12"}
-THRESHOLDS = {"05": 5, "10": 10, "20": 20}          # file suffix -> minimum -log10(MACS2 q)
+UCSC_GENOMES = {"hg38", "hg19", "mm10", "mm9", "rn6", "dm6", "dm3", "ce11", "ce10", "sacCer3"}
+GENOMES = UCSC_GENOMES | {"TAIR12"}      # TAIR12 has no UCSC chrom.sizes: coordinates not bounds-checked
+THRESHOLDS = {"05": 5, "10": 10, "20": 20}          # file suffix -> -log10(MACS2 q) must exceed this
 DISTANCES = {1, 5, 10}                              # target genes: kb either side of the TSS
 EXP_ID = re.compile(r"^[SED]RX\d+$")
 TRACK_ID = re.compile(r"^(?:[SED]RX\d+|ATT[0-9A-Za-z]+)$")   # antigenList also lists annotation tracks (ATT...)
@@ -523,7 +594,7 @@ def _check(exp_id=None, genome=None, threshold=None):
         raise ValueError(f"threshold must be one of {sorted(THRESHOLDS)}, got {threshold!r}")
 
 
-def fetch(url, data=None, tries=3, timeout=120):
+def fetch(url, data=None, tries=3, timeout=120, need_length=False):
     """Body of a 200 response. A 404 raises NotFound; anything else unusable raises RequestFailed."""
     last = "no attempt"
     for attempt in range(tries):
@@ -534,6 +605,8 @@ def fetch(url, data=None, tries=3, timeout=120):
                     raise RequestFailed(f"{url}: HTTP {r.status}")
                 body = r.read()
                 size = r.headers.get("Content-Length")
+                if size is None and need_length:
+                    raise RequestFailed(f"{url}: no Content-Length, so truncation cannot be detected")
                 if size is not None and int(size) != len(body):
                     raise http.client.IncompleteRead(body, int(size) - len(body))
                 return body
@@ -567,6 +640,8 @@ def experiment(exp_id, genome):
             raise RequestFailed(f"{exp_id}: record lacks {missing}")
         if r["expid"] != exp_id:
             raise RequestFailed(f"asked for {exp_id}, got a record for {r['expid']}")
+        if r["genome"] not in GENOMES:
+            raise RequestFailed(f"{exp_id}: record has assembly {r['genome']!r}")
     match = [r for r in rows if r["genome"] == genome]
     if not match:
         raise NotFound(f"{exp_id} has no {genome} processing; it has {sorted(r['genome'] for r in rows)}")
@@ -587,14 +662,37 @@ def read_info(record):
         raise RequestFailed(f"readInfo is not numeric: {record['readInfo']!r}") from None
 
 
-def _parse_peaks(body, exp_id, threshold):
+def chrom_sizes(genome, cache="chip-atlas-cache"):
+    """UCSC chromosome lengths for an assembly ChIP-Atlas shares with UCSC."""
+    _check(genome=genome)
+    if genome not in UCSC_GENOMES:
+        raise ValueError(f"{genome} has no UCSC chrom.sizes")
+    def parse(body):
+        sizes = {}
+        for line in body.decode("ascii").splitlines():
+            f = line.split("\t")
+            if len(f) != 2 or not f[1].isdigit():
+                raise RequestFailed(f"{genome}.chrom.sizes: malformed line {line[:60]!r}")
+            sizes[f[0]] = int(f[1])
+        if len(sizes) < 3:
+            raise RequestFailed(f"{genome}.chrom.sizes: only {len(sizes)} chromosomes")
+        return sizes
+    os.makedirs(cache, exist_ok=True)
+    return _cached(UCSC.format(g=genome), os.path.join(cache, f"{genome}.chrom.sizes"), parse)
+
+
+def _parse_peaks(body, exp_id, threshold, sizes=None, expected=None):
     """Validate a per-experiment MACS2 narrowPeak file; return its rows."""
     try:
         text = body.decode("ascii")
     except UnicodeDecodeError:
         raise RequestFailed(f"{exp_id}: peak file is not text") from None
+    if not text and expected != 0:
+        raise RequestFailed(f"{exp_id}: empty peak file (pass expected=0 only if the metadata says no peaks)")
     floor, prefix, out = THRESHOLDS[threshold], f"{exp_id}.{threshold}_peak_", []
-    for n, line in enumerate(text.splitlines(), 1):
+    for n, line in enumerate(text.split("\n"), 1):
+        if not line or line.startswith(("track", "browser", "#")):
+            continue
         f = line.split("\t")
         if len(f) != 10:
             raise RequestFailed(f"peak line {n}: {len(f)} columns, expected 10")
@@ -603,39 +701,48 @@ def _parse_peaks(body, exp_id, threshold):
             fold, p, q = float(f[6]), float(f[7]), float(f[8])
         except ValueError:
             raise RequestFailed(f"peak line {n}: non-numeric field") from None
-        if not f[0] or not 0 <= start < end or not f[3].startswith(prefix):
-            raise RequestFailed(f"peak line {n}: bad interval or name {f[3]!r}")
-        if q < floor:
-            raise RequestFailed(f"peak line {n}: -log10 q {q} below the {threshold} threshold")
+        if not all(math.isfinite(x) for x in (fold, p, q)):
+            raise RequestFailed(f"peak line {n}: non-finite value")
+        if not f[0] or not 0 <= start < end or not f[3].startswith(prefix) or f[5] != ".":
+            raise RequestFailed(f"peak line {n}: bad interval, name {f[3]!r} or strand {f[5]!r}")
+        if not 0 <= summit < end - start:
+            raise RequestFailed(f"peak line {n}: summit offset {summit} outside the interval")
+        if sizes is not None and (f[0] not in sizes or end > sizes[f[0]]):
+            raise RequestFailed(f"peak line {n}: {f[0]}:{end} is not inside this assembly")
+        if q <= floor:                          # MACS2 keeps scores strictly above the cutoff
+            raise RequestFailed(f"peak line {n}: -log10 q {q} not above the {threshold} threshold")
         out.append((f[0], start, end, score, fold, p, q, summit))
+    if expected is not None and len(out) != expected:
+        raise RequestFailed(f"{exp_id}: {len(out)} peaks, metadata reports {expected}")
     return out
 
 
-def _cached(url, path, parse, timeout=120):
-    """Parse the cached copy if it has its recorded size and parses; otherwise fetch, parse, store."""
-    meta = path + ".size"
+def _cached(url, path, parse, timeout=120, need_length=False):
+    """Reuse the cached copy only if its size and sha256 match the record made at download and it parses."""
+    meta = path + ".json"
     if os.path.exists(path) and os.path.exists(meta):
         try:
             with open(meta) as fh:
-                size = int(fh.read())
+                rec = json.load(fh)
             with open(path, "rb") as fh:
                 body = fh.read()
-            if len(body) == size:
+            if len(body) == rec["size"] and hashlib.sha256(body).hexdigest() == rec["sha256"]:
                 return parse(body)
-        except (RequestFailed, ValueError, OSError):
+        except (RequestFailed, ValueError, KeyError, TypeError, OSError):
             pass
-    for stale in (path, meta):                  # missing, short or unparsable: fetch again
+    for stale in (path, meta):                  # missing, altered or unparsable: fetch again
         if os.path.exists(stale):
             os.remove(stale)
-    body = fetch(url, timeout=timeout)
+    body = fetch(url, timeout=timeout, need_length=need_length)
     rows = parse(body)
-    fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path) or ".", suffix=".part")
+    d = os.path.dirname(path) or "."
+    fd, tmp = tempfile.mkstemp(dir=d, suffix=".part")
     try:
         with os.fdopen(fd, "wb") as fh:
             fh.write(body)
         os.replace(tmp, path)
         with open(meta, "w") as fh:
-            fh.write(str(len(body)))
+            json.dump({"url": url, "size": len(body), "sha256": hashlib.sha256(body).hexdigest()}, fh)
     except BaseException:
         if os.path.exists(tmp):
             os.remove(tmp)
@@ -643,13 +750,18 @@ def _cached(url, path, parse, timeout=120):
     return rows
 
 
-def peaks(exp_id, genome, threshold="05", cache="chip-atlas-cache"):
-    """MACS2 peaks of one experiment at one q-value threshold, cached after validation."""
+def peaks(exp_id, genome, threshold="05", expected=None, cache="chip-atlas-cache"):
+    """MACS2 peaks of one experiment at one q-value threshold, checked against the assembly.
+
+    expected: the peak count the metadata reports (readInfo's last field is the 05 count);
+    when given, a different count raises RequestFailed.
+    """
     _check(exp_id, genome, threshold)
+    sizes = chrom_sizes(genome, cache) if genome in UCSC_GENOMES else None
     os.makedirs(cache, exist_ok=True)
     return _cached(f"{DATA}/{genome}/eachData/bed{threshold}/{exp_id}.{threshold}.bed",
                    os.path.join(cache, f"{genome}.{exp_id}.{threshold}.bed"),
-                   lambda body: _parse_peaks(body, exp_id, threshold))
+                   lambda body: _parse_peaks(body, exp_id, threshold, sizes, expected))
 
 
 def target_genes(antigen, genome, distance=5):
@@ -671,6 +783,8 @@ def target_genes(antigen, genome, distance=5):
     if not experiments or not all(EXP_ID.match(c.split("|")[0]) for c in experiments):
         raise RequestFailed(f"{antigen}: experiment columns are not experiment ids")
     rows = {}
+    if len(lines) < 2:
+        raise RequestFailed(f"{antigen}: target table has a header and no genes")
     for n, line in enumerate(lines[1:], 2):
         f = line.split("\t")
         if len(f) != len(head):
@@ -680,6 +794,10 @@ def target_genes(antigen, genome, distance=5):
                           "string": float(f[-1])}
         except ValueError:
             raise RequestFailed(f"{antigen}: line {n} is not numeric") from None
+    first = experiments[0].split("|")[0]       # the file names neither assembly nor window: check one column
+    rec = experiment(first, genome)
+    if rec["agSubClass"] != antigen:
+        raise RequestFailed(f"{antigen}: column {first} is {rec['agSubClass']} on {genome}")
     return experiments, rows
 
 
@@ -712,7 +830,7 @@ def antigen_experiments(antigen, genome, cache="chip-atlas-cache"):
     _check(genome=genome)
     os.makedirs(cache, exist_ok=True)
     rows = _cached(f"{DATA}/metadata/antigenList.tab", os.path.join(cache, "antigenList.tab"),
-                   _parse_antigen_list, timeout=600)
+                   _parse_antigen_list, timeout=600, need_length=True)
     hits = {cls: ids for g, cls, ag, ids in rows if g == genome and ag == antigen}
     if not hits:
         raise NotFound(f"no {genome} experiments for antigen {antigen!r} (names are exact and case-sensitive)")
@@ -746,14 +864,23 @@ raises(ca.NotFound, lambda: ca.experiment("SRX018625", "mm10"), "an assembly it 
 raises(ca.NotFound, lambda: ca.experiment("SRX999999999", "hg38"), "an id ChIP-Atlas never recorded", "has no record")
 raises(ValueError, lambda: ca.peaks("SRX018625", "GRCh38", "05"), "an assembly name ChIP-Atlas does not use")
 raises(ValueError, lambda: ca.peaks("SRX018625", "hg38", "07"), "a threshold that does not exist")
-p05, p20 = ca.peaks("SRX018625", "hg38", "05"), ca.peaks("SRX018625", "hg38", "20")
-check(len(p05) == ca.read_info(rec)["peaks_q05"], "q<1e-5 peak count equals readInfo's count")
-check(0 < len(p20) < len(p05) and min(r[6] for r in p20) >= 20, "q<1e-20 peaks are fewer and all have -log10 q >= 20")
+p05 = ca.peaks("SRX018625", "hg38", "05", expected=ca.read_info(rec)["peaks_q05"])
+p20 = ca.peaks("SRX018625", "hg38", "20")
+check(len(p05) > 1000, "q<1e-5 peak count equals readInfo's count, and is non-trivial")
+check(0 < len(p20) < len(p05) and min(r[6] for r in p20) > 20, "q<1e-20 peaks are fewer and all have -log10 q > 20")
+raises(ca.RequestFailed, lambda: ca.peaks("SRX018625", "hg38", "05", expected=len(p05) + 1), "a peak count that disagrees with the metadata")
 raises(ca.NotFound, lambda: ca.peaks("SRX999999999", "hg38", "05"), "a peak file that does not exist")
 exps, genes = ca.target_genes("HNF4A", "hg38", 1)
 check("SRX018625|Hep_G2" in exps, "SRX018625 is a column of the HNF4A target-gene table")
+check(len(genes) > 10000, "the target-gene table has more than 10,000 genes")
 check(all(abs(sum(v["scores"]) / len(v["scores"]) - v["average"]) < 0.005 for v in genes.values()),
-      "every gene's Average is the mean of its experiment scores")
+      "every gene's Average is the mean of its experiment scores, zeros included")
+check(any(v["average"] > 0 for v in genes.values()) and any(0 in v["scores"] for v in genes.values()),
+      "the table has bound genes and experiments with no peak near a gene")
+hits = ca.antigen_experiments("HNF4A", "hg38")
+check(set(hits) == {"TFs and others"} and "SRX018625" in hits["TFs and others"], "the antigen list has SRX018625 under HNF4A")
+check(set(hits["TFs and others"]) == {c.split("|")[0] for c in exps},
+      "the antigen list's HNF4A experiments are exactly the target table's columns")
 print(f"observed 2026-12-14: {len(p05)} peaks at 05 and {len(p20)} at 20 for SRX018625; "
       f"{len(genes)} genes x {len(exps)} experiments for HNF4A (6122, 710, 13902 x 80 then)")
 
@@ -788,15 +915,31 @@ check(len(ca._parse_peaks(row.encode(), "SRX018625", "05")) == 1, "stub: a well-
 raises(ca.RequestFailed, lambda: ca._parse_peaks(row.rsplit("\t", 1)[0].encode(), "SRX018625", "05"), "stub: a 9-column peak line")
 raises(ca.RequestFailed, lambda: ca._parse_peaks(row.replace("12.5", "4.2").encode(), "SRX018625", "05"), "stub: a peak below the file's threshold")
 raises(ca.RequestFailed, lambda: ca._parse_peaks(row.replace("SRX018625.05", "SRX018626.05").encode(), "SRX018625", "05"), "stub: a peak named for another experiment")
+raises(ca.RequestFailed, lambda: ca._parse_peaks(row.replace("12.5", "5.0").encode(), "SRX018625", "05"), "stub: a peak exactly at the threshold")
+raises(ca.RequestFailed, lambda: ca._parse_peaks(row.replace("12.5", "nan").encode(), "SRX018625", "05"), "stub: a non-finite -log10 q")
+raises(ca.RequestFailed, lambda: ca._parse_peaks(row.replace("\t.\t", "\t+\t").encode(), "SRX018625", "05"), "stub: a strand other than '.'")
+raises(ca.RequestFailed, lambda: ca._parse_peaks(row.replace("\t5", "\t50").encode(), "SRX018625", "05"), "stub: a summit outside the interval")
+sizes = ca.chrom_sizes("hg38")
+raises(ca.RequestFailed, lambda: ca._parse_peaks(row.replace("\t20\t", f"\t{sizes['chr1'] + 10}\t").encode(), "SRX018625", "05", sizes), "stub: a peak past the end of hg38 chr1")
+check(len(ca._parse_peaks(("track type=narrowPeak\n" + row).encode(), "SRX018625", "05", sizes)) == 1, "stub: a UCSC track line is skipped")
+raises(ca.RequestFailed, lambda: ca._parse_peaks(b"", "SRX018625", "05"), "stub: a zero-byte peak file")
+check(ca._parse_peaks(b"", "SRX018625", "05", expected=0) == [], "stub: a zero-byte file is accepted only when the metadata says no peaks")
+stub(good.replace(b'"genome":"hg38"', b'"genome":""')); raises(ca.RequestFailed, lambda: ca.experiment("SRX018625", "hg38"), "stub: a record with a blank assembly")
+stub(b"Target_genes\tHNF4A|Average\tSRX018625|Hep_G2\tSTRING\n"); raises(ca.RequestFailed, lambda: ca.target_genes("HNF4A", "hg38", 1), "stub: a header-only target table", "no genes")
 lst = "Genome\tAntigen_class\tAntigen\tNum_data\tID\n" + "hg38\tHistone\tH3K4me3\t2\tSRX1,SRX2\n" * 1000
 check(len(ca._parse_antigen_list(lst.encode())) == 1000, "stub: a well-formed antigen list is accepted")
 raises(ca.RequestFailed, lambda: ca._parse_antigen_list(lst.replace("\t2\t", "\t3\t").encode()), "stub: an antigen-list count that disagrees with its ids")
 ca.urllib.request.urlopen = real_urlopen
+ca.peaks("SRX018625", "hg38", "05")        # the mismatched-count check above evicted the cached copy
 path = "chip-atlas-cache/hg38.SRX018625.05.bed"
 body = open(path, "rb").read(); lines = body.splitlines(keepends=True)
 open(path, "wb").write(b"".join(lines[: len(lines) // 2]))   # cut at a line boundary: still parses
 check(len(ca.peaks("SRX018625", "hg38", "05")) == len(p05) and len(open(path, "rb").read()) == len(body),
       "a cached peak file cut short at a line boundary is fetched again")
+first = lines[0].split(b"\t"); altered = b"\t".join([first[0], str(int(first[1]) + 1).encode()] + first[2:])
+open(path, "wb").write(altered + body[len(lines[0]):])           # same size, one coordinate changed
+check(len(open(path, "rb").read()) == len(body) and ca.peaks("SRX018625", "hg38", "05")[0] == p05[0],
+      "a same-size altered cache is caught by its sha256 and fetched again")
 print("all checks passed")
 EOF
 ```
