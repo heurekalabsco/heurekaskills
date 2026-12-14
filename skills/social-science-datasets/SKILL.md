@@ -59,12 +59,16 @@ roles:
 
 - `section`: a heading. `Contents` and `Acknowledgments` are navigation, so their lines are skipped
   with that reason. The title, the introduction before the first section, `---` rules and the closing
-  disclaimer are skipped with their reasons too.
+  disclaimer are skipped with their reasons too. A bullet before the first section raises rather than
+  being skipped as introduction.
 - **HTML comments are skipped.** The README keeps drafts in comments (commented-out entries, and two
   draft sections, `Music` and `Media and Text`); they are not part of the published list.
-- A bullet is a **source entry** if it is top-level or starts with a link. A deeper bullet that starts
+- A bullet is a **source entry** if it is top-level or starts with a link (a bold-wrapped link,
+  `**[Name](url)**`, counts). A deeper bullet that starts
   with a link (for example `New York City` under "City-level crime data") is its own entry, with the
   group as its `parent`. A deeper bullet without a leading link is a **note** on the entry above it.
+- The name is split from the description at the first ` - ` outside any link's text, so a dash
+  inside a linked title stays part of the name.
 - An entry keeps **every link** on its line and in its notes, with URLs containing balanced
   parentheses kept whole. `url` is the first link that is not an in-page cross-reference.
 - `years` and `access_note` come from `Years:` and `Access:` on the entry's own line or its own notes,
@@ -104,7 +108,7 @@ def fetch(url, tries=3):
             with urllib.request.urlopen(req, timeout=60) as r:
                 if r.status != 200:
                     raise RequestFailed(f"{url}: HTTP {r.status}")
-                return r.read(), r.headers.get("Content-Type", "")
+                return r.read(), r.headers.get("Content-Type", ""), r.geturl()
         except urllib.error.HTTPError as e:
             if e.code < 500 and e.code != 429:
                 raise RequestFailed(f"{url}: HTTP {e.code}") from None
@@ -134,7 +138,7 @@ def readme(path="compendium-README.md"):
             data = f.read()
         if hashlib.sha256(data).hexdigest() == README_SHA256:
             return data.decode("utf-8")
-    data, _ = fetch(README_URL)
+    data, _, _ = fetch(README_URL)
     got = hashlib.sha256(data).hexdigest()
     if got != README_SHA256:
         raise RequestFailed(f"README at {PIN[:12]} has sha256 {got[:16]}…, expected {README_SHA256[:16]}…")
@@ -165,6 +169,24 @@ def plain(text):
     return text.strip()
 
 SEP = re.compile(r"\s+[-–—]\s+")
+BOLD = re.compile(r"^(\*\*|__)(\[.*?\]\(.*?\))\1")
+
+def unbold(body):
+    """`**[x](u)** rest` -> `[x](u) rest`: a bold-wrapped leading link is still a leading link."""
+    m = BOLD.match(body)
+    return m.group(2) + body[m.end():] if m else body
+
+def split_title(body):
+    """Name and description, split at the first ' - ' that is outside any link's text."""
+    ls, masked = links(body), body
+    for k, (t, u) in enumerate(ls):
+        masked = masked.replace(f"[{t}]({u})", f"\x00{k}\x00", 1)
+    parts = SEP.split(masked, maxsplit=1)
+    def restore(x):
+        for k, (t, u) in enumerate(ls):
+            x = x.replace(f"\x00{k}\x00", t)
+        return x.strip()
+    return restore(parts[0]), restore(parts[1]) if len(parts) > 1 else ""
 FIELDS = re.compile(r"\b(Years|Access)\s*:\s*", re.I)
 def fields(text):
     """Years and Access values, each read to the end of its field: up to ';', the next field label, or the line end."""
@@ -206,6 +228,8 @@ def classify(text):
             out.append((n, "skip", "rule"))
             continue
         if not seen_section:
+            if BULLET.match(line):
+                raise LayoutChanged(f"line {n}: a bullet before the first section: {line[:80]!r}")
             out.append((n, "skip", "preamble"))
             continue
         if section.lower() in NON_DATA:
@@ -244,19 +268,19 @@ def parse(text):
         if role != "bullet":
             continue
         indent, body = p
+        body = unbold(body)
         while stack and stack[-1][0] >= indent:
             stack.pop()
         is_source = indent == 0 or body.startswith("[") or not stack
         if is_source:
             ls = links(body)
-            head = SEP.split(plain(body), maxsplit=1)
-            name = head[0].strip()
+            name, desc = split_title(body)
             if not name:
                 raise LayoutChanged(f"line {n}: source bullet with no name")
             first = next((u for _, u in ls if not u.startswith("#")), None)   # anchors are cross-references
             e = {"line": n, "section": section, "subsection": sub, "name": name,
                  "parent": stack[-1][1]["name"] if stack else None,
-                 "url": first, "links": [u for _, u in ls], "description": head[1].strip() if len(head) > 1 else "",
+                 "url": first, "links": [u for _, u in ls], "description": desc,
                  "notes": [], **{"years": None, "access_note": None}}
             f = fields(plain(body))
             e["years"], e["access_note"] = f.get("years"), f.get("access")
@@ -305,13 +329,48 @@ def licence_class(name):
         return "restricted"
     return "check-terms"
 
+DEED = re.compile(r"^https?://creativecommons\.org/(?:licenses/([a-z-]+)/(\d\.\d)(/igo)?|publicdomain/(zero|mark)/1\.0)/?(?:legalcode[.\w-]*)?/?$", re.I)
+def licence_id(name=None, url=None):
+    """A canonical id ('cc-by-4.0', 'cc0-1.0', 'cc-by-3.0-igo', …) from a licence name or a Creative
+    Commons deed URL; None when the text names no licence this function recognises."""
+    if url is not None:
+        m = DEED.match(url.strip()) if isinstance(url, str) else None
+        if not m:
+            return None
+        if m.group(4):
+            return "cc0-1.0" if m.group(4).lower() == "zero" else "pdm-1.0"
+        return f"cc-{m.group(1).lower()}-{m.group(2)}" + ("-igo" if m.group(3) else "")
+    n = re.sub(r"\s+", " ", str(name or "")).strip().lower()
+    n = n.replace("creative commons ", "cc ").replace(" universal", "")
+    m = re.fullmatch(r"cc0(?:[ -]1\.0)?", n)
+    if m:
+        return "cc0-1.0"
+    m = re.fullmatch(r"cc[ -]by((?:-(?:sa|nc|nd))*)[ -](\d\.\d)((?:[ -]igo)?)", n)
+    if m:
+        return f"cc-by{m.group(1)}-{m.group(2)}" + ("-igo" if m.group(3) else "")
+    return None
+
+def combined_class(name, url):
+    """Name and terms URL together. When the URL is a Creative Commons deed it must name the same licence
+    as the name, or the source is check-terms (restricted if the URL is NC or ND). Any other URL, such as
+    a provider's terms page, names no licence and can neither confirm nor contradict the name."""
+    by_name, by_url = licence_class(name), licence_id(url=url)
+    if by_url is None:
+        return by_name, "name only"
+    url_class = "restricted" if re.search(r"-(nc|nd)\b", by_url) else "open"
+    if url_class == "restricted":
+        return "restricted", "URL is non-commercial or no-derivatives"
+    if licence_id(name=name) == by_url:
+        return by_name, "name and URL agree"
+    return "check-terms", "name and URL disagree"
+
 INDICATOR = re.compile(r"^https://api\.ourworldindata\.org/v1/indicators/(\d+)\.metadata\.json$")
 Q = "v=1&csvType=full&useColumnShortNames=true"
 
 def owid_origins(slug):
     """Licence of every source behind an Our World in Data chart, from OWID's own metadata.
     Checks that the chart is the one asked for and that each indicator record is the one linked."""
-    body, _ = fetch(f"https://ourworldindata.org/grapher/{urllib.parse.quote(slug)}.metadata.json?{Q}")
+    body, _, _ = fetch(f"https://ourworldindata.org/grapher/{urllib.parse.quote(slug)}.metadata.json?{Q}")
     try:
         meta = json.loads(body)
         cols, url = meta["columns"], meta["chart"]["originalChartUrl"]
@@ -328,7 +387,7 @@ def owid_origins(slug):
         if not m:
             raise RequestFailed(f"{slug}/{short}: fullMetadata is not an OWID indicator URL")
         ind = int(m.group(1))
-        body, _ = fetch(m.group(0))
+        body, _, _ = fetch(m.group(0))
         try:
             rec = json.loads(body)
             rid, origins = rec["id"], rec["origins"]
@@ -347,14 +406,22 @@ def owid_origins(slug):
             name = (lic or {}).get("name")
             if name is not None and not isinstance(name, str):
                 raise RequestFailed(f"{slug}/{short}: licence name is {type(name).__name__}, not text")
+            terms = (lic or {}).get("url")
+            if terms is not None and not isinstance(terms, str):
+                raise RequestFailed(f"{slug}/{short}: licence URL is {type(terms).__name__}, not text")
+            cls, basis = combined_class(name, terms)
             out.append({"column": short, "indicator": ind, "producer": o.get("producer"),
-                        "licence": name, "terms": (lic or {}).get("url"), "class": licence_class(name)})
+                        "licence": name, "terms": terms, "class": cls, "basis": basis})
     return out
 
 CODE = re.compile(r"^(|[A-Z]{3}|OWID_[A-Z0-9_]+)$")
-def owid_csv(slug, path):
-    """Download one OWID chart's full CSV, parse every row strictly, and only then save it."""
-    body, ctype = fetch(f"https://ourworldindata.org/grapher/{urllib.parse.quote(slug)}.csv?{Q}")
+def owid_csv(slug, path, columns):
+    """Download one OWID chart's full CSV, parse every row strictly, and only then save it.
+    `columns` are the value columns owid_origins verified for this chart; the CSV must carry exactly those."""
+    want = f"https://ourworldindata.org/grapher/{urllib.parse.quote(slug)}.csv"
+    body, ctype, final = fetch(f"{want}?{Q}")
+    if final.split("?", 1)[0] != want:
+        raise RequestFailed(f"{slug}: CSV request ended at {final!r}, not this chart")
     if "csv" not in ctype.lower():
         raise RequestFailed(f"{slug}: expected CSV, got {ctype!r}")
     try:
@@ -363,12 +430,22 @@ def owid_csv(slug, path):
         raise RequestFailed(f"{slug}: CSV does not parse: {e}") from None
     if len(rows) < 2 or rows[0][:3] != ["entity", "code", "year"] or len(rows[0]) < 4:
         raise RequestFailed(f"{slug}: unexpected CSV header {rows[0][:5] if rows else None}")
-    width = len(rows[0])
+    width, header = len(rows[0]), rows[0]
+    if len(set(header)) != width:
+        raise RequestFailed(f"{slug}: duplicate column names in {header}")
+    if sorted(header[3:]) != sorted(columns):
+        raise RequestFailed(f"{slug}: CSV columns {header[3:]} are not the verified indicator columns {sorted(columns)}")
+    seen = set()
     for k, r in enumerate(rows[1:], 2):
         if len(r) != width:
             raise RequestFailed(f"{slug}: row {k} has {len(r)} fields, header has {width}")
         if not r[0] or not CODE.match(r[1]) or not re.fullmatch(r"-?\d{1,4}", r[2]) or not -10000 <= int(r[2]) <= 2100:
             raise RequestFailed(f"{slug}: row {k} has a bad entity, code or year: {r[:3]}")
+        if any('"' in f for f in r):
+            raise RequestFailed(f"{slug}: row {k} has a stray quote character")
+        if tuple(r[:3]) in seen:
+            raise RequestFailed(f"{slug}: row {k} repeats entity, code and year {r[:3]}")
+        seen.add(tuple(r[:3]))
         for v in r[3:]:
             try:
                 ok = not v or math.isfinite(float(v))
@@ -438,6 +515,11 @@ and a class:
   only") or an unknown version, and a publisher's own terms; read them
 - `unknown`: no licence recorded
 
+When the terms URL is a Creative Commons deed, it must name the same licence as the name, or the
+source is `check-terms` (`restricted` if the deed is NC or ND); `basis` says which applied. A terms URL
+that is a provider's own page (all 11 for life-expectancy are) names no licence, so the class rests on
+the name alone and `basis` is `name only`: read the page before relying on it.
+
 ```python
 import socsci
 
@@ -466,14 +548,18 @@ matters, confirm them on each source's page.
 | An OWID chart's full CSV, e.g. `life-expectancy.csv` | about 0.6 MB, 21,565 rows | per source; see above |
 
 Both are written to a temporary file and renamed into place only after they pass their check: the
-README by its SHA-256, the CSV by its header and row widths. A cached README that fails its hash is
-deleted and fetched again.
+README by its SHA-256; the CSV by checking that the request ended at that chart's CSV, that its value
+columns are exactly the indicator columns `owid_origins` verified, and by a strict parse of every row
+(unique column names, column count, entity code, integer year in range, finite numbers, no stray quotes,
+no repeated entity-year). A cached README that fails its hash is replaced by a fresh copy only once that
+copy verifies; a bad download never deletes or overwrites the existing file.
 
 ```python
 import socsci
 
 socsci.readme("compendium-README.md")                      # pinned, hash-checked
-header, n = socsci.owid_csv("life-expectancy", "life-expectancy.csv")
+cols = sorted({o["column"] for o in socsci.owid_origins("life-expectancy")})   # the verified value columns
+header, n = socsci.owid_csv("life-expectancy", "life-expectancy.csv", cols)
 print("compendium README saved;", "life-expectancy.csv:", n, "rows, columns", header)
 ```
 
@@ -492,8 +578,8 @@ Runs in a fresh temporary directory and writes everything it needs. It checks th
 exactly (189 entries, 163 top-level and 26 nested, 37 sections, 11 without a link, 21 access notes,
 and the ATUS, MTUS, Los Angeles and QWI entries field by field), checks the parser and licence rules on
 small inputs, routes the life-expectancy chart to its sources' licences through indicator 1118466,
-downloads its CSV and checks World's 1950 row, then checks 14 failure paths with the network stubbed
-and the cache behaviour with a corrupted copy present. Twenty-one deliberately broken copies of the
+downloads its CSV and checks World's 1950 row, then checks 20 failure paths with the network stubbed
+and the cache behaviour with a corrupted copy present. Twenty-four deliberately broken copies of the
 helper were each caught on 2026-12-14.
 
 ```bash
@@ -520,7 +606,7 @@ def fetch(url, tries=3):
             with urllib.request.urlopen(req, timeout=60) as r:
                 if r.status != 200:
                     raise RequestFailed(f"{url}: HTTP {r.status}")
-                return r.read(), r.headers.get("Content-Type", "")
+                return r.read(), r.headers.get("Content-Type", ""), r.geturl()
         except urllib.error.HTTPError as e:
             if e.code < 500 and e.code != 429:
                 raise RequestFailed(f"{url}: HTTP {e.code}") from None
@@ -550,7 +636,7 @@ def readme(path="compendium-README.md"):
             data = f.read()
         if hashlib.sha256(data).hexdigest() == README_SHA256:
             return data.decode("utf-8")
-    data, _ = fetch(README_URL)
+    data, _, _ = fetch(README_URL)
     got = hashlib.sha256(data).hexdigest()
     if got != README_SHA256:
         raise RequestFailed(f"README at {PIN[:12]} has sha256 {got[:16]}…, expected {README_SHA256[:16]}…")
@@ -581,6 +667,24 @@ def plain(text):
     return text.strip()
 
 SEP = re.compile(r"\s+[-–—]\s+")
+BOLD = re.compile(r"^(\*\*|__)(\[.*?\]\(.*?\))\1")
+
+def unbold(body):
+    """`**[x](u)** rest` -> `[x](u) rest`: a bold-wrapped leading link is still a leading link."""
+    m = BOLD.match(body)
+    return m.group(2) + body[m.end():] if m else body
+
+def split_title(body):
+    """Name and description, split at the first ' - ' that is outside any link's text."""
+    ls, masked = links(body), body
+    for k, (t, u) in enumerate(ls):
+        masked = masked.replace(f"[{t}]({u})", f"\x00{k}\x00", 1)
+    parts = SEP.split(masked, maxsplit=1)
+    def restore(x):
+        for k, (t, u) in enumerate(ls):
+            x = x.replace(f"\x00{k}\x00", t)
+        return x.strip()
+    return restore(parts[0]), restore(parts[1]) if len(parts) > 1 else ""
 FIELDS = re.compile(r"\b(Years|Access)\s*:\s*", re.I)
 def fields(text):
     """Years and Access values, each read to the end of its field: up to ';', the next field label, or the line end."""
@@ -622,6 +726,8 @@ def classify(text):
             out.append((n, "skip", "rule"))
             continue
         if not seen_section:
+            if BULLET.match(line):
+                raise LayoutChanged(f"line {n}: a bullet before the first section: {line[:80]!r}")
             out.append((n, "skip", "preamble"))
             continue
         if section.lower() in NON_DATA:
@@ -660,19 +766,19 @@ def parse(text):
         if role != "bullet":
             continue
         indent, body = p
+        body = unbold(body)
         while stack and stack[-1][0] >= indent:
             stack.pop()
         is_source = indent == 0 or body.startswith("[") or not stack
         if is_source:
             ls = links(body)
-            head = SEP.split(plain(body), maxsplit=1)
-            name = head[0].strip()
+            name, desc = split_title(body)
             if not name:
                 raise LayoutChanged(f"line {n}: source bullet with no name")
             first = next((u for _, u in ls if not u.startswith("#")), None)   # anchors are cross-references
             e = {"line": n, "section": section, "subsection": sub, "name": name,
                  "parent": stack[-1][1]["name"] if stack else None,
-                 "url": first, "links": [u for _, u in ls], "description": head[1].strip() if len(head) > 1 else "",
+                 "url": first, "links": [u for _, u in ls], "description": desc,
                  "notes": [], **{"years": None, "access_note": None}}
             f = fields(plain(body))
             e["years"], e["access_note"] = f.get("years"), f.get("access")
@@ -721,13 +827,48 @@ def licence_class(name):
         return "restricted"
     return "check-terms"
 
+DEED = re.compile(r"^https?://creativecommons\.org/(?:licenses/([a-z-]+)/(\d\.\d)(/igo)?|publicdomain/(zero|mark)/1\.0)/?(?:legalcode[.\w-]*)?/?$", re.I)
+def licence_id(name=None, url=None):
+    """A canonical id ('cc-by-4.0', 'cc0-1.0', 'cc-by-3.0-igo', …) from a licence name or a Creative
+    Commons deed URL; None when the text names no licence this function recognises."""
+    if url is not None:
+        m = DEED.match(url.strip()) if isinstance(url, str) else None
+        if not m:
+            return None
+        if m.group(4):
+            return "cc0-1.0" if m.group(4).lower() == "zero" else "pdm-1.0"
+        return f"cc-{m.group(1).lower()}-{m.group(2)}" + ("-igo" if m.group(3) else "")
+    n = re.sub(r"\s+", " ", str(name or "")).strip().lower()
+    n = n.replace("creative commons ", "cc ").replace(" universal", "")
+    m = re.fullmatch(r"cc0(?:[ -]1\.0)?", n)
+    if m:
+        return "cc0-1.0"
+    m = re.fullmatch(r"cc[ -]by((?:-(?:sa|nc|nd))*)[ -](\d\.\d)((?:[ -]igo)?)", n)
+    if m:
+        return f"cc-by{m.group(1)}-{m.group(2)}" + ("-igo" if m.group(3) else "")
+    return None
+
+def combined_class(name, url):
+    """Name and terms URL together. When the URL is a Creative Commons deed it must name the same licence
+    as the name, or the source is check-terms (restricted if the URL is NC or ND). Any other URL, such as
+    a provider's terms page, names no licence and can neither confirm nor contradict the name."""
+    by_name, by_url = licence_class(name), licence_id(url=url)
+    if by_url is None:
+        return by_name, "name only"
+    url_class = "restricted" if re.search(r"-(nc|nd)\b", by_url) else "open"
+    if url_class == "restricted":
+        return "restricted", "URL is non-commercial or no-derivatives"
+    if licence_id(name=name) == by_url:
+        return by_name, "name and URL agree"
+    return "check-terms", "name and URL disagree"
+
 INDICATOR = re.compile(r"^https://api\.ourworldindata\.org/v1/indicators/(\d+)\.metadata\.json$")
 Q = "v=1&csvType=full&useColumnShortNames=true"
 
 def owid_origins(slug):
     """Licence of every source behind an Our World in Data chart, from OWID's own metadata.
     Checks that the chart is the one asked for and that each indicator record is the one linked."""
-    body, _ = fetch(f"https://ourworldindata.org/grapher/{urllib.parse.quote(slug)}.metadata.json?{Q}")
+    body, _, _ = fetch(f"https://ourworldindata.org/grapher/{urllib.parse.quote(slug)}.metadata.json?{Q}")
     try:
         meta = json.loads(body)
         cols, url = meta["columns"], meta["chart"]["originalChartUrl"]
@@ -744,7 +885,7 @@ def owid_origins(slug):
         if not m:
             raise RequestFailed(f"{slug}/{short}: fullMetadata is not an OWID indicator URL")
         ind = int(m.group(1))
-        body, _ = fetch(m.group(0))
+        body, _, _ = fetch(m.group(0))
         try:
             rec = json.loads(body)
             rid, origins = rec["id"], rec["origins"]
@@ -763,14 +904,22 @@ def owid_origins(slug):
             name = (lic or {}).get("name")
             if name is not None and not isinstance(name, str):
                 raise RequestFailed(f"{slug}/{short}: licence name is {type(name).__name__}, not text")
+            terms = (lic or {}).get("url")
+            if terms is not None and not isinstance(terms, str):
+                raise RequestFailed(f"{slug}/{short}: licence URL is {type(terms).__name__}, not text")
+            cls, basis = combined_class(name, terms)
             out.append({"column": short, "indicator": ind, "producer": o.get("producer"),
-                        "licence": name, "terms": (lic or {}).get("url"), "class": licence_class(name)})
+                        "licence": name, "terms": terms, "class": cls, "basis": basis})
     return out
 
 CODE = re.compile(r"^(|[A-Z]{3}|OWID_[A-Z0-9_]+)$")
-def owid_csv(slug, path):
-    """Download one OWID chart's full CSV, parse every row strictly, and only then save it."""
-    body, ctype = fetch(f"https://ourworldindata.org/grapher/{urllib.parse.quote(slug)}.csv?{Q}")
+def owid_csv(slug, path, columns):
+    """Download one OWID chart's full CSV, parse every row strictly, and only then save it.
+    `columns` are the value columns owid_origins verified for this chart; the CSV must carry exactly those."""
+    want = f"https://ourworldindata.org/grapher/{urllib.parse.quote(slug)}.csv"
+    body, ctype, final = fetch(f"{want}?{Q}")
+    if final.split("?", 1)[0] != want:
+        raise RequestFailed(f"{slug}: CSV request ended at {final!r}, not this chart")
     if "csv" not in ctype.lower():
         raise RequestFailed(f"{slug}: expected CSV, got {ctype!r}")
     try:
@@ -779,12 +928,22 @@ def owid_csv(slug, path):
         raise RequestFailed(f"{slug}: CSV does not parse: {e}") from None
     if len(rows) < 2 or rows[0][:3] != ["entity", "code", "year"] or len(rows[0]) < 4:
         raise RequestFailed(f"{slug}: unexpected CSV header {rows[0][:5] if rows else None}")
-    width = len(rows[0])
+    width, header = len(rows[0]), rows[0]
+    if len(set(header)) != width:
+        raise RequestFailed(f"{slug}: duplicate column names in {header}")
+    if sorted(header[3:]) != sorted(columns):
+        raise RequestFailed(f"{slug}: CSV columns {header[3:]} are not the verified indicator columns {sorted(columns)}")
+    seen = set()
     for k, r in enumerate(rows[1:], 2):
         if len(r) != width:
             raise RequestFailed(f"{slug}: row {k} has {len(r)} fields, header has {width}")
         if not r[0] or not CODE.match(r[1]) or not re.fullmatch(r"-?\d{1,4}", r[2]) or not -10000 <= int(r[2]) <= 2100:
             raise RequestFailed(f"{slug}: row {k} has a bad entity, code or year: {r[:3]}")
+        if any('"' in f for f in r):
+            raise RequestFailed(f"{slug}: row {k} has a stray quote character")
+        if tuple(r[:3]) in seen:
+            raise RequestFailed(f"{slug}: row {k} repeats entity, code and year {r[:3]}")
+        seen.add(tuple(r[:3]))
         for v in r[3:]:
             try:
                 ok = not v or math.isfinite(float(v))
@@ -830,7 +989,7 @@ for bad in ["AI Job Exposure Index", "Not A Dataset"]:          # the first is i
 print(f"ok   index at {socsci.PIN[:12]}: {got[0]} entries ({got[1]} top-level, {got[2]} nested) in {got[3]} sections; {got[5]} carry an access note")
 
 # 2. Parser rules on small inputs the pinned file does not contain.
-p = socsci.parse("# T\n### A\n- Group - examples\n  - [Pub](http://p) - Access: Public\n"
+p = socsci.parse("# T\n### A\n- Group - examples\n  - **[Pub](http://p)** - Access: Public\n"
                  "  - [Res](http://r/x_(1)) and [Two](http://t) - Access: U.S. residents only\n"
                  "### B\n  - [Indented](http://i)\n## Acknowledgments\n- thanks\n")
 want = [("Group", "A", None, None, None), ("Pub", "A", "Group", "http://p", "Public"),
@@ -838,7 +997,8 @@ want = [("Group", "A", None, None, None), ("Pub", "A", "Group", "http://p", "Pub
 if [(e["name"], e["section"], e["parent"], e["url"], e["access_note"]) for e in p] != want:
     raise SystemExit(f"parser rules: {[(e['name'], e['section'], e['parent'], e['url'], e['access_note']) for e in p]}")
 stray = "# T\n### A\n- [X](http://x)\nstray prose\n"
-for call in (lambda: socsci.classify(stray), lambda: socsci.parse("# heading only\n")):
+for call in (lambda: socsci.classify(stray), lambda: socsci.parse("# heading only\n"),
+             lambda: socsci.parse("# T\n- [Early](http://e)\n### A\n- [X](http://x)\n")):
     try:
         call()
         raise SystemExit("a line with no rule, or an empty index, was accepted")
@@ -853,6 +1013,9 @@ except socsci.LayoutChanged:
     pass
 finally:
     socsci.classify = real_classify
+dash = socsci.parse("# T\n### A\n- [Survey Centre – Household Panel](http://s) - a panel\n")[0]
+if (dash["name"], dash["description"]) != ("Survey Centre – Household Panel", "a panel"):
+    raise SystemExit(f"a dash inside link text split the title: {dash['name']!r}")
 first = socsci.parse("# T\n### A\n- [A](http://a) - Access: Public\n  - Access: a later note\n")[0]
 if first["access_note"] != "Public":
     raise SystemExit(f"a note overrode the entry's own access field: {first['access_note']!r}")
@@ -863,6 +1026,14 @@ want = {"CC BY 4.0": "open", "CC-BY-4.0": "open", "CC BY 3.0 IGO": "open", "CC0 
 got = {k: socsci.licence_class(k) for k in want}
 if got != want:
     raise SystemExit(f"licence classes: {got}")
+pairs = {("CC BY 4.0", "https://creativecommons.org/licenses/by/4.0/"): "open",
+         ("CC BY 4.0", "https://creativecommons.org/licenses/by-nc/4.0/"): "restricted",
+         ("CC BY 4.0", "https://creativecommons.org/licenses/by-sa/4.0/"): "check-terms",
+         ("CC BY 4.0", "https://www.mortality.org/Data/UserAgreement"): "open",
+         ("CC0 1.0", "https://creativecommons.org/publicdomain/zero/1.0/"): "open"}
+got = {k: socsci.combined_class(*k)[0] for k in pairs}
+if got != pairs:
+    raise SystemExit(f"name/URL classes: {got}")
 print("ok   parser and licence rules hold on small inputs")
 
 # 3. Route one entry to its source terms: OWID's per-origin licences, from the declared indicator.
@@ -875,7 +1046,7 @@ if classes["open"] == 0 or not any(o["licence"] == "JSTOR terms" and o["class"] 
 print(f"ok   life-expectancy (indicator 1118466) draws on {len(origins)} sources: {dict(classes)}")
 
 # 4. Download the chart's CSV.
-header, n = socsci.owid_csv("life-expectancy", "life-expectancy.csv")
+header, n = socsci.owid_csv("life-expectancy", "life-expectancy.csv", sorted({o["column"] for o in origins}))
 import csv
 with open("life-expectancy.csv", encoding="utf-8", newline="") as f:
     world = {r[2]: r for r in csv.reader(f) if r[0] == "World"}
@@ -890,7 +1061,8 @@ pinned = text.encode()
 def stub(*replies):
     it = iter(replies)
     def fake(url, tries=3):
-        return next(it)
+        r = next(it)
+        return r if len(r) == 3 else (*r, url)          # final URL defaults to the one asked for
     return fake
 J = lambda o: (json.dumps(o).encode(), "application/json")
 chart = lambda slug="x", url="https://api.ourworldindata.org/v1/indicators/7.metadata.json": J(
@@ -907,13 +1079,20 @@ cases = [
     ("licence as a string", lambda: socsci.owid_origins("x"), [chart(), ind(origins=[{"license": "CC BY 4.0"}])]),
     ("numeric licence name", lambda: socsci.owid_origins("x"), [chart(), ind(origins=[{"license": {"name": 4}}])]),
     ("no origins", lambda: socsci.owid_origins("x"), [chart(), ind(origins=[])]),
-    ("CSV served as HTML", lambda: socsci.owid_csv("x", "x.csv"), [(b"<html>", "text/html")]),
-    ("unterminated quote", lambda: socsci.owid_csv("x", "x.csv"), [csvb('entity,code,year,v\n"World,OWID_WRL,1950,46\n')]),
-    ("text after a closing quote", lambda: socsci.owid_csv("x", "x.csv"), [csvb('entity,code,year,v\nWorld,OWID_WRL,1950,"46"7\n')]),
-    ("non-numeric value", lambda: socsci.owid_csv("x", "x.csv"), [csvb("entity,code,year,v\nWorld,OWID_WRL,1950,n/a\n")]),
-    ("bad year", lambda: socsci.owid_csv("x", "x.csv"), [csvb("entity,code,year,v\nWorld,OWID_WRL,19x0,46\n")]),
-    ("bad entity code", lambda: socsci.owid_csv("x", "x.csv"), [csvb("entity,code,year,v\nWorld,world,1950,46\n")]),
-    ("uneven row", lambda: socsci.owid_csv("x", "x.csv"), [csvb("entity,code,year,v\nWorld,OWID_WRL,1950\n")]),
+    ("CSV after a redirect to another chart", lambda: socsci.owid_csv("x", "x.csv", ["v"]),
+     [(b"entity,code,year,v\nWorld,OWID_WRL,1950,46\n", "text/csv", "https://ourworldindata.org/grapher/population.csv?v=1")]),
+    ("CSV with unverified columns", lambda: socsci.owid_csv("x", "x.csv", ["v"]), [csvb("entity,code,year,population\nWorld,OWID_WRL,1950,46\n")]),
+    ("duplicate column names", lambda: socsci.owid_csv("x", "x.csv", ["v", "v"]), [csvb("entity,code,year,v,v\nWorld,OWID_WRL,1950,46,47\n")]),
+    ("conflicting rows", lambda: socsci.owid_csv("x", "x.csv", ["v"]), [csvb("entity,code,year,v\nWorld,OWID_WRL,1950,46\nWorld,OWID_WRL,1950,47\n")]),
+    ("stray quote in an entity", lambda: socsci.owid_csv("x", "x.csv", ["v"]), [csvb('entity,code,year,v\nWor"ld,OWID_WRL,1950,46\n')]),
+    ("licence URL that is not text", lambda: socsci.owid_origins("x"), [chart(), ind(origins=[{"license": {"name": "CC BY 4.0", "url": 7}}])]),
+    ("CSV served as HTML", lambda: socsci.owid_csv("x", "x.csv", ["v"]), [(b"<html>", "text/html")]),
+    ("unterminated quote", lambda: socsci.owid_csv("x", "x.csv", ["v"]), [csvb('entity,code,year,v\n"World,OWID_WRL,1950,46\n')]),
+    ("text after a closing quote", lambda: socsci.owid_csv("x", "x.csv", ["v"]), [csvb('entity,code,year,v\nWorld,OWID_WRL,1950,"46"7\n')]),
+    ("non-numeric value", lambda: socsci.owid_csv("x", "x.csv", ["v"]), [csvb("entity,code,year,v\nWorld,OWID_WRL,1950,n/a\n")]),
+    ("bad year", lambda: socsci.owid_csv("x", "x.csv", ["v"]), [csvb("entity,code,year,v\nWorld,OWID_WRL,19x0,46\n")]),
+    ("bad entity code", lambda: socsci.owid_csv("x", "x.csv", ["v"]), [csvb("entity,code,year,v\nWorld,world,1950,46\n")]),
+    ("uneven row", lambda: socsci.owid_csv("x", "x.csv", ["v"]), [csvb("entity,code,year,v\nWorld,OWID_WRL,1950\n")]),
 ]
 for label, call, replies in cases:
     socsci.fetch = stub(*replies)
@@ -964,7 +1143,7 @@ ok   index at 04dd46a937c4: 189 entries (163 top-level, 26 nested) in 37 section
 ok   parser and licence rules hold on small inputs
 ok   life-expectancy (indicator 1118466) draws on 11 sources: {'open': 10, 'check-terms': 1}
 ok   life-expectancy.csv: 21565 rows; World 1950 = 46.3944 (OWID_WRL)
-ok   14 failure paths raise; cache replaced when corrupt, untouched by a bad download
+ok   20 failure paths raise; cache replaced when corrupt, untouched by a bad download
 all checks passed
 ```
 
