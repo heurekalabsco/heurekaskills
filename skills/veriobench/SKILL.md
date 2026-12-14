@@ -1,6 +1,6 @@
 ---
 name: veriobench
-description: Access VerioBench, 290 decision cases testing whether bioinformatics agents pick the right Snakemake workflow (180) and the right recovery after a failed step (110). Fetch the CC BY 4.0 release pinned by commit and SHA-256, keep reviewer labels on the scoring side, blind the 42 cards that carry their answer, score answers with the exact-match rule, and read five configurations' frozen scores.
+description: Access VerioBench, 290 decision cases testing whether bioinformatics agents pick the right Snakemake workflow (180) and the right recovery after a failed step (110). Fetch the CC BY 4.0 release pinned by commit and SHA-256, keep reviewer labels on the scoring side, strip the card ids that reveal answers, score with the exact-match rule, and read five configurations' frozen scores.
 category: data
 license: CC-BY-4.0
 author: Heureka Labs
@@ -87,6 +87,8 @@ told them.
   request and catalogue variants for all selection and recovery runs are not fully archived". The
   cards carry no candidate list, so a new run has to supply its own catalogue of workflows, and
   scores from a new run are not directly comparable with the frozen ones.
+- **Frozen scores include the ambiguous cases.** The release's counts are over all 180 selection
+  cases, so every configuration was scored on the four ambiguous ones too.
 - **The frozen `first` column is not one thing.** For the four DeepSeek-V4-Pro configurations
   (`biomni`, `renzo`, `stella`, `tooluniverse`) the first recorded selection attempt is "the
   archived pre-model match"; for `codex_cli` it is the first model call. Compare `final`.
@@ -94,12 +96,44 @@ told them.
 - **Decisions, not execution.** A right workflow and a right recovery action say nothing about
   whether the workflow then ran correctly; the native-execution cohort covers that.
 
-## Pitfall: 42 cards carry their answer
+## Pitfall: every raw selection card gives its answer away
 
-In every `wfsub` selection card, `task.metadata.workflow_cluster_id` is the reviewed workflow id
-itself. (The `wfhard` cards hold a blinded `WF-CAND-…` id there instead.) Hand an agent the raw
-card and it can read the answer. `cases()` drops that field by default; `blind=False` keeps it.
-`## Try it` checks that 42 raw cards and no blinded card contain their answer.
+Two metadata fields in the released selection cards reveal the reviewed workflow:
+
+- In the 42 `wfsub` cards, `task.metadata.workflow_cluster_id` is the answer itself.
+- In the 138 `wfhard` cards, `workflow_cluster_id` and `workflow_blind_id` hold `WF-CAND-nnn`.
+  That is an index into the 48 catalogue workflow ids sorted alphabetically (the catalogue is
+  `app/workflows/formal_catalog.json` in the source archive, and its 48 ids are exactly the 48
+  reviewed answers). Indexing the sorted list by `nnn` recovers all 138 answers.
+
+`cases()` removes both fields by default (`blind=True`), leaving `benchmark_track` and
+`subtask_type` in `metadata`. `## Try it` checks that the raw cards give away 42 answers
+literally and 138 by decoding, and that the blinded cards give away none either way and carry
+no cluster or blind id at all.
+
+## Pitfall: four cases can't be told apart
+
+After blinding, `wfhard-0030` and `wfhard-0099` have identical cards but different sole answers,
+and so do `wfhard-0093` and `wfhard-0117`. No answer can be right for both cases in a pair.
+`ambiguous()` finds them from the data (cards identical apart from the task id, answers
+different), and `score()` reports `correct` over all 180 cases and `correct_unambiguous` over
+the other 176. (`wfhard-0118` and `wfhard-0119` also share a card, but with the same answer, so
+they aren't ambiguous.)
+
+## Keep the agent's workspace separate
+
+The agent under test should see one directory: `veriobench-agent/` from `## Get the files`,
+holding only the blinded cards. Everything else stays outside it, where the agent can't read it:
+
+- `veriobench-scorer/`, including the verified download cache in `veriobench-scorer/cache/`,
+  which holds the raw (unblinded) cards and the reviewer labels;
+- the release's `decision_outcomes.csv`, whose `workflow_id` column is the answer for each
+  selection case;
+- the source archive, whose `analysis/statistics-source-data/formal121-current-outcomes.csv`
+  exposes 68 selection answers by `source_case_id`, and whose catalogue decodes raw blind ids.
+
+Run the agent with its working directory set to `veriobench-agent/` (or a copy of it), not in
+the directory that holds `veriobench-scorer/`.
 
 ## Setup
 
@@ -124,6 +158,14 @@ ROWS = {AGENT["workflow_selection"]: 180, AGENT["recovery_choice"]: 110,
         REFERENCE["workflow_selection"]: 180, REFERENCE["recovery_choice"]: 110,
         OUTCOMES: 1450}
 CASE_ID = re.compile(r"\A[A-Za-z0-9_-]+\Z")
+CACHE = os.path.join("veriobench-scorer", "cache")    # scorer side: never give it to an agent
+CARD_KEYS = {"workflow_selection": {"task_id", "user_query", "goal", "available_inputs",
+                                    "expected_outputs", "constraints", "metadata"},
+             "recovery_choice": {"case_id", "workflow_id", "failed_step_id", "stderr_excerpt",
+                                 "stdout_excerpt", "allowed_recovery_actions"}}
+LEAKY = ("workflow_cluster_id", "workflow_blind_id")   # both decode to the answer
+ANSWER_FIELDS = {"workflow_selection": ("selected_workflow_id",),
+                 "recovery_choice": ("diagnosis", "recovery_action")}
 
 
 class VerioError(Exception):
@@ -155,7 +197,7 @@ def checksums():
     return sums
 
 
-def fetch(path, cache=".veriobench"):
+def fetch(path, cache=CACHE):
     """Bytes of one release file, verified against SHA256SUMS; cached only once verified."""
     want = checksums().get(path)
     if want is None:
@@ -197,26 +239,32 @@ def _jsonl(path, keys, cache):
     return rows
 
 
-def cases(module, cache=".veriobench", blind=True):
+def cases(module, cache=CACHE, blind=True):
     """The agent-side cards for one module: the only file an agent under test should see.
 
-    blind=True drops task.metadata.workflow_cluster_id, which in the 42 wfsub cards is the
-    reviewed answer itself."""
+    blind=True drops task.metadata.workflow_cluster_id and workflow_blind_id. In the 42 wfsub
+    cards the first is the answer itself; in the 138 wfhard cards both are WF-CAND-nnn, an
+    index into the sorted 48-workflow catalogue, so they decode to the answer."""
     rows = _jsonl(AGENT[module], {"case_id", "module", "task_json", "task_text"}, cache)
     out = []
     for row in rows:
         if row["module"] != module:
             raise VerioError(f"{row['case_id']}: module {row['module']!r}")
         task = json.loads(row["task_json"])
-        if not isinstance(task, dict):
-            raise VerioError(f"{row['case_id']}: task_json is not an object")
-        if blind and isinstance(task.get("metadata"), dict):
-            task["metadata"].pop("workflow_cluster_id", None)
+        if (not isinstance(task, dict) or set(task) != CARD_KEYS[module]
+                or not isinstance(row["task_text"], str) or not row["task_text"].strip()):
+            raise VerioError(f"{row['case_id']}: empty or malformed card")
+        if module == "workflow_selection":
+            if not isinstance(task["metadata"], dict) or not str(task.get("goal") or "").strip():
+                raise VerioError(f"{row['case_id']}: empty or malformed card")
+            if blind:
+                for k in LEAKY:
+                    task["metadata"].pop(k, None)
         out.append({"case_id": row["case_id"], "text": row["task_text"], "task": task})
     return out
 
 
-def references(module, cache=".veriobench"):
+def references(module, cache=CACHE):
     """The reviewer labels for one module, keyed by case_id. Scoring side only."""
     if module == "workflow_selection":
         keys, lists = {"case_id", "module", "gold_workflows", "acceptable_alternatives"}, True
@@ -248,23 +296,57 @@ def grade(ref, sub):
             "action_correct": sub.get("recovery_action") == ref["recovery_action"]}
 
 
-def score(module, submissions, cache=".veriobench"):
-    """Score {case_id: answer} over every case in the module; a missing case counts as wrong."""
+def ambiguous(cache=CACHE):
+    """Selection cases whose blinded card is identical to another's but whose answer differs.
+
+    No answer can be right for both cases of such a pair, so score() reports them apart."""
+    refs, groups = references("workflow_selection", cache), defaultdict(list)
+    for c in cases("workflow_selection", cache):
+        task = {k: v for k, v in c["task"].items() if k != "task_id"}
+        groups[json.dumps([c["text"], task], sort_keys=True)].append(c["case_id"])
+    out = set()
+    for ids in groups.values():
+        if len({tuple(refs[i]["gold_workflows"]) for i in ids}) > 1:
+            out.update(ids)
+    return sorted(out)
+
+
+def _answer(sub, module):
+    """The answer dict if it has every required field as a non-empty string, else None."""
+    if not isinstance(sub, dict):
+        return None
+    if all(isinstance(sub.get(f), str) and sub[f].strip() for f in ANSWER_FIELDS[module]):
+        return sub
+    return None
+
+
+def score(module, submissions, cache=CACHE):
+    """Score {case_id: answer} over every case. A missing, null or incomplete answer is
+    recorded as unanswered and scored wrong."""
+    if not isinstance(submissions, dict):
+        raise ValueError("submissions must be a dict of case_id -> answer")
     refs = references(module, cache)
     unknown = sorted(set(submissions) - set(refs))
     if unknown:
         raise ValueError(f"answers for cases not in {module}: {unknown[:5]}")
-    totals, missing = defaultdict(int), []
+    amb = set(ambiguous(cache)) if module == "workflow_selection" else set()
+    totals, unanswered = defaultdict(int), []
     for cid, ref in refs.items():
-        if cid not in submissions:
-            missing.append(cid)
-        for k, v in grade(ref, submissions.get(cid, {})).items():
+        ans = _answer(submissions.get(cid), module)
+        if ans is None:
+            unanswered.append(cid)
+        marks = grade(ref, ans or {})
+        for k, v in marks.items():
             totals[k] += v
-    if module == "recovery_choice":
-        totals["both_correct"] = sum(
-            all(grade(refs[c], submissions[c]).values()) for c in submissions)
-    return {"cases": len(refs), "answered": len(refs) - len(missing),
-            "missing": missing, **dict(totals)}
+        if module == "recovery_choice":
+            totals["both_correct"] += all(marks.values())
+        elif cid not in amb:
+            totals["correct_unambiguous"] += marks["correct"]
+    out = {"cases": len(refs), "answered": len(refs) - len(unanswered),
+           "unanswered": unanswered, **dict(totals)}
+    if module == "workflow_selection":
+        out["ambiguous_cases"] = sorted(amb)
+    return out
 
 
 HEADER = ["condition", "agent", "case_id", "workflow_id", "source", "first", "final",
@@ -272,7 +354,7 @@ HEADER = ["condition", "agent", "case_id", "workflow_id", "source", "first", "fi
           "failure_category", "action_category"]
 
 
-def frozen_scores(cache=".veriobench"):
+def frozen_scores(cache=CACHE):
     """Per-configuration counts from the release's 1,450 frozen decision records."""
     reader = csv.DictReader(io.StringIO(fetch(OUTCOMES, cache).decode("utf-8")), strict=True)
     if reader.fieldnames != HEADER:
@@ -280,6 +362,20 @@ def frozen_scores(cache=".veriobench"):
     rows = list(reader)
     if len(rows) != ROWS[OUTCOMES]:
         raise VerioError(f"{OUTCOMES}: {len(rows)} rows")
+    seen = set()
+    for r in rows:
+        key = (r["condition"], r["agent"], r["case_id"])
+        if key in seen:
+            raise VerioError(f"{OUTCOMES}: {key} appears twice")
+        seen.add(key)
+    ids = {"workflow_selection": set(references("workflow_selection", cache)),
+           "recovery_primary": set(references("recovery_choice", cache))}
+    agents = {r["agent"] for r in rows}
+    for cond, want in ids.items():
+        for agent in agents:
+            got = {c for (k, a, c) in seen if k == cond and a == agent}
+            if got != want:
+                raise VerioError(f"{OUTCOMES}: {cond}/{agent} covers {len(got)} of {len(want)} cases")
     out = defaultdict(lambda: defaultdict(int))
     for r in rows:
         flags = ("first", "final") if r["condition"] == "workflow_selection" else (
@@ -332,8 +428,10 @@ The benchmark's rule, as the release README and its `veriobench` evaluator defin
   reviewer label.
 
 Matching is exact and case-sensitive, with no normalisation. `score()` takes answers keyed by case
-id, counts a missing case as wrong, lists the missing cases, and refuses answers for case ids the
-module doesn't have.
+id and refuses ids the module doesn't have. A case counts as answered only when its answer has
+every required field as a non-empty string (`selected_workflow_id`; or `diagnosis` and
+`recovery_action`). A missing, `null`, `{}` or blank answer is listed under `unanswered` and
+scored wrong.
 
 ```python
 import vb
@@ -343,8 +441,8 @@ answers = {
     "wfhard-0002": {"selected_workflow_id": "snakemake-workflows-rna-seq-star-deseq2"},
 }
 s = vb.score("workflow_selection", answers)
-print(f"selection: {s['correct']} correct of {s['cases']}; "
-      f"answered {s['answered']}, missing {len(s['missing'])}")
+print(f"selection: {s['correct']} correct of {s['cases']}; answered {s['answered']}; "
+      f"{s['correct_unambiguous']} correct of {s['cases'] - len(s['ambiguous_cases'])} unambiguous")
 
 answers = {"recovery_choice_0001": {"diagnosis": "workflow_code_or_schema_error",
                                     "recovery_action": "rerun_same_step"}}
@@ -354,7 +452,7 @@ print(f"recovery: diagnosis {s['diagnosis_correct']}, action {s['action_correct'
 ```
 
 ```text
-selection: 1 correct of 180; answered 2, missing 178
+selection: 1 correct of 180; answered 2; 1 correct of 176 unambiguous
 recovery: diagnosis 1, action 0, both 0 of 110
 ```
 
@@ -387,9 +485,9 @@ tooluniverse         62/180        5/180     87/110  77/110
 
 ## Get the files
 
-Writes the release into two folders that match the boundary: `veriobench/agent/` holds the
-blinded cards an agent may see, and `veriobench/scorer/` holds the reviewer labels and frozen
-scores, byte for byte as released. Point an agent only at the first.
+Writes two separate directories. `veriobench-agent/` holds only the blinded cards; give an agent
+that directory and nothing above it. `veriobench-scorer/` holds the reviewer labels and frozen
+scores byte for byte as released, the list of ambiguous cases, and the verified cache.
 
 ```python
 import json, os, tempfile, vb
@@ -402,22 +500,24 @@ def write(path, data):
     os.replace(tmp, path)
     print(f"{path:<52}{len(data) / 1e3:8.1f} kB")
 
-# agent side: blinded cards only, one JSON object per line
+# agent workspace: blinded cards only. Give an agent this directory and nothing above it.
 for module in ("workflow_selection", "recovery_choice"):
     lines = (json.dumps(c, ensure_ascii=False) for c in vb.cases(module))
-    write(f"veriobench/agent/{module}.jsonl", ("\n".join(lines) + "\n").encode("utf-8"))
+    write(f"veriobench-agent/{module}.jsonl", ("\n".join(lines) + "\n").encode("utf-8"))
 
-# scorer side: the release's own files, byte for byte, each checked against SHA256SUMS
+# scorer side, kept apart: labels and frozen scores byte for byte, plus the verified cache
 for path in (vb.REFERENCE["workflow_selection"], vb.REFERENCE["recovery_choice"], vb.OUTCOMES):
-    write(f"veriobench/scorer/{os.path.basename(path)}", vb.fetch(path))
+    write(f"veriobench-scorer/{os.path.basename(path)}", vb.fetch(path))
+write("veriobench-scorer/ambiguous_cases.json", json.dumps(vb.ambiguous()).encode())
 ```
 
 ```text
-veriobench/agent/workflow_selection.jsonl              214.6 kB
-veriobench/agent/recovery_choice.jsonl                 389.9 kB
-veriobench/scorer/workflow_selection_reference.jsonl    26.7 kB
-veriobench/scorer/recovery_choice_reference.jsonl       17.1 kB
-veriobench/scorer/decision_outcomes.csv                204.4 kB
+veriobench-agent/workflow_selection.jsonl              209.6 kB
+veriobench-agent/recovery_choice.jsonl                 389.9 kB
+veriobench-scorer/workflow_selection_reference.jsonl    26.7 kB
+veriobench-scorer/recovery_choice_reference.jsonl       17.1 kB
+veriobench-scorer/decision_outcomes.csv                204.4 kB
+veriobench-scorer/ambiguous_cases.json                   0.1 kB
 ```
 
 Each agent-side line is `{"case_id", "text", "task"}`, with `task` already parsed from
@@ -453,6 +553,14 @@ ROWS = {AGENT["workflow_selection"]: 180, AGENT["recovery_choice"]: 110,
         REFERENCE["workflow_selection"]: 180, REFERENCE["recovery_choice"]: 110,
         OUTCOMES: 1450}
 CASE_ID = re.compile(r"\A[A-Za-z0-9_-]+\Z")
+CACHE = os.path.join("veriobench-scorer", "cache")    # scorer side: never give it to an agent
+CARD_KEYS = {"workflow_selection": {"task_id", "user_query", "goal", "available_inputs",
+                                    "expected_outputs", "constraints", "metadata"},
+             "recovery_choice": {"case_id", "workflow_id", "failed_step_id", "stderr_excerpt",
+                                 "stdout_excerpt", "allowed_recovery_actions"}}
+LEAKY = ("workflow_cluster_id", "workflow_blind_id")   # both decode to the answer
+ANSWER_FIELDS = {"workflow_selection": ("selected_workflow_id",),
+                 "recovery_choice": ("diagnosis", "recovery_action")}
 
 
 class VerioError(Exception):
@@ -484,7 +592,7 @@ def checksums():
     return sums
 
 
-def fetch(path, cache=".veriobench"):
+def fetch(path, cache=CACHE):
     """Bytes of one release file, verified against SHA256SUMS; cached only once verified."""
     want = checksums().get(path)
     if want is None:
@@ -526,26 +634,32 @@ def _jsonl(path, keys, cache):
     return rows
 
 
-def cases(module, cache=".veriobench", blind=True):
+def cases(module, cache=CACHE, blind=True):
     """The agent-side cards for one module: the only file an agent under test should see.
 
-    blind=True drops task.metadata.workflow_cluster_id, which in the 42 wfsub cards is the
-    reviewed answer itself."""
+    blind=True drops task.metadata.workflow_cluster_id and workflow_blind_id. In the 42 wfsub
+    cards the first is the answer itself; in the 138 wfhard cards both are WF-CAND-nnn, an
+    index into the sorted 48-workflow catalogue, so they decode to the answer."""
     rows = _jsonl(AGENT[module], {"case_id", "module", "task_json", "task_text"}, cache)
     out = []
     for row in rows:
         if row["module"] != module:
             raise VerioError(f"{row['case_id']}: module {row['module']!r}")
         task = json.loads(row["task_json"])
-        if not isinstance(task, dict):
-            raise VerioError(f"{row['case_id']}: task_json is not an object")
-        if blind and isinstance(task.get("metadata"), dict):
-            task["metadata"].pop("workflow_cluster_id", None)
+        if (not isinstance(task, dict) or set(task) != CARD_KEYS[module]
+                or not isinstance(row["task_text"], str) or not row["task_text"].strip()):
+            raise VerioError(f"{row['case_id']}: empty or malformed card")
+        if module == "workflow_selection":
+            if not isinstance(task["metadata"], dict) or not str(task.get("goal") or "").strip():
+                raise VerioError(f"{row['case_id']}: empty or malformed card")
+            if blind:
+                for k in LEAKY:
+                    task["metadata"].pop(k, None)
         out.append({"case_id": row["case_id"], "text": row["task_text"], "task": task})
     return out
 
 
-def references(module, cache=".veriobench"):
+def references(module, cache=CACHE):
     """The reviewer labels for one module, keyed by case_id. Scoring side only."""
     if module == "workflow_selection":
         keys, lists = {"case_id", "module", "gold_workflows", "acceptable_alternatives"}, True
@@ -577,23 +691,57 @@ def grade(ref, sub):
             "action_correct": sub.get("recovery_action") == ref["recovery_action"]}
 
 
-def score(module, submissions, cache=".veriobench"):
-    """Score {case_id: answer} over every case in the module; a missing case counts as wrong."""
+def ambiguous(cache=CACHE):
+    """Selection cases whose blinded card is identical to another's but whose answer differs.
+
+    No answer can be right for both cases of such a pair, so score() reports them apart."""
+    refs, groups = references("workflow_selection", cache), defaultdict(list)
+    for c in cases("workflow_selection", cache):
+        task = {k: v for k, v in c["task"].items() if k != "task_id"}
+        groups[json.dumps([c["text"], task], sort_keys=True)].append(c["case_id"])
+    out = set()
+    for ids in groups.values():
+        if len({tuple(refs[i]["gold_workflows"]) for i in ids}) > 1:
+            out.update(ids)
+    return sorted(out)
+
+
+def _answer(sub, module):
+    """The answer dict if it has every required field as a non-empty string, else None."""
+    if not isinstance(sub, dict):
+        return None
+    if all(isinstance(sub.get(f), str) and sub[f].strip() for f in ANSWER_FIELDS[module]):
+        return sub
+    return None
+
+
+def score(module, submissions, cache=CACHE):
+    """Score {case_id: answer} over every case. A missing, null or incomplete answer is
+    recorded as unanswered and scored wrong."""
+    if not isinstance(submissions, dict):
+        raise ValueError("submissions must be a dict of case_id -> answer")
     refs = references(module, cache)
     unknown = sorted(set(submissions) - set(refs))
     if unknown:
         raise ValueError(f"answers for cases not in {module}: {unknown[:5]}")
-    totals, missing = defaultdict(int), []
+    amb = set(ambiguous(cache)) if module == "workflow_selection" else set()
+    totals, unanswered = defaultdict(int), []
     for cid, ref in refs.items():
-        if cid not in submissions:
-            missing.append(cid)
-        for k, v in grade(ref, submissions.get(cid, {})).items():
+        ans = _answer(submissions.get(cid), module)
+        if ans is None:
+            unanswered.append(cid)
+        marks = grade(ref, ans or {})
+        for k, v in marks.items():
             totals[k] += v
-    if module == "recovery_choice":
-        totals["both_correct"] = sum(
-            all(grade(refs[c], submissions[c]).values()) for c in submissions)
-    return {"cases": len(refs), "answered": len(refs) - len(missing),
-            "missing": missing, **dict(totals)}
+        if module == "recovery_choice":
+            totals["both_correct"] += all(marks.values())
+        elif cid not in amb:
+            totals["correct_unambiguous"] += marks["correct"]
+    out = {"cases": len(refs), "answered": len(refs) - len(unanswered),
+           "unanswered": unanswered, **dict(totals)}
+    if module == "workflow_selection":
+        out["ambiguous_cases"] = sorted(amb)
+    return out
 
 
 HEADER = ["condition", "agent", "case_id", "workflow_id", "source", "first", "final",
@@ -601,7 +749,7 @@ HEADER = ["condition", "agent", "case_id", "workflow_id", "source", "first", "fi
           "failure_category", "action_category"]
 
 
-def frozen_scores(cache=".veriobench"):
+def frozen_scores(cache=CACHE):
     """Per-configuration counts from the release's 1,450 frozen decision records."""
     reader = csv.DictReader(io.StringIO(fetch(OUTCOMES, cache).decode("utf-8")), strict=True)
     if reader.fieldnames != HEADER:
@@ -609,6 +757,20 @@ def frozen_scores(cache=".veriobench"):
     rows = list(reader)
     if len(rows) != ROWS[OUTCOMES]:
         raise VerioError(f"{OUTCOMES}: {len(rows)} rows")
+    seen = set()
+    for r in rows:
+        key = (r["condition"], r["agent"], r["case_id"])
+        if key in seen:
+            raise VerioError(f"{OUTCOMES}: {key} appears twice")
+        seen.add(key)
+    ids = {"workflow_selection": set(references("workflow_selection", cache)),
+           "recovery_primary": set(references("recovery_choice", cache))}
+    agents = {r["agent"] for r in rows}
+    for cond, want in ids.items():
+        for agent in agents:
+            got = {c for (k, a, c) in seen if k == cond and a == agent}
+            if got != want:
+                raise VerioError(f"{OUTCOMES}: {cond}/{agent} covers {len(got)} of {len(want)} cases")
     out = defaultdict(lambda: defaultdict(int))
     for r in rows:
         flags = ("first", "final") if r["condition"] == "workflow_selection" else (
@@ -648,11 +810,22 @@ check((len(ws), len(rc), len(wr), len(rr)) == (180, 110, 180, 110), "180 + 110 c
 check({c["case_id"] for c in ws} == set(wr) and {c["case_id"] for c in rc} == set(rr),
       "card and label case ids match exactly")
 
-def leaks(cards):
-    return sum(any(g in json.dumps(c["task"]) or g in c["text"] for g in wr[c["case_id"]]["gold_workflows"])
-               for c in cards)
-check(leaks(vb.cases("workflow_selection", blind=False)) == 42, "42 unblinded cards carry their answer")
-check(leaks(ws) == 0, "no blinded card carries its answer")
+def literal(cards):       # the gold id written out
+    return sum(any(g in json.dumps(c) for g in wr[c["case_id"]]["gold_workflows"]) for c in cards)
+catalogue = sorted({g for r in wr.values() for g in r["gold_workflows"]})   # equals the 48-entry catalogue
+def decoded(cards):       # a WF-CAND-nnn id read as an index into the sorted catalogue
+    n = 0
+    for c in cards:
+        m = c["task"].get("metadata", {}).get("workflow_blind_id", "")
+        n += m.startswith("WF-CAND-") and catalogue[int(m[8:]) - 1] in wr[c["case_id"]]["gold_workflows"]
+    return n
+raw = vb.cases("workflow_selection", blind=False)
+check((literal(raw), decoded(raw)) == (42, 138), "raw cards: 42 carry the answer, 138 more decode to it")
+check((literal(ws), decoded(ws)) == (0, 0), "blinded cards: no answer written or decodable")
+check(not any(k in json.dumps(c) for c in ws for k in vb.LEAKY + ("WF-CAND-",)),
+      "blinded cards carry no cluster or blind id at all")
+check(vb.ambiguous() == ["wfhard-0030", "wfhard-0093", "wfhard-0099", "wfhard-0117"],
+      "four cases share a card with a different answer")
 
 check(wr["wfhard-0001"]["gold_workflows"] == ["CVUA-RRW-FooDMe-812b983"], "wfhard-0001 label")
 check((rr["recovery_choice_0001"]["diagnosis"], rr["recovery_choice_0001"]["recovery_action"])
@@ -661,7 +834,12 @@ check((rr["recovery_choice_0001"]["diagnosis"], rr["recovery_choice_0001"]["reco
 # --- scoring: one right and one wrong answer per module -------------------------
 s = vb.score("workflow_selection", {"wfhard-0001": {"selected_workflow_id": "CVUA-RRW-FooDMe-812b983"},
                                     "wfhard-0002": {"selected_workflow_id": "not-a-workflow"}})
-check((s["correct"], s["answered"], len(s["missing"])) == (1, 2, 178), "selection: 1 right, 1 wrong, 178 missing")
+check((s["correct"], s["correct_unambiguous"], s["answered"], len(s["unanswered"])) == (1, 1, 2, 178),
+      "selection: 1 right, 1 wrong, 178 unanswered")
+s = vb.score("workflow_selection", {"wfhard-0001": None, "wfhard-0002": {}, "wfhard-0003": {"selected_workflow_id": " "}})
+check((s["answered"], s["correct"]) == (0, 0), "null, empty and blank answers count as unanswered")
+s = vb.score("workflow_selection", {"wfhard-0030": {"selected_workflow_id": wr["wfhard-0030"]["gold_workflows"][0]}})
+check((s["correct"], s["correct_unambiguous"]) == (1, 0), "an ambiguous case is scored but kept out of the unambiguous count")
 s = vb.score("recovery_choice", {"recovery_choice_0001": {"diagnosis": "workflow_code_or_schema_error",
                                                           "recovery_action": "repair_workflow_code_then_rerun"},
                                  "recovery_choice_0002": {"diagnosis": "timeout",
@@ -705,6 +883,12 @@ vb.urllib.request.urlopen = real_open
 rows = [json.loads(l) for l in real_fetch("data/recovery_choice_reference.jsonl").decode().splitlines()]
 def served(lines):
     vb.fetch = lambda p, cache=None: "\n".join(json.dumps(x) for x in lines).encode()
+card_rows = [json.loads(l) for l in real_fetch("data/workflow_selection.jsonl").decode().splitlines()]
+for bad, what in (({**card_rows[-1], "task_json": "{}"}, "an empty card"),
+                  ({**card_rows[-1], "task_text": None}, "a null prompt")):
+    served(card_rows[:-1] + [bad])
+    raises(vb.VerioError, lambda: vb.cases("workflow_selection"), f"{what} is refused")
+vb.fetch = real_fetch
 raises_cases = [
     (rows[:-1], "a missing row"),
     (rows[:-1] + [rows[0]], "a repeated case id"),
@@ -721,10 +905,14 @@ raises(vb.VerioError, lambda: vb.cases("recovery_choice"), "a card from the wron
 vb.fetch = real_fetch
 
 csv_rows = real_fetch(vb.OUTCOMES).decode().splitlines()
-vb.fetch = lambda p, cache=None: "\n".join(csv_rows[:-1] + [csv_rows[-1].replace(",1,1,", ",1,x,", 1)]).encode()
+def outcomes(lines):
+    vb.fetch = lambda p, cache=None: real_fetch(p) if p != vb.OUTCOMES else "\n".join(lines).encode()
+outcomes(csv_rows[:-1] + [csv_rows[-1].replace(",1,1,", ",1,x,", 1)])
 raises(vb.VerioError, vb.frozen_scores, "a malformed outcome flag is refused")
-vb.fetch = lambda p, cache=None: "\n".join(["x" + csv_rows[0]] + csv_rows[1:]).encode()
+outcomes(["x" + csv_rows[0]] + csv_rows[1:])
 raises(vb.VerioError, vb.frozen_scores, "a changed outcomes header is refused")
+outcomes(csv_rows[:-1] + [csv_rows[1]])
+raises(vb.VerioError, vb.frozen_scores, "a duplicated outcome row is refused", "twice")
 vb.fetch = real_fetch
 print("all checks passed")
 PYEOF
@@ -735,11 +923,15 @@ PYEOF
 ```text
 ok   180 + 110 cards, 180 + 110 labels
 ok   card and label case ids match exactly
-ok   42 unblinded cards carry their answer
-ok   no blinded card carries its answer
+ok   raw cards: 42 carry the answer, 138 more decode to it
+ok   blinded cards: no answer written or decodable
+ok   blinded cards carry no cluster or blind id at all
+ok   four cases share a card with a different answer
 ok   wfhard-0001 label
 ok   recovery_choice_0001 labels
-ok   selection: 1 right, 1 wrong, 178 missing
+ok   selection: 1 right, 1 wrong, 178 unanswered
+ok   null, empty and blank answers count as unanswered
+ok   an ambiguous case is scored but kept out of the unambiguous count
 ok   recovery: one fully right, one fully wrong, one diagnosis only
 ok   exact match: a lower-cased id is wrong
 ok   an answer for an unknown case is refused
@@ -751,6 +943,8 @@ ok   and nothing is cached
 ok   a corrupt cache is re-fetched
 ok   an HTTP 503 raises VerioError
 ok   a timeout raises VerioError
+ok   an empty card is refused
+ok   a null prompt is refused
 ok   a missing row is refused
 ok   a repeated case id is refused
 ok   an unexpected field is refused
@@ -759,6 +953,7 @@ ok   the wrong module is refused
 ok   a card from the wrong module is refused
 ok   a malformed outcome flag is refused
 ok   a changed outcomes header is refused
+ok   a duplicated outcome row is refused
 all checks passed
 ```
 
