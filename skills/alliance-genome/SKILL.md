@@ -1,6 +1,6 @@
 ---
 name: alliance-genome
-description: Look up model-organism genes in the Alliance of Genome Resources (MGI, RGD, ZFIN, FlyBase, WormBase, SGD, Xenbase; CC BY 4.0) — orthologs with their prediction-method evidence and stringency, Disease Ontology annotations with evidence, and phenotypes, via the free API or md5-checked bulk files
+description: Look up model-organism genes in the Alliance of Genome Resources (MGI, RGD, ZFIN, FlyBase, WormBase, SGD, Xenbase; CC BY 4.0) — orthologs with their prediction-method evidence and stringency, Disease Ontology associations with relation, NOT flag, basis and evidence, and phenotypes, via the free API or md5-checked bulk files
 category: data
 license: CC-BY-4.0
 author: Heureka Labs
@@ -9,7 +9,7 @@ tags: [public-data, model-organisms, orthology, disease-models, phenotypes]
 covers: [alliance of genome resources, alliance genome, agr, model organism, mgi, rgd, zfin, flybase, wormbase, sgd, xenbase, mouse, rat, zebrafish, drosophila, c. elegans, yeast, xenopus, orthology, ortholog, ortholog evidence, panther, ensembl compara, best reciprocal, disease ontology, doid, disease model, phenotype, mammalian phenotype ontology]
 papers: [PMID:31552413, PMID:35380658, PMID:38552170]
 access: [open]
-datasets: [https://www.alliancegenome.org/api/releaseInfo, https://www.alliancegenome.org/api/gene/HGNC:1100, "https://www.alliancegenome.org/api/gene/HGNC:1100/orthologs?filter.stringency=all&limit=500&page=1", "https://www.alliancegenome.org/api/gene/MGI:104537/phenotypes?limit=500&page=1", "https://fms.alliancegenome.org/api/datafile/by/ORTHOLOGY-ALLIANCE/COMBINED?latest=true", https://download.alliancegenome.org/9.0.0/ORTHOLOGY-ALLIANCE/COMBINED/ORTHOLOGY-ALLIANCE_COMBINED_13.tsv.gz]
+datasets: [https://www.alliancegenome.org/api/releaseInfo, https://www.alliancegenome.org/api/gene/HGNC:1100, "https://www.alliancegenome.org/api/gene/HGNC:1100/orthologs?filter.stringency=all&limit=500&page=1", "https://www.alliancegenome.org/api/gene/MGI:104537/phenotypes?limit=500&page=1", https://www.alliancegenome.org/api/gene/SGD:S000003148, "https://fms.alliancegenome.org/api/datafile/by/ORTHOLOGY-ALLIANCE/COMBINED?latest=true", https://download.alliancegenome.org/9.0.0/ORTHOLOGY-ALLIANCE/COMBINED/ORTHOLOGY-ALLIANCE_COMBINED_13.tsv.gz]
 allowed-tools: Read, Write, Edit, Bash
 verified:
   date: 2026-12-13
@@ -50,12 +50,20 @@ but none were checked for this page.
 
 ## Terms of use
 
-The Alliance states that it "operates under the Creative Commons Attribution 4.0 International
-license (CC BY 4.0)" (footer of AllianceMine), and the gene pages' machine-readable markup
-declares `"license": "https://creativecommons.org/licenses/by/4.0"`. Cite the Alliance (the
-papers in this page's frontmatter) and, where you use one organism's curation, the member
-database it came from: every record carries a `dataProvider`. The member databases' own sites
-publish their own terms; the Alliance copy is the one this page uses.
+The Alliance's "Privacy, Warranty, Licensing, and Data Preservation Commitment" page
+(https://www.alliancegenome.org/privacy-warranty-licensing, last modified 2025-12-22) says, under
+Data: "All annotations and data produced by Alliance members that are accessible from
+alliancegenome.org are distributed under a CC BY 4.0 license. Different licensing and copyright
+terms may apply for data provided by these resources that are not distributed by the Alliance."
+That covers what this page uses: the API at `alliancegenome.org/api` and the files the Alliance
+distributes through its downloads page and file service. It does not cover data you fetch from a
+member database's own site, and ontology terms carry their ontology's licence (most are CC0 or
+CC BY, per the same page). The page also disclaims warranty: data is provided "as is".
+
+Cite the Alliance (the papers in this page's frontmatter). Where you use one organism's curation,
+cite the member database too: API gene and annotation records name it in `dataProvider` (or
+`providers` on disease rows). The bulk orthology file carries no provider column; its pairs are
+computed by the Alliance from the listed prediction methods.
 
 ## The data model
 
@@ -65,11 +73,12 @@ publish their own terms; the Alliance copy is the one this page uses.
 - **Ortholog pair.** Subject gene, object gene, `predictionMethodsMatched`,
   `predictionMethodsNotMatched`, `predictionMethodsNotCalled`, `isBestScore`,
   `isBestScoreReverse`, `confidence`, and two booleans, `strictFilter` and `moderateFilter`.
-- **Disease annotation.** Gene, DOID term, `generatedRelationString`, evidence codes (ECO, with
+- **Disease association.** Gene, DOID term, `generatedRelationString` (including NOT and
+  via-orthology relations), `basedOnGenes`, `diseaseQualifiers`, evidence codes (ECO curies, with
   GO-style abbreviations such as `IMP`, `IDA`, `IAGP`), PubMed ids. The same gene and term can
-  appear more than once with different relations or evidence; keep each row.
-- **Phenotype annotation.** A `phenotypeStatement`, the ontology terms behind it, and the
-  subject each primary annotation was made on, which for mouse is usually a genotype
+  appear more than once with different relations, qualifiers or evidence; keep each row.
+- **Phenotype annotation.** A `phenotypeStatement` and its primary annotations, each with its
+  ontology terms and the subject it was made on, which for mouse is usually a genotype
   (`AffectedGenomicModel`, an `MGI:` id) rather than the gene itself.
 - **Release.** `/api/releaseInfo` names the release the API is serving. On 2026-12-13 it said
   `9.3.0`, dated 2026-12-10, while the file service listed `9.2.0` as current and gave 9.3.0 a
@@ -96,7 +105,7 @@ cat > alliance.py <<'PYEOF'
 Standard library only. Every lookup confirms the gene exists before trusting an empty answer,
 because the Alliance answers an unknown gene on its sub-endpoints with a well-formed empty page.
 """
-import gzip, hashlib, http.client, json, os, re, tempfile, time, urllib.error, urllib.parse, urllib.request
+import gzip, hashlib, http.client, json, os, re, tempfile, time, urllib.error, urllib.parse, urllib.request, zlib
 
 API = "https://www.alliancegenome.org/api"
 FMS = "https://fms.alliancegenome.org/api"
@@ -152,11 +161,21 @@ def _json(url, body=None):
 
 
 def release():
-    """The release the API is serving, e.g. {'releaseVersion': '9.3.0', 'releaseDate': ...}."""
+    """The release the API is serving, e.g. {'releaseVersion': '9.3.0', 'releaseDate': '2026-12-10T...'}."""
     status, doc = _json(f"{API}/releaseInfo")
-    if status != 200 or not isinstance(doc, dict) or not doc.get("releaseVersion"):
-        raise AllianceError(f"releaseInfo: HTTP {status}, unexpected shape")
-    return {"releaseVersion": doc["releaseVersion"], "releaseDate": doc.get("releaseDate")}
+    ver = doc.get("releaseVersion") if status == 200 and isinstance(doc, dict) else None
+    date = doc.get("releaseDate") if isinstance(doc, dict) else None
+    if not isinstance(ver, str) or not re.fullmatch(r"\d+\.\d+\.\d+", ver) \
+            or not isinstance(date, str) or not re.match(r"\d{4}-\d{2}-\d{2}", date):
+        raise AllianceError(f"releaseInfo: HTTP {status}, no well-formed releaseVersion and releaseDate")
+    return {"releaseVersion": ver, "releaseDate": date}
+
+
+def _ident(obj):
+    """An entity's identifier as the Alliance's own pages pick it: primaryExternalId, else modInternalId, else curie."""
+    if not isinstance(obj, dict):
+        return None
+    return obj.get("primaryExternalId") or obj.get("modInternalId") or obj.get("curie")
 
 
 def gene(curie):
@@ -164,7 +183,7 @@ def gene(curie):
     if not CURIE.match(curie or ""):
         raise ValueError(f"not a CURIE: {curie!r}")
     status, doc = _json(f"{API}/gene/{urllib.parse.quote(curie, safe=':')}")
-    if status == 400 and isinstance(doc, dict) and any("No gene found" in str(m) for m in doc.get("errors", [])):
+    if status == 400 and isinstance(doc, dict) and any("No gene found" in str(m) for m in doc.get("errors") or []):
         raise NotFound(curie)
     g = doc.get("gene") if status == 200 and isinstance(doc, dict) else None
     if not isinstance(g, dict):
@@ -179,34 +198,64 @@ def gene(curie):
             "provider": (g.get("dataProvider") or {}).get("abbreviation"), "agr_curie": g.get("curie")}
 
 
-def _pages(path, params=None, body=None):
-    """Every record of a paged endpoint. Checks the total, the page shape and repeats."""
-    out, seen, total, page = [], set(), None, 1
+def _pages(path, key, params=None, body=None):
+    """Every record of a paged endpoint, in order.
+
+    key(record) must return a stable identity for the record (raise AllianceError if it cannot);
+    a key seen twice is a repeat. The page cap comes from the total and the page size the server
+    actually returned, not the size requested.
+    """
+    out, seen, total, page, size = [], set(), None, 1, None
     while True:
         q = dict(params or {}, limit=PAGE, page=page)
         status, doc = _json(f"{API}/{path}?{urllib.parse.urlencode(q)}", body)
-        if status != 200 or not isinstance(doc, dict) or not isinstance(doc.get("total"), int):
-            raise AllianceError(f"{path} page {page}: HTTP {status}, unexpected shape")
+        t = doc.get("total") if status == 200 and isinstance(doc, dict) else None
+        if type(t) is not int or t < 0:
+            raise AllianceError(f"{path} page {page}: HTTP {status}, no non-negative integer total")
         if total is None:
-            total = doc["total"]
-        elif doc["total"] != total:
-            raise AllianceError(f"{path}: total changed from {total} to {doc['total']} while paging")
-        rows = doc.get("results", [])  # absent when total is 0; a short count is caught below
-        if not isinstance(rows, list):
-            raise AllianceError(f"{path} page {page}: results is not a list")
+            total = t
+        elif t != total:
+            raise AllianceError(f"{path}: total changed from {total} to {t} while paging")
+        rows = doc.get("results", [])  # absent when the total is 0; a short count is caught below
+        if not isinstance(rows, list) or any(not isinstance(r, dict) for r in rows):
+            raise AllianceError(f"{path} page {page}: results is not a list of records")
         for r in rows:
-            key = r.get("uniqueId") or json.dumps(r, sort_keys=True)
-            if key in seen:
-                raise AllianceError(f"{path}: record repeated across pages")
-            seen.add(key)
+            k = key(r)
+            if k in seen:
+                raise AllianceError(f"{path}: record {k!r} repeated across pages")
+            seen.add(k)
             out.append(r)
         if len(out) >= total or not rows:
             break
+        size = size or len(rows)
         page += 1
-        if page > total // PAGE + 2:
-            raise AllianceError(f"{path}: more pages than the total allows")
+        if page > -(-total // size) + 1:
+            raise AllianceError(f"{path}: more pages than the total ({total}) and page size ({size}) allow")
     if len(out) != total:
         raise AllianceError(f"{path}: collected {len(out)} of {total}")
+    return out
+
+
+def _methods(o, where):
+    """The three method lists of an ortholog pair.
+
+    predictionMethodsMatched must be present and non-empty: a pair exists because at least one
+    method called it. The API leaves predictionMethodsNotMatched and predictionMethodsNotCalled
+    out when they would be empty (measured on 2026-12-13: a Xenbase-curated pair carries only
+    'Matched: [Xenbase]'), so an absent list there is empty; a present one must be a list of
+    named methods, and no method may sit in two lists.
+    """
+    out = {}
+    for field in ("predictionMethodsMatched", "predictionMethodsNotMatched", "predictionMethodsNotCalled"):
+        v = o.get(field, [] if field != "predictionMethodsMatched" else None)
+        if not isinstance(v, list) or any(not isinstance(m, dict) or not m.get("name") for m in v):
+            raise AllianceError(f"{where}: {field} missing or malformed")
+        out[field] = sorted(m["name"] for m in v)
+    if not out["predictionMethodsMatched"]:
+        raise AllianceError(f"{where}: no method matched this pair")
+    names = [n for v in out.values() for n in v]
+    if len(names) != len(set(names)):
+        raise AllianceError(f"{where}: a method appears in more than one list")
     return out
 
 
@@ -215,71 +264,116 @@ def orthologs(curie, stringency="stringent"):
 
     The server's own filter accepts only 'stringent' and 'all' and answers anything else,
     'moderate' included, with an empty page, so this fetches 'all' and filters on the
-    strictFilter/moderateFilter flags each record carries, as the Alliance web pages do.
+    strictFilter/moderateFilter flags each record carries, as the Alliance web pages do:
+    stringent = strictFilter; moderate = moderateFilter or strictFilter; all = every pair.
     """
     if stringency not in STRINGENCY:
         raise ValueError(f"stringency must be one of {STRINGENCY}")
     gene(curie)
-    rows = []
-    for r in _pages(f"gene/{curie}/orthologs", {"filter.stringency": "all"}):
+
+    def gen(r):
         o = r.get("geneToGeneOrthologyGenerated")
-        if not isinstance(o, dict) or not isinstance(o.get("objectGene"), dict):
+        if not isinstance(o, dict):
             raise AllianceError(f"orthologs {curie}: record without geneToGeneOrthologyGenerated")
-        if (o.get("subjectGene") or {}).get("primaryExternalId") != curie:
-            raise AllianceError(f"orthologs {curie}: record for another subject gene")
+        return o
+
+    def key(r):
+        o = gen(r)
+        subj, obj = _ident(o.get("subjectGene")), _ident(o.get("objectGene"))
+        if subj != curie:
+            raise AllianceError(f"orthologs {curie}: record for subject gene {subj!r}")
+        if not obj:
+            raise AllianceError(f"orthologs {curie}: record with no ortholog identifier")
+        return (subj, obj)
+
+    rows = []
+    for r in _pages(f"gene/{curie}/orthologs", key, {"filter.stringency": "all"}):
+        o, where = gen(r), f"orthologs {curie}"
         strict, moderate = o.get("strictFilter"), o.get("moderateFilter")
         if not isinstance(strict, bool) or not isinstance(moderate, bool):
-            raise AllianceError(f"orthologs {curie}: filter flags missing")
+            raise AllianceError(f"{where}: filter flags missing")
+        best, rev = (o.get("isBestScore") or {}).get("name"), (o.get("isBestScoreReverse") or {}).get("name")
+        if best not in ("Yes", "No") or rev not in ("Yes", "No"):
+            raise AllianceError(f"{where}: best-score flags missing")
+        m = _methods(o, where)
         if stringency == "stringent" and not strict:
             continue
         if stringency == "moderate" and not (strict or moderate):
             continue
-        names = lambda k: sorted(m["name"] for m in o.get(k) or [])
         obj = o["objectGene"]
         rows.append({
-            "ortholog": obj.get("primaryExternalId"), "symbol": (obj.get("geneSymbol") or {}).get("displayText"),
-            "taxon": (obj.get("taxon") or {}).get("curie"),
-            "best": (o.get("isBestScore") or {}).get("name"), "best_reverse": (o.get("isBestScoreReverse") or {}).get("name"),
+            "ortholog": _ident(obj), "symbol": (obj.get("geneSymbol") or {}).get("displayText"),
+            "taxon": (obj.get("taxon") or {}).get("curie"), "best": best, "best_reverse": rev,
             "confidence": (o.get("confidence") or {}).get("name"), "strict": strict, "moderate": moderate,
-            "methods_matched": names("predictionMethodsMatched"),
-            "methods_not_matched": names("predictionMethodsNotMatched"),
-            "methods_not_called": names("predictionMethodsNotCalled"),
+            "methods_matched": m["predictionMethodsMatched"],
+            "methods_not_matched": m["predictionMethodsNotMatched"],
+            "methods_not_called": m["predictionMethodsNotCalled"],
         })
     return rows
 
 
-def diseases(curie):
-    """Disease annotations made directly to a gene (Disease Ontology terms, relation, evidence, PMIDs)."""
+def diseases(curie, include_not=True):
+    """Disease associations the Alliance lists for a gene.
+
+    Each row keeps the relation as the Alliance generates it (for example is_implicated_in,
+    is_marker_for, is_implicated_via_orthology, is_not_implicated_in), 'negated' for NOT
+    annotations, 'via_orthology' when the relation says so, 'based_on' (the genes, usually
+    human, an SGD association rests on), the disease qualifiers, and the full ECO evidence
+    curies. NOT annotations are included by default (includeNegation=true); pass
+    include_not=False to leave them out.
+    """
     g = gene(curie)
-    rows = []
-    for r in _pages("disease", {"focusTaxonId": g["taxon"]}, body=[curie]):
-        subj, obj = (r.get("subject") or {}).get("primaryExternalId"), r.get("object") or {}
-        if subj != curie:
-            raise AllianceError(f"diseases {curie}: annotation for {subj!r}")
-        if not obj.get("curie") or not r.get("generatedRelationString"):
+    params = {"focusTaxonId": g["taxon"]}
+    if include_not:
+        params["includeNegation"] = "true"
+
+    def key(r):
+        if _ident(r.get("subject")) != curie:
+            raise AllianceError(f"diseases {curie}: annotation for {_ident(r.get('subject'))!r}")
+        if not (r.get("object") or {}).get("curie") or not r.get("generatedRelationString"):
             raise AllianceError(f"diseases {curie}: annotation without a disease or relation")
+        return r.get("uniqueId") or json.dumps([r["object"]["curie"], r["generatedRelationString"],
+                                                 r.get("evidenceCodes"), r.get("basedOnGenes")], sort_keys=True)
+
+    rows = []
+    for r in _pages("disease", key, params, body=[curie]):
+        rel = r["generatedRelationString"]
+        ev = r.get("evidenceCodes") or []
+        if any(not isinstance(e, dict) or not e.get("curie") for e in ev):
+            raise AllianceError(f"diseases {curie}: evidence code without a curie")
         rows.append({
-            "disease": obj["curie"], "name": obj.get("name"), "relation": r["generatedRelationString"],
-            "evidence": sorted({e.get("abbreviation") or e.get("curie") for e in r.get("evidenceCodes") or []}),
+            "disease": r["object"]["curie"], "name": r["object"].get("name"), "relation": rel,
+            "negated": "_not_" in f"_{rel}_", "via_orthology": "orthology" in rel,
+            "based_on": sorted(filter(None, (_ident(b) for b in r.get("basedOnGenes") or []))),
+            "qualifiers": sorted(r.get("diseaseQualifiers") or []),
+            "evidence": sorted((e["curie"], e.get("abbreviation")) for e in ev),
             "pmids": sorted({p.get("referencedCurie") for p in r.get("pubmedPublications") or [] if p.get("referencedCurie")}),
         })
     return rows
 
 
 def phenotypes(curie):
-    """Phenotype statements for a gene, with the ontology terms and the subjects they were made on."""
+    """Phenotype statements for a gene. Each statement lists its annotations, and each annotation
+    keeps its ontology terms paired with the subject (gene, allele or genotype) it was made on."""
     gene(curie)
-    rows = []
-    for r in _pages(f"gene/{curie}/phenotypes"):
-        if (r.get("subject") or {}).get("primaryExternalId") != curie or not r.get("phenotypeStatement"):
+
+    def key(r):
+        if _ident(r.get("subject")) != curie or not r.get("phenotypeStatement"):
             raise AllianceError(f"phenotypes {curie}: unexpected record")
-        terms, subjects = set(), set()
+        return r.get("uniqueId") or json.dumps([r["phenotypeStatement"], r.get("primaryAnnotations")], sort_keys=True, default=str)
+
+    rows = []
+    for r in _pages(f"gene/{curie}/phenotypes", key):
+        anns = []
         for a in r.get("primaryAnnotations") or []:
-            terms.update(t["curie"] for t in a.get("phenotypeTerms") or [] if t.get("curie"))
-            s = a.get("phenotypeAnnotationSubject") or {}
-            subjects.add((s.get("type"), s.get("primaryExternalId")))
-        rows.append({"statement": r["phenotypeStatement"], "terms": sorted(terms),
-                     "subjects": sorted(x for x in subjects if x[1])})
+            s = a.get("phenotypeAnnotationSubject") if isinstance(a, dict) else None
+            sid = _ident(s)
+            if not sid:
+                raise AllianceError(f"phenotypes {curie}: annotation without a subject identifier")
+            terms = sorted(t["curie"] for t in a.get("phenotypeTerms") or [] if isinstance(t, dict) and t.get("curie"))
+            anns.append({"subject": sid, "subject_type": s.get("type"), "terms": terms})
+        rows.append({"statement": r["phenotypeStatement"], "annotations": anns,
+                     "terms": sorted({t for x in anns for t in x["terms"]})})
     return rows
 
 
@@ -310,7 +404,7 @@ def fetch_file(meta, dest_dir="."):
             with gzip.open(p, "rb") as f:
                 for chunk in iter(lambda: f.read(1 << 20), b""):
                     h.update(chunk)
-        except (OSError, EOFError):
+        except (OSError, EOFError, zlib.error):
             return False
         return h.hexdigest() == meta["md5"]
 
@@ -405,6 +499,12 @@ all 8 ['FB:FBgn0037384', 'FB:FBgn0265257', 'MGI:104537', 'RGD:2218', 'WB:WBGene0
 {'ortholog': 'MGI:104537', 'symbol': 'Brca1', 'taxon': 'NCBITaxon:10090', 'best': 'Yes', 'best_reverse': 'Yes', 'confidence': 'high', 'strict': True, 'moderate': True, 'methods_matched': ['Ensembl Compara', 'HGNC', 'Hieranoid', 'InParanoid', 'OMA', 'OrthoFinder', 'OrthoInspector', 'PANTHER', 'PhylomeDB', 'SonicParanoid'], 'methods_not_matched': [], 'methods_not_called': ['Xenbase', 'ZFIN']}
 ```
 
+Each pair keeps three method lists. `methods_matched` is never empty: a pair exists because a
+method called it. The API omits the other two lists when they would be empty, so the curated
+`Xenbase:XB-GENE-6254021` pair (matched by Xenbase alone) has `methods_not_matched: []` and
+`methods_not_called: []`; the helper refuses a pair with no matched method, or with a method in
+two lists.
+
 The two fly genes appear only under `all`: they pass neither filter, so treat them as weak
 candidates and read their `methods_matched` before using them. In seven genes checked on
 2026-12-13 (BRCA1, TP53, KRAS, EGFR, APP, NOTCH1, mouse Pax6) the moderate set equalled the
@@ -416,26 +516,51 @@ Diseases and phenotypes:
 import alliance as a
 
 ds = a.diseases("HGNC:1100")
-print(len(ds), "disease annotations")
+print(len(ds), "disease associations;", sum(d["negated"] for d in ds), "NOT")
 for d in ds:
-    if d["disease"] == "DOID:1612":
+    if d["disease"] == "DOID:1612" or d["negated"]:
         print(d)
+print(a.diseases("SGD:S000003148"))
 ps = a.phenotypes("MGI:104537")
-print(len(ps), "phenotype statements; first:", ps[0])
+print(len(ps), "phenotype statements; one with several genotypes:")
+print([p for p in ps if len(p["annotations"]) > 2][0])
 ```
 
 ```text
-30 disease annotations
-{'disease': 'DOID:1612', 'name': 'breast cancer', 'relation': 'is_implicated_in', 'evidence': ['IAGP'], 'pmids': ['PMID:7907678']}
-{'disease': 'DOID:1612', 'name': 'breast cancer', 'relation': 'is_implicated_in', 'evidence': ['IAGP', 'IDA', 'IMP'], 'pmids': ['PMID:17384678', 'PMID:18269736', 'PMID:27211102', 'PMID:9167459']}
-{'disease': 'DOID:1612', 'name': 'breast cancer', 'relation': 'is_marker_for', 'evidence': ['IEP'], 'pmids': ['PMID:18204050']}
-116 phenotype statements; first: {'statement': 'abnormal axial mesoderm morphology', 'terms': ['MP:0001684'], 'subjects': [('AffectedGenomicModel', 'MGI:2174678')]}
+31 disease associations; 1 NOT
+{'disease': 'DOID:1612', 'name': 'breast cancer', 'relation': 'is_implicated_in', 'negated': False, 'via_orthology': False, 'based_on': [], 'qualifiers': ['susceptibility_to'], 'evidence': [('ECO:0007191', 'IAGP')], 'pmids': ['PMID:7907678']}
+{'disease': 'DOID:1612', 'name': 'breast cancer', 'relation': 'is_implicated_in', 'negated': False, 'via_orthology': False, 'based_on': [], 'qualifiers': [], 'evidence': [('ECO:0000314', 'IDA'), ('ECO:0000315', 'IMP'), ('ECO:0007191', 'IAGP')], 'pmids': ['PMID:17384678', 'PMID:18269736', 'PMID:27211102', 'PMID:9167459']}
+{'disease': 'DOID:1612', 'name': 'breast cancer', 'relation': 'is_marker_for', 'negated': False, 'via_orthology': False, 'based_on': [], 'qualifiers': ['susceptibility_to'], 'evidence': [('ECO:0000270', 'IEP')], 'pmids': ['PMID:18204050']}
+{'disease': 'DOID:10283', 'name': 'prostate cancer', 'relation': 'is_not_implicated_in', 'negated': True, 'via_orthology': False, 'based_on': [], 'qualifiers': [], 'evidence': [('ECO:0007191', 'IAGP')], 'pmids': ['PMID:10398279']}
+[{'disease': 'DOID:0060081', 'name': 'triple-negative breast cancer', 'relation': 'is_implicated_in', 'negated': False, 'via_orthology': False, 'based_on': ['HGNC:12558'], 'qualifiers': [], 'evidence': [('ECO:0000250', 'ISS')], 'pmids': ['PMID:28165887']}]
+116 phenotype statements; one with several genotypes:
+{'statement': 'abnormal branching of the mammary ductal tree', 'annotations': [{'subject': 'MGI:2176785', 'subject_type': 'AffectedGenomicModel', 'terms': ['MP:0000662']}, {'subject': 'MGI:2176784', 'subject_type': 'AffectedGenomicModel', 'terms': ['MP:0000662']}, {'subject': 'MGI:4418221', 'subject_type': 'AffectedGenomicModel', 'terms': ['MP:0000662']}], 'terms': ['MP:0000662']}
 ```
 
 The disease query is a `POST` of a JSON list of gene CURIEs to
-`/api/disease?focusTaxonId=<taxon>`, which is how the Alliance's pages ask for it; there is no
-`GET /api/gene/{id}/diseases`. It returns annotations made directly to the gene; annotations
-inferred through orthology are not included.
+`/api/disease?focusTaxonId=<taxon>&includeNegation=true`, which is how the Alliance's gene pages
+ask for it; there is no `GET /api/gene/{id}/diseases`. Each row keeps:
+
+- the relation exactly as the Alliance generates it: `is_implicated_in`, `is_marker_for`,
+  `is_implicated_via_orthology`, `is_marker_via_orthology`, `is_not_implicated_in` and others.
+  `negated` marks NOT annotations, which the query returns because of `includeNegation=true`
+  (pass `include_not=False` to leave them out, as the Alliance's pages do by default);
+  `via_orthology` marks relations that say so.
+- `based_on`: the genes an association rests on. SGD uses orthology to human genes to associate
+  yeast genes with disease, so a yeast row names the human gene (`SGD:S000003148` → `HGNC:12558`).
+- `qualifiers` (`susceptibility_to`, `disease_progression_of`, …) and the full ECO evidence
+  curies with their abbreviations. The same gene and disease can appear on several rows with
+  different relations, qualifiers or evidence; keep each.
+
+What the gene query does not return, measured on 2026-12-13: `/api/disease/DOID:1612/genes`
+lists yeast `SGD:S000001550` with `is_marker_via_orthology`, but the gene query for that gene
+returns no rows. To find genes associated with a disease, including those orthology-inferred
+rows, query from the disease side: `GET /api/disease/{DOID}/genes` (paged the same way).
+
+Phenotypes keep each annotation's terms with the subject it was made on, which for mouse is
+usually a genotype (`AffectedGenomicModel`) rather than the gene. A subject is identified by
+`primaryExternalId`, else `modInternalId`, else the Alliance curie, the order the Alliance's own
+pages use.
 
 ## Get the files
 
@@ -498,7 +623,7 @@ cat > alliance.py <<'PYEOF'
 Standard library only. Every lookup confirms the gene exists before trusting an empty answer,
 because the Alliance answers an unknown gene on its sub-endpoints with a well-formed empty page.
 """
-import gzip, hashlib, http.client, json, os, re, tempfile, time, urllib.error, urllib.parse, urllib.request
+import gzip, hashlib, http.client, json, os, re, tempfile, time, urllib.error, urllib.parse, urllib.request, zlib
 
 API = "https://www.alliancegenome.org/api"
 FMS = "https://fms.alliancegenome.org/api"
@@ -554,11 +679,21 @@ def _json(url, body=None):
 
 
 def release():
-    """The release the API is serving, e.g. {'releaseVersion': '9.3.0', 'releaseDate': ...}."""
+    """The release the API is serving, e.g. {'releaseVersion': '9.3.0', 'releaseDate': '2026-12-10T...'}."""
     status, doc = _json(f"{API}/releaseInfo")
-    if status != 200 or not isinstance(doc, dict) or not doc.get("releaseVersion"):
-        raise AllianceError(f"releaseInfo: HTTP {status}, unexpected shape")
-    return {"releaseVersion": doc["releaseVersion"], "releaseDate": doc.get("releaseDate")}
+    ver = doc.get("releaseVersion") if status == 200 and isinstance(doc, dict) else None
+    date = doc.get("releaseDate") if isinstance(doc, dict) else None
+    if not isinstance(ver, str) or not re.fullmatch(r"\d+\.\d+\.\d+", ver) \
+            or not isinstance(date, str) or not re.match(r"\d{4}-\d{2}-\d{2}", date):
+        raise AllianceError(f"releaseInfo: HTTP {status}, no well-formed releaseVersion and releaseDate")
+    return {"releaseVersion": ver, "releaseDate": date}
+
+
+def _ident(obj):
+    """An entity's identifier as the Alliance's own pages pick it: primaryExternalId, else modInternalId, else curie."""
+    if not isinstance(obj, dict):
+        return None
+    return obj.get("primaryExternalId") or obj.get("modInternalId") or obj.get("curie")
 
 
 def gene(curie):
@@ -566,7 +701,7 @@ def gene(curie):
     if not CURIE.match(curie or ""):
         raise ValueError(f"not a CURIE: {curie!r}")
     status, doc = _json(f"{API}/gene/{urllib.parse.quote(curie, safe=':')}")
-    if status == 400 and isinstance(doc, dict) and any("No gene found" in str(m) for m in doc.get("errors", [])):
+    if status == 400 and isinstance(doc, dict) and any("No gene found" in str(m) for m in doc.get("errors") or []):
         raise NotFound(curie)
     g = doc.get("gene") if status == 200 and isinstance(doc, dict) else None
     if not isinstance(g, dict):
@@ -581,34 +716,64 @@ def gene(curie):
             "provider": (g.get("dataProvider") or {}).get("abbreviation"), "agr_curie": g.get("curie")}
 
 
-def _pages(path, params=None, body=None):
-    """Every record of a paged endpoint. Checks the total, the page shape and repeats."""
-    out, seen, total, page = [], set(), None, 1
+def _pages(path, key, params=None, body=None):
+    """Every record of a paged endpoint, in order.
+
+    key(record) must return a stable identity for the record (raise AllianceError if it cannot);
+    a key seen twice is a repeat. The page cap comes from the total and the page size the server
+    actually returned, not the size requested.
+    """
+    out, seen, total, page, size = [], set(), None, 1, None
     while True:
         q = dict(params or {}, limit=PAGE, page=page)
         status, doc = _json(f"{API}/{path}?{urllib.parse.urlencode(q)}", body)
-        if status != 200 or not isinstance(doc, dict) or not isinstance(doc.get("total"), int):
-            raise AllianceError(f"{path} page {page}: HTTP {status}, unexpected shape")
+        t = doc.get("total") if status == 200 and isinstance(doc, dict) else None
+        if type(t) is not int or t < 0:
+            raise AllianceError(f"{path} page {page}: HTTP {status}, no non-negative integer total")
         if total is None:
-            total = doc["total"]
-        elif doc["total"] != total:
-            raise AllianceError(f"{path}: total changed from {total} to {doc['total']} while paging")
-        rows = doc.get("results", [])  # absent when total is 0; a short count is caught below
-        if not isinstance(rows, list):
-            raise AllianceError(f"{path} page {page}: results is not a list")
+            total = t
+        elif t != total:
+            raise AllianceError(f"{path}: total changed from {total} to {t} while paging")
+        rows = doc.get("results", [])  # absent when the total is 0; a short count is caught below
+        if not isinstance(rows, list) or any(not isinstance(r, dict) for r in rows):
+            raise AllianceError(f"{path} page {page}: results is not a list of records")
         for r in rows:
-            key = r.get("uniqueId") or json.dumps(r, sort_keys=True)
-            if key in seen:
-                raise AllianceError(f"{path}: record repeated across pages")
-            seen.add(key)
+            k = key(r)
+            if k in seen:
+                raise AllianceError(f"{path}: record {k!r} repeated across pages")
+            seen.add(k)
             out.append(r)
         if len(out) >= total or not rows:
             break
+        size = size or len(rows)
         page += 1
-        if page > total // PAGE + 2:
-            raise AllianceError(f"{path}: more pages than the total allows")
+        if page > -(-total // size) + 1:
+            raise AllianceError(f"{path}: more pages than the total ({total}) and page size ({size}) allow")
     if len(out) != total:
         raise AllianceError(f"{path}: collected {len(out)} of {total}")
+    return out
+
+
+def _methods(o, where):
+    """The three method lists of an ortholog pair.
+
+    predictionMethodsMatched must be present and non-empty: a pair exists because at least one
+    method called it. The API leaves predictionMethodsNotMatched and predictionMethodsNotCalled
+    out when they would be empty (measured on 2026-12-13: a Xenbase-curated pair carries only
+    'Matched: [Xenbase]'), so an absent list there is empty; a present one must be a list of
+    named methods, and no method may sit in two lists.
+    """
+    out = {}
+    for field in ("predictionMethodsMatched", "predictionMethodsNotMatched", "predictionMethodsNotCalled"):
+        v = o.get(field, [] if field != "predictionMethodsMatched" else None)
+        if not isinstance(v, list) or any(not isinstance(m, dict) or not m.get("name") for m in v):
+            raise AllianceError(f"{where}: {field} missing or malformed")
+        out[field] = sorted(m["name"] for m in v)
+    if not out["predictionMethodsMatched"]:
+        raise AllianceError(f"{where}: no method matched this pair")
+    names = [n for v in out.values() for n in v]
+    if len(names) != len(set(names)):
+        raise AllianceError(f"{where}: a method appears in more than one list")
     return out
 
 
@@ -617,71 +782,116 @@ def orthologs(curie, stringency="stringent"):
 
     The server's own filter accepts only 'stringent' and 'all' and answers anything else,
     'moderate' included, with an empty page, so this fetches 'all' and filters on the
-    strictFilter/moderateFilter flags each record carries, as the Alliance web pages do.
+    strictFilter/moderateFilter flags each record carries, as the Alliance web pages do:
+    stringent = strictFilter; moderate = moderateFilter or strictFilter; all = every pair.
     """
     if stringency not in STRINGENCY:
         raise ValueError(f"stringency must be one of {STRINGENCY}")
     gene(curie)
-    rows = []
-    for r in _pages(f"gene/{curie}/orthologs", {"filter.stringency": "all"}):
+
+    def gen(r):
         o = r.get("geneToGeneOrthologyGenerated")
-        if not isinstance(o, dict) or not isinstance(o.get("objectGene"), dict):
+        if not isinstance(o, dict):
             raise AllianceError(f"orthologs {curie}: record without geneToGeneOrthologyGenerated")
-        if (o.get("subjectGene") or {}).get("primaryExternalId") != curie:
-            raise AllianceError(f"orthologs {curie}: record for another subject gene")
+        return o
+
+    def key(r):
+        o = gen(r)
+        subj, obj = _ident(o.get("subjectGene")), _ident(o.get("objectGene"))
+        if subj != curie:
+            raise AllianceError(f"orthologs {curie}: record for subject gene {subj!r}")
+        if not obj:
+            raise AllianceError(f"orthologs {curie}: record with no ortholog identifier")
+        return (subj, obj)
+
+    rows = []
+    for r in _pages(f"gene/{curie}/orthologs", key, {"filter.stringency": "all"}):
+        o, where = gen(r), f"orthologs {curie}"
         strict, moderate = o.get("strictFilter"), o.get("moderateFilter")
         if not isinstance(strict, bool) or not isinstance(moderate, bool):
-            raise AllianceError(f"orthologs {curie}: filter flags missing")
+            raise AllianceError(f"{where}: filter flags missing")
+        best, rev = (o.get("isBestScore") or {}).get("name"), (o.get("isBestScoreReverse") or {}).get("name")
+        if best not in ("Yes", "No") or rev not in ("Yes", "No"):
+            raise AllianceError(f"{where}: best-score flags missing")
+        m = _methods(o, where)
         if stringency == "stringent" and not strict:
             continue
         if stringency == "moderate" and not (strict or moderate):
             continue
-        names = lambda k: sorted(m["name"] for m in o.get(k) or [])
         obj = o["objectGene"]
         rows.append({
-            "ortholog": obj.get("primaryExternalId"), "symbol": (obj.get("geneSymbol") or {}).get("displayText"),
-            "taxon": (obj.get("taxon") or {}).get("curie"),
-            "best": (o.get("isBestScore") or {}).get("name"), "best_reverse": (o.get("isBestScoreReverse") or {}).get("name"),
+            "ortholog": _ident(obj), "symbol": (obj.get("geneSymbol") or {}).get("displayText"),
+            "taxon": (obj.get("taxon") or {}).get("curie"), "best": best, "best_reverse": rev,
             "confidence": (o.get("confidence") or {}).get("name"), "strict": strict, "moderate": moderate,
-            "methods_matched": names("predictionMethodsMatched"),
-            "methods_not_matched": names("predictionMethodsNotMatched"),
-            "methods_not_called": names("predictionMethodsNotCalled"),
+            "methods_matched": m["predictionMethodsMatched"],
+            "methods_not_matched": m["predictionMethodsNotMatched"],
+            "methods_not_called": m["predictionMethodsNotCalled"],
         })
     return rows
 
 
-def diseases(curie):
-    """Disease annotations made directly to a gene (Disease Ontology terms, relation, evidence, PMIDs)."""
+def diseases(curie, include_not=True):
+    """Disease associations the Alliance lists for a gene.
+
+    Each row keeps the relation as the Alliance generates it (for example is_implicated_in,
+    is_marker_for, is_implicated_via_orthology, is_not_implicated_in), 'negated' for NOT
+    annotations, 'via_orthology' when the relation says so, 'based_on' (the genes, usually
+    human, an SGD association rests on), the disease qualifiers, and the full ECO evidence
+    curies. NOT annotations are included by default (includeNegation=true); pass
+    include_not=False to leave them out.
+    """
     g = gene(curie)
-    rows = []
-    for r in _pages("disease", {"focusTaxonId": g["taxon"]}, body=[curie]):
-        subj, obj = (r.get("subject") or {}).get("primaryExternalId"), r.get("object") or {}
-        if subj != curie:
-            raise AllianceError(f"diseases {curie}: annotation for {subj!r}")
-        if not obj.get("curie") or not r.get("generatedRelationString"):
+    params = {"focusTaxonId": g["taxon"]}
+    if include_not:
+        params["includeNegation"] = "true"
+
+    def key(r):
+        if _ident(r.get("subject")) != curie:
+            raise AllianceError(f"diseases {curie}: annotation for {_ident(r.get('subject'))!r}")
+        if not (r.get("object") or {}).get("curie") or not r.get("generatedRelationString"):
             raise AllianceError(f"diseases {curie}: annotation without a disease or relation")
+        return r.get("uniqueId") or json.dumps([r["object"]["curie"], r["generatedRelationString"],
+                                                 r.get("evidenceCodes"), r.get("basedOnGenes")], sort_keys=True)
+
+    rows = []
+    for r in _pages("disease", key, params, body=[curie]):
+        rel = r["generatedRelationString"]
+        ev = r.get("evidenceCodes") or []
+        if any(not isinstance(e, dict) or not e.get("curie") for e in ev):
+            raise AllianceError(f"diseases {curie}: evidence code without a curie")
         rows.append({
-            "disease": obj["curie"], "name": obj.get("name"), "relation": r["generatedRelationString"],
-            "evidence": sorted({e.get("abbreviation") or e.get("curie") for e in r.get("evidenceCodes") or []}),
+            "disease": r["object"]["curie"], "name": r["object"].get("name"), "relation": rel,
+            "negated": "_not_" in f"_{rel}_", "via_orthology": "orthology" in rel,
+            "based_on": sorted(filter(None, (_ident(b) for b in r.get("basedOnGenes") or []))),
+            "qualifiers": sorted(r.get("diseaseQualifiers") or []),
+            "evidence": sorted((e["curie"], e.get("abbreviation")) for e in ev),
             "pmids": sorted({p.get("referencedCurie") for p in r.get("pubmedPublications") or [] if p.get("referencedCurie")}),
         })
     return rows
 
 
 def phenotypes(curie):
-    """Phenotype statements for a gene, with the ontology terms and the subjects they were made on."""
+    """Phenotype statements for a gene. Each statement lists its annotations, and each annotation
+    keeps its ontology terms paired with the subject (gene, allele or genotype) it was made on."""
     gene(curie)
-    rows = []
-    for r in _pages(f"gene/{curie}/phenotypes"):
-        if (r.get("subject") or {}).get("primaryExternalId") != curie or not r.get("phenotypeStatement"):
+
+    def key(r):
+        if _ident(r.get("subject")) != curie or not r.get("phenotypeStatement"):
             raise AllianceError(f"phenotypes {curie}: unexpected record")
-        terms, subjects = set(), set()
+        return r.get("uniqueId") or json.dumps([r["phenotypeStatement"], r.get("primaryAnnotations")], sort_keys=True, default=str)
+
+    rows = []
+    for r in _pages(f"gene/{curie}/phenotypes", key):
+        anns = []
         for a in r.get("primaryAnnotations") or []:
-            terms.update(t["curie"] for t in a.get("phenotypeTerms") or [] if t.get("curie"))
-            s = a.get("phenotypeAnnotationSubject") or {}
-            subjects.add((s.get("type"), s.get("primaryExternalId")))
-        rows.append({"statement": r["phenotypeStatement"], "terms": sorted(terms),
-                     "subjects": sorted(x for x in subjects if x[1])})
+            s = a.get("phenotypeAnnotationSubject") if isinstance(a, dict) else None
+            sid = _ident(s)
+            if not sid:
+                raise AllianceError(f"phenotypes {curie}: annotation without a subject identifier")
+            terms = sorted(t["curie"] for t in a.get("phenotypeTerms") or [] if isinstance(t, dict) and t.get("curie"))
+            anns.append({"subject": sid, "subject_type": s.get("type"), "terms": terms})
+        rows.append({"statement": r["phenotypeStatement"], "annotations": anns,
+                     "terms": sorted({t for x in anns for t in x["terms"]})})
     return rows
 
 
@@ -712,7 +922,7 @@ def fetch_file(meta, dest_dir="."):
             with gzip.open(p, "rb") as f:
                 for chunk in iter(lambda: f.read(1 << 20), b""):
                     h.update(chunk)
-        except (OSError, EOFError):
+        except (OSError, EOFError, zlib.error):
             return False
         return h.hexdigest() == meta["md5"]
 
@@ -765,7 +975,7 @@ def read_tsv(path):
     return meta, header, rows
 PYEOF
 python3 -I -B - <<'EOF'
-import json, sys
+import gzip, hashlib, io, json, os, sys, urllib.error, zlib
 sys.path.insert(0, ".")
 import alliance as a
 
@@ -774,32 +984,56 @@ def check(cond, msg):
         sys.exit(f"FAILED: {msg}")
     print("ok  ", msg)
 
-# live: identity, unknown ids, orthology with evidence, disease and phenotype annotations
+# --- live: identity, unknown ids, orthology evidence, disease and phenotype annotations
 rel = a.release()
-check(rel["releaseVersion"].count(".") == 2, f"API serving release {rel['releaseVersion']}")
+check(rel["releaseVersion"].count(".") == 2 and rel["releaseDate"][:2] == "20", f"API serving release {rel['releaseVersion']}")
 g = a.gene("HGNC:1100")
 check((g["id"], g["symbol"], g["taxon"]) == ("HGNC:1100", "BRCA1", "NCBITaxon:9606"), "HGNC:1100 is human BRCA1")
-try:
-    a.gene("HGNC:9999999"); check(False, "unknown gene raises NotFound")
-except a.NotFound:
-    check(True, "unknown gene raises NotFound")
-try:
-    a.orthologs("HGNC:9999999"); check(False, "orthologs of an unknown gene raise NotFound, not []")
-except a.NotFound:
-    check(True, "orthologs of an unknown gene raise NotFound, not []")
-st, al = a.orthologs("HGNC:1100", "stringent"), a.orthologs("HGNC:1100", "all")
-pair = [r for r in st if r["ortholog"] == "MGI:104537"]
-check(len(pair) == 1 and pair[0]["best"] == "Yes" and pair[0]["best_reverse"] == "Yes", "BRCA1 -> MGI:104537 is a stringent best/best-reverse pair")
-check("PANTHER" in pair[0]["methods_matched"] and isinstance(pair[0]["methods_not_called"], list), "the pair keeps its method evidence")
-check({r["ortholog"] for r in st} <= {r["ortholog"] for r in al} and len(al) > len(st), "'all' is a strict superset of 'stringent'")
-check(all(r["strict"] for r in st) and any(not r["strict"] for r in al), "stringency filtering follows strictFilter")
+for fn, label in ((a.gene, "gene"), (a.orthologs, "orthologs"), (a.diseases, "diseases")):
+    try:
+        fn("HGNC:9999999"); check(False, f"{label} of an unknown gene raises NotFound, not []")
+    except a.NotFound:
+        check(True, f"{label} of an unknown gene raises NotFound, not []")
+al = {r["ortholog"]: r for r in a.orthologs("HGNC:1100", "all")}
+mouse, fly = al["MGI:104537"], al["FB:FBgn0037384"]
+check(mouse["best"] == "Yes" and mouse["best_reverse"] == "Yes", "BRCA1 -> MGI:104537: best and best-reverse are both Yes")
+check(fly["best"] == "Yes" and fly["best_reverse"] == "No", "BRCA1 -> FB:FBgn0037384: best Yes, best-reverse No (read independently)")
+check("PANTHER" in mouse["methods_matched"] and mouse["methods_not_matched"] == [], "the mouse pair: PANTHER matched, nothing disagreed")
+check("OrthoInspector" in fly["methods_matched"] and "PANTHER" in fly["methods_not_matched"], "the fly pair keeps the methods that disagreed")
+check(mouse["strict"] and not fly["strict"] and not fly["moderate"], "the mouse pair passes the stringent filter, the fly pair neither filter")
+st = {r["ortholog"] for r in a.orthologs("HGNC:1100", "stringent")}
+mo = {r["ortholog"] for r in a.orthologs("HGNC:1100", "moderate")}
+check(st == {k for k, r in al.items() if r["strict"]}, "stringent = pairs with strictFilter")
+check(mo == {k for k, r in al.items() if r["strict"] or r["moderate"]}, "moderate = pairs with moderateFilter or strictFilter")
 ds = a.diseases("HGNC:1100")
-check(any(d["disease"] == "DOID:1612" and d["relation"] == "is_implicated_in" for d in ds), "BRCA1 is_implicated_in breast cancer (DOID:1612)")
-check(all(d["disease"].startswith("DOID:") for d in ds), "disease terms are DOID CURIEs")
+check(any(d["disease"] == "DOID:1612" and d["relation"] == "is_implicated_in" and not d["negated"] for d in ds), "BRCA1 is_implicated_in breast cancer (DOID:1612)")
+check(any(d["negated"] for d in ds) and not any(d["negated"] for d in a.diseases("HGNC:1100", include_not=False)), "NOT annotations are fetched and marked, and can be left out")
+check(all(e[0].startswith("ECO:") for d in ds for e in d["evidence"]), "evidence keeps full ECO curies")
+check(any(d["qualifiers"] for d in ds), "disease qualifiers are kept")
+yeast = a.diseases("SGD:S000003148")
+check(any("HGNC:12558" in d["based_on"] for d in yeast), "an SGD association keeps the human gene it is based on")
 ps = a.phenotypes("MGI:104537")
-check(ps and all(p["terms"] and all(t.startswith("MP:") for t in p["terms"]) for p in ps), "mouse Brca1 phenotypes carry MP terms")
+check(ps and all(x["subject"] and x["terms"] and all(t.startswith("MP:") for t in x["terms"]) for p in ps for x in p["annotations"]), "each phenotype term is paired with the subject it was annotated on")
 
-# stubbed: each guard must fire
+# --- live: the declared file-service record and a verified download
+meta = a.datafile("ORTHOLOGY-ALLIANCE")
+check(meta["s3Path"].endswith(".tsv.gz") and len(meta["md5"]) == 32, "file service returns a pinned path and an md5")
+path = a.fetch_file(meta, ".")
+with gzip.open(path, "rb") as f:
+    check(hashlib.md5(f.read()).hexdigest() == meta["md5"], "the downloaded file decompresses to the published md5")
+info, header, rows = a.read_tsv(path)
+check(any(r["Gene1ID"] == "HGNC:1100" and r["Gene2ID"] == "MGI:104537" for r in rows), "the bulk file holds the BRCA1 -> MGI:104537 pair")
+with open(path, "r+b") as f:
+    f.seek(200000); f.write(b"\x00" * 64)
+check(a.fetch_file(meta, ".") == path, "a corrupt cached file is fetched again")
+with gzip.open(path, "rb") as f:
+    check(hashlib.md5(f.read()).hexdigest() == meta["md5"], "the re-fetched file verifies")
+os.makedirs("zl", exist_ok=True)
+with open(os.path.join("zl", os.path.basename(meta["s3Path"])), "wb") as f:
+    f.write(b"\x1f\x8b\x08\x00\x00\x00\x00\x00\x00\x03" + b"\xff" * 64)   # a deflate stream zlib rejects
+check(a.fetch_file(meta, "zl").startswith("zl"), "a cached file that raises zlib.error is replaced, not fatal")
+
+# --- stubbed: each guard must fire
 real = a._request
 def stub(*responses):
     it = iter(responses)
@@ -813,35 +1047,77 @@ def raises(exc, fn, msg):
         check(False, msg)
     finally:
         a._request = real
-G = (200, json.dumps({"gene": {"primaryExternalId": "MGI:1", "geneSymbol": {"displayText": "x"}, "taxon": {"curie": "NCBITaxon:10090"}}}).encode())
-page = lambda total, rows: (200, json.dumps({"total": total, "results": rows}).encode() if rows is not None else json.dumps({"total": total}).encode())
-ph = lambda uid: {"uniqueId": uid, "subject": {"primaryExternalId": "MGI:1"}, "phenotypeStatement": "s", "primaryAnnotations": []}
-stub((200, json.dumps({"gene": {"primaryExternalId": "MGI:2", "geneSymbol": {"displayText": "x"}, "taxon": {"curie": "t"}}}).encode()))
+J = lambda obj: (200, json.dumps(obj).encode())
+G = J({"gene": {"primaryExternalId": "MGI:1", "geneSymbol": {"displayText": "x"}, "taxon": {"curie": "NCBITaxon:10090"}}})
+page = lambda total, rows: J({"total": total, "results": rows})
+def pair(gid, strict=True, moderate=True, sym="s", methods=("PANTHER",), best="Yes", rev="Yes"):
+    return {"geneToGeneOrthologyGenerated": {"subjectGene": {"primaryExternalId": "MGI:1"},
+            "objectGene": {"primaryExternalId": gid, "geneSymbol": {"displayText": sym}},
+            "strictFilter": strict, "moderateFilter": moderate, "isBestScore": {"name": best}, "isBestScoreReverse": {"name": rev},
+            "predictionMethodsMatched": [{"name": m} for m in methods]}}
+stub(J({"releaseVersion": "a.b.c", "releaseDate": "2026-12-10T00:00:00Z"}))
+raises(a.AllianceError, a.release, "a malformed release version is refused")
+stub(J({"releaseVersion": "9.3.0"}))
+raises(a.AllianceError, a.release, "a release without a date is refused")
+stub(J({"gene": {"primaryExternalId": "MGI:2", "geneSymbol": {"displayText": "x"}, "taxon": {"curie": "t"}}}))
 raises(a.AllianceError, lambda: a.gene("MGI:1"), "a gene answer for another id is refused")
 stub((200, b"<html>maintenance</html>"))
 raises(a.AllianceError, lambda: a.gene("MGI:1"), "a non-JSON body is a failure")
+stub(G, J({"total": False, "results": []}))
+raises(a.AllianceError, lambda: a.orthologs("MGI:1", "all"), "a total that is not a non-negative integer is a failure")
+stub(G, page(1, [None]))
+raises(a.AllianceError, lambda: a.orthologs("MGI:1", "all"), "a null result entry is a failure")
 stub(G, page(3, None))
-raises(a.AllianceError, lambda: a.phenotypes("MGI:1"), "a page with total 3 and no results is a failure, not []")
-a.PAGE = 1
-stub(G, page(2, [ph("u1")]), page(3, [ph("u2")]))
-raises(a.AllianceError, lambda: a.phenotypes("MGI:1"), "a total that changes while paging is refused")
-stub(G, page(2, [ph("u1")]), page(2, [ph("u1")]))
-raises(a.AllianceError, lambda: a.phenotypes("MGI:1"), "a record repeated across pages is refused")
-a.PAGE = 500
-o = lambda gid, strict, moderate: {"geneToGeneOrthologyGenerated": {"subjectGene": {"primaryExternalId": "MGI:1"}, "objectGene": {"primaryExternalId": gid}, "strictFilter": strict, "moderateFilter": moderate}}
-stub(G, page(3, [o("A", True, True), o("B", False, True), o("C", False, False)]))
-got = [r["ortholog"] for r in a.orthologs("MGI:1", "moderate")]
-a._request = real
-check(got == ["A", "B"], "moderate keeps strict or moderate pairs, filtered client-side")
-stub(G, page(1, [{"geneToGeneOrthologyGenerated": {"subjectGene": {"primaryExternalId": "MGI:9"}, "objectGene": {}, "strictFilter": True, "moderateFilter": True}}]))
+raises(a.AllianceError, lambda: a.orthologs("MGI:1", "all"), "a page with total 3 and null results is a failure")
+stub(G, J({"total": 3}))
+raises(a.AllianceError, lambda: a.orthologs("MGI:1", "all"), "a page with total 3 and no results field is a failure, not []")
+bad = pair("A"); bad["geneToGeneOrthologyGenerated"]["objectGene"] = {}
+stub(G, page(1, [bad]))
+raises(a.AllianceError, lambda: a.orthologs("MGI:1", "all"), "an ortholog with no identifier is refused")
+bad = pair("A"); del bad["geneToGeneOrthologyGenerated"]["predictionMethodsMatched"]
+stub(G, page(1, [bad]))
+raises(a.AllianceError, lambda: a.orthologs("MGI:1", "all"), "a pair whose matched-methods list is absent is refused")
+stub(G, page(1, [pair("A", methods=())]))
+raises(a.AllianceError, lambda: a.orthologs("MGI:1", "all"), "a pair with an empty matched-methods list is refused")
+bad = pair("A"); bad["geneToGeneOrthologyGenerated"]["isBestScoreReverse"] = None
+stub(G, page(1, [bad]))
+raises(a.AllianceError, lambda: a.orthologs("MGI:1", "all"), "a pair without its best-reverse flag is refused")
+bad = pair("A"); bad["geneToGeneOrthologyGenerated"]["subjectGene"]["primaryExternalId"] = "MGI:9"
+stub(G, page(1, [bad]))
 raises(a.AllianceError, lambda: a.orthologs("MGI:1", "all"), "an ortholog record for another subject gene is refused")
+stub(G, page(2, [pair("A")]), page(3, [pair("B")]))
+raises(a.AllianceError, lambda: a.orthologs("MGI:1", "all"), "a total that changes while paging is refused")
+stub(G, page(2, [pair("A", sym="a")]), page(2, [pair("A", sym="renamed")]))
+raises(a.AllianceError, lambda: a.orthologs("MGI:1", "all"), "the same pair on two pages is a repeat, whatever its display fields")
+stub(G, page(450, [pair(f"P0-{i}") for i in range(100)]), *[page(450, [pair(f"P{p}-{i}") for i in range(100 if p < 4 else 50)]) for p in range(1, 5)])
+got = a.orthologs("MGI:1", "all"); a._request = real
+check(len(got) == 450, "paging follows the page size the server returns (450 rows at 100 a page)")
+stub(G, page(3, [pair("A", True, False), pair("B", False, True), pair("C", False, False)]))
+got = [r["ortholog"] for r in a.orthologs("MGI:1", "moderate")]; a._request = real
+check(got == ["A", "B"], "moderate keeps strict-only and moderate pairs and drops the rest")
 raises(ValueError, lambda: a.orthologs("MGI:1", "moderat"), "a misspelled stringency raises instead of returning []")
+seen = {}
+def capture(url, body=None, tries=4):
+    seen["url"] = url
+    return J({"total": 1, "results": [{"uniqueId": "u", "subject": {"primaryExternalId": "MGI:1"}, "object": {"curie": "DOID:1"},
+             "generatedRelationString": "is_implicated_via_orthology", "basedOnGenes": [{"primaryExternalId": "HGNC:5"}],
+             "diseaseQualifiers": ["severity_of"], "evidenceCodes": [{"curie": "ECO:0000501", "abbreviation": "IEA"}]}]})
+it = iter([G])
+a._request = lambda url, body=None, tries=4: next(it) if "/gene/" in url else capture(url, body)
+d = a.diseases("MGI:1")[0]; a._request = real
+check("includeNegation=true" in seen["url"], "the disease query asks for NOT annotations")
+check(d["based_on"] == ["HGNC:5"] and d["via_orthology"] and d["qualifiers"] == ["severity_of"] and d["evidence"] == [("ECO:0000501", "IEA")],
+      "a disease row keeps basedOnGenes, via-orthology, qualifiers and the ECO curie")
+ann = lambda sid, term, key="primaryExternalId": {"phenotypeAnnotationSubject": {"type": "Allele", key: sid}, "phenotypeTerms": [{"curie": term}]}
+stub(G, page(1, [{"uniqueId": "p", "subject": {"primaryExternalId": "MGI:1"}, "phenotypeStatement": "s",
+                  "primaryAnnotations": [ann("MGI:10", "MP:1"), ann("WB:var", "MP:2", "modInternalId")]}]))
+p = a.phenotypes("MGI:1")[0]; a._request = real
+check([(x["subject"], x["terms"]) for x in p["annotations"]] == [("MGI:10", ["MP:1"]), ("WB:var", ["MP:2"])],
+      "each term stays with its own subject, and modInternalId identifies a subject")
 
-# bulk file: a wrong md5 is refused and nothing is left behind
-import os
-meta = {"s3Path": "9.0.0/ORTHOLOGY-ALLIANCE/COMBINED/ORTHOLOGY-ALLIANCE_COMBINED_13.tsv.gz", "md5": "0" * 32}
+# --- bulk file guards
 os.makedirs("bad", exist_ok=True)
-raises(a.AllianceError, lambda: a.fetch_file(meta, "bad"), "a file whose decompressed md5 does not match is refused")
+raises(a.AllianceError, lambda: a.fetch_file({"s3Path": meta["s3Path"], "md5": "0" * 32}, "bad"), "a file whose decompressed md5 does not match is refused")
 check(os.listdir("bad") == [], "the refused download leaves no file behind")
 print("all checks passed")
 EOF
