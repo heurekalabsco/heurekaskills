@@ -9,30 +9,39 @@ tags: [transcriptomics, drug-discovery, public-data]
 covers: [lincs, l1000, connectivity map, cmap, clue.io, perturbation, perturbagen, compound signature, drug signature, gene knockdown, shrna, crispr, overexpression, mechanism of action, drug repurposing, gctx, cmappy, moderated z-score, level 5, landmark genes, inchikey, brd id, geo, gse92742, gse70138, cell line, mcf7, a375, human]
 papers: [PMID:29195078, PMID:30203022]
 access: [open]
-datasets: [https://ftp.ncbi.nlm.nih.gov/geo/series/GSE92nnn/GSE92742/suppl/GSE92742_SHA512SUMS.txt.gz, https://ftp.ncbi.nlm.nih.gov/geo/series/GSE92nnn/GSE92742/suppl/GSE92742_Broad_LINCS_pert_info.txt.gz, https://ftp.ncbi.nlm.nih.gov/geo/series/GSE92nnn/GSE92742/suppl/GSE92742_Broad_LINCS_sig_info.txt.gz, https://ftp.ncbi.nlm.nih.gov/geo/series/GSE92nnn/GSE92742/suppl/GSE92742_Broad_LINCS_gene_info.txt.gz, https://ftp.ncbi.nlm.nih.gov/geo/series/GSE92nnn/GSE92742/suppl/GSE92742_Broad_LINCS_cell_info.txt.gz, https://ftp.ncbi.nlm.nih.gov/geo/series/GSE70nnn/GSE70138/suppl/GSE70138_SHA512SUMS.txt.gz, https://ftp.ncbi.nlm.nih.gov/geo/series/GSE70nnn/GSE70138/suppl/GSE70138_Broad_LINCS_pert_info_2017-03-06.txt.gz, https://ftp.ncbi.nlm.nih.gov/geo/series/GSE70nnn/GSE70138/suppl/GSE70138_Broad_LINCS_sig_info_2017-03-06.txt.gz, https://ftp.ncbi.nlm.nih.gov/geo/series/GSE70nnn/GSE70138/suppl/GSE70138_Broad_LINCS_gene_info_2017-03-06.txt.gz, https://ftp.ncbi.nlm.nih.gov/geo/series/GSE70nnn/GSE70138/suppl/GSE70138_Broad_LINCS_cell_info_2017-04-28.txt.gz, https://ftp.ncbi.nlm.nih.gov/geo/series/GSE70nnn/GSE70138/suppl/GSE70138_Broad_LINCS_Level5_COMPZ_n118050x12328_2017-03-06.gctx.gz]
+datasets: [https://ftp.ncbi.nlm.nih.gov/geo/series/GSE92nnn/GSE92742/suppl/GSE92742_SHA512SUMS.txt.gz, https://ftp.ncbi.nlm.nih.gov/geo/series/GSE92nnn/GSE92742/suppl/GSE92742_Broad_LINCS_pert_info.txt.gz, https://ftp.ncbi.nlm.nih.gov/geo/series/GSE92nnn/GSE92742/suppl/GSE92742_Broad_LINCS_sig_info.txt.gz, https://ftp.ncbi.nlm.nih.gov/geo/series/GSE92nnn/GSE92742/suppl/GSE92742_Broad_LINCS_gene_info.txt.gz, https://ftp.ncbi.nlm.nih.gov/geo/series/GSE92nnn/GSE92742/suppl/GSE92742_Broad_LINCS_cell_info.txt.gz, https://ftp.ncbi.nlm.nih.gov/geo/series/GSE70nnn/GSE70138/suppl/GSE70138_SHA512SUMS.txt.gz, https://ftp.ncbi.nlm.nih.gov/geo/series/GSE70nnn/GSE70138/suppl/GSE70138_Broad_LINCS_pert_info_2017-03-06.txt.gz, https://ftp.ncbi.nlm.nih.gov/geo/series/GSE70nnn/GSE70138/suppl/GSE70138_Broad_LINCS_sig_info_2017-03-06.txt.gz, https://ftp.ncbi.nlm.nih.gov/geo/series/GSE70nnn/GSE70138/suppl/GSE70138_Broad_LINCS_gene_info_2017-03-06.txt.gz, https://ftp.ncbi.nlm.nih.gov/geo/series/GSE70nnn/GSE70138/suppl/GSE70138_Broad_LINCS_cell_info_2017-04-28.txt.gz, https://ftp.ncbi.nlm.nih.gov/geo/series/GSE70nnn/GSE70138/suppl/GSE70138_Broad_LINCS_Level5_COMPZ_n118050x12328_2017-03-06.gctx.gz, https://ftp.ncbi.nlm.nih.gov/geo/series/GSE92nnn/GSE92742/suppl/GSE92742_Broad_LINCS_Level5_COMPZ.MODZ_n473647x12328.gctx.gz]
 allowed-tools: Read, Write, Edit, Bash
 verified:
   date: 2026-12-13
-  against: GEO GSE92742 and GSE70138 metadata files (checked against both series SHA512SUMS) / cmapPy 4.0.1 with h5py 3.16.0 and pandas 3.1.2 / Python 3.14.6 standard library / pubchem PUG REST for the vorinostat InChIKey
-  executed: 4
-  unverified: 2
-  unverified_reason: The Level 5 download and the cmapPy read of it. GEO served the 5.4 GB file at about 1 MB/s, so a full fetch was not completed; the download block ran twice on a partial file and resumed correctly, and the read was exercised on GSE92742's Level 2 GCTX, which has the same layout. Re-run both after one complete download.
+  against: GEO GSE92742 and GSE70138 metadata files and the GSE70138 Level 5 GCTX (5.4 GB gzipped, checked against the series SHA512SUMS; downloaded 2026-12-13 over one connection in 2 h 12 min) / cmapPy 4.0.1 with h5py 3.16.0 and pandas 3.1.2 / Python 3.14.6 standard library / pubchem PUG REST for the vorinostat InChIKey
+  executed: 6
+  unverified: 0
 ---
 # LINCS L1000 — the Connectivity Map perturbation signatures
 
 L1000 is the answer to *what does this compound, knockdown or overexpression do to a cell's
 transcriptome*. The Broad Institute's LINCS Center measured 978 "landmark" genes by a
-bead-based assay, inferred the rest of 12,328 genes, and collapsed replicates into one
-**signature** per perturbation, cell line, dose and time: a column of moderated z-scores.
+bead-based assay, inferred the rest of 12,328 genes, and collapsed replicate profiles into
+**signatures**: columns of moderated z-scores, each with its own `sig_id`. Perturbation, cell
+line, dose and time do **not** identify a signature uniquely, because the same treatment was
+run on more than one plate: Phase II has four vorinostat signatures for MCF7 at `10.0 um`,
+`24 h` (`LJP007_MCF7_24H:A03`, `LJP008_MCF7_24H:A03` and two more), and 4,470 such groups of
+compound signatures in all. Key on `sig_id`, and never deduplicate on those four fields.
 That is the Connectivity Map: signatures you can compare with your own, or with each other,
 to find perturbations that mimic or oppose a state.
 
 **Where the data lives, and on what terms (checked 2026-12-13).** This skill reads the two
 frozen deposits on NCBI GEO: **GSE92742** (Phase I, 2017: 473,647 signatures) and **GSE70138**
 (Phase II, 2017: 118,050 signatures). Both download over `https` with no account, no key and
-no click-through. Neither GEO record states a licence or a use restriction; cite Subramanian
-et al. 2017 (*Cell*, PMID 29195078) when you use them. Every file is listed in the series'
-own `SHA512SUMS`, and the blocks below check each download against it.
+no click-through. The deposits carry no licence of their own. NCBI's
+[molecular data usage policy](https://www.ncbi.nlm.nih.gov/home/about/policies/#data) says
+"NCBI itself places no restrictions on the use or distribution of the data contained therein",
+and adds that "some submitters of the original data … may claim patent, copyright, or other
+intellectual property rights in all or a portion of the data". Cite Subramanian et al. 2017
+(*Cell*, PMID 29195078) when you use them. Every file is listed in the series' own
+`SHA512SUMS`, and the blocks below check each download against it. That catches a truncated or
+corrupted download; it cannot catch a deliberate replacement, because the manifest comes from
+the same host as the files.
 
 What this skill does **not** use, and why:
 
@@ -74,11 +83,14 @@ controls.
 The metadata tables first; the Level 5 matrix is in the next section. Python 3.11 or later,
 standard library only. The block writes into `./lincs/` and refuses a
 file whose SHA-512 differs from the series' `SHA512SUMS`, so a truncated or replaced download
-stops here instead of reading as fewer rows. GEO's missing-value sentinel is the string `-666`;
-`read_table` turns it into `None`, and refuses any row whose field count differs from the header.
+stops here instead of reading as fewer rows. GEO's missing-value sentinel is `-666`, written
+in several forms (`-666`, `-666.0`, `-666.000000`, `-666 -666`, and pipe-joined combinations
+of these in Phase I's dose columns); `restricted` in the structure columns means the structure
+was withheld. `read_table` turns all of them into `None`, and refuses any row whose field
+count differs from the header.
 
 ```python
-import gzip, hashlib, os, urllib.error, urllib.request
+import gzip, hashlib, os, re, urllib.error, urllib.request
 
 GEO = "https://ftp.ncbi.nlm.nih.gov/geo/series"
 RELEASES = {   # the two frozen GEO deposits of the L1000 Connectivity Map
@@ -93,10 +105,12 @@ RELEASES = {   # the two frozen GEO deposits of the L1000 Connectivity Map
         "gene": "GSE70138_Broad_LINCS_gene_info_2017-03-06.txt.gz",
         "cell": "GSE70138_Broad_LINCS_cell_info_2017-04-28.txt.gz"}),
 }
+NULL_PART = re.compile(r"-666(\.0+)?( -666(\.0+)?)?")      # -666, -666.0, -666 -666, ...
+WITHHELD = {"inchi_key", "inchi_key_prefix", "canonical_smiles"}   # "restricted" = structure withheld
 
 
 def fetch(url, path):
-    """Download url to path; raise with the reason on any HTTP or network failure."""
+    """Download url to path via a .part file; raise with the reason on any HTTP or network failure."""
     tmp = path + ".part"
     try:
         with urllib.request.urlopen(url, timeout=120) as r, open(tmp, "wb") as out:
@@ -109,18 +123,36 @@ def fetch(url, path):
     os.replace(tmp, path)
 
 
+def parse_sums(path):
+    with gzip.open(path, "rt") as fh:
+        sums = {name: digest for digest, name in (line.split() for line in fh if line.strip())}
+    if not sums or any(len(d) != 128 for d in sums.values()):
+        raise ValueError(f"{path} is not a SHA512SUMS file")
+    return sums
+
+
 def checksums(release):
+    """GEO's SHA-512 manifest for a release; a broken cached copy is fetched again."""
     folder, acc, _ = RELEASES[release]
     path = f"lincs/{acc}_SHA512SUMS.txt.gz"
-    if not os.path.exists(path):
-        fetch(f"{GEO}/{folder}/{acc}_SHA512SUMS.txt.gz", path)
-    return {name: digest for digest, name in
-            (line.split() for line in gzip.open(path, "rt") if line.strip())}
+    if os.path.exists(path):
+        try:
+            return parse_sums(path)
+        except (OSError, EOFError, ValueError):
+            os.remove(path)
+    fetch(f"{GEO}/{folder}/{acc}_SHA512SUMS.txt.gz", path + ".new")
+    try:
+        sums = parse_sums(path + ".new")
+    except (OSError, EOFError, ValueError) as e:
+        os.remove(path + ".new")
+        raise RuntimeError(f"{acc}_SHA512SUMS from GEO is unreadable ({e}); run again") from None
+    os.replace(path + ".new", path)
+    return sums
 
 
 def get_metadata(release):
     """Fetch the four metadata tables for a release and check each against GEO's SHA-512."""
-    folder, _, files = RELEASES[release]
+    folder, acc, files = RELEASES[release]
     os.makedirs("lincs", exist_ok=True)
     sums = checksums(release)
     paths = {}
@@ -132,13 +164,19 @@ def get_metadata(release):
             digest = hashlib.file_digest(fh, "sha512").hexdigest()
         if digest != sums.get(name):
             os.remove(path)
-            raise RuntimeError(f"{name}: SHA-512 does not match {RELEASES[release][1]}_SHA512SUMS")
+            raise RuntimeError(f"{name}: SHA-512 does not match {acc}_SHA512SUMS; deleted, run again")
         paths[kind] = path
     return paths
 
 
+def is_missing(column, value):
+    if value == "" or (column in WITHHELD and value == "restricted"):
+        return True
+    return all(NULL_PART.fullmatch(part) for part in value.split("|"))
+
+
 def read_table(path, required):
-    """Rows of a LINCS metadata table as dicts; the sentinel -666 becomes None."""
+    """Rows of a LINCS metadata table as dicts, every missing-value form as None."""
     with gzip.open(path, "rt", encoding="utf-8") as fh:
         header = fh.readline().rstrip("\n").split("\t")
         missing = [c for c in required if c not in header]
@@ -149,7 +187,7 @@ def read_table(path, required):
             cells = line.rstrip("\n").split("\t")
             if len(cells) != len(header):
                 raise ValueError(f"{path} line {n}: {len(cells)} fields, header has {len(header)}")
-            rows.append({k: (None if v == "-666" else v) for k, v in zip(header, cells)})
+            rows.append({k: (None if is_missing(k, v) else v) for k, v in zip(header, cells)})
     return rows
 
 
@@ -172,7 +210,9 @@ phase2 | signatures 118050 | compounds 1796 | genes 12328 landmark 978
 The two phases do not share a schema. Phase I's `sig_info` splits dose and time into number and
 unit columns (`pert_dose`, `pert_dose_unit`) as well as the combined `pert_idose`; Phase II has
 only `pert_idose`, and writes the unit differently (`10 µM` in Phase I, `10.0 um` in Phase II).
-Phase I's `pert_info` has `pubchem_cid` and `is_touchstone`; Phase II's does not. Compare doses
+Phase I's `pert_info` has `pubchem_cid` and `is_touchstone`; Phase II's does not. Phase I's
+vehicle controls sometimes carry a dose (2,832 of them read `0.1 %`, the DMSO concentration);
+Phase II's never do. Compare doses
 across phases only after parsing both forms yourself, and check the unit.
 
 ## Find a compound's signatures: join on InChIKey, never the name
@@ -180,8 +220,8 @@ across phases only after parsing both forms yourself, and check the unit.
 `pert_iname` is a display name, not an identifier. In Phase I, **447 compound names map to more
 than one `pert_id`**, and in Phase II 26 do. Some of those are different structures under one
 name: Phase II's two `afatinib` entries carry different InChIKeys. The reverse also happens:
-30 InChIKeys in Phase I sit on more than one `pert_id` (the same structure registered more than
-once), so a lookup by a single `pert_id` misses signatures. Resolve the compound to a full
+29 InChIKeys in Phase I (3 in Phase II) sit on more than one `pert_id` (the same structure
+registered more than once), so a lookup by a single `pert_id` misses signatures. Resolve the compound to a full
 InChIKey first (the `pubchem` skill does this from a name), then collect every `pert_id` with
 that key, then every signature with those ids.
 
@@ -225,73 +265,103 @@ Output on 2026-12-13 (run after the block above, in the same session):
 
 ```text
 phase1: ['BRD-K81418486'] -> 1323 signatures in 60 cell lines; doses ['0.04 µM', '0.12 µM', '0.37 µM', '1 nM', '1 µM', '1.11 µM'] ...; dose missing on 0
-   names on more than one pert_id: 447; InChIKeys on more than one pert_id: 30; compounds with no InChIKey: 63
+   names on more than one pert_id: 447; InChIKeys on more than one pert_id: 29; compounds with no InChIKey: 77
 phase2: ['BRD-K81418486'] -> 210 signatures in 22 cell lines; doses ['0.04 um', '0.12 um', '0.37 um', '1.0 um', '1.11 um', '10.0 um'] ...; dose missing on 0
-   names on more than one pert_id: 26; InChIKeys on more than one pert_id: 4; compounds with no InChIKey: 0
+   names on more than one pert_id: 26; InChIKeys on more than one pert_id: 3; compounds with no InChIKey: 2
 ```
 
-63 Phase I compounds have no InChIKey (`-666`); for those the `pert_id` is the only safe key.
-Genetic perturbations (`trt_sh`, `trt_oe`, `trt_xpr`) are named by gene symbol in `pert_iname`;
-join those on the Entrez id in `gene_info`, not the symbol, because symbols are renamed.
+77 Phase I compounds have no InChIKey (63 `-666`, 14 `restricted`) and so do 2 in Phase II; for
+those the `pert_id` is the only safe key. A placeholder is not a structure: never group
+compounds on it.
+
+**Genetic perturbations have no target id.** `sig_info` and `pert_info` carry no Entrez id for
+the gene a knockdown, overexpression or CRISPR perturbation targets: the target is only
+`pert_iname`, a gene symbol (Phase II's AKT2 knockdown is `pert_id` `BRDN0001054785`; AKT2 is
+`pr_gene_id` 208 in `gene_info`). Mapping a target to Entrez is therefore a label join, and it
+needs checking: `gene_info` covers 4,068 of Phase I's 5,077 target names and 50 of Phase II's
+53 (it lists only the 12,328 measured or inferred genes, and some names are mutants such as
+`ABL1_T315I`). Map the rest with the `ncbi-gene` skill, and treat a symbol that resolves to
+more than one gene, or to none, as unresolved rather than guessing.
 
 ## Get the Level 5 matrix
 
 The matrix is gzipped HDF5, and HDF5 cannot be read while compressed, so there is no partial
 download: the whole file comes down and is unzipped once. Phase II's is 5.4 GB gzipped (about
-5.8 GB unzipped); Phase I's is 20 GB. GEO served about 0.6 to 0.9 MB/s on 2026-12-13, whether
-over one connection or four, and answered `503` to sixteen at once, so plan on one to two hours
-for Phase II. The block uses one connection, resumes from the partial file on a re-run, backs
-off on `429`/`503`, and checks the SHA-512 before unzipping. Run it after the metadata block
-(it reuses `lincs/GSE70138_SHA512SUMS.txt.gz`).
+5.8 GB unzipped); Phase I's is 20 GB. GEO served between 0.3 and 0.9 MB/s on 2026-12-13, whether
+over one connection or four, and answered `503` to sixteen at once, so plan on two to three
+hours for Phase II (it took 2 h 12 min on 2026-12-13). The block uses one connection and
+resumes a partial file only when the
+server confirms the offset (`206` with a matching `Content-Range`; otherwise it starts the part
+over). It backs off on `429`/`503`, restarts on `416`, and retries dropped or truncated reads.
+It checks the SHA-512 before unzipping, and it treats an existing `.gctx` as done only if a
+marker written after a verified unzip matches both the manifest hash and the file size. Run it
+in the same session after the metadata block, which defines `GEO`, `checksums` and the imports.
+
+This block and the next cover **Phase II**. For Phase I, set `NAME` to
+`GSE92742_Broad_LINCS_Level5_COMPZ.MODZ_n473647x12328.gctx.gz` (20 GB), the folder to
+`GSE92nnn/GSE92742/suppl` and the release to `"phase1"`, in both blocks.
 
 ```python
-import gzip, hashlib, os, shutil, time, urllib.error, urllib.request
+import hashlib, http.client, shutil, time
 
-NAME = "GSE70138_Broad_LINCS_Level5_COMPZ_n118050x12328_2017-03-06.gctx.gz"   # 5.4 GB; Phase I's is 20 GB
-URL = f"https://ftp.ncbi.nlm.nih.gov/geo/series/GSE70nnn/GSE70138/suppl/{NAME}"
+NAME = "GSE70138_Broad_LINCS_Level5_COMPZ_n118050x12328_2017-03-06.gctx.gz"   # Phase II, 5.4 GB
+URL = f"{GEO}/GSE70nnn/GSE70138/suppl/{NAME}"
 gz, gctx = f"lincs/{NAME}", f"lincs/{NAME[:-3]}"
+mark = gctx + ".verified"          # "<SHA-512 of the gz> <size of the gctx>", written after a clean unzip
 
 
 def download(url, path, size):
-    """Fetch url to path, resuming from whatever is already there; retry on 429/503 and drops."""
+    """Fetch url to path over one connection, resuming a partial file; retry on throttling and drops."""
     part = path + ".part"
-    for attempt in range(20):
+    for attempt in range(30):
         have = os.path.getsize(part) if os.path.exists(part) else 0
+        if have > size:
+            os.remove(part)                                        # cannot be this file: start over
+            continue
         if have == size:
             os.replace(part, path)
             return
         req = urllib.request.Request(url, headers={"Range": f"bytes={have}-"})
         try:
-            with urllib.request.urlopen(req, timeout=300) as r, open(part, "ab") as out:
-                if r.status != 206:
-                    raise RuntimeError(f"expected 206 Partial Content, got {r.status}")
-                shutil.copyfileobj(r, out, 1 << 20)
+            with urllib.request.urlopen(req, timeout=300) as r:
+                if r.status != 206 or not r.headers.get("Content-Range", "").startswith(f"bytes {have}-"):
+                    if os.path.exists(part):
+                        os.remove(part)                            # server ignored the offset: restart
+                    continue
+                with open(part, "ab") as out:
+                    shutil.copyfileobj(r, out, 1 << 20)
         except urllib.error.HTTPError as e:
-            if e.code not in (429, 503):
+            if e.code == 416:                                      # offset past the end: start over
+                os.remove(part)
+            elif e.code in (429, 503):
+                time.sleep(min(300, 15 * (attempt + 1)))           # GEO throttling: back off
+            else:
                 raise RuntimeError(f"{url}: HTTP {e.code}") from None
-            time.sleep(min(300, 15 * (attempt + 1)))           # GEO throttling: back off, then resume
-        except (urllib.error.URLError, OSError):
-            time.sleep(min(300, 15 * (attempt + 1)))           # dropped connection: resume
-    raise RuntimeError(f"{path}: still incomplete after retries; re-run to resume")
+        except (http.client.HTTPException, urllib.error.URLError, OSError):
+            time.sleep(min(300, 15 * (attempt + 1)))               # dropped or truncated: resume
+    raise RuntimeError(f"{path}: still incomplete after retries; run again to resume")
 
 
-os.makedirs("lincs", exist_ok=True)
-if not os.path.exists(gctx):
+want = checksums("phase2")[NAME]
+done = (os.path.exists(gctx) and os.path.exists(mark)
+        and open(mark).read().split() == [want, str(os.path.getsize(gctx))])
+if not done:
     if not os.path.exists(gz):
         with urllib.request.urlopen(urllib.request.Request(URL, method="HEAD"), timeout=60) as r:
             size = int(r.headers["Content-Length"])
         download(URL, gz, size)
-    sums = {n: d for d, n in (l.split() for l in gzip.open("lincs/GSE70138_SHA512SUMS.txt.gz", "rt") if l.strip())}
     with open(gz, "rb") as fh:
         digest = hashlib.file_digest(fh, "sha512").hexdigest()
-    if digest != sums[NAME]:
+    if digest != want:
         os.remove(gz)
-        raise RuntimeError(f"{NAME}: SHA-512 mismatch; deleted, download again")
-    with gzip.open(gz, "rb") as src, open(gctx + ".tmp", "wb") as out:   # GCTX is HDF5: it must be unzipped
+        raise RuntimeError(f"{NAME}: SHA-512 does not match GSE70138_SHA512SUMS; deleted, run again")
+    with gzip.open(gz, "rb") as src, open(gctx + ".tmp", "wb") as out:   # GCTX is HDF5: unzip it once
         shutil.copyfileobj(src, out, 1 << 24)
     os.replace(gctx + ".tmp", gctx)
+    with open(mark, "w") as fh:
+        fh.write(f"{want} {os.path.getsize(gctx)}\n")
     os.remove(gz)
-print(gctx, f"{os.path.getsize(gctx) / 1e9:.1f} GB")
+print(gctx, f"{os.path.getsize(gctx) / 1e9:.1f} GB, verified against GEO's SHA-512")
 ```
 
 ## Read only the signatures you need
@@ -318,22 +388,33 @@ genes = read_table(paths["gene"], ["pr_gene_id", "pr_gene_symbol", "pr_is_lm"])
 symbol = {g["pr_gene_id"]: g["pr_gene_symbol"] for g in genes}
 landmark = [g["pr_gene_id"] for g in genes if g["pr_is_lm"] == "1"]          # the 978 measured genes
 
-wanted = [s["sig_id"] for s in sigs if s["pert_id"] == "BRD-K81418486"
-          and s["cell_id"] == "MCF7" and s["pert_itime"] == "24 h"]
-# read only these columns and rows; ids are strings, Entrez gene ids on the rows
-gct = parse(gctx, cid=wanted, rid=landmark)
-z = gct.data_df                                      # rows: genes, columns: signatures, values: moderated z
-if list(z.columns) != wanted and set(z.columns) != set(wanted):
-    raise RuntimeError("parse returned different signatures than requested")
-print(z.shape, "| doses", sorted({s["pert_idose"] for s in sigs if s["sig_id"] in set(wanted)}))
+chosen = [s for s in sigs if s["pert_id"] == "BRD-K81418486" and s["cell_id"] == "MCF7"
+          and s["pert_itime"] == "24 h"]
+wanted = [s["sig_id"] for s in chosen]                                      # key on sig_id, always
+if not wanted:
+    raise SystemExit("no signatures match that pert_id, cell line and time; nothing to rank")
+gct = parse(gctx, cid=wanted, rid=landmark)          # reads only these columns and rows
+z = gct.data_df                                      # rows: Entrez ids (strings), columns: sig_id, values: z
+if sorted(z.columns) != sorted(wanted) or len(z.index) != len(landmark):
+    raise RuntimeError(f"asked for {len(wanted)} x {len(landmark)}, got {z.shape}")
+print(z.shape, "| doses", sorted({s["pert_idose"] for s in chosen}, key=lambda d: float(d.split()[0])))
 mean = z.mean(axis=1).sort_values()
 print("most down:", [symbol[g] for g in mean.index[:8]])
 print("most up:  ", [symbol[g] for g in mean.index[-8:][::-1]])
 ```
 
-This block was checked against GSE92742's Level 2 GCTX, which has the same layout (ids
-under `0/META/COL/id` and `0/META/ROW/id`, data under `0/DATA/0/matrix`), not against the
-Level 5 file itself; see `verified` below.
+Output on 2026-12-13, on the downloaded Phase II file (9 vorinostat signatures in MCF7 at
+24 h, across six doses and two plates):
+
+```text
+(978, 9) | doses ['0.04 um', '0.12 um', '0.37 um', '1.11 um', '3.33 um', '10.0 um']
+most down: ['ADI1', 'PCBD1', 'XBP1', 'NRIP1', 'SPR', 'PUF60', 'BDH1', 'MYC']
+most up:   ['ALDOC', 'HMOX1', 'STX1A', 'FOXO4', 'GRN', 'NPC1', 'POLD4', 'MCOLN1']
+```
+
+The mean is taken over every chosen signature, so it mixes doses; filter `chosen` on
+`pert_idose` first when dose matters. The block refuses to rank an empty selection rather than
+printing rankings of `NaN`.
 
 ## Try it
 
@@ -346,12 +427,14 @@ licence stated on the record. Last confirmed reachable 2026-12-13.
 ```bash
 d=$(mktemp -d) || exit 1; cd "$d" || exit 1
 python3 - <<'EOF'
-import gzip, hashlib, os, urllib.error, urllib.request
+import gzip, hashlib, re, urllib.error, urllib.request
 from collections import defaultdict
 
 BASE = "https://ftp.ncbi.nlm.nih.gov/geo/series/GSE70nnn/GSE70138/suppl/"
 FILES = ["GSE70138_SHA512SUMS.txt.gz", "GSE70138_Broad_LINCS_pert_info_2017-03-06.txt.gz",
          "GSE70138_Broad_LINCS_sig_info_2017-03-06.txt.gz"]
+NULL_PART = re.compile(r"-666(\.0+)?( -666(\.0+)?)?")
+WITHHELD = {"inchi_key", "inchi_key_prefix", "canonical_smiles"}
 
 def fetch(name):
     try:
@@ -362,6 +445,11 @@ def fetch(name):
     with open(name, "wb") as out:
         out.write(data)
     return data
+
+def is_missing(column, value):
+    if value == "" or (column in WITHHELD and value == "restricted"):
+        return True
+    return all(NULL_PART.fullmatch(part) for part in value.split("|"))
 
 def read_table(path, required):
     with gzip.open(path, "rt", encoding="utf-8") as fh:
@@ -374,7 +462,7 @@ def read_table(path, required):
             cells = line.rstrip("\n").split("\t")
             if len(cells) != len(header):
                 raise ValueError(f"{path} line {n}: {len(cells)} fields, header has {len(header)}")
-            rows.append({k: (None if v == "-666" else v) for k, v in zip(header, cells)})
+            rows.append({k: (None if is_missing(k, v) else v) for k, v in zip(header, cells)})
     return rows
 
 sums_raw, pert_raw, sig_raw = (fetch(f) for f in FILES)
@@ -389,22 +477,27 @@ for name, raw in zip(FILES[1:], (pert_raw, sig_raw)):
     check(hashlib.sha512(raw).hexdigest() == sums.get(name), f"{name} does not match GEO's SHA-512")
 perts = read_table(FILES[1], ["pert_id", "pert_iname", "pert_type", "inchi_key"])
 sigs = read_table(FILES[2], ["sig_id", "pert_id", "pert_type", "cell_id", "pert_idose", "pert_itime"])
-check(len({s["sig_id"] for s in sigs}) == len(sigs), "sig_id is not unique")
+ids = [s["sig_id"] for s in sigs]
+check(all(ids) and len(set(ids)) == len(ids), "sig_id is missing or repeated")
 check(all(s["pert_id"] for s in sigs), "a signature has no pert_id")
-check(not any(v == "-666" for s in sigs for v in s.values()), "the -666 missing-value sentinel survived")
-check(any(s["pert_idose"] is None for s in sigs if s["pert_type"] == "ctl_vehicle"),
-      "vehicle controls should carry no dose")
+check(not any(v is not None and is_missing(k, v) for row in perts + sigs for k, v in row.items()),
+      "a missing-value sentinel survived reading")
+vehicles = [s for s in sigs if s["pert_type"] == "ctl_vehicle"]
+check(vehicles and all(s["pert_idose"] is None for s in vehicles), "a Phase II vehicle control carries a dose")
 
 by_key, by_name = defaultdict(set), defaultdict(set)
 for p in perts:
     if p["pert_type"] == "trt_cp":
-        by_key[p["inchi_key"]].add(p["pert_id"])
         by_name[p["pert_iname"]].add(p["pert_id"])
+        if p["inchi_key"]:
+            by_key[p["inchi_key"]].add(p["pert_id"])
 vorinostat = sorted(by_key["WAEXFXRVDQXREF-UHFFFAOYSA-N"])
 check(vorinostat == ["BRD-K81418486"], f"vorinostat by InChIKey gave {vorinostat}")
 afatinib = sorted(by_name["afatinib"])
 keys = {p["inchi_key"] for p in perts if p["pert_id"] in afatinib}
-check(len(afatinib) == 2 and len(keys) == 2, f"afatinib by name gave {afatinib} with {len(keys)} InChIKeys")
+check(len(afatinib) == 2 and len(keys) == 2 and None not in keys,
+      f"afatinib by name gave {afatinib} with InChIKeys {keys}")
+check(None not in by_key and "restricted" not in by_key, "a placeholder was counted as a structure")
 
 # the reader must refuse a damaged table rather than return fewer rows
 lines = gzip.decompress(pert_raw).decode().split("\n")
@@ -433,18 +526,22 @@ EOF
 **Expect.**
 
 - Invariants (a failure means the skill is wrong): both tables match GEO's SHA-512; every
-  `sig_id` is unique and every signature has a `pert_id`; no `-666` survives reading, and
-  vehicle controls carry no dose; vorinostat's InChIKey resolves to exactly `BRD-K81418486`;
-  the name `afatinib` resolves to two `pert_id`s with two different InChIKeys, which is the
-  name trap; and the reader refuses a table with a missing field instead of returning fewer
-  rows.
+  `sig_id` is present and unique and every signature has a `pert_id`; no missing-value form
+  survives reading; every Phase II vehicle control is undosed; vorinostat's InChIKey resolves to
+  exactly `BRD-K81418486`; the name `afatinib` resolves to two `pert_id`s with two different,
+  real InChIKeys, which is the name trap; no placeholder is counted as a structure; and the
+  reader refuses a table with a missing field instead of returning fewer rows. Each check was
+  confirmed to fail on a deliberate break: a placeholder key on afatinib, a dose on a vehicle
+  control, a missing `sig_id`, a reader without the field-count check, a reader without
+  missing-value handling, `restricted` kept as a key, and a wrong InChIKey.
 - Observed values, fixed by the 2017 deposit: 118,050 signatures, 210 of them vorinostat. A
-  change means GEO replaced the files, which the checksum check would also report.
+  change means the files were replaced. The checksum check reports corruption, but not a
+  replacement made together with the manifest, since both come from GEO.
 
 Output on 2026-12-13:
 
 ```text
-signatures 118050 | compounds 1792 InChIKeys | vorinostat 210 signatures | afatinib name -> ['BRD-A58767537', 'BRD-K66175015']
+signatures 118050 | compounds 1791 InChIKeys | vorinostat 210 signatures | afatinib name -> ['BRD-A58767537', 'BRD-K66175015']
 all checks passed
 ```
 
