@@ -29,7 +29,10 @@ records, gene-level (or site-level) relative abundance matrices, and the process
 **What you need: no account, nothing to install, and your acceptance of the CPTAC data use
 agreement** (below). Read it at https://pdc.cancer.gov/pdc/data-use-agreement. PDC's data queries
 carry an `acceptDUA: true` argument that records acceptance, so the helper sends no data query until
-you opt in with `pdc.accept_dua()` or the environment variable `PDC_ACCEPT_DUA=1`. The code uses
+you opt in by setting the environment variable `PDC_ACCEPT_DUA=1` (or calling `pdc.accept_dua()` in
+your own session). The examples below do not opt in for you: run them with `PDC_ACCEPT_DUA=1` set, or
+they stop at the first query. **If you are an agent, ask the person to read the agreement and set
+`PDC_ACCEPT_DUA=1` themselves; never set it, or call `accept_dua()`, on their behalf.** The code uses
 only the Python standard library.
 
 ## PDC or a neighbouring skill?
@@ -91,8 +94,9 @@ Measured on 2026-12-13 against data release 6.6:
 - **An unknown id is an empty list, not an error**, for `study` and `case`: `{"data":{"study":[]}}`.
   The helper reads that as `NotFound`, and treats a record for any other id as a failure.
 - **`quantDataMatrix` reports problems as GraphQL errors.** An unknown study gives `Study not found!`
-  (read as `NotFound`, but only when it is the reply's single error, on HTTP 200, with no partial
-  data). A study that has no matrix of the requested type gives `Matrix data not found!`
+  with `extensions.code` `INTERNAL_SERVER_ERROR`. The helper reads it as `NotFound` only when it is the
+  reply's single error, on HTTP 200, with no partial data, names exactly the id that was asked for,
+  and carries no code or that one; any other code (`SERVICE_UNAVAILABLE`, …) is a failure. A study that has no matrix of the requested type gives `Matrix data not found!`
   — three of the first four non-CPTAC proteome studies tried (PDC000231, PDC000152, PDC000433) had no
   `log2_ratio` matrix. That is a failure to report, never an empty result.
 - **`paginatedDataMatrix` is in the published API documentation but no longer exists**: the server
@@ -128,7 +132,8 @@ import urllib.error, urllib.parse, urllib.request
 URL = "https://pdc.cancer.gov/graphql"
 DUA_URL = "https://pdc.cancer.gov/pdc/data-use-agreement"
 UA = "heurekaskills-cptac-pdc/1.0"
-NOT_FOUND = re.compile(r"(Study|Case|File) not found! [\w ]+: \S+")
+NOT_FOUND = re.compile(r"(?:Study|Case|File) not found! [a-z_]+: (\S+)")
+NOT_FOUND_CODES = {None, "INTERNAL_SERVER_ERROR"}   # PDC labels its not-found errors this way
 _accepted = os.environ.get("PDC_ACCEPT_DUA") == "1"
 
 class PDCError(Exception):
@@ -166,11 +171,12 @@ def _post(query, tries=3):
         return status, raw
     raise PDCError("request failed after retries")
 
-def gql(query, field):
+def gql(query, field, ident=None):
     """Run one data query and return data[field].
 
     HTTP status other than 200, any GraphQL error, partial data, null data or a missing field
-    raises PDCError. NotFound only for a clean reply whose one error is PDC's not-found message."""
+    raises PDCError. NotFound only for a clean reply whose one error is PDC's not-found message
+    naming exactly `ident`, with no error code or the code PDC uses for it."""
     if not _accepted:
         raise PDCError(f"read and accept the CPTAC data use agreement first ({DUA_URL}), "
                        "then call pdc.accept_dua() or set PDC_ACCEPT_DUA=1")
@@ -185,12 +191,16 @@ def gql(query, field):
         raise PDCError("reply is not a JSON object")
     errors, data = doc.get("errors"), doc.get("data")
     if errors is not None:
-        msgs = [e.get("message") if isinstance(e, dict) else None for e in errors] \
-            if isinstance(errors, list) else [None]
+        errs = errors if isinstance(errors, list) else [errors]
+        msgs = [e.get("message") if isinstance(e, dict) else None for e in errs]
         partial = isinstance(data, dict) and any(v is not None for v in data.values())
-        if len(msgs) == 1 and isinstance(msgs[0], str) and NOT_FOUND.fullmatch(msgs[0]) \
-                and not partial:
-            raise NotFound(msgs[0])
+        if len(errs) == 1 and isinstance(errs[0], dict) and isinstance(msgs[0], str) \
+                and not partial and ident is not None:
+            m = NOT_FOUND.fullmatch(msgs[0])
+            ext = errs[0].get("extensions")
+            code = ext.get("code") if isinstance(ext, dict) else None
+            if m and m.group(1) == ident and code in NOT_FOUND_CODES:
+                raise NotFound(msgs[0])
         raise PDCError("; ".join(str(m) for m in msgs) or "errors array")
     if not isinstance(data, dict) or data.get(field) is None:
         raise PDCError(f"reply has no data.{field}")
@@ -253,7 +263,7 @@ def aliquots(pdc_study_id, page=100):
 
     Raises if a page lacks samples, the total changes, or an aliquot or sample turns up again
     with a different id, case or sample type."""
-    out, by_uuid, sample_type, offset, total = {}, {}, {}, 0, None
+    out, by_uuid, sample_type, sample_case, offset, total = {}, {}, {}, {}, 0, None
     while total is None or offset < total:
         res = gql("{ paginatedCasesSamplesAliquots(pdc_study_id: %s offset: %d limit: %d "
                   "acceptDUA: true) { total casesSamplesAliquots { case_submitter_id samples { "
@@ -281,6 +291,8 @@ def aliquots(pdc_study_id, page=100):
                 sid = s["sample_submitter_id"]
                 if sample_type.setdefault(sid, s["sample_type"]) != s["sample_type"]:
                     raise PDCError(f"sample {sid!r} has conflicting sample types")
+                if sample_case.setdefault(sid, c["case_submitter_id"]) != c["case_submitter_id"]:
+                    raise PDCError(f"sample {sid!r} appears under more than one case")
                 for a in s["aliquots"]:
                     key, uid = (a.get("aliquot_submitter_id"), a.get("aliquot_id")) \
                         if isinstance(a, dict) else (None, None)
@@ -312,7 +324,7 @@ def matrix(pdc_study_id, data_type="log2_ratio"):
     The header cell is '<uuid>:<aliquot_submitter_id>'. The uuid is not the aliquot_id that
     paginatedCasesSamplesAliquots returns, so join on the submitter id after the colon."""
     m = gql("{ quantDataMatrix(pdc_study_id: %s data_type: %s acceptDUA: true) }"
-            % (_q(pdc_study_id), _q(data_type)), "quantDataMatrix")
+            % (_q(pdc_study_id), _q(data_type)), "quantDataMatrix", ident=pdc_study_id)
     if not isinstance(m, list) or len(m) < 2 or not isinstance(m[0], list) \
             or m[0][:1] != ["Gene/Aliquot"] or len(m[0]) < 2:
         raise PDCError("quantDataMatrix: no 'Gene/Aliquot' header with aliquot columns")
@@ -334,6 +346,19 @@ def matrix(pdc_study_id, data_type="log2_ratio"):
             raise PDCError(f"quantDataMatrix: feature {r[0]!r} appears twice")
         rows[r[0]] = [_cell(v) for v in r[1:]]
     return cols, rows
+
+def check_columns(cols, aliquot_map, reference="Pooled Sample"):
+    """Raise unless the matrix columns are exactly the study's aliquots, less its pooled reference.
+
+    The reference channel every log2 ratio is taken against has no column of its own; in CPTAC
+    studies its case_submitter_id is 'Pooled Sample'."""
+    extra = sorted(set(cols) - set(aliquot_map))
+    missing = sorted(a for a, rec in aliquot_map.items()
+                     if a not in set(cols) and rec["case_submitter_id"] != reference)
+    if extra or missing:
+        raise PDCError(f"matrix columns do not match the study's aliquots: {len(extra)} without "
+                       f"a case (e.g. {extra[:3]}), {len(missing)} aliquots without a column "
+                       f"(e.g. {missing[:3]})")
 
 def by_case(cols, values, aliquot_map, sample_type):
     """{case_submitter_id: median of that case's quantified aliquots of this sample type}.
@@ -405,7 +430,6 @@ python3 -c "import pdc; print('pdc.py ready')"
 ```python
 import pdc
 
-pdc.accept_dua()   # only after reading https://pdc.cancer.gov/pdc/data-use-agreement
 s = pdc.study("PDC000127")
 print(s["pdc_study_id"], "|", s["study_name"], "|", s["analytical_fraction"], s["experiment_type"],
       "|", s["cases_count"], "cases,", s["aliquots_count"], "aliquots")
@@ -432,18 +456,19 @@ Use the GDC case id with the `gdc` skill to fetch the same patient's mutations a
 ## Gene abundance, tumour against normal
 
 Summarise per case, not per aliquot: a case measured several times would otherwise count several
-times. `pdc.by_case` gives each case the median of its quantified aliquots of one sample type, and
-raises if any matrix column has no case.
+times. `pdc.check_columns` stops unless the matrix columns are exactly the study's aliquots less its
+pooled reference, and `pdc.by_case` gives each case the median of its quantified aliquots of one
+sample type. Run with `PDC_ACCEPT_DUA=1`.
 
 ```python
 import statistics
 import pdc
 
-pdc.accept_dua()   # only after reading https://pdc.cancer.gov/pdc/data-use-agreement
 study_id, gene = "PDC000127", "VIM"
 s = pdc.study(study_id)
 aliquots = pdc.aliquots(study_id)          # aliquot_submitter_id -> case, sample, sample_type
 cols, rows = pdc.matrix(study_id)          # about a minute; 18 MB
+pdc.check_columns(cols, aliquots)          # raises on a missing or unexpected column
 print(len(cols), "matrix columns of", s["aliquots_count"], "aliquots; without a column:",
       sorted(set(aliquots) - set(cols)))
 
@@ -479,7 +504,6 @@ and only then moves the file into place, so a cut-off download never appears und
 ```python
 import pdc
 
-pdc.accept_dua()   # only after reading https://pdc.cancer.gov/pdc/data-use-agreement
 files = pdc.files("PDC000127", "Protein Assembly")
 for f in files:
     print(f"{int(f['file_size']):>12,}  {f['file_name']}")
@@ -496,7 +520,8 @@ TMT channel of each run to its aliquot.
 **Data:** PDC study PDC000127 (CPTAC CCRCC Discovery Study - Proteome, CC BY 4.0, no account needed),
 case C3L-00004, and that study's `.sample.txt` report. All were reachable on 2026-12-13. **Running this
 block means you accept the CPTAC data use agreement** (https://pdc.cancer.gov/pdc/data-use-agreement):
-it sets `PDC_ACCEPT_DUA=1` for its own checks, after first confirming the helper refuses without it.
+it sets `PDC_ACCEPT_DUA=1` for its own checks as a documented test action, and first confirms the
+helper refuses without it. An agent should run it only after the person has read the agreement.
 
 **Dataset probes.** The URLs in `datasets:` are PDC's release-version query (which takes no
 `acceptDUA` argument) and the API documentation's JSON. Neither sends an acceptance, so the registry's nightly liveness check never
@@ -505,8 +530,9 @@ accepts the agreement on anyone's behalf; the data themselves are checked here.
 **Run:** one block, from an empty directory. It writes the helper and a check script, checks the live
 answers — the matrix's columns are exactly every aliquot except the pooled reference, and VIM's case
 counts per group are exact — then feeds the helper stubbed replies with known answers. Errors, partial
-data, HTTP 5xx, foreign or extra records, bad GDC links, malformed matrices, non-finite cells,
-unmapped columns, contradictory pages, bad file records and an md5 mismatch must all raise, and the
+data, HTTP 5xx, a not-found error naming another id or carrying another code, foreign or extra records,
+bad GDC links, malformed matrices, non-finite cells, missing or unexpected columns, a sample under two
+cases, contradictory pages, bad file records and an md5 mismatch must all raise, and the
 rejected download must leave no file behind. About a minute and a half, most of it the matrix.
 
 ```bash
@@ -523,7 +549,8 @@ import urllib.error, urllib.parse, urllib.request
 URL = "https://pdc.cancer.gov/graphql"
 DUA_URL = "https://pdc.cancer.gov/pdc/data-use-agreement"
 UA = "heurekaskills-cptac-pdc/1.0"
-NOT_FOUND = re.compile(r"(Study|Case|File) not found! [\w ]+: \S+")
+NOT_FOUND = re.compile(r"(?:Study|Case|File) not found! [a-z_]+: (\S+)")
+NOT_FOUND_CODES = {None, "INTERNAL_SERVER_ERROR"}   # PDC labels its not-found errors this way
 _accepted = os.environ.get("PDC_ACCEPT_DUA") == "1"
 
 class PDCError(Exception):
@@ -561,11 +588,12 @@ def _post(query, tries=3):
         return status, raw
     raise PDCError("request failed after retries")
 
-def gql(query, field):
+def gql(query, field, ident=None):
     """Run one data query and return data[field].
 
     HTTP status other than 200, any GraphQL error, partial data, null data or a missing field
-    raises PDCError. NotFound only for a clean reply whose one error is PDC's not-found message."""
+    raises PDCError. NotFound only for a clean reply whose one error is PDC's not-found message
+    naming exactly `ident`, with no error code or the code PDC uses for it."""
     if not _accepted:
         raise PDCError(f"read and accept the CPTAC data use agreement first ({DUA_URL}), "
                        "then call pdc.accept_dua() or set PDC_ACCEPT_DUA=1")
@@ -580,12 +608,16 @@ def gql(query, field):
         raise PDCError("reply is not a JSON object")
     errors, data = doc.get("errors"), doc.get("data")
     if errors is not None:
-        msgs = [e.get("message") if isinstance(e, dict) else None for e in errors] \
-            if isinstance(errors, list) else [None]
+        errs = errors if isinstance(errors, list) else [errors]
+        msgs = [e.get("message") if isinstance(e, dict) else None for e in errs]
         partial = isinstance(data, dict) and any(v is not None for v in data.values())
-        if len(msgs) == 1 and isinstance(msgs[0], str) and NOT_FOUND.fullmatch(msgs[0]) \
-                and not partial:
-            raise NotFound(msgs[0])
+        if len(errs) == 1 and isinstance(errs[0], dict) and isinstance(msgs[0], str) \
+                and not partial and ident is not None:
+            m = NOT_FOUND.fullmatch(msgs[0])
+            ext = errs[0].get("extensions")
+            code = ext.get("code") if isinstance(ext, dict) else None
+            if m and m.group(1) == ident and code in NOT_FOUND_CODES:
+                raise NotFound(msgs[0])
         raise PDCError("; ".join(str(m) for m in msgs) or "errors array")
     if not isinstance(data, dict) or data.get(field) is None:
         raise PDCError(f"reply has no data.{field}")
@@ -648,7 +680,7 @@ def aliquots(pdc_study_id, page=100):
 
     Raises if a page lacks samples, the total changes, or an aliquot or sample turns up again
     with a different id, case or sample type."""
-    out, by_uuid, sample_type, offset, total = {}, {}, {}, 0, None
+    out, by_uuid, sample_type, sample_case, offset, total = {}, {}, {}, {}, 0, None
     while total is None or offset < total:
         res = gql("{ paginatedCasesSamplesAliquots(pdc_study_id: %s offset: %d limit: %d "
                   "acceptDUA: true) { total casesSamplesAliquots { case_submitter_id samples { "
@@ -676,6 +708,8 @@ def aliquots(pdc_study_id, page=100):
                 sid = s["sample_submitter_id"]
                 if sample_type.setdefault(sid, s["sample_type"]) != s["sample_type"]:
                     raise PDCError(f"sample {sid!r} has conflicting sample types")
+                if sample_case.setdefault(sid, c["case_submitter_id"]) != c["case_submitter_id"]:
+                    raise PDCError(f"sample {sid!r} appears under more than one case")
                 for a in s["aliquots"]:
                     key, uid = (a.get("aliquot_submitter_id"), a.get("aliquot_id")) \
                         if isinstance(a, dict) else (None, None)
@@ -707,7 +741,7 @@ def matrix(pdc_study_id, data_type="log2_ratio"):
     The header cell is '<uuid>:<aliquot_submitter_id>'. The uuid is not the aliquot_id that
     paginatedCasesSamplesAliquots returns, so join on the submitter id after the colon."""
     m = gql("{ quantDataMatrix(pdc_study_id: %s data_type: %s acceptDUA: true) }"
-            % (_q(pdc_study_id), _q(data_type)), "quantDataMatrix")
+            % (_q(pdc_study_id), _q(data_type)), "quantDataMatrix", ident=pdc_study_id)
     if not isinstance(m, list) or len(m) < 2 or not isinstance(m[0], list) \
             or m[0][:1] != ["Gene/Aliquot"] or len(m[0]) < 2:
         raise PDCError("quantDataMatrix: no 'Gene/Aliquot' header with aliquot columns")
@@ -729,6 +763,19 @@ def matrix(pdc_study_id, data_type="log2_ratio"):
             raise PDCError(f"quantDataMatrix: feature {r[0]!r} appears twice")
         rows[r[0]] = [_cell(v) for v in r[1:]]
     return cols, rows
+
+def check_columns(cols, aliquot_map, reference="Pooled Sample"):
+    """Raise unless the matrix columns are exactly the study's aliquots, less its pooled reference.
+
+    The reference channel every log2 ratio is taken against has no column of its own; in CPTAC
+    studies its case_submitter_id is 'Pooled Sample'."""
+    extra = sorted(set(cols) - set(aliquot_map))
+    missing = sorted(a for a, rec in aliquot_map.items()
+                     if a not in set(cols) and rec["case_submitter_id"] != reference)
+    if extra or missing:
+        raise PDCError(f"matrix columns do not match the study's aliquots: {len(extra)} without "
+                       f"a case (e.g. {extra[:3]}), {len(missing)} aliquots without a column "
+                       f"(e.g. {missing[:3]})")
 
 def by_case(cols, values, aliquot_map, sample_type):
     """{case_submitter_id: median of that case's quantified aliquots of this sample type}.
@@ -812,11 +859,14 @@ def must_raise(exc, fn, *a, why=""):
     raise SystemExit(f"FAIL {why}: did not raise {exc.__name__}")
 
 # ---- the DUA gate --------------------------------------------------------
+if os.environ.get("PDC_ACCEPT_DUA") != "1":
+    raise SystemExit("FAIL set PDC_ACCEPT_DUA=1 only once you have read and accepted "
+                     + pdc.DUA_URL)
 pdc._accepted = False
 msg = must_raise(pdc.PDCError, pdc.study, "PDC000127", why="query before accepting the DUA")
 if pdc.DUA_URL not in msg:
     raise SystemExit(f"FAIL the refusal should name the DUA: {msg}")
-pdc.accept_dua()   # Running this check means you accept the CPTAC data use agreement.
+pdc._accepted = True   # restore the acceptance the person gave through PDC_ACCEPT_DUA=1
 ok("no data query is sent before the DUA is accepted")
 
 # ---- live ----------------------------------------------------------------
@@ -848,6 +898,7 @@ without_column = sorted(set(al) - set(cols))
 if without_column != ["Pooled Sample"] or not set(cols) <= set(al):
     raise SystemExit(f"FAIL matrix columns should be every aliquot except the pooled reference; "
                      f"missing {without_column[:5]}, extra {sorted(set(cols) - set(al))[:5]}")
+pdc.check_columns(cols, al)
 if len(rows) < 5000:
     raise SystemExit(f"FAIL only {len(rows)} genes")
 groups = {st: pdc.by_case(cols, rows["VIM"], al, st) for st in ("Primary Tumor", "Solid Tissue Normal")}
@@ -900,8 +951,15 @@ for why, status, body in [
     must_raise(pdc.PDCError, pdc.study, "PDC000127", why=why)
 reply(200, {"data": {"study": []}})
 must_raise(pdc.NotFound, pdc.study, "PDC000127", why="empty list")
-reply(200, {"errors": [{"message": "Study not found! pdc_study_id: PDC1"}]})
+reply(200, {"errors": [{"message": "Study not found! pdc_study_id: PDC1",
+                        "extensions": {"code": "INTERNAL_SERVER_ERROR"}}]})
 must_raise(pdc.NotFound, pdc.matrix, "PDC1", why="Study not found! message")
+for why, err in [("not-found naming another study", {"message": "Study not found! pdc_study_id: PDC2"}),
+                 ("not-found with SERVICE_UNAVAILABLE", {"message": "Study not found! pdc_study_id: PDC1",
+                                                         "extensions": {"code": "SERVICE_UNAVAILABLE"}}),
+                 ("not-found with extra text", {"message": "Study not found! pdc_study_id: PDC1 (retry)"})]:
+    reply(200, {"errors": [err]})
+    must_raise(pdc.PDCError, pdc.matrix, "PDC1", why=why)
 
 C = {"case_submitter_id": "C1"}
 gdc = lambda u: {"reference_resource_shortname": "GDC", "reference_entity_location": u}
@@ -937,6 +995,11 @@ if g != {"C1": 10, "C2": -5, "C3": -5} or statistics.median(g.values()) != -5:
     raise SystemExit(f"FAIL by_case should give one value per case: {g}")
 must_raise(pdc.PDCError, pdc.by_case, ["a1", "zz"], [1, None], amap, "Primary Tumor", why="unmapped column")
 must_raise(pdc.PDCError, pdc.by_case, ["a1"], [None], amap, "Primary Tumor", why="empty group")
+amap2 = dict(amap, ref={"aliquot_id": "r", "case_submitter_id": "Pooled Sample",
+                        "sample_submitter_id": "Pooled Sample", "sample_type": "Not Reported"})
+pdc.check_columns(["a1", "a2", "a3", "a4", "a5"], amap2)
+must_raise(pdc.PDCError, pdc.check_columns, ["a1", "a2", "a3", "a4"], amap2, why="a tumour aliquot without a column")
+must_raise(pdc.PDCError, pdc.check_columns, ["a1", "a2", "a3", "a4", "a5", "zz"], amap2, why="an extra column")
 
 def page(total, cases):
     return {"data": {"paginatedCasesSamplesAliquots": {"total": total, "casesSamplesAliquots": cases}}}
@@ -950,6 +1013,8 @@ for why, pages in [
                                                   page(2, [scase("C1", "S1", "Primary Tumor", "u1", "A9")])]),
         ("sample with conflicting types", [page(2, [scase("C1", "S1", "Primary Tumor", "u1", "A1")]),
                                            page(2, [scase("C1", "S1", "Solid Tissue Normal", "u2", "A2")])]),
+        ("sample under two cases", [page(2, [scase("C1", "S1", "Primary Tumor", "u1", "A1")]),
+                                    page(2, [scase("C2", "S1", "Primary Tumor", "u2", "A2")])]),
         ("missing samples", [page(1, [{"case_submitter_id": "C1"}])])]:
     it = iter(pages)
     pdc._post = lambda q, tries=3, it=it: (200, json.dumps(next(it)).encode())
@@ -979,7 +1044,8 @@ ok("stubbed replies: errors, partial data, HTTP 5xx, foreign or extra records, b
    "an md5 mismatch all raise; values summarise one per case")
 print("all checks passed")
 PYEOF
-# Running this block means you accept the CPTAC data use agreement.
+# Running Try it means you, the person, accept the CPTAC data use agreement:
+# https://pdc.cancer.gov/pdc/data-use-agreement
 PDC_ACCEPT_DUA=1 python3 checks.py
 ```
 
@@ -996,9 +1062,10 @@ ok   stubbed replies: errors, partial data, HTTP 5xx, foreign or extra records, 
 all checks passed
 ```
 
-Breaking the helper makes this fail: on 2026-12-13 each of 20 single faults failed it, among them
+Breaking the helper makes this fail: on 2026-12-13 each of 24 single faults failed it, among them
 dropping the DUA gate, ignoring the HTTP status, matching a not-found message by prefix or alongside
-partial data, accepting an extra study or two GDC ids, accepting contradictory pages, reading `inf` as a
+partial data or naming another id or code, accepting an extra study or two GDC ids, accepting a
+sample under two cases or contradictory pages, skipping the column check, reading `inf` as a
 value, dropping unmapped columns, summarising per aliquot instead of per case, joining on the header
 UUID, and skipping the md5 or category checks.
 
