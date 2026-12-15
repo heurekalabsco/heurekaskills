@@ -9,7 +9,7 @@ tags: [public-data, sequences, non-coding-rna, cross-references]
 covers: [rnacentral, urs, upi, non-coding rna, ncrna, mirna, pre-mirna, lncrna, trna, rrna, snorna, pirna, mirbase, rfam, ensembl, hgnc, refseq, ena, gencode, id mapping, cross-references, md5, ebi search, expert databases, rna type]
 papers: [PMID:33106848, PMID:30395267]
 access: [open]
-datasets: [https://rnacentral.org/api/v1/rna/URS000075A546, https://rnacentral.org/api/v1/rna/URS000075A546_9606, "https://rnacentral.org/api/v1/rna/URS000075A546/xrefs?page_size=100", "https://www.ebi.ac.uk/ebisearch/ws/rest/rnacentral?query=MI0016048&format=json&size=20&fields=description%2Crna_type%2CTAXONOMY", https://ftp.ebi.ac.uk/pub/databases/RNAcentral/current_release/release_notes.txt, https://ftp.ebi.ac.uk/pub/databases/RNAcentral/current_release/id_mapping/database_mappings/mirbase.tsv]
+datasets: [https://rnacentral.org/api/v1/rna/URS000075A546, https://rnacentral.org/api/v1/rna/URS000075A546_9606, "https://rnacentral.org/api/v1/rna/URS000075A546/xrefs?page_size=100", "https://www.ebi.ac.uk/ebisearch/ws/rest/rnacentral?query=MI0016048&format=json&size=20&fields=description%2Crna_type%2CTAXONOMY", https://ftp.ebi.ac.uk/pub/databases/RNAcentral/current_release/release_notes.txt, https://ftp.ebi.ac.uk/pub/databases/RNAcentral/releases/28.0/release_notes.txt, https://ftp.ebi.ac.uk/pub/databases/RNAcentral/releases/28.0/id_mapping/database_mappings/mirbase.tsv]
 allowed-tools: Read, Write, Edit, Bash
 verified:
   date: 2026-12-14
@@ -61,9 +61,11 @@ Save this as `rnacentral.py`. It uses only the standard library.
 - **Search.** `hitCount` must agree with the entries returned.
 - **Paging.** Cross-references are paged to the reported `count`; a repeated or foreign
   record, a count that changes mid-way, or a short total raises.
-- **Downloads.** Mapping files must arrive whole (`Content-Length`), parse row by row (every
-  field present, RNA type included), and be read within one release (checked before and after),
-  then go to a temporary file renamed into place. A cached copy is reused only if its size,
+- **Downloads.** Mapping files come from the release's own numbered directory
+  (`releases/28.0/`), whose `release_notes.txt` must name that release; `current_release/` is
+  read only to learn the current number. A file must arrive whole (`Content-Length`) and parse
+  row by row (every field present, RNA type included), then go to a temporary file renamed
+  into place. A cached copy is reused only if its size,
   sha256, URL and release match and it still parses.
 
 ```python
@@ -72,6 +74,7 @@ import csv, hashlib, http.client, io, json, os, re, tempfile, time, urllib.error
 
 API = "https://rnacentral.org/api/v1"
 FTP = "https://ftp.ebi.ac.uk/pub/databases/RNAcentral/current_release"
+RELEASES = "https://ftp.ebi.ac.uk/pub/databases/RNAcentral/releases"
 SEARCH = "https://www.ebi.ac.uk/ebisearch/ws/rest/rnacentral"
 UA = "heurekaskills-rnacentral/1.0 (stdlib urllib)"
 URS = re.compile(r"URS[0-9A-F]{10}")
@@ -252,9 +255,9 @@ def search(query, size=20):
     return hits, seqs, other
 
 
-def release():
-    """The current release number and date, from release_notes.txt."""
-    body, _ = _open(f"{FTP}/release_notes.txt", accept="text/plain")
+def release(base=FTP):
+    """The release number and date from base/release_notes.txt (default: the current release)."""
+    body, _ = _open(f"{base}/release_notes.txt", accept="text/plain")
     m = re.search(r"RNAcentral Release (\d+), (\d{2}/\d{2}/\d{4})", body.decode("utf-8", "replace"))
     if not m:
         raise RNAcentralError("release_notes.txt: no 'RNAcentral Release N, DD/MM/YYYY' line")
@@ -277,13 +280,19 @@ def _parse_mapping(raw, db):
     return rows
 
 
-def mapping(db, cache=".rnacentral"):
-    """One expert database's id-mapping table (e.g. 'mirbase'), cached per release."""
+def mapping(db, rel=None, cache=".rnacentral"):
+    """One expert database's id-mapping table (e.g. 'mirbase') for release `rel` (default:
+    the current one), downloaded from that release's own numbered directory, never from
+    current_release, and cached under that release number."""
     if not re.fullmatch(r"[a-z0-9_]+", db):
         raise ValueError(f"not a database file name: {db!r}")
-    rel, _ = release()
+    if rel is None:
+        rel, _ = release()
+    if type(rel) is not int or rel < 1:
+        raise ValueError(f"not a release number: {rel!r}")
+    base = f"{RELEASES}/{rel}.0"
     os.makedirs(cache, exist_ok=True)
-    url = f"{FTP}/id_mapping/database_mappings/{db}.tsv"
+    url = f"{base}/id_mapping/database_mappings/{db}.tsv"
     path = os.path.join(cache, f"r{rel}_{db}.tsv")
     side = path + ".json"
     try:
@@ -296,13 +305,13 @@ def mapping(db, cache=".rnacentral"):
             return _parse_mapping(raw, db)
     except (OSError, ValueError, RNAcentralError):
         pass  # missing or bad cache: fetch it again below
+    if release(base)[0] != rel:  # the numbered directory must hold the release it is named for
+        raise RNAcentralError(f"{base}/release_notes.txt does not name release {rel}")
     raw, headers = _open(url, accept="text/tab-separated-values, text/plain")
     want = headers.get("Content-Length")
     if want is None or int(want) != len(raw):
         raise RNAcentralError(f"{url}: got {len(raw)} bytes, Content-Length {want}")
     rows = _parse_mapping(raw, db)  # refuse to cache a file that does not parse
-    if release()[0] != rel:
-        raise RNAcentralError(f"{db}.tsv: the release changed during the download; run again")
     for target, data in ((path, raw), (side, json.dumps({"url": url, "release": rel, "size": len(raw),
                           "sha256": hashlib.sha256(raw).hexdigest(),
                           "last_modified": headers.get("Last-Modified")}).encode())):
@@ -396,7 +405,7 @@ a real empty answer.
 ```python
 from rnacentral import mapping
 
-rows = mapping("mirbase")
+rows = mapping("mirbase")            # current release; mapping("mirbase", 27) for an older one
 by_id = {r["external_id"]: r for r in rows}
 print(len(rows), by_id["MI0016048"]["urs"], by_id["MI0000077"]["urs"], by_id["MI0000077"]["gene"])
 ```
@@ -411,8 +420,8 @@ lncRNA), because the type comes from RNAcentral's classification.
 
 ## Get the files
 
-Release 28, `https://ftp.ebi.ac.uk/pub/databases/RNAcentral/current_release/` (sizes
-measured 2026-12-14):
+Release 28, `https://ftp.ebi.ac.uk/pub/databases/RNAcentral/releases/28.0/` (sizes
+measured 2026-12-14). `current_release/` holds the same files under a moving name:
 
 | file | size | contents |
 |---|---|---|
@@ -422,8 +431,10 @@ measured 2026-12-14):
 | `id_mapping/database_mappings/<db>.tsv` | varies | one per expert database (59 files) |
 | `id_mapping/id_mapping.tsv.gz` | 2.8 GB | every database at once |
 
-`current_release` moves when a new release comes out, so record the release from
-`release_notes.txt` next to anything you save (the helper's cache does). The directory
+`current_release` moves when a new release comes out, and a cache in front of it can serve
+one release's notes with another's files. Download from the numbered directory instead, and
+record the release next to anything you save (the helper does both; earlier releases stay
+under `releases/<N>.0/`). The directory
 publishes no checksums for these files, so integrity rests on `Content-Length` plus a full
 parse. For other directories (sequences, genome coordinates, GO annotations) see each
 folder's `readme.txt`.
@@ -456,6 +467,7 @@ import csv, hashlib, http.client, io, json, os, re, tempfile, time, urllib.error
 
 API = "https://rnacentral.org/api/v1"
 FTP = "https://ftp.ebi.ac.uk/pub/databases/RNAcentral/current_release"
+RELEASES = "https://ftp.ebi.ac.uk/pub/databases/RNAcentral/releases"
 SEARCH = "https://www.ebi.ac.uk/ebisearch/ws/rest/rnacentral"
 UA = "heurekaskills-rnacentral/1.0 (stdlib urllib)"
 URS = re.compile(r"URS[0-9A-F]{10}")
@@ -636,9 +648,9 @@ def search(query, size=20):
     return hits, seqs, other
 
 
-def release():
-    """The current release number and date, from release_notes.txt."""
-    body, _ = _open(f"{FTP}/release_notes.txt", accept="text/plain")
+def release(base=FTP):
+    """The release number and date from base/release_notes.txt (default: the current release)."""
+    body, _ = _open(f"{base}/release_notes.txt", accept="text/plain")
     m = re.search(r"RNAcentral Release (\d+), (\d{2}/\d{2}/\d{4})", body.decode("utf-8", "replace"))
     if not m:
         raise RNAcentralError("release_notes.txt: no 'RNAcentral Release N, DD/MM/YYYY' line")
@@ -661,13 +673,19 @@ def _parse_mapping(raw, db):
     return rows
 
 
-def mapping(db, cache=".rnacentral"):
-    """One expert database's id-mapping table (e.g. 'mirbase'), cached per release."""
+def mapping(db, rel=None, cache=".rnacentral"):
+    """One expert database's id-mapping table (e.g. 'mirbase') for release `rel` (default:
+    the current one), downloaded from that release's own numbered directory, never from
+    current_release, and cached under that release number."""
     if not re.fullmatch(r"[a-z0-9_]+", db):
         raise ValueError(f"not a database file name: {db!r}")
-    rel, _ = release()
+    if rel is None:
+        rel, _ = release()
+    if type(rel) is not int or rel < 1:
+        raise ValueError(f"not a release number: {rel!r}")
+    base = f"{RELEASES}/{rel}.0"
     os.makedirs(cache, exist_ok=True)
-    url = f"{FTP}/id_mapping/database_mappings/{db}.tsv"
+    url = f"{base}/id_mapping/database_mappings/{db}.tsv"
     path = os.path.join(cache, f"r{rel}_{db}.tsv")
     side = path + ".json"
     try:
@@ -680,13 +698,13 @@ def mapping(db, cache=".rnacentral"):
             return _parse_mapping(raw, db)
     except (OSError, ValueError, RNAcentralError):
         pass  # missing or bad cache: fetch it again below
+    if release(base)[0] != rel:  # the numbered directory must hold the release it is named for
+        raise RNAcentralError(f"{base}/release_notes.txt does not name release {rel}")
     raw, headers = _open(url, accept="text/tab-separated-values, text/plain")
     want = headers.get("Content-Length")
     if want is None or int(want) != len(raw):
         raise RNAcentralError(f"{url}: got {len(raw)} bytes, Content-Length {want}")
     rows = _parse_mapping(raw, db)  # refuse to cache a file that does not parse
-    if release()[0] != rel:
-        raise RNAcentralError(f"{db}.tsv: the release changed during the download; run again")
     for target, data in ((path, raw), (side, json.dumps({"url": url, "release": rel, "size": len(raw),
                           "sha256": hashlib.sha256(raw).hexdigest(),
                           "last_modified": headers.get("Last-Modified")}).encode())):
@@ -774,9 +792,11 @@ calls = []
 r._open = lambda url, **k: (calls.append(url), real_open(url, **k))[1]
 rows2 = r.mapping("mirbase")
 r._open = real_open
-if len(rows2) != len(rows) or not any(u.endswith("mirbase.tsv") for u in calls):
-    raise SystemExit("corrupt cache was reused")
-ok("a corrupted cache is fetched again")
+if len(rows2) != len(rows) or f"{r.RELEASES}/{rel}.0/id_mapping/database_mappings/mirbase.tsv" not in calls:
+    raise SystemExit(f"corrupt cache was reused, or not fetched from releases/{rel}.0: {calls}")
+if any("current_release/id_mapping" in u for u in calls) or cached != f"r{rel}_mirbase.tsv":
+    raise SystemExit(f"mapping read from current_release or cached under the wrong release: {cached}")
+ok(f"a corrupted cache is fetched again, from releases/{rel}.0")
 
 # stubbed failures
 class Resp:
@@ -789,9 +809,10 @@ class Resp:
     def __exit__(self, *a): return False
 
 def with_replies(replies, fn):
-    it = iter(replies)
+    # a list is served in order; a dict is served by URL suffix, so order can't hide a skipped request
+    it = iter(replies) if isinstance(replies, list) else None
     def fake(req, timeout=None):
-        x = next(it)
+        x = next(it) if it else next(v for k, v in replies.items() if req.full_url.endswith(k))
         if isinstance(x, Exception): raise x
         return x
     real, r.time.sleep = urllib.request.urlopen, lambda s: None
@@ -845,13 +866,14 @@ notes = Resp(b"RNAcentral Release 28, 07/10/2026\n", "text/plain")
 row = b"URS000075A546\tMIRBASE\tMI0016048\t9606\tpre_miRNA\thsa-mir-3648-1\r\n"
 shutil.rmtree(".rnacentral")
 cases += [
-    ("truncated mapping", [notes, Resp(row, "text/plain", length=len(row) + 10)], lambda: r.mapping("mirbase"), r.RNAcentralError),
-    ("bad mapping row", [notes, Resp(row + b"oops\r\n", "text/plain", length=len(row) + 6)], lambda: r.mapping("mirbase"), r.RNAcentralError),
-    ("wrong database column", [notes, Resp(row.replace(b"MIRBASE", b"RFAM"), "text/plain", length=len(row) - 3)], lambda: r.mapping("mirbase"), r.RNAcentralError),
+    ("truncated mapping", [notes, notes, Resp(row, "text/plain", length=len(row) + 10)], lambda: r.mapping("mirbase"), r.RNAcentralError),
+    ("bad mapping row", [notes, notes, Resp(row + b"oops\r\n", "text/plain", length=len(row) + 6)], lambda: r.mapping("mirbase"), r.RNAcentralError),
+    ("wrong database column", [notes, notes, Resp(row.replace(b"MIRBASE", b"RFAM"), "text/plain", length=len(row) - 3)], lambda: r.mapping("mirbase"), r.RNAcentralError),
     ("no release line", [Resp(b"hello\n", "text/plain")], lambda: r.mapping("mirbase"), r.RNAcentralError),
-    ("empty RNA type", [notes, Resp(row.replace(b"pre_miRNA", b""), "text/plain", length=len(row) - 9)], lambda: r.mapping("mirbase"), r.RNAcentralError),
-    ("release changed mid-download", [notes, Resp(row, "text/plain", length=len(row)), Resp(b"RNAcentral Release 29, 01/01/2027\n", "text/plain")],
-     lambda: r.mapping("mirbase"), r.RNAcentralError),
+    ("empty RNA type", [notes, notes, Resp(row.replace(b"pre_miRNA", b""), "text/plain", length=len(row) - 9)], lambda: r.mapping("mirbase"), r.RNAcentralError),
+    ("numbered directory names another release", {"/releases/28.0/release_notes.txt": Resp(b"RNAcentral Release 29, 01/01/2027\n", "text/plain"),
+                                                   "/releases/28.0/id_mapping/database_mappings/mirbase.tsv": Resp(row, "text/plain", length=len(row))},
+     lambda: r.mapping("mirbase", 28), r.RNAcentralError),
 ]
 for name, replies, fn, exc in cases:
     try:
@@ -883,7 +905,7 @@ ok   unknown ids raise NotFound
 ok   malformed ids refused before any request
 ok   search finds the hairpin and separates gene records
 ok   mirbase.tsv: 87467 rows, MI0016048 -> URS000075A546
-ok   a corrupted cache is fetched again
+ok   a corrupted cache is fetched again, from releases/28.0
 ok   30 stubbed failures raise RNAcentralError, none read as NotFound
 ok   a two-page cross-reference reply is followed to the end
 all checks passed
