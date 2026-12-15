@@ -104,7 +104,10 @@ match is wrong in every one of these cases, and nothing in the match itself tell
 1. an **approved** symbol: that gene, even if the same string is another gene's previous symbol
    or alias (`resolve()` still lists those, so you can see the clash);
 2. otherwise a **previous** symbol: one gene, or `Ambiguous` if it names several;
-3. otherwise an **alias**: one gene, or `Ambiguous`;
+3. otherwise an **alias**: one gene, or `Ambiguous`. At tiers 2 and 3, if the same string was
+   also a withdrawn symbol that leads to a *different* approved gene, the answer is `Ambiguous`
+   with both listed. Four symbols are like this in the 2026-12-01 files; `IGO1` is an alias of
+   `HGNC:5767` and was also withdrawn into `HGNC:4640`;
 4. otherwise a **withdrawn** symbol: its merges are followed, through any entries that were
    themselves merged later, to every approved gene they reach. One gene is the answer; several
    (a split, at any step) raise `Ambiguous` listing them all; none raises `Withdrawn`;
@@ -210,6 +213,8 @@ def _get(url, accept=None, limit=None):
             body = b"".join(chunks)
             if got >= cap:
                 raise HGNCError(f"{url}: body larger than {cap - 1} bytes")
+            if length is not None and got != int(length):
+                raise HGNCError(f"{url}: {got} bytes received, Content-Length {length}")
             return r.status, r.headers.get("Content-Type", ""), body
     except urllib.error.HTTPError as e:
         raise HGNCError(f"{url}: HTTP {e.code}") from e
@@ -407,24 +412,30 @@ def resolve(symbol):
     for wid in sorted(t["withdrawn_symbol"].get(symbol, ()), key=lambda h: int(h[5:])):
         w = t["withdrawn"][wid]
         out.append({"match": "withdrawn", "hgnc_id": wid, "symbol": symbol, "status": w["status"],
-                    "merged_into": w["merged_into"]})
+                    "merged_into": w["merged_into"], "leads_to": endpoints(wid)})
     return out
 
 
 def current(symbol):
     """One approved gene for a symbol, by HGNC's order: approved, then previous, then alias, then a withdrawn
     symbol whose merges lead to exactly one gene. The first tier with a match decides: an approved symbol wins
-    even if it is also another gene's alias. Several genes within that tier, or a split, raise Ambiguous."""
+    even if it is also another gene's alias. Several genes within that tier, a split, or a previous or alias
+    match whose same symbol was also withdrawn into a different gene, raise Ambiguous."""
     matches = resolve(symbol)
     t = tables()
+    gone = [m for m in matches if m["match"] == "withdrawn"]
+    approved = sorted({h for m in gone for h in m["leads_to"]}, key=lambda h: int(h[5:]))
     for kind in ("approved", "previous", "alias"):
         ids = [m["hgnc_id"] for m in matches if m["match"] == kind]
-        if len(ids) == 1:
-            return {**t["genes"][ids[0]], "match": kind}
         if len(ids) > 1:
             raise Ambiguous(f"{symbol!r} is the {kind} symbol of {len(ids)} genes", [m for m in matches if m["match"] == kind])
-    gone = [m for m in matches if m["match"] == "withdrawn"]
-    approved = sorted({h for m in gone for h in endpoints(m["hgnc_id"])}, key=lambda h: int(h[5:]))
+        if len(ids) == 1:
+            other = [h for h in approved if h != ids[0]]
+            if kind != "approved" and other:
+                # e.g. IGO1: a previous symbol of one gene, and a withdrawn entry merged into another
+                raise Ambiguous(f"{symbol!r} is the {kind} symbol of {ids[0]} and was withdrawn into {', '.join(other)}",
+                                [m for m in matches if m["match"] == kind] + _successors(other))
+            return {**t["genes"][ids[0]], "match": kind}
     if len(approved) == 1:
         return {**t["genes"][approved[0]], "match": "withdrawn-merged"}
     if len(approved) > 1:
@@ -468,6 +479,7 @@ def rest(field, value):
         d = json.loads(body)
         head, n, docs = d["responseHeader"], d["response"]["numFound"], d["response"]["docs"]
         ok = (type(head["status"]) is int and head["status"] == 0 and not head.get("partialResults")
+              and d["response"].get("numFoundExact", True) is True
               and type(n) is int and isinstance(docs, list) and len(docs) == n)
     except (ValueError, KeyError, TypeError) as e:
         raise HGNCError(f"{url}: unexpected reply") from e
@@ -520,15 +532,15 @@ PYEOF
 ## Get the files
 
 Resolve a list of symbols and write the table to disk, beside a sidecar recording the release,
-sources and licence. Ambiguous symbols keep every candidate in `candidates` and leave
-`hgnc_id` empty; nothing is chosen on the reader's behalf.
+sources and licence. Ambiguous symbols keep every candidate in `candidates`, the reason in
+`note`, and leave `hgnc_id` empty; nothing is chosen on the reader's behalf.
 
 ```bash
 cat > getfiles.py <<'PYEOF'
 import csv, json, os, tempfile
 import hgnc
 
-queries = ["TP53", "p53", "A1S9T", "FANCD", "ASP", "AK6", "ACAD", "Tp53", "C1orf112"]
+queries = ["TP53", "p53", "A1S9T", "FANCD", "ASP", "IGO1", "AK6", "ACAD", "Tp53", "C1orf112"]
 rows, counts = [], {}
 for q in queries:
     row = {"query": q, "hgnc_id": "", "symbol": "", "match": "", "candidates": "", "note": ""}
@@ -539,7 +551,8 @@ for q in queries:
         if others:
             row["note"] = "also " + "; ".join(f"{m['match']} symbol of {m['hgnc_id']} {m['symbol']}" for m in others)
     except hgnc.Ambiguous as e:
-        row.update(match="ambiguous", candidates="|".join(f"{m['hgnc_id']} {m['symbol']}" for m in e.matches))
+        row.update(match="ambiguous", candidates="|".join(f"{m['hgnc_id']} {m['symbol']}" for m in e.matches),
+                   note=str(e))
     except hgnc.Withdrawn as e:
         row.update(match="withdrawn", note=f"{e.entry['hgnc_id']} {e.entry['status']}")
     except hgnc.NotFound:
@@ -569,14 +582,15 @@ query	hgnc_id	symbol	match	candidates	note
 TP53	HGNC:11998	TP53	approved		
 p53	HGNC:11998	TP53	alias		
 A1S9T	HGNC:12469	UBA1	previous		
-FANCD			ambiguous	HGNC:1101 BRCA2|HGNC:3585 FANCD2	
-ASP			ambiguous	HGNC:589 ATG5|HGNC:745 ASIP|HGNC:756 ASPA|HGNC:19048 ASPM|HGNC:24059 TMPRSS11D|HGNC:24060 ROPN1L|HGNC:24086 A1CF	
+FANCD			ambiguous	HGNC:1101 BRCA2|HGNC:3585 FANCD2	'FANCD' is the previous symbol of 2 genes
+ASP			ambiguous	HGNC:589 ATG5|HGNC:745 ASIP|HGNC:756 ASPA|HGNC:19048 ASPM|HGNC:24059 TMPRSS11D|HGNC:24060 ROPN1L|HGNC:24086 A1CF	'ASP' is the alias symbol of 7 genes
+IGO1			ambiguous	HGNC:5767 IGKV1OR2-108|HGNC:4640 GSTP1P1	'IGO1' is the alias symbol of HGNC:5767 and was withdrawn into HGNC:4640
 AK6	HGNC:49151	AK6	approved		also previous symbol of HGNC:17376 AK3
 ACAD			withdrawn		HGNC:86 Entry Withdrawn
 Tp53			not-found		no HGNC symbol matches (matching is case-sensitive)
 C1orf112	HGNC:25565	FIRRM	previous		
 
-{'approved': 2, 'alias': 1, 'previous': 2, 'ambiguous': 2, 'withdrawn': 1, 'not-found': 1}
+{'approved': 2, 'alias': 1, 'previous': 2, 'ambiguous': 3, 'withdrawn': 1, 'not-found': 1}
 ```
 
 `hgnc_2026-12-01/` now holds the two pinned files and their sidecars; `hgnc_resolved.tsv` and
@@ -587,8 +601,9 @@ previous symbol of `AK3`.
 
 ## Resolve a symbol
 
-`resolve()` returns every gene a symbol can mean. `current()` applies the order above and
-returns one gene or raises.
+`resolve()` returns every gene a symbol can mean; each withdrawn match carries `leads_to`, the
+approved genes its merges reach. `current()` applies the order above and returns one gene or
+raises.
 
 ```bash
 python3 - <<'PYEOF'
@@ -605,8 +620,8 @@ PYEOF
 
 ```text
 AK3 [{'match': 'approved', 'hgnc_id': 'HGNC:17376', 'symbol': 'AK3'}, {'match': 'previous', 'hgnc_id': 'HGNC:363', 'symbol': 'AK4'}]
-AK6 [{'match': 'approved', 'hgnc_id': 'HGNC:49151', 'symbol': 'AK6'}, {'match': 'previous', 'hgnc_id': 'HGNC:17376', 'symbol': 'AK3'}, {'match': 'withdrawn', 'hgnc_id': 'HGNC:366', 'symbol': 'AK6', 'status': 'Merged/Split', 'merged_into': [('HGNC:17376', 'AK3', 'Approved')]}]
-CBBM [{'match': 'previous', 'hgnc_id': 'HGNC:4206', 'symbol': 'OPN1MW'}, {'match': 'previous', 'hgnc_id': 'HGNC:9936', 'symbol': 'OPN1LW'}, {'match': 'withdrawn', 'hgnc_id': 'HGNC:1531', 'symbol': 'CBBM', 'status': 'Merged/Split', 'merged_into': [('HGNC:4206', 'OPN1MW', 'Approved'), ('HGNC:9936', 'OPN1LW', 'Approved')]}]
+AK6 [{'match': 'approved', 'hgnc_id': 'HGNC:49151', 'symbol': 'AK6'}, {'match': 'previous', 'hgnc_id': 'HGNC:17376', 'symbol': 'AK3'}, {'match': 'withdrawn', 'hgnc_id': 'HGNC:366', 'symbol': 'AK6', 'status': 'Merged/Split', 'merged_into': [('HGNC:17376', 'AK3', 'Approved')], 'leads_to': ['HGNC:17376']}]
+CBBM [{'match': 'previous', 'hgnc_id': 'HGNC:4206', 'symbol': 'OPN1MW'}, {'match': 'previous', 'hgnc_id': 'HGNC:9936', 'symbol': 'OPN1LW'}, {'match': 'withdrawn', 'hgnc_id': 'HGNC:1531', 'symbol': 'CBBM', 'status': 'Merged/Split', 'merged_into': [('HGNC:4206', 'OPN1MW', 'Approved'), ('HGNC:9936', 'OPN1LW', 'Approved')], 'leads_to': ['HGNC:4206', 'HGNC:9936']}]
 CBBM Ambiguous 'CBBM' is the previous symbol of 2 genes
 ADCR Withdrawn 'ADCR' was withdrawn with no approved successor
 Tp53 NotFound 'Tp53' is not an approved, previous, alias or withdrawn HGNC symbol in 2026-12-01 (matching is case-sensitive)
@@ -684,9 +699,10 @@ API, each measured on 2026-12-15:
   characters before asking; resolve such values from the pinned files. `HGNC:` ids are allowed
   for `fetch/hgnc_id`.
 
-`rest()` also requires the media type to be exactly `application/json`, an integer status of 0,
-no `partialResults`, `numFound` equal to the records returned, and every record to carry the
-value asked for in that field.
+`rest()` also requires the media type to be exactly `application/json`, a body as long as its
+`Content-Length`, an integer status of 0, no `partialResults`, `numFoundExact` true (the API sends
+it on every reply), `numFound` equal to the records returned, and every record to carry the value
+asked for in that field.
 
 Withdrawn entries come back under their old symbol with status `Entry Withdrawn`, and `live()`
 lists them under `withdrawn`. Merged entries are not in the API at all.
@@ -735,6 +751,7 @@ The pinned files never change, so these values are exact (invariants):
 - every approved symbol resolves to itself;
 - `TP53` is `HGNC:11998`, `p53` is its alias, `A1S9T` resolves to `UBA1` and `C1orf112` to `FIRRM`;
 - `FANCD` is ambiguous between `BRCA2` and `FANCD2`, and `ASP` among seven genes;
+- `IGO1` is ambiguous: an alias of `HGNC:5767`, and withdrawn into `HGNC:4640`;
 - `HGNC:6` was merged into `HGNC:12469`, and `HGNC:1531` was split in two;
 - gene group 4068 is `TP53`, `TP63` and `TP73`.
 
@@ -814,6 +831,8 @@ def _get(url, accept=None, limit=None):
             body = b"".join(chunks)
             if got >= cap:
                 raise HGNCError(f"{url}: body larger than {cap - 1} bytes")
+            if length is not None and got != int(length):
+                raise HGNCError(f"{url}: {got} bytes received, Content-Length {length}")
             return r.status, r.headers.get("Content-Type", ""), body
     except urllib.error.HTTPError as e:
         raise HGNCError(f"{url}: HTTP {e.code}") from e
@@ -1011,24 +1030,30 @@ def resolve(symbol):
     for wid in sorted(t["withdrawn_symbol"].get(symbol, ()), key=lambda h: int(h[5:])):
         w = t["withdrawn"][wid]
         out.append({"match": "withdrawn", "hgnc_id": wid, "symbol": symbol, "status": w["status"],
-                    "merged_into": w["merged_into"]})
+                    "merged_into": w["merged_into"], "leads_to": endpoints(wid)})
     return out
 
 
 def current(symbol):
     """One approved gene for a symbol, by HGNC's order: approved, then previous, then alias, then a withdrawn
     symbol whose merges lead to exactly one gene. The first tier with a match decides: an approved symbol wins
-    even if it is also another gene's alias. Several genes within that tier, or a split, raise Ambiguous."""
+    even if it is also another gene's alias. Several genes within that tier, a split, or a previous or alias
+    match whose same symbol was also withdrawn into a different gene, raise Ambiguous."""
     matches = resolve(symbol)
     t = tables()
+    gone = [m for m in matches if m["match"] == "withdrawn"]
+    approved = sorted({h for m in gone for h in m["leads_to"]}, key=lambda h: int(h[5:]))
     for kind in ("approved", "previous", "alias"):
         ids = [m["hgnc_id"] for m in matches if m["match"] == kind]
-        if len(ids) == 1:
-            return {**t["genes"][ids[0]], "match": kind}
         if len(ids) > 1:
             raise Ambiguous(f"{symbol!r} is the {kind} symbol of {len(ids)} genes", [m for m in matches if m["match"] == kind])
-    gone = [m for m in matches if m["match"] == "withdrawn"]
-    approved = sorted({h for m in gone for h in endpoints(m["hgnc_id"])}, key=lambda h: int(h[5:]))
+        if len(ids) == 1:
+            other = [h for h in approved if h != ids[0]]
+            if kind != "approved" and other:
+                # e.g. IGO1: a previous symbol of one gene, and a withdrawn entry merged into another
+                raise Ambiguous(f"{symbol!r} is the {kind} symbol of {ids[0]} and was withdrawn into {', '.join(other)}",
+                                [m for m in matches if m["match"] == kind] + _successors(other))
+            return {**t["genes"][ids[0]], "match": kind}
     if len(approved) == 1:
         return {**t["genes"][approved[0]], "match": "withdrawn-merged"}
     if len(approved) > 1:
@@ -1072,6 +1097,7 @@ def rest(field, value):
         d = json.loads(body)
         head, n, docs = d["responseHeader"], d["response"]["numFound"], d["response"]["docs"]
         ok = (type(head["status"]) is int and head["status"] == 0 and not head.get("partialResults")
+              and d["response"].get("numFoundExact", True) is True
               and type(n) is int and isinstance(docs, list) and len(docs) == n)
     except (ValueError, KeyError, TypeError) as e:
         raise HGNCError(f"{url}: unexpected reply") from e
@@ -1168,8 +1194,15 @@ check(hgnc.resolve("AK3") == [{"match": "approved", "hgnc_id": "HGNC:17376", "sy
 ak6 = hgnc.resolve("AK6")
 check(hgnc.current("AK6")["hgnc_id"] == "HGNC:49151" and
       {"match": "withdrawn", "hgnc_id": "HGNC:366", "symbol": "AK6", "status": "Merged/Split",
-       "merged_into": [("HGNC:17376", "AK3", "Approved")]} in ak6, "AK6 is current, and was also a withdrawn symbol merged into AK3")
+       "merged_into": [("HGNC:17376", "AK3", "Approved")], "leads_to": ["HGNC:17376"]} in ak6, "AK6 is current, and was also a withdrawn symbol merged into AK3")
 raises(hgnc.Withdrawn, lambda: hgnc.current("ACAD"), "ACAD was withdrawn with no successor")
+try:
+    hgnc.current("IGO1"); check(False, "IGO1 is ambiguous")
+except hgnc.Ambiguous as e:
+    check([m["hgnc_id"] for m in e.matches] == ["HGNC:5767", "HGNC:4640"],
+          "IGO1 is an alias of HGNC:5767 and was also withdrawn into HGNC:4640: Ambiguous, both listed")
+check([m.get("leads_to") for m in hgnc.resolve("IGO1") if m["match"] == "withdrawn"] == [["HGNC:4640"]],
+      "resolve() shows where the withdrawn IGO1 leads")
 raises(hgnc.NotFound, lambda: hgnc.current("Tp53"), "matching is case-sensitive: the mouse symbol Tp53 is not found")
 raises(ValueError, lambda: hgnc.current(" TP53"), "a padded symbol is refused, not stripped")
 check(hgnc.current_id("HGNC:6") == "HGNC:12469", "HGNC:6 was merged into HGNC:12469")
@@ -1212,6 +1245,7 @@ for label, reply in [
     ("valid JSON sent as text/html", (200, "text/html", json.dumps(ok).encode())),
     ("valid JSON sent as application/jsonp", (200, "application/jsonp", json.dumps(ok).encode())),
     ("status false", (200, "application/json", json.dumps({**ok, "responseHeader": {"status": False}}).encode())),
+    ("numFoundExact false", (200, "application/json", json.dumps({**ok, "response": {**ok["response"], "numFoundExact": False}}).encode())),
     ("partialResults true", (200, "application/json", json.dumps({**ok, "responseHeader": {"status": 0, "partialResults": True}}).encode())),
     ("a record for another gene", (200, "application/json", json.dumps({**ok, "response": {"numFound": 1, "docs": [{**ok["response"]["docs"][0], "symbol": "BRCA1"}]}}).encode())),
     ("JSON that is not the expected shape", (200, "application/json", b'{"error": "x"}')),
@@ -1270,10 +1304,14 @@ class Resp(io.BytesIO):
     def __enter__(self): return self
     def __exit__(self, *a): return False
 real_urlopen = hgnc.urllib.request.urlopen
-hgnc.urllib.request.urlopen = lambda req, timeout=None: Resp(b"y" * 20, "10")
-raises(hgnc.HGNCError, lambda: hgnc._get("https://x/", limit=20), "stub: Content-Length differing from the pin")
+big = Resp(b"y" * 20, "20")
+hgnc.urllib.request.urlopen = lambda req, timeout=None: big
+raises(hgnc.HGNCError, lambda: hgnc._get("https://x/", limit=10), "stub: Content-Length differing from the pin")
+check(big.tell() == 0, "stub: that reply was refused before any of its body was read")
 hgnc.urllib.request.urlopen = lambda req, timeout=None: Resp(b"y" * 21, None)
 raises(hgnc.HGNCError, lambda: hgnc._get("https://x/", limit=20), "stub: a body longer than the pin, sent without a length")
+hgnc.urllib.request.urlopen = lambda req, timeout=None: Resp(b'{"response": {}}', "27")
+raises(hgnc.HGNCError, lambda: hgnc._get("https://x/"), "stub: a body shorter than its Content-Length")
 hgnc.urllib.request.urlopen = real_urlopen
 
 # parsing: every structural surprise in a file raises (pins bypassed so only the parser is tested)
@@ -1320,6 +1358,9 @@ for fn, label in [(lambda: hgnc.current_id("HGNC:231"), "id"), (lambda: hgnc.cur
     except hgnc.Ambiguous as e:
         check([m["hgnc_id"] for m in e.matches] == ["HGNC:4206", "HGNC:9936", "HGNC:12469"],
               f"stub chain: a direct and an indirect split list all three approved genes ({label})")
+parse_with("withdrawn", swap("withdrawn", w231, "HGNC:231\tMerged/Split\tADCR\tHGNC:1531|CBBM|Merged/Split"))
+check([m["leads_to"] for m in hgnc.resolve("ADCR")] == [["HGNC:4206", "HGNC:9936"]],
+      "stub chain: resolve() expands a merge-then-split to both approved genes")
 parse_with("withdrawn", swap("withdrawn", w231, "HGNC:231\tMerged/Split\tADCR\tHGNC:231|ADCR|Merged/Split"))
 raises(hgnc.Withdrawn, lambda: hgnc.current_id("HGNC:231"), "stub chain: a merge into itself ends as Withdrawn, not a loop")
 hgnc.fetch = real_fetch
@@ -1330,8 +1371,8 @@ PYEOF
 python3 -I tryit.py
 ```
 
-Expect 77 `ok` lines ending in `all 77 checks passed`. On 2026-12-15 it took about
-20 seconds, most of it downloading. Each of 49 single-check mutations of the helper makes it
+Expect 83 `ok` lines ending in `all 83 checks passed`. On 2026-12-15 it took about
+20 seconds, most of it downloading. Each of 53 single-check mutations of the helper makes it
 fail.
 
 ## Sources
