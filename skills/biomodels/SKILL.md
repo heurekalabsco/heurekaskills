@@ -9,7 +9,7 @@ tags: [public-data, systems-biology, kinetic-models, sbml, ebi]
 covers: [biomodels, biomodels database, sbml, systems biology markup language, kinetic model, ode model, mathematical model, computational model, curated model, biomd, model revision, miriam annotation, identifiers.org, bqbiol, bqmodel, logical model, constraint-based model, repressilator, combine archive, embl-ebi, cc0]
 papers: [PMID:31701150, PMID:29106614, PMID:16381960]
 access: [open]
-datasets: ["https://www.biomodels.org/BIOMD0000000012?format=json", "https://www.biomodels.org/model/files/BIOMD0000000012.3?format=json", "https://www.biomodels.org/MODEL6615351360.3?format=json", "https://www.biomodels.org/model/files/MODEL6615351360.3?format=json", "https://www.biomodels.org/MODEL1505130001?format=json", "https://www.biomodels.org/model/files/MODEL1505130001.1?format=json", "https://www.biomodels.org/search?query=glycolysis&format=json&numResults=100&offset=0&sort=id-asc", "https://www.biomodels.org/search?query=glycolysis&format=json&numResults=100&offset=100&sort=id-asc", "https://www.biomodels.org/search?query=%28glycolysis%29+AND+curationstatus%3A%22Manually+curated%22&format=json&numResults=100&offset=0&sort=id-asc", "https://www.biomodels.org/model/download/BIOMD0000000012.3?filename=BIOMD0000000012_url.xml", "https://www.biomodels.org/BIOMD0000000012.3?format=json", "https://www.biomodels.org/MODEL1505130001.1?format=json", "https://www.biomodels.org/BIOMD0000000012.2?format=json", "https://www.biomodels.org/model/files/BIOMD0000000012.2?format=json", "https://www.biomodels.org/model/download/BIOMD0000000012.2?filename=BIOMD0000000012_url.xml", "https://www.biomodels.org/search?query=%28repressilator%29+AND+curationstatus%3A%22Manually+curated%22&format=json&numResults=100&offset=0&sort=id-asc", "https://www.biomodels.org/BIOMD0000000412?format=json", "https://www.biomodels.org/model/files/BIOMD0000000412.3?format=json", "https://www.biomodels.org/search?query=zzqxnotaword&format=json&numResults=100&offset=0&sort=id-asc"]
+datasets: ["https://www.biomodels.org/BIOMD0000000012?format=json", "https://www.biomodels.org/model/files/BIOMD0000000012.3?format=json", "https://www.biomodels.org/MODEL6615351360.3?format=json", "https://www.biomodels.org/model/files/MODEL6615351360.3?format=json", "https://www.biomodels.org/MODEL1505130001?format=json", "https://www.biomodels.org/model/files/MODEL1505130001.1?format=json", "https://www.ebi.ac.uk/ebisearch/ws/rest/biomodels?query=glycolysis&format=json&size=100&start=0&sort=id%3Aascending&fields=name%2Cmodelformat", "https://www.ebi.ac.uk/ebisearch/ws/rest/biomodels?query=glycolysis&format=json&size=100&start=100&sort=id%3Aascending&fields=name%2Cmodelformat", "https://www.ebi.ac.uk/ebisearch/ws/rest/biomodels?query=%28glycolysis%29+AND+curationstatus%3A%22Manually+curated%22&format=json&size=100&start=0&sort=id%3Aascending&fields=name%2Cmodelformat", "https://www.biomodels.org/BIOMD0000000012.3?format=json", "https://www.biomodels.org/model/download/BIOMD0000000012.3?filename=BIOMD0000000012_url.xml", "https://www.biomodels.org/MODEL1505130001.1?format=json", "https://www.biomodels.org/BIOMD0000000012.2?format=json", "https://www.biomodels.org/model/files/BIOMD0000000012.2?format=json", "https://www.biomodels.org/model/download/BIOMD0000000012.2?filename=BIOMD0000000012_url.xml", "https://www.ebi.ac.uk/ebisearch/ws/rest/biomodels?query=%28repressilator%29+AND+curationstatus%3A%22Manually+curated%22&format=json&size=100&start=0&sort=id%3Aascending&fields=name%2Cmodelformat", "https://www.biomodels.org/BIOMD0000000412?format=json", "https://www.biomodels.org/model/files/BIOMD0000000412.3?format=json", "https://www.ebi.ac.uk/ebisearch/ws/rest/biomodels?query=zzqxnotaword&format=json&size=100&start=0&sort=id%3Aascending&fields=name%2Cmodelformat"]
 allowed-tools: Read, Write, Edit, Bash
 verified:
   date: 2026-12-15
@@ -87,7 +87,7 @@ notes (`dc:license`). CC0 asks for nothing, but cite the model's paper and BioMo
   `identifiers.org/GO:0006402` and `urn:miriam:obo.go:GO%3A0006402` all give `go:0006402`), and
   `annotations()` returns both the raw URI and that form. Join on the normalised form.
 - **The host moved.** `www.ebi.ac.uk/biomodels/…` now redirects to `biomodels.org`; the helper
-  calls `https://www.biomodels.org` directly.
+  calls `https://www.biomodels.org` directly for records and files, and EBI Search for searches.
 
 ## Setup
 
@@ -105,10 +105,13 @@ import hashlib, http.client, json, os, re, tempfile, time, urllib.error, urllib.
 import xml.etree.ElementTree as ET
 
 BASE = "https://www.biomodels.org"
+# BioModels' own /search answers datacenter clients (GitHub's runners among them) with HTML,
+# so searches go to EBI Search's 'biomodels' domain, the index BioModels' search is built on.
+SEARCH = "https://www.ebi.ac.uk/ebisearch/ws/rest/biomodels"
 UA = "heurekaskills-biomodels/1.0 (+https://heurekaskills.com)"
 ID_RE = re.compile(r"(?:BIOMD|MODEL)[0-9]{10}")
 SHA_RE = re.compile(r"[0-9a-f]{64}")
-PAGE = 100                       # the search API's largest page; it silently caps larger requests
+PAGE = 100                       # rows per search page
 RDF = "http://www.w3.org/1999/02/22-rdf-syntax-ns#"
 SBML_NS = {"http://www.sbml.org/sbml/level1", "http://www.sbml.org/sbml/level2",
            "http://www.sbml.org/sbml/level2/version2", "http://www.sbml.org/sbml/level2/version3",
@@ -144,7 +147,7 @@ def _check_rev(revision):
 
 def _fetch(path, params=None, max_bytes=20_000_000, tries=4):
     """GET BASE/path. Returns (status, content_type, body). Bounded; retries 5xx and network errors."""
-    url = f"{BASE}/{path}" + ("?" + urllib.parse.urlencode(params) if params else "")
+    url = (path if path.startswith("https://") else f"{BASE}/{path}") + ("?" + urllib.parse.urlencode(params) if params else "")
     last = None
     for attempt in range(tries):
         req = urllib.request.Request(url, headers={"User-Agent": UA})
@@ -380,7 +383,7 @@ def search(query, curation=None, limit=2000):
 
     curation: None (all), "curated", "non_curated" or "unknown" (neither facet value).
     A paged walk is not a snapshot: a model added and another removed between pages can
-    leave the total unchanged while one is missed. The API does not echo the query.
+    leave the total unchanged while one is missed. EBI Search does not echo the query or paging.
     """
     if curation is not None:
         if curation not in CURATION:
@@ -388,14 +391,11 @@ def search(query, curation=None, limit=2000):
         query = f"({query}) {CURATION[curation]}"
     seen, total, offset = {}, None, 0
     while True:
-        d = _get_json("search", {"query": query, "format": "json", "numResults": PAGE,
-                                  "offset": offset, "sort": "id-asc"})
-        n, rows, qp = d.get("matches"), d.get("models"), d.get("queryParameters") or {}
+        d = _get_json(SEARCH, {"query": query, "format": "json", "size": PAGE, "start": offset,
+                               "sort": "id:ascending", "fields": "name,modelformat"})
+        n, rows = d.get("hitCount"), d.get("entries")
         if type(n) is not int or n < 0 or not isinstance(rows, list):
-            raise BioModelsError(f"search {query!r}: malformed reply at offset {offset}")
-        if (qp.get("offset") != offset or qp.get("numResults") != PAGE or qp.get("sortBy") != "id"
-                or qp.get("sortDirection") != "asc"):
-            raise BioModelsError(f"search {query!r}: server changed the paging to {qp}")
+            raise BioModelsError(f"search {query!r}: malformed or failed reply at offset {offset}: {str(d)[:200]}")
         if total is None:
             total = n
             if total > limit:
@@ -407,13 +407,15 @@ def search(query, curation=None, limit=2000):
             raise BioModelsError(f"search {query!r}: page at {offset} has {len(rows)} rows, expected {expected}")
         for r in rows:
             mid = r.get("id") if isinstance(r, dict) else None
-            if not isinstance(mid, str) or not ID_RE.fullmatch(mid):
-                raise BioModelsError(f"search {query!r}: row without a valid id: {r}")
+            if not isinstance(mid, str) or not ID_RE.fullmatch(mid) or r.get("source") != "biomodels":
+                raise BioModelsError(f"search {query!r}: row without a valid BioModels id: {r}")
             if mid in seen:
                 raise BioModelsError(f"search {query!r}: {mid} returned twice")
             if seen and mid < next(reversed(seen)):
                 raise BioModelsError(f"search {query!r}: {mid} is out of id order")
-            seen[mid] = {"id": mid, "name": r.get("name"), "format": r.get("format")}
+            f = r.get("fields") if isinstance(r.get("fields"), dict) else {}
+            first = lambda k: (f.get(k) or [None])[0] if isinstance(f.get(k), list) else None
+            seen[mid] = {"id": mid, "name": first("name"), "format": first("modelformat")}
         offset += len(rows)
         if offset >= total:
             return list(seen.values())
@@ -544,13 +546,16 @@ What the helper guarantees:
   and files equal to that revision's listing. Null or mis-shaped fields raise `BioModelsError`.
   `Unreleased` and `NotFound` name only the requested id: a listing that is 404 after the record
   confirmed the revision, or a file the record names but the listing lacks, is an error.
-- **Complete searches.** `search()` pages in ascending id order at 100 per page (the API silently
-  caps larger pages and ignores `sortBy`, so it sends `sort=id-asc`). It requires the server to echo
-  that paging and order, the same total on every page, exactly the expected rows per page, rows in
-  id order, and no repeated or malformed id. It returns every match or raises. Two limits: the API
-  does not echo the query, so the helper cannot confirm the server searched what was sent; and a
-  paged walk is not a snapshot, so a model added and another removed between pages can leave the
-  total unchanged while one is missed.
+- **Complete searches.** `search()` queries EBI Search's `biomodels` domain, the index behind
+  BioModels' own search. BioModels' `/search` endpoint returned JSON to us but an HTML page to
+  GitHub's datacenter runners on 2026-12-15, so it can't be relied on from cloud machines; EBI
+  Search returned the same counts (3,221 models; 108 and 51 for the glycolysis example). The helper
+  pages in ascending id order at 100 per page and requires the same total on every page, exactly
+  the expected rows per page, rows in id order from the `biomodels` source, and no repeated or
+  malformed id. It returns every match or raises; an HTML page or a query EBI Search can't parse is
+  an error, never "no results". Two limits: EBI Search does not echo the query or paging, so the
+  helper cannot confirm what the server searched; and a paged walk is not a snapshot, so a model
+  added and another removed between pages can leave the total unchanged while one is missed.
 - **Verified files.** `download()` checks the bytes against the revision's listed size and SHA-256
   before renaming them into place as `<dest>/<ID>.<revision>__<file name>`. The sidecar (URL,
   revision, size, SHA-256) goes to `<dest>/.biomodels-meta/`, a name no downloaded file can take. A
@@ -667,7 +672,7 @@ figure they reproduce, which is the check to repeat.
 
 ## Try it
 
-Runs in about 10 seconds: 23 checks against the live API on pinned revisions, then 45 failure
+Runs in about 10 seconds: 23 checks against the live API on pinned revisions, then 46 failure
 cases with stubbed replies or local files, none of which may read as "not found" or "no results".
 It writes everything it needs into a fresh directory.
 
@@ -683,10 +688,13 @@ import hashlib, http.client, json, os, re, tempfile, time, urllib.error, urllib.
 import xml.etree.ElementTree as ET
 
 BASE = "https://www.biomodels.org"
+# BioModels' own /search answers datacenter clients (GitHub's runners among them) with HTML,
+# so searches go to EBI Search's 'biomodels' domain, the index BioModels' search is built on.
+SEARCH = "https://www.ebi.ac.uk/ebisearch/ws/rest/biomodels"
 UA = "heurekaskills-biomodels/1.0 (+https://heurekaskills.com)"
 ID_RE = re.compile(r"(?:BIOMD|MODEL)[0-9]{10}")
 SHA_RE = re.compile(r"[0-9a-f]{64}")
-PAGE = 100                       # the search API's largest page; it silently caps larger requests
+PAGE = 100                       # rows per search page
 RDF = "http://www.w3.org/1999/02/22-rdf-syntax-ns#"
 SBML_NS = {"http://www.sbml.org/sbml/level1", "http://www.sbml.org/sbml/level2",
            "http://www.sbml.org/sbml/level2/version2", "http://www.sbml.org/sbml/level2/version3",
@@ -722,7 +730,7 @@ def _check_rev(revision):
 
 def _fetch(path, params=None, max_bytes=20_000_000, tries=4):
     """GET BASE/path. Returns (status, content_type, body). Bounded; retries 5xx and network errors."""
-    url = f"{BASE}/{path}" + ("?" + urllib.parse.urlencode(params) if params else "")
+    url = (path if path.startswith("https://") else f"{BASE}/{path}") + ("?" + urllib.parse.urlencode(params) if params else "")
     last = None
     for attempt in range(tries):
         req = urllib.request.Request(url, headers={"User-Agent": UA})
@@ -958,7 +966,7 @@ def search(query, curation=None, limit=2000):
 
     curation: None (all), "curated", "non_curated" or "unknown" (neither facet value).
     A paged walk is not a snapshot: a model added and another removed between pages can
-    leave the total unchanged while one is missed. The API does not echo the query.
+    leave the total unchanged while one is missed. EBI Search does not echo the query or paging.
     """
     if curation is not None:
         if curation not in CURATION:
@@ -966,14 +974,11 @@ def search(query, curation=None, limit=2000):
         query = f"({query}) {CURATION[curation]}"
     seen, total, offset = {}, None, 0
     while True:
-        d = _get_json("search", {"query": query, "format": "json", "numResults": PAGE,
-                                  "offset": offset, "sort": "id-asc"})
-        n, rows, qp = d.get("matches"), d.get("models"), d.get("queryParameters") or {}
+        d = _get_json(SEARCH, {"query": query, "format": "json", "size": PAGE, "start": offset,
+                               "sort": "id:ascending", "fields": "name,modelformat"})
+        n, rows = d.get("hitCount"), d.get("entries")
         if type(n) is not int or n < 0 or not isinstance(rows, list):
-            raise BioModelsError(f"search {query!r}: malformed reply at offset {offset}")
-        if (qp.get("offset") != offset or qp.get("numResults") != PAGE or qp.get("sortBy") != "id"
-                or qp.get("sortDirection") != "asc"):
-            raise BioModelsError(f"search {query!r}: server changed the paging to {qp}")
+            raise BioModelsError(f"search {query!r}: malformed or failed reply at offset {offset}: {str(d)[:200]}")
         if total is None:
             total = n
             if total > limit:
@@ -985,13 +990,15 @@ def search(query, curation=None, limit=2000):
             raise BioModelsError(f"search {query!r}: page at {offset} has {len(rows)} rows, expected {expected}")
         for r in rows:
             mid = r.get("id") if isinstance(r, dict) else None
-            if not isinstance(mid, str) or not ID_RE.fullmatch(mid):
-                raise BioModelsError(f"search {query!r}: row without a valid id: {r}")
+            if not isinstance(mid, str) or not ID_RE.fullmatch(mid) or r.get("source") != "biomodels":
+                raise BioModelsError(f"search {query!r}: row without a valid BioModels id: {r}")
             if mid in seen:
                 raise BioModelsError(f"search {query!r}: {mid} returned twice")
             if seen and mid < next(reversed(seen)):
                 raise BioModelsError(f"search {query!r}: {mid} is out of id order")
-            seen[mid] = {"id": mid, "name": r.get("name"), "format": r.get("format")}
+            f = r.get("fields") if isinstance(r.get("fields"), dict) else {}
+            first = lambda k: (f.get(k) or [None])[0] if isinstance(f.get(k), list) else None
+            seen[mid] = {"id": mid, "name": first("name"), "format": first("modelformat")}
         offset += len(rows)
         if offset >= total:
             return list(seen.values())
@@ -1179,7 +1186,7 @@ check(bm.search("zzqxnotaword") == [], "a query with no matches returns an empty
 real = bm._fetch
 def stub(routes):
     def fake(path, params=None, **kw):
-        key = path if path != "search" else f"search@{params['offset']}"
+        key = path if path != bm.SEARCH else f"search@{params['start']}"
         if key not in routes:
             raise SystemExit(f"FAIL stub: unexpected request {key}")
         return routes[key]
@@ -1259,8 +1266,8 @@ try:
     fails(lambda: bm.download("BIOMD0000000012", 3, main, "stubdl"), bm.BioModelsError, "bytes that miss the listed SHA-256 are refused", bm.NotFound)
     check(open(keep, "rb").read() == b"older" and not [x for x in os.listdir("stubdl") if x.startswith(".part-")],
           "a refused download leaves the existing file and no temp file")
-    page = lambda off, n, total, ids, qp=None: (200, J, json.dumps({"matches": total, "models": [{"id": i} for i in ids],
-        "queryParameters": qp or {"offset": off, "numResults": 100, "sortBy": "id", "sortDirection": "asc"}}).encode())
+    page = lambda off, n, total, ids: (200, J, json.dumps({"hitCount": total, "entries":
+        [{"id": i, "source": "biomodels", "fields": {"name": ["m"]}} for i in ids], "facets": []}).encode())
     ids = [f"BIOMD{n:010d}" for n in range(1, 151)]
     stub({"search@0": page(0, 100, 150, ids[:100]), "search@100": page(100, 100, 150, ids[100:])})
     check(len(bm.search("x")) == 150, "two full pages are followed to the exact total")
@@ -1270,10 +1277,12 @@ try:
     fails(lambda: bm.search("x"), bm.BioModelsError, "a short page before the total is refused")
     stub({"search@0": page(0, 100, 150, ids[:100]), "search@100": page(100, 100, 150, ids[99:149])})
     fails(lambda: bm.search("x"), bm.BioModelsError, "a model returned twice is refused")
-    stub({"search@0": page(0, 100, 150, ids[:100], {"offset": 0, "numResults": 100, "sortBy": "relevance", "sortDirection": "asc"})})
-    fails(lambda: bm.search("x"), bm.BioModelsError, "a server that changes the sort field is refused")
-    stub({"search@0": page(0, 100, 150, ids[:100], {"offset": 0, "numResults": 100, "sortBy": "id", "sortDirection": "desc"})})
-    fails(lambda: bm.search("x"), bm.BioModelsError, "a server that reverses the order is refused")
+    stub({"search@0": (400, J, b'{"diagnostics":{"message":"Cannot parse"}}')})
+    fails(lambda: bm.search("x"), bm.BioModelsError, "a query EBI Search cannot parse is an error, not no results")
+    stub({"search@0": (200, "text/html", b"<html>Request blocked</html>")})
+    fails(lambda: bm.search("x"), bm.BioModelsError, "an HTML page instead of search JSON is an error, not no results")
+    stub({"search@0": (200, J, json.dumps({"hitCount": 150, "entries": [{"id": i, "source": "other"} for i in ids[:100]]}).encode())})
+    fails(lambda: bm.search("x"), bm.BioModelsError, "rows from another EBI Search domain are refused")
     stub({"search@0": page(0, 100, 150, ids[1:100] + ids[:1])})
     fails(lambda: bm.search("x"), bm.BioModelsError, "rows out of id order are refused")
     stub({"search@0": page(0, 100, 150, ids[:99] + ["BIOMD9999999999x"])})
@@ -1344,12 +1353,13 @@ python3 try_it.py
 ```
 
 Expected last line: `all checks passed`. Every guard in the helper was removed one at a time
-(46 mutations), and each removal makes this block fail.
+(45 mutations), and each removal makes this block fail.
 
 ## Sources
 
 - BioModels terms of use: <https://www.biomodels.org/termsofuse>
 - BioModels REST API: <https://www.biomodels.org/docs/>
+- EBI Search REST API (the `biomodels` domain): <https://www.ebi.ac.uk/ebisearch/documentation/rest-api>
 - Malik-Sheriff RS et al. BioModels — 15 years of sharing computational models in life science.
   *Nucleic Acids Res* 2020;48:D407–D415. PMID 31701150.
 - Glont M et al. BioModels: expanding horizons to include more modelling approaches and formats.
