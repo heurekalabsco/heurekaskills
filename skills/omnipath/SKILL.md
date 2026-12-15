@@ -579,8 +579,8 @@ side = {
     "query_url": url,
     "retrieved": datetime.date.today().isoformat(),
     "resources_table_sha256": digest,
-    "filter": "evidence kept only from primary resources (no composites or aggregators) whose licence "
-              "is CC BY, CC0, MIT, BSD, Apache 2.0 or ODbL",
+    "filter": "evidence kept only from the helper's named PRIMARY resources (no composites or aggregators) "
+              "whose licence is CC BY 2.0, 2.5, 3.0 or 4.0, CC0 1.0, MIT, BSD or Apache 2.0",
     "no_interactions": none,
     "dropped_evidence": dict(sorted(dropped.items())),
     "licences": {s: {"license": res[s]["license"], "url": res[s]["url"]} for s in used},
