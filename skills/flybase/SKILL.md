@@ -1010,8 +1010,8 @@ PYEOF
 python3 -I tryit.py
 ```
 
-Expect 41 `ok` lines ending in `all checks passed`. On 2026-12-15 the run took 30 to
-50 seconds, most of it downloading. Each of 29 single-check mutations of the helper makes it
+Expect 42 `ok` lines ending in `all checks passed`. On 2026-12-15 the run took 30 to
+50 seconds, most of it downloading. Each of 30 single-check mutations of the helper makes it
 fail. One check is not tested: the read cap (`while got <= size`). A body that runs past the
 pinned size also fails the md5 check, so removing the cap changes no result. It is there to
 bound memory and disk.
