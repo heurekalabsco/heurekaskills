@@ -42,9 +42,10 @@ The data is free; API *usage* is metered. Measured on 2026-12-15 from the respon
   cloud network it may already be spent; you then get `429` with reason `daily_budget`, which
   the helper raises as `BudgetExhausted`.
 - **A free key gives $1 a day** of your own. Put it in the `OPENALEX_API_KEY` environment
-  variable. The helper checks it looks like a key, sends it as a bearer token to
-  `api.openalex.org` only (a redirect to any other host drops it), and replaces it with `***` in
-  any error text. It is never printed or written to disk.
+  variable. The helper checks it looks like a key and sends it only as a bearer-token header,
+  never in a URL (an `api_key=` argument is refused). It follows no redirect off https, keeps the
+  header only on `https://api.openalex.org`, and replaces the key and any `api_key=` value with
+  `***` in error text. It is never printed or written to disk.
   Get one at <https://openalex.org/settings/api>. OpenAlex also lets an agent request a key by
   posting the user's email address; only do that with an address the user has given you for
   that purpose, never one you guess.
@@ -75,7 +76,8 @@ for abstracts with MeSH terms and for full text.
   Records also carry external ids: a work's DOI and PMID, an author's ORCID, an
   institution's ROR.
 - **DOIs** come back as `https://doi.org/10.…` in lowercase. `norm_doi` takes a bare DOI, a
-  `doi:` one or a `https://doi.org/` link and returns the bare DOI in lowercase, so joins on DOI
+  `doi:` one or a `https://doi.org/` link (percent-decoded once) and returns the bare DOI in
+  lowercase, so joins on DOI
   match; `get("works", …)` takes any of the three forms. DOIs are case-insensitive by
   definition.
 - **Merged records.** When OpenAlex finds two records are the same, it keeps one and answers
@@ -159,13 +161,17 @@ def _key():
 
 def _scrub(text):
     k = os.environ.get("OPENALEX_API_KEY")
-    text = str(text)
+    text = re.sub(r"(api_key=)[^&\s]*", r"\1***", str(text), flags=re.I)
     return text.replace(k, "***") if k else text
 
 class _NoKeyOffHost(urllib.request.HTTPRedirectHandler):
+    """Never follow a redirect off https; keep the key only on https://api.openalex.org."""
     def redirect_request(self, req, fp, code, msg, headers, newurl):
+        target = urllib.parse.urlsplit(newurl)
+        if target.scheme != "https":
+            raise OpenAlexError(f"refused a redirect to {target.scheme}://{target.hostname}")
         new = super().redirect_request(req, fp, code, msg, headers, newurl)
-        if new is not None and urllib.parse.urlsplit(newurl).hostname != API_HOST:
+        if new is not None and target.hostname != API_HOST:
             new.remove_header("Authorization")
         return new
 
@@ -202,8 +208,14 @@ def oa_key(x):
 _DOI_PREFIX = r"^(https?://(dx\.)?doi\.org/|doi:)"
 
 def norm_doi(x):
-    """Bare, 'doi:' or https://doi.org/ DOI -> lowercase bare DOI; refuses non-DOIs."""
-    s = re.sub(_DOI_PREFIX, "", str(x).strip(), flags=re.I).strip()
+    """Bare, 'doi:' or https://doi.org/ DOI -> lowercase bare DOI; refuses non-DOIs.
+
+    A resolver link is percent-decoded once, so %3C in a link and < in a bare DOI agree.
+    """
+    s = str(x).strip()
+    if re.match(r"^https?://", s, re.I):
+        s = urllib.parse.unquote(s)
+    s = re.sub(_DOI_PREFIX, "", s, flags=re.I).strip()
     if not re.fullmatch(r"10\.\d{4,9}/\S+", s):
         raise ValueError(f"not a DOI: {x!r}")
     return s.lower()
@@ -219,6 +231,8 @@ def _ror(x):
 # ---- HTTP -------------------------------------------------------------------
 def _request(path, params=None, tries=4):
     params = dict(params or {})
+    if any(str(k).lower() in ("api_key", "api-key") for k in params):
+        raise ValueError("never put the key in a URL: set OPENALEX_API_KEY and it goes in a header")
     url = f"{API}/{path.lstrip('/')}"
     if params:
         url += "?" + urllib.parse.urlencode(params, safe=":|,*")
@@ -240,7 +254,7 @@ def _request(path, params=None, tries=4):
             time.sleep(2 ** attempt)
             continue
         if _media(ctype) != "application/json":
-            raise OpenAlexError(f"HTTP {status} with {_media(ctype) or 'no content type'} from {url}")
+            raise OpenAlexError(_scrub(f"HTTP {status} with {_media(ctype) or 'no content type'} from {url}"))
         body = _strict_json(raw)
         if not isinstance(body, dict):
             raise OpenAlexError(f"HTTP {status}: reply is not a JSON object")
@@ -268,7 +282,7 @@ def _request(path, params=None, tries=4):
         if status == 401:
             raise NeedsKey(f"HTTP 401: {said}")
         if status in (500, 502, 503, 504):
-            last = OpenAlexError(f"HTTP {status} ({_scrub(body.get('reason') or body.get('error'))}) on {url}")
+            last = OpenAlexError(_scrub(f"HTTP {status} ({body.get('reason') or body.get('error')}) on {url}"))
             try:
                 time.sleep(float(retry_after) if (status == 503 and retry_after) else 2 ** attempt)
             except ValueError:
@@ -407,6 +421,8 @@ def list_all(entity, filter=None, search=None, select=None, sort=None, per_page=
                                 f"({len(out)} of {total} so far)")
         for r in rows:
             rid = oa_key(_field(r, "id"))
+            if KINDS[rid[0]] != entity:
+                raise OpenAlexError(f"{rid} in a {entity} list")
             if rid in seen:
                 raise OpenAlexError(f"{rid} returned twice: the data or order shifted between pages; rerun")
             seen.add(rid); out.append(r)
@@ -448,7 +464,9 @@ def group_by(entity, field, filter=None, **extra):
                 raise OpenAlexError(f"group {k!r} twice")
             out[k] = g["count"]
         nxt = meta.get("next_cursor")
-        if not nxt or not groups:
+        if not groups and (nxt or total > 0):
+            raise OpenAlexError(f"empty group page with count {total}" + (" and a cursor" if nxt else ""))
+        if not nxt:
             return out, total
         if not cursor:
             raise NeedsKey(f"more than {len(groups)} groups: the rest need cursor paging, "
@@ -563,27 +581,28 @@ def snapshot_entity(entity, dest, max_bytes=100_000_000):
             return final, meta
     fd, tmp = tempfile.mkstemp(dir=dest, prefix=f".{entity}-", suffix=".part")
     os.close(fd)
-    ids = set()
+    ids, records = set(), []
     try:
-        with gzip.open(tmp, "wt", encoding="utf-8", newline="\n") as out:
-            for f in m["files"]:
-                url = f["url"].replace("s3://openalex/", SNAPSHOT + "/")
-                raw = _fetch_bytes(url, f["meta"]["content_length"])
-                if len(raw) != f["meta"]["content_length"]:
-                    raise OpenAlexError(f"{url}: {len(raw)} bytes, manifest says {f['meta']['content_length']}")
-                try:
-                    text = gzip.decompress(raw).decode("utf-8")
-                except (OSError, EOFError, zlib.error, UnicodeDecodeError) as e:
-                    raise OpenAlexError(f"{url}: not a readable gzip file ({e})") from None
-                lines = [ln for ln in text.split("\n") if ln.strip()]
-                if len(lines) != f["meta"]["record_count"]:
-                    raise OpenAlexError(f"{url}: {len(lines)} records, manifest says {f['meta']['record_count']}")
-                for line in lines:
-                    rid = _field(_strict_json(line.encode()), "id")
-                    if rid in ids:
-                        raise OpenAlexError(f"{rid} appears twice in the snapshot")
-                    ids.add(rid)
-                    out.write(line.strip() + "\n")
+        for f in m["files"]:
+            url = f["url"].replace("s3://openalex/", SNAPSHOT + "/")
+            raw = _fetch_bytes(url, f["meta"]["content_length"])
+            if len(raw) != f["meta"]["content_length"]:
+                raise OpenAlexError(f"{url}: {len(raw)} bytes, manifest says {f['meta']['content_length']}")
+            try:
+                text = gzip.decompress(raw).decode("utf-8")
+            except (OSError, EOFError, zlib.error, UnicodeDecodeError) as e:
+                raise OpenAlexError(f"{url}: not a readable gzip file ({e})") from None
+            lines = [ln for ln in text.split("\n") if ln.strip()]
+            if len(lines) != f["meta"]["record_count"]:
+                raise OpenAlexError(f"{url}: {len(lines)} records, manifest says {f['meta']['record_count']}")
+            for line in lines:
+                rid = _field(_strict_json(line.encode()), "id")
+                if rid in ids:
+                    raise OpenAlexError(f"{rid} appears twice in the snapshot")
+                ids.add(rid)
+                records.append(line.strip() + "\n")
+        with open(tmp, "wb") as out:      # mtime=0: the same records give the same bytes
+            out.write(gzip.compress("".join(records).encode("utf-8"), mtime=0))
         m2, msha2 = snapshot_manifest(entity)
         if msha2 != msha:
             raise OpenAlexError("the snapshot manifest changed during the download; run again")
@@ -774,7 +793,7 @@ print(len({t["field"]["id"] for t in topics}), "fields,", len({t["subfield"]["id
 Output on 2026-12-15:
 
 ```text
-2026-10-14 4516 topics | 7010493 bytes | sha256 979b9f0d8ddb0fbd
+2026-10-14 4516 topics | 7010464 bytes | sha256 0a30df9666d6fb58
 [('Physical Sciences', 1571), ('Social Sciences', 1487), ('Health Sciences', 844), ('Life Sciences', 614)]
 26 fields, 252 subfields
 ```
@@ -838,13 +857,17 @@ def _key():
 
 def _scrub(text):
     k = os.environ.get("OPENALEX_API_KEY")
-    text = str(text)
+    text = re.sub(r"(api_key=)[^&\s]*", r"\1***", str(text), flags=re.I)
     return text.replace(k, "***") if k else text
 
 class _NoKeyOffHost(urllib.request.HTTPRedirectHandler):
+    """Never follow a redirect off https; keep the key only on https://api.openalex.org."""
     def redirect_request(self, req, fp, code, msg, headers, newurl):
+        target = urllib.parse.urlsplit(newurl)
+        if target.scheme != "https":
+            raise OpenAlexError(f"refused a redirect to {target.scheme}://{target.hostname}")
         new = super().redirect_request(req, fp, code, msg, headers, newurl)
-        if new is not None and urllib.parse.urlsplit(newurl).hostname != API_HOST:
+        if new is not None and target.hostname != API_HOST:
             new.remove_header("Authorization")
         return new
 
@@ -881,8 +904,14 @@ def oa_key(x):
 _DOI_PREFIX = r"^(https?://(dx\.)?doi\.org/|doi:)"
 
 def norm_doi(x):
-    """Bare, 'doi:' or https://doi.org/ DOI -> lowercase bare DOI; refuses non-DOIs."""
-    s = re.sub(_DOI_PREFIX, "", str(x).strip(), flags=re.I).strip()
+    """Bare, 'doi:' or https://doi.org/ DOI -> lowercase bare DOI; refuses non-DOIs.
+
+    A resolver link is percent-decoded once, so %3C in a link and < in a bare DOI agree.
+    """
+    s = str(x).strip()
+    if re.match(r"^https?://", s, re.I):
+        s = urllib.parse.unquote(s)
+    s = re.sub(_DOI_PREFIX, "", s, flags=re.I).strip()
     if not re.fullmatch(r"10\.\d{4,9}/\S+", s):
         raise ValueError(f"not a DOI: {x!r}")
     return s.lower()
@@ -898,6 +927,8 @@ def _ror(x):
 # ---- HTTP -------------------------------------------------------------------
 def _request(path, params=None, tries=4):
     params = dict(params or {})
+    if any(str(k).lower() in ("api_key", "api-key") for k in params):
+        raise ValueError("never put the key in a URL: set OPENALEX_API_KEY and it goes in a header")
     url = f"{API}/{path.lstrip('/')}"
     if params:
         url += "?" + urllib.parse.urlencode(params, safe=":|,*")
@@ -919,7 +950,7 @@ def _request(path, params=None, tries=4):
             time.sleep(2 ** attempt)
             continue
         if _media(ctype) != "application/json":
-            raise OpenAlexError(f"HTTP {status} with {_media(ctype) or 'no content type'} from {url}")
+            raise OpenAlexError(_scrub(f"HTTP {status} with {_media(ctype) or 'no content type'} from {url}"))
         body = _strict_json(raw)
         if not isinstance(body, dict):
             raise OpenAlexError(f"HTTP {status}: reply is not a JSON object")
@@ -947,7 +978,7 @@ def _request(path, params=None, tries=4):
         if status == 401:
             raise NeedsKey(f"HTTP 401: {said}")
         if status in (500, 502, 503, 504):
-            last = OpenAlexError(f"HTTP {status} ({_scrub(body.get('reason') or body.get('error'))}) on {url}")
+            last = OpenAlexError(_scrub(f"HTTP {status} ({body.get('reason') or body.get('error')}) on {url}"))
             try:
                 time.sleep(float(retry_after) if (status == 503 and retry_after) else 2 ** attempt)
             except ValueError:
@@ -1086,6 +1117,8 @@ def list_all(entity, filter=None, search=None, select=None, sort=None, per_page=
                                 f"({len(out)} of {total} so far)")
         for r in rows:
             rid = oa_key(_field(r, "id"))
+            if KINDS[rid[0]] != entity:
+                raise OpenAlexError(f"{rid} in a {entity} list")
             if rid in seen:
                 raise OpenAlexError(f"{rid} returned twice: the data or order shifted between pages; rerun")
             seen.add(rid); out.append(r)
@@ -1127,7 +1160,9 @@ def group_by(entity, field, filter=None, **extra):
                 raise OpenAlexError(f"group {k!r} twice")
             out[k] = g["count"]
         nxt = meta.get("next_cursor")
-        if not nxt or not groups:
+        if not groups and (nxt or total > 0):
+            raise OpenAlexError(f"empty group page with count {total}" + (" and a cursor" if nxt else ""))
+        if not nxt:
             return out, total
         if not cursor:
             raise NeedsKey(f"more than {len(groups)} groups: the rest need cursor paging, "
@@ -1242,27 +1277,28 @@ def snapshot_entity(entity, dest, max_bytes=100_000_000):
             return final, meta
     fd, tmp = tempfile.mkstemp(dir=dest, prefix=f".{entity}-", suffix=".part")
     os.close(fd)
-    ids = set()
+    ids, records = set(), []
     try:
-        with gzip.open(tmp, "wt", encoding="utf-8", newline="\n") as out:
-            for f in m["files"]:
-                url = f["url"].replace("s3://openalex/", SNAPSHOT + "/")
-                raw = _fetch_bytes(url, f["meta"]["content_length"])
-                if len(raw) != f["meta"]["content_length"]:
-                    raise OpenAlexError(f"{url}: {len(raw)} bytes, manifest says {f['meta']['content_length']}")
-                try:
-                    text = gzip.decompress(raw).decode("utf-8")
-                except (OSError, EOFError, zlib.error, UnicodeDecodeError) as e:
-                    raise OpenAlexError(f"{url}: not a readable gzip file ({e})") from None
-                lines = [ln for ln in text.split("\n") if ln.strip()]
-                if len(lines) != f["meta"]["record_count"]:
-                    raise OpenAlexError(f"{url}: {len(lines)} records, manifest says {f['meta']['record_count']}")
-                for line in lines:
-                    rid = _field(_strict_json(line.encode()), "id")
-                    if rid in ids:
-                        raise OpenAlexError(f"{rid} appears twice in the snapshot")
-                    ids.add(rid)
-                    out.write(line.strip() + "\n")
+        for f in m["files"]:
+            url = f["url"].replace("s3://openalex/", SNAPSHOT + "/")
+            raw = _fetch_bytes(url, f["meta"]["content_length"])
+            if len(raw) != f["meta"]["content_length"]:
+                raise OpenAlexError(f"{url}: {len(raw)} bytes, manifest says {f['meta']['content_length']}")
+            try:
+                text = gzip.decompress(raw).decode("utf-8")
+            except (OSError, EOFError, zlib.error, UnicodeDecodeError) as e:
+                raise OpenAlexError(f"{url}: not a readable gzip file ({e})") from None
+            lines = [ln for ln in text.split("\n") if ln.strip()]
+            if len(lines) != f["meta"]["record_count"]:
+                raise OpenAlexError(f"{url}: {len(lines)} records, manifest says {f['meta']['record_count']}")
+            for line in lines:
+                rid = _field(_strict_json(line.encode()), "id")
+                if rid in ids:
+                    raise OpenAlexError(f"{rid} appears twice in the snapshot")
+                ids.add(rid)
+                records.append(line.strip() + "\n")
+        with open(tmp, "wb") as out:      # mtime=0: the same records give the same bytes
+            out.write(gzip.compress("".join(records).encode("utf-8"), mtime=0))
         m2, msha2 = snapshot_manifest(entity)
         if msha2 != msha:
             raise OpenAlexError("the snapshot manifest changed during the download; run again")
@@ -1398,6 +1434,9 @@ seen = stub([("works/doi:10.1234/abc", Resp(200, W("W5", doi="https://doi.org/10
 for form in ["10.1234/ABC", "https://doi.org/10.1234/Abc", "DOI:10.1234/abc"]:
     check(oa.oa_key(oa.get("works", form)["id"]) == "W5", f"DOI form {form} accepted")
 check(all("works/doi:10.1234/abc" in u for u in seen), "every DOI form sent lowercased with doi:")
+seen = stub([("works/doi:10.1234/a%3Cb%3E", Resp(200, W("W6", doi="https://doi.org/10.1234/a%3Cb%3E")))])
+check(oa.oa_key(oa.get("works", "https://doi.org/10.1234/A%3Cb%3E")["id"]) == "W6" and not any("%25" in u for u in seen),
+      "a percent-encoded DOI link is decoded once, not encoded twice")
 must_raise(ValueError, lambda: oa.get("authors", "doi:10.1234/abc"), "DOI lookup on authors refused")
 stub([("authors/orcid:", Resp(200, {"id": "https://openalex.org/A5", "orcid": "https://orcid.org/10000-0000-0000-0002",
                                     "observed_orcids": []}))])
@@ -1423,6 +1462,18 @@ off = h.redirect_request(req, None, 302, "Found", {}, "https://example.org/elsew
 on = h.redirect_request(req, None, 302, "Found", {}, "https://api.openalex.org/works/W2")
 check(not off.has_header("Authorization") and on.has_header("Authorization"),
       "Authorization dropped on a redirect off api.openalex.org, kept on it")
+must_raise(oa.OpenAlexError, lambda: h.redirect_request(req, None, 302, "Found", {}, "http://api.openalex.org/works/W2"),
+           "a redirect down to http is refused", "refused a redirect")
+must_raise(ValueError, lambda: oa.count("works", filter="x:1", api_key="sekrit-key-12345"), "api_key in a URL refused")
+check(oa._scrub("GET https://api.openalex.org/works?api_key=abc123&x=1 failed") ==
+      "GET https://api.openalex.org/works?api_key=***&x=1 failed", "api_key= scrubbed from URLs in messages")
+def cursor_groups(u):
+    c = re.search(r"cursor=([^&]+)", u).group(1)
+    if c == "*":
+        return Resp(200, {"meta": {"count": 5, "groups_count": 1, "next_cursor": "g2"}, "group_by": [{"key": "2020", "count": 3}]})
+    return Resp(200, {"meta": {"count": 5, "groups_count": 0, "next_cursor": "g3"}, "group_by": []})
+stub([("group_by", cursor_groups)])
+must_raise(oa.OpenAlexError, lambda: oa.group_by("works", "publication_year"), "an empty group page while a cursor remains", "empty group page")
 def cursor_route(u):
     m = re.search(r"cursor=([^&]+)", u)
     if not m:
@@ -1470,6 +1521,8 @@ stub([("works", pages(150, big, {2: 151}))])
 must_raise(oa.OpenAlexError, lambda: oa.list_all("works", filter="x:1"), "count changing mid-walk refused", "count changed")
 stub([("works", pages(50, {1: big[1]}))])
 must_raise(oa.OpenAlexError, lambda: oa.list_all("works", filter="x:1"), "more rows than meta.count refused", "100 rows, expected 50")
+stub([("works", Resp(200, {"meta": {"count": 1}, "results": [{"id": "https://openalex.org/A1"}]}))])
+must_raise(oa.OpenAlexError, lambda: oa.list_all("works", filter="x:1"), "an author record in a works list refused", "in a works list")
 stub([("works", pages(60, {1: big[1][:50], 2: big[2][:10]}))])
 check(len(oa.list_all("works", filter="x:1", per_page=50)) == 60, "per_page=50: 50 then 10 rows accepted")
 seen = stub([("works", pages(10_001, big))])
@@ -1486,6 +1539,8 @@ stub([("group_by", Resp(200, {"meta": {"count": 5, "groups_count": 2},
                               "group_by": [{"key": "2020", "count": 4}, {"key": "-111", "count": 1}]}))])
 g, n = oa.group_by("works", "publication_year")
 check(g == {"2020": 4, "unknown": 1} and n == 5, "-111 bucket read as unknown")
+stub([("group_by", Resp(200, {"meta": {"count": 5, "groups_count": 0}, "group_by": []}))])
+must_raise(oa.OpenAlexError, lambda: oa.group_by("works", "publication_year"), "no groups for a positive count refused", "empty group page")
 stub([("ids.openalex", Resp(200, {"meta": {"count": 1}, "results": [W("W1")]})),
       ("works/W5", Resp(200, W("W5")))])
 f, mg, ms = oa.get_many("works", ["W1", "W5"])
