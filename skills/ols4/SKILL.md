@@ -44,16 +44,22 @@ export writes it next to every row.
 The service is run by EMBL-EBI under its general Terms of Use. The content belongs to each
 ontology's authors. OLS records a licence in two places, and the helper reads both:
 
-- the **registry** entry, the licence the OBO Foundry or the ontology's submitter declared;
+- the **registry** entry, a label and a URL that the OBO Foundry or the ontology's submitter
+  declared;
 - the **ontology file**, the `dcterms:license` the authors put in the OWL file itself.
 
-From them, `ontology()` gives one of four statuses:
+Each value is classified on its own. A URL is matched on its host and path only, never on its
+query string, against CC0 1.0, CC BY 3.0, CC BY 4.0 and Apache-2.0. A label must match one of
+those names exactly, so a compound expression such as `CC-BY-4.0 AND LicenseRef-…` matches
+nothing. Non-commercial, no-derivatives and research-only terms are recognised as
+restricted. From the values together, `ontology()` gives one of five statuses:
 
 | status | meaning |
 |---|---|
-| `open` | every stated value is a recognised permissive licence (CC0 1.0, CC BY 3.0 or 4.0, Apache-2.0), and they agree |
-| `conflict` | two stated values name different licences — read both before reusing anything |
-| `check-terms` | a value points to terms the helper does not recognise (HPO's licence page, for example) — read them |
+| `open` | every stated value is the same recognised permissive licence |
+| `restricted` | every stated value is a non-commercial, no-derivatives or research-only licence |
+| `conflict` | the values disagree — a label and a URL, or the registry and the file — read them all |
+| `check-terms` | the values point to terms the helper does not recognise (HPO's licence page, for example) — read them |
 | `unstated` | OLS holds no licence for the ontology — silence grants nothing; find the owner's terms first |
 
 `unstated` is not a technicality. SNOMED CT is in OLS with no licence statement, and SNOMED
@@ -74,8 +80,8 @@ a country that holds one. Being able to look a term up here does not make it fre
   it "diabetes mellitus (disease)". Take labels, definitions and obsolete status from the
   defining ontology.
 - **Obsolete** — retired terms stay in OLS with `is_obsolete: true`. Many carry
-  `term_replaced_by`, which can point into another ontology. Some carry only `consider`, a
-  list of candidates with no single replacement.
+  `term_replaced_by`, which can point into another ontology, or to a term that is itself
+  obsolete. Some carry only `consider`, a list of candidates with no single replacement.
 - **Hierarchy** — `parents`, `children`, `ancestors` and `descendants` follow `is_a` only. The
   `hierarchical*` versions also follow `part_of` and similar relations, so they return more:
   B cell has 14 ancestors but 17 hierarchical ancestors.
@@ -99,9 +105,10 @@ a country that holds one. Being able to look a term up here does not make it fre
 7. **A label can be missing.** GO's obsolete terms often have none, and OLS then returns the
    short form as the label (`GO_0000004`). Never treat a label as proof of identity.
 8. **The 404 does not say what was missing.** OLS answers a missing ontology or term with a
-   short JSON body: `{"status": 404, "message": "The requested resource was not found"}`. The
-   helper raises `NotFound` only for exactly that body; anything else, including an HTML error
-   page, raises `OlsError`. Looking up a CURIE no ontology carries returns HTTP 200 with a total
+   short JSON body: `{"status": 404, "message": "The requested resource was not found"}` on
+   the `/api/` routes, and the same message with a full stop on the `/api/v2/` routes. The
+   helper raises `NotFound` only for exactly that body on that route; anything else, including
+   an HTML error page, raises `OlsError`. Looking up a CURIE no ontology carries returns HTTP 200 with a total
    of 0, which the helper also reports as `NotFound`.
 
 ## Setup
@@ -117,18 +124,24 @@ import hashlib, http.client, json, os, re, tempfile, time, urllib.error, urllib.
 
 API = "https://www.ebi.ac.uk/ols4/api"
 UA = "ols-skill/1.0 (heurekaskills)"
-NOT_FOUND = {"The requested resource was not found", "The requested resource was not found."}
+NOT_FOUND_V1 = "The requested resource was not found"   # /api/... routes
+NOT_FOUND_V2 = "The requested resource was not found."  # /api/v2/... routes
 RELATIONS = {"parents", "children", "ancestors", "descendants",
              "hierarchicalParents", "hierarchicalChildren",
              "hierarchicalAncestors", "hierarchicalDescendants"}
-# Licences recognised as permissive. Anything else is reported as found and marked check-terms.
-KNOWN = [
-    (r"creativecommons\.org/publicdomain/zero/1\.0|^cc0[- ]1\.0$|^cc0$", "CC0-1.0"),
-    (r"creativecommons\.org/licenses/by/4\.0|^cc[- ]by[- ]4\.0$", "CC-BY-4.0"),
-    (r"creativecommons\.org/licenses/by/3\.0|^cc[- ]by[- ]3\.0$", "CC-BY-3.0"),
-    (r"apache\.org/licenses/license-2\.0|^apache[- ]2\.0$", "Apache-2.0"),
-]
-
+# Licence URLs recognised as permissive, matched on host and path only (never the query).
+URL_IDS = {
+    ("creativecommons.org", "/publicdomain/zero/1.0"): "CC0-1.0",
+    ("creativecommons.org", "/licenses/by/4.0"): "CC-BY-4.0",
+    ("creativecommons.org", "/licenses/by/3.0"): "CC-BY-3.0",
+    ("apache.org", "/licenses/license-2.0"): "Apache-2.0",
+}
+# Licence labels recognised exactly. A compound expression ("X AND Y") matches nothing.
+LABEL_IDS = {"cc0 1.0": "CC0-1.0", "cc0-1.0": "CC0-1.0", "cc0": "CC0-1.0",
+             "cc by 4.0": "CC-BY-4.0", "cc-by-4.0": "CC-BY-4.0",
+             "cc by 3.0": "CC-BY-3.0", "cc-by-3.0": "CC-BY-3.0",
+             "apache-2.0": "Apache-2.0", "apache 2.0": "Apache-2.0"}
+RESTRICTED = "restricted"  # non-commercial, no-derivatives or research-only terms
 
 class OlsError(Exception):
     """The request failed or the reply was not what OLS documents. Never means 'none'."""
@@ -169,8 +182,10 @@ def _get(url):
     except (UnicodeDecodeError, ValueError) as e:
         raise OlsError(f"{url}: HTTP {status}, unreadable JSON") from e
     if status == 404:
+        want = NOT_FOUND_V2 if "/api/v2/" in url else NOT_FOUND_V1
         if (isinstance(data, dict) and set(data) == {"status", "message"}
-                and data["status"] == 404 and data["message"] in NOT_FOUND):
+                and type(data["status"]) is int and data["status"] == 404
+                and type(data["message"]) is str and data["message"] == want):
             raise NotFound(url)
         raise OlsError(f"{url}: HTTP 404 with an undocumented body")
     if status != 200 or not isinstance(data, dict):
@@ -196,10 +211,12 @@ def _licence_values(v2):
     out = []
     reg = v2.get("license")
     if isinstance(reg, dict):
-        for k in ("url", "label"):
-            if isinstance(reg.get(k), str) and reg[k].strip():
-                out.append(("registry", reg[k].strip()))
-                break
+        for k in ("label", "url"):  # both: a label and a URL can disagree
+            v = reg.get(k)
+            if isinstance(v, str) and v.strip():
+                out.append((f"registry {k}", v.strip()))
+            elif v is not None:
+                raise OlsError(f"ontology licence {k} has an unexpected shape")
     elif reg is not None:
         raise OlsError("ontology licence field has an unexpected shape")
     dct = v2.get("http://purl.org/dc/terms/license")
@@ -211,20 +228,39 @@ def _licence_values(v2):
     return out
 
 
+def licence_id(value):
+    """A recognised permissive id, RESTRICTED, or None (unrecognised: read the terms)."""
+    v = value.strip()
+    low = v.lower()
+    if low.startswith("www."):
+        low = "http://" + low
+    if re.match(r"https?://", low):
+        u = urllib.parse.urlsplit(low)
+        host = u.hostname or ""
+        host = host[4:] if host.startswith("www.") else host
+        path = u.path.rstrip("/")
+        path = path[:-len("/legalcode")] if path.endswith("/legalcode") else path
+        if host == "creativecommons.org" and re.match(r"/licenses/by-(nc|nd)", path):
+            return RESTRICTED
+        return URL_IDS.get((host, path))
+    label = re.sub(r"\s+", " ", low)
+    if re.search(r"\b(nc|nd|non-?commercial|no ?derivatives|research[- ]only)\b", label):
+        return RESTRICTED
+    return LABEL_IDS.get(label)
+
+
 def classify_licence(values):
-    """open | conflict | check-terms | unstated, plus the normalised ids found."""
+    """open | restricted | conflict | check-terms | unstated, plus the id for each value."""
     if not values:
         return "unstated", []
-    ids = []
-    for _, v in values:
-        hit = next((name for pat, name in KNOWN if re.search(pat, v.lower())), None)
-        ids.append(hit)
-    if None in ids:
-        return "check-terms", ids
+    ids = [licence_id(v) for _, v in values]
     if len(set(ids)) > 1:
         return "conflict", ids
+    if ids[0] is None:
+        return "check-terms", ids
+    if ids[0] == RESTRICTED:
+        return "restricted", ids
     return "open", ids
-
 
 def ontology(oid):
     """Ontology record: loaded version, term count and every licence statement."""
@@ -262,6 +298,7 @@ def _term(rec, where):
     return {
         "curie": rec.get("obo_id"),
         "iri": rec["iri"],
+        "short_form": rec["short_form"],
         "label": rec.get("label"),
         "ontology": rec["ontology_name"],
         "defining": rec["is_defining_ontology"],
@@ -272,22 +309,25 @@ def _term(rec, where):
 
 
 def _paged(url, field, where):
-    """All records of a HAL list. Uses the page size OLS reports; total must be met exactly."""
-    out, seen, page, total, size = [], set(), 0, None, None
+    """All records of a HAL list. Uses the page size OLS reports; totals must agree exactly."""
+    out, seen, page, first = [], set(), 0, None
     while True:
         sep = "&" if "?" in url else "?"
         data = _get(f"{url}{sep}page={page}&size=50")
         info = _need(data, "page", dict, where)
-        n, t, s = info.get("number"), info.get("totalElements"), info.get("size")
-        if not all(type(x) is int for x in (n, t, s)) or n != page or s < 1:
+        n, t, s, tp = (info.get(k) for k in ("number", "totalElements", "size", "totalPages"))
+        if not all(type(x) is int for x in (n, t, s, tp)) or n != page or s < 1 or t < 0:
             raise OlsError(f"{where}: bad page block {info}")
-        if total is None:
-            total, size = t, s
-        elif (t, s) != (total, size):
-            raise OlsError(f"{where}: total or page size changed while paging")
-        emb = data.get("_embedded", {}) if t else {}
+        if first is None:
+            first = (t, s)
+        emb = data.get("_embedded")
         recs = emb.get(field) if isinstance(emb, dict) else None
-        recs = recs if isinstance(recs, list) else []  # a missing list fails as a short page
+        if emb is not None and not isinstance(recs, list):
+            raise OlsError(f"{where}: _embedded has no {field} list")
+        recs = recs or []
+        expect = min(s, t - page * s)
+        if len(recs) != expect:
+            raise OlsError(f"{where}: page {page} has {len(recs)} records, expected {expect}")
         for r in recs:
             t_ = _term(r, where)
             key = (t_["ontology"], t_["iri"])
@@ -295,15 +335,12 @@ def _paged(url, field, where):
                 raise OlsError(f"{where}: repeated record {key}")
             seen.add(key)
             out.append(t_)
-        if len(out) >= total:
-            break
-        if not recs or len(recs) != size:
-            raise OlsError(f"{where}: short page {page} before the total was reached")
         page += 1
-    if len(out) != total:
-        raise OlsError(f"{where}: collected {len(out)} of {total}")
+        if page >= tp:
+            break
+    if len(out) != first[0]:
+        raise OlsError(f"{where}: collected {len(out)} of {first[0]}")
     return out
-
 
 def term(oid, iri):
     """One term as a given ontology serves it. The record must be the one asked for."""
@@ -335,33 +372,48 @@ def defining(curie):
     return recs[0] if recs else None
 
 
-def as_curie(ref):
-    """term_replaced_by comes as a CURIE, a short form (GO_0008150) or an OBO PURL IRI."""
-    m = re.fullmatch(r"https?://purl\.obolibrary\.org/obo/([A-Za-z][A-Za-z0-9]*)_([A-Za-z0-9]+)", ref)
-    if m:
-        return f"{m.group(1)}:{m.group(2)}"
-    if re.fullmatch(r"[A-Za-z][A-Za-z0-9]*:[A-Za-z0-9]+", ref):
-        return ref
-    m = re.fullmatch(r"([A-Za-z][A-Za-z0-9]*)_([A-Za-z0-9]+)", ref)
-    if m:
-        return f"{m.group(1)}:{m.group(2)}"
-    return None
+def _resolve(ref):
+    """The defining record for a term reference: a full IRI, a CURIE or a short form.
+    Matched on the exact IRI, CURIE or short form given. None when OLS has no defining record."""
+    if re.match(r"https?://", ref):
+        param, key = "iri", "iri"
+    elif re.fullmatch(r"[A-Za-z][A-Za-z0-9_.]*:[A-Za-z0-9_.\-]+", ref):
+        param, key = "obo_id", "curie"
+    elif re.fullmatch(r"[A-Za-z][A-Za-z0-9.]*_[A-Za-z0-9_.\-]+", ref):
+        param, key = "short_form", "short_form"
+    else:
+        raise OlsError(f"replacement {ref!r} is not an IRI, CURIE or short form")
+    recs = _paged(f"{API}/terms?{urllib.parse.urlencode({param: ref})}", "terms", ref)
+    if any(r[key] != ref for r in recs):
+        raise OlsError(f"asked for {ref}, got a record for something else")
+    hits = [r for r in recs if r["defining"]]
+    if len(hits) > 1:
+        raise OlsError(f"{ref}: {len(hits)} ontologies claim to define it")
+    return hits[0] if hits else None
 
 
-def replacement(t):
-    """For an obsolete term: the defining record of its replacement, or None with the reason."""
+def replacement(t, max_steps=10):
+    """For an obsolete term: (defining record of its live replacement, "replaced"),
+    or (None, reason). Follows chains of replacements; a loop or a dead end is never 'replaced'."""
     if not t["obsolete"]:
         return None, "not obsolete"
-    if not t["replaced_by"]:
-        return None, "obsolete with no replacement" + (f"; consider {t['consider']}" if t["consider"] else "")
-    curie = as_curie(t["replaced_by"])
-    if curie is None:
-        return None, f"replacement {t['replaced_by']!r} is not a CURIE, short form or OBO IRI"
-    rec = defining(curie)
-    if rec is None:
-        return None, f"replacement {curie} has no defining ontology loaded in OLS"
-    return rec, "replaced"
-
+    seen, cur, chain = {t["iri"]}, t, []
+    for _ in range(max_steps):
+        if not cur["replaced_by"]:
+            extra = f"; consider {cur['consider']}" if cur["consider"] else ""
+            return None, ("obsolete with no replacement" if cur is t
+                          else f"chain ends at obsolete {cur['iri']} with no replacement") + extra
+        nxt = _resolve(cur["replaced_by"])
+        if nxt is None:
+            return None, f"replacement {cur['replaced_by']} has no defining record in OLS"
+        if nxt["iri"] in seen:
+            return None, f"replacement chain loops at {nxt['iri']}"
+        seen.add(nxt["iri"])
+        chain.append(nxt)
+        if not nxt["obsolete"]:
+            return dict(nxt, chain=[{"iri": c["iri"], "ontology": c["ontology"]} for c in chain]), "replaced"
+        cur = nxt
+    return None, f"replacement chain longer than {max_steps} steps"
 
 def related(oid, iri, relation):
     """Parents, children, ancestors, descendants (and hierarchical* variants that add part_of)."""
@@ -386,8 +438,10 @@ def search(q, oid, exact=False, rows=500):
                   "exact": str(exact).lower(), "fieldList": fields}
         data = _get(f"{API}/search?{urllib.parse.urlencode(params)}")
         hdr, resp = data.get("responseHeader"), data.get("response")
-        if not isinstance(hdr, dict) or hdr.get("status") != 0 or not isinstance(resp, dict):
-            raise OlsError(f"search {q!r}: bad reply header")
+        if (not isinstance(hdr, dict) or type(hdr.get("status")) is not int or hdr["status"] != 0
+                or hdr.get("partialResults") or data.get("partialResults")
+                or not isinstance(resp, dict)):
+            raise OlsError(f"search {q!r}: failed or partial reply")
         n, s, docs = resp.get("numFound"), resp.get("start"), resp.get("docs")
         if type(n) is not int or s != start or not isinstance(docs, list) or len(docs) > rows:
             raise OlsError(f"search {q!r}: bad response block")
@@ -416,26 +470,44 @@ def search(q, oid, exact=False, rows=500):
     return out
 
 
-def export_terms(curies, path):
-    """Write a TSV of defining records with each ontology's version and licence, atomically."""
-    rows, onts = [], {}
+def _rows(curies):
+    """Resolve each CURIE; return rows (without licence columns) and every ontology touched."""
+    rows, touched = [], set()
     for c in curies:
         t = defining(c)
         if t is None:
             raise OlsError(f"{c}: no defining ontology loaded in OLS")
-        if t["ontology"] not in onts:
-            onts[t["ontology"]] = ontology(t["ontology"])
         rep, why = replacement(t)
-        o = onts[t["ontology"]]
-        lic = sorted({i or v for i, (_, v) in zip(o["licence_ids"], o["licence_values"])})
-        rows.append([c, t["label"] or "", t["iri"], t["ontology"], o["version"] or "",
-                     ";".join(lic), o["licence_status"],
-                     str(t["obsolete"]).lower(), t["replaced_by"] or "",
-                     rep["curie"] if rep else "", why if t["obsolete"] and not rep else ""])
-    for oid, o in onts.items():  # refuse to mix releases: the version must not move mid-export
+        touched.add(t["ontology"])
+        if rep:
+            touched.update(step["ontology"] for step in rep["chain"])
+        rows.append((c, t, rep, why))
+    return rows, touched
+
+
+def export_terms(curies, path):
+    """Write a TSV of defining records with each ontology's version and licence, atomically.
+    Takes the version of every ontology involved before reading the terms used in the file,
+    and refuses if any of them is reloaded before the file is written."""
+    _, touched = _rows(curies)                      # discover the ontologies involved
+    onts = {oid: ontology(oid) for oid in sorted(touched)}   # baseline
+    found, touched2 = _rows(curies)                 # the reads the file is built from
+    if not touched2 <= set(onts):
+        raise OlsError("replacements moved to another ontology during the export; run it again")
+    for oid, o in onts.items():                     # refuse to mix releases
         now = ontology(oid)
         if (now["version"], now["loaded"]) != (o["version"], o["loaded"]):
             raise OlsError(f"{oid} was reloaded during the export; run it again")
+    rows = []
+    for c, t, rep, why in found:
+        o = onts[t["ontology"]]
+        lic = sorted({i if i and i != RESTRICTED else v
+                      for i, (_, v) in zip(o["licence_ids"], o["licence_values"])})
+        rows.append([c, t["label"] or "", t["iri"], t["ontology"], o["version"] or "",
+                     ";".join(lic), o["licence_status"],
+                     str(t["obsolete"]).lower(), t["replaced_by"] or "",
+                     rep["curie"] or rep["iri"] if rep else "",
+                     why if t["obsolete"] and not rep else ""])
     head = ["curie", "label", "iri", "defining_ontology", "ontology_version", "licence",
             "licence_status", "obsolete", "replaced_by", "replacement_curie", "note"]
     text = "\n".join("\t".join(r) for r in [head] + rows) + "\n"
@@ -486,13 +558,14 @@ for oid in ["mondo", "uberon", "efo", "hp", "snomed"]:
 ```
 
 ```text
-mondo open ['CC-BY-4.0', 'CC-BY-4.0'] | version 2026-12-01
-uberon open ['CC-BY-3.0', 'CC-BY-3.0'] | version http://purl.obolibrary.org/obo/uberon/releases/2026-11-05/uberon.owl
+mondo open ['CC-BY-4.0', 'CC-BY-4.0', 'CC-BY-4.0'] | version 2026-12-01
+uberon open ['CC-BY-3.0', 'CC-BY-3.0', 'CC-BY-3.0'] | version http://purl.obolibrary.org/obo/uberon/releases/2026-11-05/uberon.owl
 efo open ['Apache-2.0'] | version 3.96.0
-hp check-terms [None, None] | version 2026-12-09
+hp check-terms [None, None, None] | version 2026-12-09
 snomed unstated [] | version http://snomed.info/sct/900000000000207008/version/20251017
 ```
 
+`licence_ids` has one entry per statement (registry label, registry URL, ontology file), and
 `licence_values` holds the raw statements with where each came from. UBERON states no
 version string, so the helper falls back to its version IRI. EFO's licence appears only in
 its file. HPO's points to https://hpo.jax.org/app/license, which returned HTTP 404 on
@@ -547,8 +620,14 @@ EFO:0000091 True http://purl.obolibrary.org/obo/NCBITaxon_3702 -> NCBITaxon:3702
 GO:0005625 True None -> obsolete with no replacement; consider ['http://purl.obolibrary.org/obo/GO_0005575']
 ```
 
-The EFO term is replaced by a term in another ontology, NCBITaxon. A `consider` list is a set
-of candidates for a person to choose from, so the helper does not pick one.
+The EFO term is replaced by a term in another ontology, NCBITaxon. `replacement()` looks a
+reference up by exactly what it is (a full IRI by its IRI, a CURIE by its CURIE, a short form
+by its short form) and follows a chain of replacements, up to ten steps, until it reaches a
+term that is not obsolete. It returns `"replaced"` only then; a loop, a chain that ends on an
+obsolete term, or a replacement OLS does not define comes back as `(None, reason)`, and the
+export writes that reason in its `note` column. `chain` on the result lists every step. A
+`consider` list is a set of candidates for a person to choose from, so the helper does not
+pick one.
 
 ## Hierarchy and search
 
@@ -606,8 +685,10 @@ tab-separated table, one row per CURIE, with each ontology's loaded version and 
 obsolete status and replacement. It writes to a temporary file in the target directory, reads
 it back, and only then replaces the target. It also writes a `.json` sidecar with the size,
 SHA-256, source and, for every ontology used, its version, version IRI, load time and raw
-licence statements. If an ontology is reloaded during the export, it refuses rather than mix
-two releases in one file.
+licence statements. "Every ontology used" includes the ontologies that replacements point
+into. The export first finds those ontologies, records their versions, then reads the terms
+the file is built from, and records the versions again; if any ontology was reloaded in
+between, it refuses rather than mix two releases in one file.
 
 ```python
 import ols
@@ -625,7 +706,7 @@ MONDO:0005148	type 2 diabetes mellitus	http://purl.obolibrary.org/obo/MONDO_0005
 UBERON:0002107	liver	http://purl.obolibrary.org/obo/UBERON_0002107	uberon	http://purl.obolibrary.org/obo/uberon/releases/2026-11-05/uberon.owl	CC-BY-3.0	open	false			
 CL:0000236	B cell	http://purl.obolibrary.org/obo/CL_0000236	cl	2026-11-13	CC-BY-4.0	open	false			
 GO:0000004	GO_0000004	http://purl.obolibrary.org/obo/GO_0000004	go	2026-07-26	CC-BY-4.0	open	true	GO_0008150	GO:0008150	
-HP:0030761	obsolete Renal glomerular fibrosis	http://purl.obolibrary.org/obo/HP_0030761	hp	2026-12-09	https://hpo.jax.org/app/license	check-terms	true	HP:0000096	HP:0000096	
+HP:0030761	obsolete Renal glomerular fibrosis	http://purl.obolibrary.org/obo/HP_0030761	hp	2026-12-09	hpo;https://hpo.jax.org/app/license	check-terms	true	HP:0000096	HP:0000096	
 ```
 
 Empty cells mean the field does not apply: a term that is not obsolete has no replacement,
@@ -644,9 +725,12 @@ the helper malformed replies to check that each one raises.
 
 **Invariants** (a failure means the skill is wrong): only one ontology defines MONDO:0005015;
 children are a subset of descendants and paging returns no repeats; an unknown ontology and a
-missing term are `NotFound`, while a single-encoded IRI, HTML, odd 404 bodies, wrong records,
-short or repeated pages, changing totals, two defining ontologies and a reload during export
-all raise `OlsError`; the export's sidecar hash matches the file.
+missing term are `NotFound`, while a single-encoded IRI (HTTP 400), HTML, odd 404 bodies,
+wrong records, short, over-full or repeated pages, partial search replies, two defining
+ontologies and a reload during export all raise `OlsError`; replacements resolve to live terms
+by exact identity, and loops or dead ends are never `replaced`; licences in query strings or
+compound expressions are never `open`; the export's sidecar covers every ontology touched and
+its hash matches the file.
 
 **Observed values** (dated; a mismatch is drift to investigate): the licences above, the three
 replacements, 98 descendants of B cell and MONDO:0005148 as the exact match, on 2026-12-15.
@@ -661,18 +745,24 @@ import hashlib, http.client, json, os, re, tempfile, time, urllib.error, urllib.
 
 API = "https://www.ebi.ac.uk/ols4/api"
 UA = "ols-skill/1.0 (heurekaskills)"
-NOT_FOUND = {"The requested resource was not found", "The requested resource was not found."}
+NOT_FOUND_V1 = "The requested resource was not found"   # /api/... routes
+NOT_FOUND_V2 = "The requested resource was not found."  # /api/v2/... routes
 RELATIONS = {"parents", "children", "ancestors", "descendants",
              "hierarchicalParents", "hierarchicalChildren",
              "hierarchicalAncestors", "hierarchicalDescendants"}
-# Licences recognised as permissive. Anything else is reported as found and marked check-terms.
-KNOWN = [
-    (r"creativecommons\.org/publicdomain/zero/1\.0|^cc0[- ]1\.0$|^cc0$", "CC0-1.0"),
-    (r"creativecommons\.org/licenses/by/4\.0|^cc[- ]by[- ]4\.0$", "CC-BY-4.0"),
-    (r"creativecommons\.org/licenses/by/3\.0|^cc[- ]by[- ]3\.0$", "CC-BY-3.0"),
-    (r"apache\.org/licenses/license-2\.0|^apache[- ]2\.0$", "Apache-2.0"),
-]
-
+# Licence URLs recognised as permissive, matched on host and path only (never the query).
+URL_IDS = {
+    ("creativecommons.org", "/publicdomain/zero/1.0"): "CC0-1.0",
+    ("creativecommons.org", "/licenses/by/4.0"): "CC-BY-4.0",
+    ("creativecommons.org", "/licenses/by/3.0"): "CC-BY-3.0",
+    ("apache.org", "/licenses/license-2.0"): "Apache-2.0",
+}
+# Licence labels recognised exactly. A compound expression ("X AND Y") matches nothing.
+LABEL_IDS = {"cc0 1.0": "CC0-1.0", "cc0-1.0": "CC0-1.0", "cc0": "CC0-1.0",
+             "cc by 4.0": "CC-BY-4.0", "cc-by-4.0": "CC-BY-4.0",
+             "cc by 3.0": "CC-BY-3.0", "cc-by-3.0": "CC-BY-3.0",
+             "apache-2.0": "Apache-2.0", "apache 2.0": "Apache-2.0"}
+RESTRICTED = "restricted"  # non-commercial, no-derivatives or research-only terms
 
 class OlsError(Exception):
     """The request failed or the reply was not what OLS documents. Never means 'none'."""
@@ -713,8 +803,10 @@ def _get(url):
     except (UnicodeDecodeError, ValueError) as e:
         raise OlsError(f"{url}: HTTP {status}, unreadable JSON") from e
     if status == 404:
+        want = NOT_FOUND_V2 if "/api/v2/" in url else NOT_FOUND_V1
         if (isinstance(data, dict) and set(data) == {"status", "message"}
-                and data["status"] == 404 and data["message"] in NOT_FOUND):
+                and type(data["status"]) is int and data["status"] == 404
+                and type(data["message"]) is str and data["message"] == want):
             raise NotFound(url)
         raise OlsError(f"{url}: HTTP 404 with an undocumented body")
     if status != 200 or not isinstance(data, dict):
@@ -740,10 +832,12 @@ def _licence_values(v2):
     out = []
     reg = v2.get("license")
     if isinstance(reg, dict):
-        for k in ("url", "label"):
-            if isinstance(reg.get(k), str) and reg[k].strip():
-                out.append(("registry", reg[k].strip()))
-                break
+        for k in ("label", "url"):  # both: a label and a URL can disagree
+            v = reg.get(k)
+            if isinstance(v, str) and v.strip():
+                out.append((f"registry {k}", v.strip()))
+            elif v is not None:
+                raise OlsError(f"ontology licence {k} has an unexpected shape")
     elif reg is not None:
         raise OlsError("ontology licence field has an unexpected shape")
     dct = v2.get("http://purl.org/dc/terms/license")
@@ -755,20 +849,39 @@ def _licence_values(v2):
     return out
 
 
+def licence_id(value):
+    """A recognised permissive id, RESTRICTED, or None (unrecognised: read the terms)."""
+    v = value.strip()
+    low = v.lower()
+    if low.startswith("www."):
+        low = "http://" + low
+    if re.match(r"https?://", low):
+        u = urllib.parse.urlsplit(low)
+        host = u.hostname or ""
+        host = host[4:] if host.startswith("www.") else host
+        path = u.path.rstrip("/")
+        path = path[:-len("/legalcode")] if path.endswith("/legalcode") else path
+        if host == "creativecommons.org" and re.match(r"/licenses/by-(nc|nd)", path):
+            return RESTRICTED
+        return URL_IDS.get((host, path))
+    label = re.sub(r"\s+", " ", low)
+    if re.search(r"\b(nc|nd|non-?commercial|no ?derivatives|research[- ]only)\b", label):
+        return RESTRICTED
+    return LABEL_IDS.get(label)
+
+
 def classify_licence(values):
-    """open | conflict | check-terms | unstated, plus the normalised ids found."""
+    """open | restricted | conflict | check-terms | unstated, plus the id for each value."""
     if not values:
         return "unstated", []
-    ids = []
-    for _, v in values:
-        hit = next((name for pat, name in KNOWN if re.search(pat, v.lower())), None)
-        ids.append(hit)
-    if None in ids:
-        return "check-terms", ids
+    ids = [licence_id(v) for _, v in values]
     if len(set(ids)) > 1:
         return "conflict", ids
+    if ids[0] is None:
+        return "check-terms", ids
+    if ids[0] == RESTRICTED:
+        return "restricted", ids
     return "open", ids
-
 
 def ontology(oid):
     """Ontology record: loaded version, term count and every licence statement."""
@@ -806,6 +919,7 @@ def _term(rec, where):
     return {
         "curie": rec.get("obo_id"),
         "iri": rec["iri"],
+        "short_form": rec["short_form"],
         "label": rec.get("label"),
         "ontology": rec["ontology_name"],
         "defining": rec["is_defining_ontology"],
@@ -816,22 +930,25 @@ def _term(rec, where):
 
 
 def _paged(url, field, where):
-    """All records of a HAL list. Uses the page size OLS reports; total must be met exactly."""
-    out, seen, page, total, size = [], set(), 0, None, None
+    """All records of a HAL list. Uses the page size OLS reports; totals must agree exactly."""
+    out, seen, page, first = [], set(), 0, None
     while True:
         sep = "&" if "?" in url else "?"
         data = _get(f"{url}{sep}page={page}&size=50")
         info = _need(data, "page", dict, where)
-        n, t, s = info.get("number"), info.get("totalElements"), info.get("size")
-        if not all(type(x) is int for x in (n, t, s)) or n != page or s < 1:
+        n, t, s, tp = (info.get(k) for k in ("number", "totalElements", "size", "totalPages"))
+        if not all(type(x) is int for x in (n, t, s, tp)) or n != page or s < 1 or t < 0:
             raise OlsError(f"{where}: bad page block {info}")
-        if total is None:
-            total, size = t, s
-        elif (t, s) != (total, size):
-            raise OlsError(f"{where}: total or page size changed while paging")
-        emb = data.get("_embedded", {}) if t else {}
+        if first is None:
+            first = (t, s)
+        emb = data.get("_embedded")
         recs = emb.get(field) if isinstance(emb, dict) else None
-        recs = recs if isinstance(recs, list) else []  # a missing list fails as a short page
+        if emb is not None and not isinstance(recs, list):
+            raise OlsError(f"{where}: _embedded has no {field} list")
+        recs = recs or []
+        expect = min(s, t - page * s)
+        if len(recs) != expect:
+            raise OlsError(f"{where}: page {page} has {len(recs)} records, expected {expect}")
         for r in recs:
             t_ = _term(r, where)
             key = (t_["ontology"], t_["iri"])
@@ -839,15 +956,12 @@ def _paged(url, field, where):
                 raise OlsError(f"{where}: repeated record {key}")
             seen.add(key)
             out.append(t_)
-        if len(out) >= total:
-            break
-        if not recs or len(recs) != size:
-            raise OlsError(f"{where}: short page {page} before the total was reached")
         page += 1
-    if len(out) != total:
-        raise OlsError(f"{where}: collected {len(out)} of {total}")
+        if page >= tp:
+            break
+    if len(out) != first[0]:
+        raise OlsError(f"{where}: collected {len(out)} of {first[0]}")
     return out
-
 
 def term(oid, iri):
     """One term as a given ontology serves it. The record must be the one asked for."""
@@ -879,33 +993,48 @@ def defining(curie):
     return recs[0] if recs else None
 
 
-def as_curie(ref):
-    """term_replaced_by comes as a CURIE, a short form (GO_0008150) or an OBO PURL IRI."""
-    m = re.fullmatch(r"https?://purl\.obolibrary\.org/obo/([A-Za-z][A-Za-z0-9]*)_([A-Za-z0-9]+)", ref)
-    if m:
-        return f"{m.group(1)}:{m.group(2)}"
-    if re.fullmatch(r"[A-Za-z][A-Za-z0-9]*:[A-Za-z0-9]+", ref):
-        return ref
-    m = re.fullmatch(r"([A-Za-z][A-Za-z0-9]*)_([A-Za-z0-9]+)", ref)
-    if m:
-        return f"{m.group(1)}:{m.group(2)}"
-    return None
+def _resolve(ref):
+    """The defining record for a term reference: a full IRI, a CURIE or a short form.
+    Matched on the exact IRI, CURIE or short form given. None when OLS has no defining record."""
+    if re.match(r"https?://", ref):
+        param, key = "iri", "iri"
+    elif re.fullmatch(r"[A-Za-z][A-Za-z0-9_.]*:[A-Za-z0-9_.\-]+", ref):
+        param, key = "obo_id", "curie"
+    elif re.fullmatch(r"[A-Za-z][A-Za-z0-9.]*_[A-Za-z0-9_.\-]+", ref):
+        param, key = "short_form", "short_form"
+    else:
+        raise OlsError(f"replacement {ref!r} is not an IRI, CURIE or short form")
+    recs = _paged(f"{API}/terms?{urllib.parse.urlencode({param: ref})}", "terms", ref)
+    if any(r[key] != ref for r in recs):
+        raise OlsError(f"asked for {ref}, got a record for something else")
+    hits = [r for r in recs if r["defining"]]
+    if len(hits) > 1:
+        raise OlsError(f"{ref}: {len(hits)} ontologies claim to define it")
+    return hits[0] if hits else None
 
 
-def replacement(t):
-    """For an obsolete term: the defining record of its replacement, or None with the reason."""
+def replacement(t, max_steps=10):
+    """For an obsolete term: (defining record of its live replacement, "replaced"),
+    or (None, reason). Follows chains of replacements; a loop or a dead end is never 'replaced'."""
     if not t["obsolete"]:
         return None, "not obsolete"
-    if not t["replaced_by"]:
-        return None, "obsolete with no replacement" + (f"; consider {t['consider']}" if t["consider"] else "")
-    curie = as_curie(t["replaced_by"])
-    if curie is None:
-        return None, f"replacement {t['replaced_by']!r} is not a CURIE, short form or OBO IRI"
-    rec = defining(curie)
-    if rec is None:
-        return None, f"replacement {curie} has no defining ontology loaded in OLS"
-    return rec, "replaced"
-
+    seen, cur, chain = {t["iri"]}, t, []
+    for _ in range(max_steps):
+        if not cur["replaced_by"]:
+            extra = f"; consider {cur['consider']}" if cur["consider"] else ""
+            return None, ("obsolete with no replacement" if cur is t
+                          else f"chain ends at obsolete {cur['iri']} with no replacement") + extra
+        nxt = _resolve(cur["replaced_by"])
+        if nxt is None:
+            return None, f"replacement {cur['replaced_by']} has no defining record in OLS"
+        if nxt["iri"] in seen:
+            return None, f"replacement chain loops at {nxt['iri']}"
+        seen.add(nxt["iri"])
+        chain.append(nxt)
+        if not nxt["obsolete"]:
+            return dict(nxt, chain=[{"iri": c["iri"], "ontology": c["ontology"]} for c in chain]), "replaced"
+        cur = nxt
+    return None, f"replacement chain longer than {max_steps} steps"
 
 def related(oid, iri, relation):
     """Parents, children, ancestors, descendants (and hierarchical* variants that add part_of)."""
@@ -930,8 +1059,10 @@ def search(q, oid, exact=False, rows=500):
                   "exact": str(exact).lower(), "fieldList": fields}
         data = _get(f"{API}/search?{urllib.parse.urlencode(params)}")
         hdr, resp = data.get("responseHeader"), data.get("response")
-        if not isinstance(hdr, dict) or hdr.get("status") != 0 or not isinstance(resp, dict):
-            raise OlsError(f"search {q!r}: bad reply header")
+        if (not isinstance(hdr, dict) or type(hdr.get("status")) is not int or hdr["status"] != 0
+                or hdr.get("partialResults") or data.get("partialResults")
+                or not isinstance(resp, dict)):
+            raise OlsError(f"search {q!r}: failed or partial reply")
         n, s, docs = resp.get("numFound"), resp.get("start"), resp.get("docs")
         if type(n) is not int or s != start or not isinstance(docs, list) or len(docs) > rows:
             raise OlsError(f"search {q!r}: bad response block")
@@ -960,26 +1091,44 @@ def search(q, oid, exact=False, rows=500):
     return out
 
 
-def export_terms(curies, path):
-    """Write a TSV of defining records with each ontology's version and licence, atomically."""
-    rows, onts = [], {}
+def _rows(curies):
+    """Resolve each CURIE; return rows (without licence columns) and every ontology touched."""
+    rows, touched = [], set()
     for c in curies:
         t = defining(c)
         if t is None:
             raise OlsError(f"{c}: no defining ontology loaded in OLS")
-        if t["ontology"] not in onts:
-            onts[t["ontology"]] = ontology(t["ontology"])
         rep, why = replacement(t)
-        o = onts[t["ontology"]]
-        lic = sorted({i or v for i, (_, v) in zip(o["licence_ids"], o["licence_values"])})
-        rows.append([c, t["label"] or "", t["iri"], t["ontology"], o["version"] or "",
-                     ";".join(lic), o["licence_status"],
-                     str(t["obsolete"]).lower(), t["replaced_by"] or "",
-                     rep["curie"] if rep else "", why if t["obsolete"] and not rep else ""])
-    for oid, o in onts.items():  # refuse to mix releases: the version must not move mid-export
+        touched.add(t["ontology"])
+        if rep:
+            touched.update(step["ontology"] for step in rep["chain"])
+        rows.append((c, t, rep, why))
+    return rows, touched
+
+
+def export_terms(curies, path):
+    """Write a TSV of defining records with each ontology's version and licence, atomically.
+    Takes the version of every ontology involved before reading the terms used in the file,
+    and refuses if any of them is reloaded before the file is written."""
+    _, touched = _rows(curies)                      # discover the ontologies involved
+    onts = {oid: ontology(oid) for oid in sorted(touched)}   # baseline
+    found, touched2 = _rows(curies)                 # the reads the file is built from
+    if not touched2 <= set(onts):
+        raise OlsError("replacements moved to another ontology during the export; run it again")
+    for oid, o in onts.items():                     # refuse to mix releases
         now = ontology(oid)
         if (now["version"], now["loaded"]) != (o["version"], o["loaded"]):
             raise OlsError(f"{oid} was reloaded during the export; run it again")
+    rows = []
+    for c, t, rep, why in found:
+        o = onts[t["ontology"]]
+        lic = sorted({i if i and i != RESTRICTED else v
+                      for i, (_, v) in zip(o["licence_ids"], o["licence_values"])})
+        rows.append([c, t["label"] or "", t["iri"], t["ontology"], o["version"] or "",
+                     ";".join(lic), o["licence_status"],
+                     str(t["obsolete"]).lower(), t["replaced_by"] or "",
+                     rep["curie"] or rep["iri"] if rep else "",
+                     why if t["obsolete"] and not rep else ""])
     head = ["curie", "label", "iri", "defining_ontology", "ontology_version", "licence",
             "licence_status", "obsolete", "replaced_by", "replacement_curie", "note"]
     text = "\n".join("\t".join(r) for r in [head] + rows) + "\n"
@@ -1023,16 +1172,20 @@ def ok(cond, what):
     print(("ok   " if cond else "FAIL ") + what)
     fails += 0 if cond else 1
 
-def raises(fn, kind, what, not_kind=None):
+def raises(fn, kind, what, not_kind=None, match=None):
     try:
         fn()
     except Exception as e:
-        good = isinstance(e, kind) and not (not_kind and isinstance(e, not_kind))
+        good = (isinstance(e, kind) and not (not_kind and isinstance(e, not_kind))
+                and (match is None or match in str(e)))
         ok(good, f"{what} -> {type(e).__name__}")
         return
     ok(False, f"{what} -> no error")
 
-if os.environ.get("OLS_STUB_ONLY") != "1":
+STUB_ONLY = os.environ.get("OLS_STUB_ONLY") == "1"  # for mutation runs only; never a pass
+if STUB_ONLY:
+    print("LIVE CHECKS SKIPPED (OLS_STUB_ONLY=1)")
+else:
     # ---- live: licences are per ontology, never one blanket licence ----
     lic = {o: ols.ontology(o) for o in ["mondo", "uberon", "efo", "hp", "snomed"]}
     ok(lic["mondo"]["licence_status"] == "open" and set(lic["mondo"]["licence_ids"]) == {"CC-BY-4.0"}, "MONDO is CC BY 4.0")
@@ -1051,7 +1204,8 @@ if os.environ.get("OLS_STUB_ONLY") != "1":
                             ("EFO:0000091", "NCBITaxon:3702", "Arabidopsis thaliana")]:
         t = ols.defining(old)
         r, why = ols.replacement(t)
-        ok(t["obsolete"] and r is not None and r["curie"] == new and r["label"] == label, f"{old} -> {new} {label}")
+        ok(t["obsolete"] and why == "replaced" and r["curie"] == new and r["label"] == label
+           and r["obsolete"] is False, f"{old} -> live {new} {label}")
     r, why = ols.replacement(ols.defining("GO:0005625"))
     ok(r is None and "GO_0005575" in why, "GO:0005625 obsolete, no replacement, consider GO:0005575")
     # ---- live: hierarchy, paged across more than one page ----
@@ -1066,7 +1220,7 @@ if os.environ.get("OLS_STUB_ONLY") != "1":
     raises(lambda: ols.search("diabetes", "nosuchontology"), ols.NotFound, "unknown ontology is NotFound, not zero hits")
     raises(lambda: ols.term("mondo", "http://purl.obolibrary.org/obo/MONDO_9999999"), ols.NotFound, "missing term is NotFound")
     single = ols.urllib.parse.quote("http://purl.obolibrary.org/obo/MONDO_0005015", safe="")
-    raises(lambda: ols._get(f"{ols.API}/ontologies/mondo/terms/{single}"), ols.OlsError, "single-encoded IRI fails", ols.NotFound)
+    raises(lambda: ols._get(f"{ols.API}/ontologies/mondo/terms/{single}"), ols.OlsError, "single-encoded IRI fails", ols.NotFound, match="HTTP 400")
     # ---- live: files on disk ----
     n = ols.export_terms(["MONDO:0005015", "GO:0000004", "HP:0030761"], "terms.tsv")
     side = json.load(open("terms.tsv.json"))
@@ -1078,6 +1232,7 @@ if os.environ.get("OLS_STUB_ONLY") != "1":
 real_fetch, real_sleep = ols._fetch, ols.time.sleep
 ols.time.sleep = lambda s: None
 J = "application/json"
+NF = {"status": 404, "message": "The requested resource was not found"}
 def stub(routes):
     def f(url):
         for key, reply in routes:
@@ -1087,31 +1242,42 @@ def stub(routes):
     ols._fetch = f
 def jb(x):
     return json.dumps(x).encode()
-def rec(iri="http://purl.obolibrary.org/obo/X_1", ont="x", **kw):
-    r = {"iri": iri, "ontology_name": ont, "short_form": iri.rsplit("/", 1)[1], "obo_id": "X:1",
+def rec(n=1, ont="x", **kw):
+    iri = f"http://purl.obolibrary.org/obo/X_{n}"
+    r = {"iri": iri, "ontology_name": ont, "short_form": f"X_{n}", "obo_id": f"X:{n}",
          "label": "x", "is_defining_ontology": True, "is_obsolete": False, "term_replaced_by": None}
     r.update(kw)
     return r
-def page(recs, n=0, total=None, size=2):
-    return 200, J, jb({"page": {"number": n, "size": size, "totalElements": len(recs) if total is None else total},
+def page(recs, n=0, total=None, size=2, pages=None):
+    t = len(recs) if total is None else total
+    return 200, J, jb({"page": {"number": n, "size": size, "totalElements": t,
+                                "totalPages": -(-t // size) if pages is None else pages},
                        "_embedded": {"terms": recs}})
+def empty():
+    return 200, J, jb({"page": {"number": 0, "size": 50, "totalElements": 0, "totalPages": 0}})
 X = "http://purl.obolibrary.org/obo/X_1"
 
 stub([("terms/", (400, "text/html", b"<html>Bad Request</html>"))])
 raises(lambda: ols.term("x", X), ols.OlsError, "HTML 400 is a failure", ols.NotFound)
-stub([("terms/", (404, J, jb({"status": 404, "message": "The requested resource was not found", "error": "x"})))])
+stub([("terms/", (200, "text/html", jb(rec())))])
+raises(lambda: ols.term("x", X), ols.OlsError, "JSON served as text/html is refused")
+stub([("terms/", (404, J, jb(dict(NF, error="x"))))])
 raises(lambda: ols.term("x", X), ols.OlsError, "404 with an extra field is not NotFound", ols.NotFound)
 stub([("terms/", (404, J, jb({"status": 404, "message": "Upstream index unavailable"})))])
 raises(lambda: ols.term("x", X), ols.OlsError, "404 with another message is not NotFound", ols.NotFound)
-stub([("terms/", (404, J, jb({"status": 404, "message": "The requested resource was not found"})))])
+stub([("terms/", (404, J, jb({"status": 404.0, "message": NF["message"]})))])
+raises(lambda: ols.term("x", X), ols.OlsError, "404 with a float status is not NotFound", ols.NotFound)
+stub([("terms/", (404, J, jb({"status": 404, "message": NF["message"] + "."})))])
+raises(lambda: ols.term("x", X), ols.OlsError, "404 with the v2 message on a v1 route is not NotFound", ols.NotFound)
+stub([("terms/", (404, J, jb({"status": 404, "message": [NF["message"]]})))])
+raises(lambda: ols.term("x", X), ols.OlsError, "404 with a list message is OlsError, not TypeError", ols.NotFound)
+stub([("terms/", (404, J, jb(NF)))])
 raises(lambda: ols.term("x", X), ols.NotFound, "documented 404 is NotFound")
-stub([("terms/", (200, "text/html", jb(rec())))])
-raises(lambda: ols.term("x", X), ols.OlsError, "JSON served as text/html is refused")
 stub([("terms/", (200, J, b"\xef\xbb\xbf" + b"not json"))])
 raises(lambda: ols.term("x", X), ols.OlsError, "BOM plus garbage is a failure", ols.NotFound)
 stub([("terms/", (503, J, jb({})))])
 raises(lambda: ols.term("x", X), ols.OlsError, "repeated 503 is a failure", ols.NotFound)
-stub([("terms/", (200, J, jb(rec(iri="http://purl.obolibrary.org/obo/X_2"))))])
+stub([("terms/", (200, J, jb(rec(2))))])
 raises(lambda: ols.term("x", X), ols.OlsError, "a different term back is refused")
 stub([("terms/", (200, J, jb(rec(ont="y"))))])
 raises(lambda: ols.term("x", X), ols.OlsError, "a term from another ontology is refused")
@@ -1122,94 +1288,149 @@ stub([("terms/", (200, J, jb(rec(is_defining_ontology="true"))))])
 raises(lambda: ols.term("x", X), ols.OlsError, "a string where a boolean belongs is refused")
 
 # paging
-a, b, c = (rec(iri=f"http://purl.obolibrary.org/obo/X_{i}") for i in (1, 2, 3))
-stub([("page=0", page([a, b], 0, 3)), ("page=1", page([], 1, 3))])
+x1, x2, x3, x4, x5 = (rec(i, obo_id="X:1") for i in range(1, 6))
+stub([("page=0", page([x1, x2], 0, 3)), ("page=1", page([], 1, 3))])
 raises(lambda: ols.lookup("X:1"), ols.OlsError, "a short page before the total is refused")
-d_, e_ = (rec(iri=f"http://purl.obolibrary.org/obo/X_{i}") for i in (4, 5))
-stub([("page=0", page([a, b], 0, 5)), ("page=1", page([c], 1, 5)), ("page=2", page([d_, e_], 2, 5))])
+stub([("page=0", page([x1, x2], 0, 5)), ("page=1", page([x3], 1, 5)), ("page=2", page([x4, x5], 2, 5))])
 raises(lambda: ols.lookup("X:1"), ols.OlsError, "a short page in the middle is refused")
-stub([("page=0", page([a, b], 0, 4)), ("page=1", page([b, c], 1, 4))])
+stub([("page=0", page([x1, x2], 0, 4)), ("page=1", page([x2, x3], 1, 4))])
 raises(lambda: ols.lookup("X:1"), ols.OlsError, "a repeated record across pages is refused")
-stub([("page=0", page([a, b], 0, 3)), ("page=1", page([c], 0, 3))])
+stub([("page=0", page([x1, x2], 0, 3)), ("page=1", page([x3], 0, 3))])
 raises(lambda: ols.lookup("X:1"), ols.OlsError, "a page that reports the wrong number is refused")
-stub([("page=0", page([a, b], 0, 3)), ("page=1", page([c], 1, 5))])
+stub([("page=0", page([x1, x2], 0, 3)), ("page=1", page([x3], 1, 5))])
 raises(lambda: ols.lookup("X:1"), ols.OlsError, "a total that changes mid-run is refused")
-stub([("page=0", page([a, b], 0, 3)), ("page=1", page([dict(c, obo_id="X:3")], 1, 3))])
+stub([("page=0", page([x1, x2, x3], 0, 4, size=2, pages=2))])
+raises(lambda: ols.lookup("X:1"), ols.OlsError, "an over-full page is refused")
+stub([("page=0", page([x1, x2], 0, 4, pages=1))])
+raises(lambda: ols.lookup("X:1"), ols.OlsError, "a totalPages that stops short of the total is refused")
+stub([("page=0", page([x1], 0, total=0))])
+raises(lambda: ols.lookup("X:1"), ols.OlsError, "a total of 0 with a record is refused", ols.NotFound)
+stub([("page=0", page([x1, x2], 0, 3)), ("page=1", page([rec(3, obo_id="X:3")], 1, 3))])
 raises(lambda: ols.lookup("X:1"), ols.OlsError, "a record for another CURIE is refused")
-stub([("page=0", page([a, b], 0, 3)), ("page=1", page([c], 1, 3))])
+stub([("page=0", page([x1, x2], 0, 3)), ("page=1", page([x3], 1, 3))])
 ok(len(ols.lookup("X:1")) == 3, "a complete two-page list is accepted")
-two = [rec(obo_id="X:1"), rec(iri="http://purl.obolibrary.org/obo/X_1", ont="y", obo_id="X:1")]
-stub([("page=0", page(two, 0, 2))])
+stub([("page=0", page([rec(), rec(ont="y")], 0, 2))])
 raises(lambda: ols.defining("X:1"), ols.OlsError, "two defining ontologies are refused")
-stub([("page=0", (200, J, jb({"page": {"number": 0, "size": 50, "totalElements": 0}})))])
+stub([("page=0", empty())])
 raises(lambda: ols.lookup("X:1"), ols.NotFound, "a CURIE no ontology carries is NotFound")
-stub([("page=0", (200, J, jb({"page": {"number": 0, "size": 50, "totalElements": 1}})))])
+stub([("page=0", (200, J, jb({"page": {"number": 0, "size": 50, "totalElements": 1, "totalPages": 1}})))])
 raises(lambda: ols.lookup("X:1"), ols.OlsError, "a total of 1 with no records is a failure", ols.NotFound)
-one = [rec(obo_id="X:1"), rec(iri="http://purl.obolibrary.org/obo/X_1", ont="y", obo_id="X:1", is_defining_ontology=False)]
-stub([("page=0", page(one, 0, 2))])
+stub([("page=0", page([rec(), rec(ont="y", is_defining_ontology=False)], 0, 2))])
 ok(ols.defining("X:1")["ontology"] == "x", "defining() picks the defining record")
 
 # hierarchy
-stub([("/children", page([rec(iri="http://purl.obolibrary.org/obo/X_2", ont="y")], 0, 1)),
-      ("terms/", (200, J, jb(rec())))])
+stub([("/children", page([rec(2, ont="y")], 0, 1)), ("terms/", (200, J, jb(rec())))])
 raises(lambda: ols.related("x", X, "children"), ols.OlsError, "a child from another ontology is refused")
-stub([("/children", (200, J, jb({"page": {"number": 0, "size": 50, "totalElements": 0}}))),
-      ("terms/", (404, J, jb({"status": 404, "message": "The requested resource was not found"})))])
+stub([("/children", empty()), ("terms/", (404, J, jb(NF)))])
 raises(lambda: ols.related("x", X, "children"), ols.NotFound, "children of a missing term is NotFound, not empty")
-stub([("/children", (200, J, jb({"page": {"number": 0, "size": 50, "totalElements": 0}}))),
-      ("terms/", (200, J, jb(rec())))])
+stub([("/children", empty()), ("terms/", (200, J, jb(rec())))])
 ok(ols.related("x", X, "children") == [], "a leaf term has no children")
 
 # search
-v1 = (200, J, jb({"ontologyId": "x", "config": {"title": "X"}, "loaded": "t", "status": "LOADED",
-                  "numberOfTerms": 1, "version": "1"}))
-v2 = (200, J, jb({"ontologyId": "x", "license": None}))
-def sr(docs, n, start=0, status=0):
-    return 200, J, jb({"responseHeader": {"status": status}, "response": {"numFound": n, "start": start, "docs": docs}})
+def v1(version="1", oid="x"):
+    return 200, J, jb({"ontologyId": oid, "config": {"title": oid}, "loaded": "t", "status": "LOADED",
+                       "numberOfTerms": 1, "version": version})
+def v2(oid="x", lic=None):
+    return 200, J, jb({"ontologyId": oid, "license": lic})
+def sr(docs, n, start=0, status=0, **hdr):
+    return 200, J, jb({"responseHeader": dict({"status": status}, **hdr),
+                       "response": {"numFound": n, "start": start, "docs": docs}})
 hit = {"iri": X, "short_form": "X_1", "ontology_name": "x", "is_defining_ontology": True, "obo_id": "X:1"}
-stub([("/v2/ontologies/", v2), ("/ontologies/", v1), ("/search", sr([hit], 1, status=1))])
+base = [("/v2/ontologies/", v2()), ("/ontologies/", v1())]
+stub(base + [("/search", sr([hit], 1, status=1))])
 raises(lambda: ols.search("q", "x"), ols.OlsError, "a search reply with a bad status is refused")
-stub([("/v2/ontologies/", v2), ("/ontologies/", v1), ("/search", sr([dict(hit, ontology_name="y")], 1))])
+stub(base + [("/search", sr([], 0, partialResults=True))])
+raises(lambda: ols.search("q", "x"), ols.OlsError, "a partial search reply is refused, not zero hits")
+stub(base + [("/search", sr([dict(hit, ontology_name="y")], 1))])
 raises(lambda: ols.search("q", "x"), ols.OlsError, "a search hit from another ontology is refused")
-stub([("/v2/ontologies/", v2), ("/ontologies/", v1), ("start=0", sr([hit], 3)), ("start=1", sr([], 3, 1))])
+stub(base + [("start=0", sr([hit], 3)), ("start=1", sr([], 3, 1))])
 raises(lambda: ols.search("q", "x"), ols.OlsError, "an empty search page before numFound is refused")
-stub([("/v2/ontologies/", v2), ("/ontologies/", v1), ("/search", sr([dict(hit, is_defining_ontology=None)], 1))])
+stub(base + [("/search", sr([dict(hit, is_defining_ontology=None)], 1))])
 raises(lambda: ols.search("q", "x"), ols.OlsError, "a hit without is_defining_ontology is refused")
 
-# licences and ontology records
-ok(ols.classify_licence([("registry", "https://creativecommons.org/licenses/by/4.0/"),
-                         ("ontology file", "https://creativecommons.org/publicdomain/zero/1.0/")])[0] == "conflict",
+# licences
+C = ols.classify_licence
+ok(C([("registry url", "https://creativecommons.org/licenses/by/4.0/"),
+      ("ontology file", "https://creativecommons.org/publicdomain/zero/1.0/")])[0] == "conflict",
    "two different licences are a conflict")
-ok(ols.classify_licence([("registry", "https://example.org/terms")])[0] == "check-terms", "an unknown licence is check-terms")
-ok(ols.classify_licence([])[0] == "unstated", "no licence is unstated")
-stub([("/v2/ontologies/", (200, J, jb({"ontologyId": "x", "license": ["CC BY"]}))), ("/ontologies/", v1)])
+ok(C([("registry label", "CC-BY-NC-4.0"), ("registry url", "https://creativecommons.org/licenses/by/4.0/")])[0]
+   == "conflict", "a non-commercial label beside a CC BY URL is a conflict")
+ok(C([("ontology file", "https://example.org/terms?see=https://creativecommons.org/licenses/by/4.0/")])[0]
+   == "check-terms", "a CC BY URL in a query string is not a licence")
+ok(C([("ontology file", "CC-BY-4.0 AND LicenseRef-Research-Only")])[0] != "open", "a compound expression is not open")
+ok(C([("ontology file", "https://creativecommons.org/licenses/by-nc/4.0/")])[0] == "restricted", "CC BY-NC is restricted")
+ok(C([("registry label", "CC BY 4.0"), ("registry url", "http://creativecommons.org/licenses/by/4.0/")])[0]
+   == "open", "a matching label and URL are open")
+ok(C([("ontology file", "https://example.org/terms")])[0] == "check-terms", "an unknown licence is check-terms")
+ok(C([])[0] == "unstated", "no licence is unstated")
+stub([("/v2/ontologies/", v2(lic=["CC BY"])), ("/ontologies/", v1())])
 raises(lambda: ols.ontology("x"), ols.OlsError, "a licence field of the wrong shape is refused")
-stub([("/v2/ontologies/", (200, J, jb({"ontologyId": "y", "license": None}))), ("/ontologies/", v1)])
+stub([("/v2/ontologies/", v2(lic={"label": "CC BY-NC 4.0", "url": "https://creativecommons.org/licenses/by/4.0/"})),
+      ("/ontologies/", v1())])
+ok(ols.ontology("x")["licence_status"] == "conflict", "the registry label is read as well as its URL")
+stub([("/v2/ontologies/", v2(oid="y")), ("/ontologies/", v1())])
 raises(lambda: ols.ontology("x"), ols.OlsError, "a different ontology back is refused")
 
-# replacements come in three spellings
-ok([ols.as_curie(x) for x in ["GO_0008150", "HP:0000096", "http://purl.obolibrary.org/obo/NCBITaxon_3702"]]
-   == ["GO:0008150", "HP:0000096", "NCBITaxon:3702"], "replacement spellings normalise to CURIEs")
+# replacements: exact identity, chains, loops, dead ends
+obs = lambda n, by, ont="x": rec(n, ont=ont, obo_id=f"X:{n}", is_obsolete=True, term_replaced_by=by)
+Y = "http://example.org/ordo/Orphanet_1"
+y_rec = dict(rec(1, ont="y"), iri=Y, short_form="Orphanet_1", obo_id="Orphanet:1")
+stub([("iri=http%3A%2F%2Fexample.org", page([y_rec], 0, 1))])
+r, why = ols.replacement(ols._term(obs(1, Y), "t"))
+ok(why == "replaced" and r["iri"] == Y, "a full non-OBO IRI replacement resolves on its exact IRI")
+stub([("iri=http%3A%2F%2Fexample.org", page([dict(y_rec, iri=Y + "0")], 0, 1))])
+raises(lambda: ols.replacement(ols._term(obs(1, Y), "t")), ols.OlsError, "a record with another IRI is refused")
+stub([("short_form=X_2", page([obs(2, "X_3")], 0, 1)), ("short_form=X_3", page([rec(3)], 0, 1))])
+r, why = ols.replacement(ols._term(obs(1, "X_2"), "t"))
+ok(why == "replaced" and r["iri"].endswith("X_3") and [c["iri"][-3:] for c in r["chain"]] == ["X_2", "X_3"],
+   "a chain is followed to its live end")
+stub([("short_form=X_2", page([obs(2, "X_1")], 0, 1)), ("short_form=X_1", page([obs(1, "X_2")], 0, 1))])
+r, why = ols.replacement(ols._term(obs(1, "X_2"), "t"))
+ok(r is None and "loops" in why, "a two-term loop is unresolved")
+stub([("short_form=X_1", page([obs(1, "X_1")], 0, 1))])
+r, why = ols.replacement(ols._term(obs(1, "X_1"), "t"))
+ok(r is None and "loops" in why, "a self-loop is unresolved")
+stub([("short_form=X_2", page([obs(2, None)], 0, 1))])
+r, why = ols.replacement(ols._term(obs(1, "X_2"), "t"))
+ok(r is None and "obsolete" in why, "a chain ending on an obsolete term is unresolved")
+stub([("short_form=X_2", empty())])
+r, why = ols.replacement(ols._term(obs(1, "X_2"), "t"))
+ok(r is None and "no defining record" in why, "an absent replacement is unresolved, not an error")
 
-# export refuses a reload mid-run and leaves the existing file alone
+# export: every ontology touched is baselined, and a reload anywhere is refused
+target = dict(rec(9, ont="y"), obo_id="Y:9", short_form="Y_9", iri="http://purl.obolibrary.org/obo/Y_9")
+src = obs(1, "Y_9")
+yv = iter(["1", "2"])
+stub([("obo_id=X%3A1", page([src], 0, 1)), ("short_form=Y_9", page([target], 0, 1)),
+      ("/v2/ontologies/x", v2("x")), ("/v2/ontologies/y", v2("y")),
+      ("/ontologies/x", v1()), ("/ontologies/y", lambda: v1(next(yv), "y"))])
 with open("guard.tsv", "w") as f:
     f.write("keep\n")
-versions = iter(["1", "2"])
-def v1_moving():
-    return 200, J, jb({"ontologyId": "x", "config": {"title": "X"}, "loaded": "t", "status": "LOADED",
-                       "numberOfTerms": 1, "version": next(versions)})
-stub([("page=0", page([rec()], 0, 1)), ("/v2/ontologies/", v2), ("/ontologies/", v1_moving)])
-raises(lambda: ols.export_terms(["X:1"], "guard.tsv"), ols.OlsError, "a reload during the export is refused")
+raises(lambda: ols.export_terms(["X:1"], "guard.tsv"), ols.OlsError, "a reload of the replacement's ontology is refused")
 ok(open("guard.tsv").read() == "keep\n", "the existing file is untouched")
+stub([("obo_id=X%3A1", page([src], 0, 1)), ("short_form=Y_9", page([target], 0, 1)),
+      ("/v2/ontologies/x", v2("x")), ("/v2/ontologies/y", v2("y")),
+      ("/ontologies/x", v1()), ("/ontologies/y", v1("1", "y"))])
+ols.export_terms(["X:1"], "two.tsv")
+ok(set(json.load(open("two.tsv.json"))["ontologies"]) == {"x", "y"}, "the sidecar records the replacement's ontology")
+stub([("obo_id=X%3A1", page([obs(1, "X_2")], 0, 1)), ("short_form=X_2", empty()),
+      ("/v2/ontologies/x", v2("x")), ("/ontologies/x", v1())])
+ok(ols.export_terms(["X:1"], "dead.tsv") == 1 and "no defining record" in open("dead.tsv").read(),
+   "an absent replacement is written as unresolved, not an abort")
 
 ols._fetch, ols.time.sleep = real_fetch, real_sleep
-print("all checks passed" if fails == 0 else f"{fails} check(s) failed")
-sys.exit(1 if fails else 0)
+if fails:
+    print(f"{fails} check(s) failed")
+    sys.exit(1)
+if STUB_ONLY:
+    print("stub checks passed; live checks were skipped, so this is not a pass")
+    sys.exit(2)
+print("all checks passed")
 PY
 python3 check.py
 ```
 
-**Expect.** Fifty-seven `ok` lines, then `all checks passed`, and exit status 0. It takes
+**Expect.** Seventy-eight `ok` lines, then `all checks passed`, and exit status 0. It takes
 about a minute and a half, almost all of it the live calls.
 
 ## Sources
