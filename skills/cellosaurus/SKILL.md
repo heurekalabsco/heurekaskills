@@ -9,7 +9,7 @@ tags: [public-data, cell-lines]
 covers: [cellosaurus, cell line, cell line identity, cvcl, rrid, str profile, short tandem repeat, authentication, misidentified cell line, contaminated cell line, iclac, problematic cell line, hela contamination, cell line synonym, cell line name resolution, depmap id, sib, expasy]
 papers: [PMID:29805321]
 access: [open]
-datasets: ["https://api.cellosaurus.org/release-info?format=json", "https://api.cellosaurus.org/cell-line/CVCL_0030?format=json", "https://api.cellosaurus.org/cell-line/CVCL_1906?format=json", "https://api.cellosaurus.org/search/cell-line?q=acas%3ACVCL_A596&format=json&fields=acas&rows=1000&start=0&sort=ac+asc", "https://api.cellosaurus.org/search/cell-line?q=idsy%3A%2210C9%22&format=json&fields=ac%2Cidsy%2Cproblematic&rows=1000&start=0&sort=ac+asc", "https://ftp.expasy.org/databases/cellosaurus/cellosaurus_deleted_ACs.txt", "https://ftp.expasy.org/databases/cellosaurus/cellosaurus.txt", "https://ftp.expasy.org/databases/cellosaurus/cellosaurus_name_conflicts.txt"]
+datasets: ["https://api.cellosaurus.org/release-info?format=json", "https://api.cellosaurus.org/cell-line/CVCL_0030?format=json", "https://api.cellosaurus.org/cell-line/CVCL_1906?format=json", "https://api.cellosaurus.org/cell-line/CVCL_6659?format=json", "https://api.cellosaurus.org/search/cell-line?q=acas%3ACVCL_A596&format=json&fields=acas&rows=1000&start=0&sort=ac+asc", "https://api.cellosaurus.org/search/cell-line?q=acas%3ACVCL_0222&format=json&fields=acas&rows=1000&start=0&sort=ac+asc", "https://api.cellosaurus.org/search/cell-line?q=idsy%3A%22Hep-2%22&format=json&fields=ac%2Cidsy%2Cproblematic&rows=1000&start=0&sort=ac+asc", "https://api.cellosaurus.org/search/cell-line?q=idsy%3A%22MCF7%22&format=json&fields=ac%2Cidsy%2Cproblematic&rows=1000&start=0&sort=ac+asc", "https://api.cellosaurus.org/search/cell-line?q=idsy%3A%2210C9%22&format=json&fields=ac%2Cidsy%2Cproblematic&rows=1000&start=0&sort=ac+asc", "https://api.cellosaurus.org/search/cell-line?q=idsy%3A%22hela%22&format=json&fields=ac%2Cidsy%2Cproblematic&rows=1000&start=0&sort=ac+asc", "https://ftp.expasy.org/databases/cellosaurus/cellosaurus_deleted_ACs.txt", "https://ftp.expasy.org/databases/cellosaurus/cellosaurus.txt"]
 allowed-tools: Read, Write, Edit, Bash
 verified:
   date: 2026-12-15
@@ -36,8 +36,11 @@ against what the cell banks report.
 Cellosaurus states: "We have chosen to apply to Cellosaurus the Creative Commons Attribution
 4.0 International License (CC BY 4.0)" (https://www.cellosaurus.org/description.html, checked
 2026-12-15; the flat file's header says the same). Commercial use is allowed. When you share
-Cellosaurus data or something built from it: credit Cellosaurus (cite Bairoch 2018, below),
-link to https://creativecommons.org/licenses/by/4.0/, and say what you changed.
+Cellosaurus data, or an adaptation of it, the licence asks you to: credit Cellosaurus (cite
+Bairoch 2018, below), keep any copyright and licence notices it supplies, link to the source
+(https://www.cellosaurus.org) and to https://creativecommons.org/licenses/by/4.0/ where
+reasonably practicable, and say whether you changed it. Using the data for your own analysis
+carries no such obligation.
 
 ## The data model
 
@@ -74,12 +77,16 @@ link to https://creativecommons.org/licenses/by/4.0/, and say what you changed.
 - **Merged and deleted accessions.** The record route answers 404 for a secondary accession
   (`CVCL_A596`, now `CVCL_6659`) and for a deleted one (`CVCL_0222`). The helper looks a
   404 up in the search index and the release's deleted-accession list, so you get the
-  current line, `Deleted` with the reason, or `NotFound`, never a bare "missing".
-- **Search has no total.** The search reply doesn't say how many records match, so the
-  helper pages in accession order until a short page, refuses a repeat, and stops with
-  `Truncated` past 50,000 candidates.
-- **The API serves the current release only.** Every result names its release, and
-  `resolve()` refuses a lookup if the release changes mid-way. For reproducible work, pin
+  current line, `Deleted` with the reason, or `NotFound`, never a bare "missing". Evidence
+  that contradicts itself (search lists the accession as current, or the line that holds
+  it 404s, or the deleted list has a malformed row) raises `CellosaurusError` instead.
+- **Search has no total.** The search reply doesn't say how many records match, and a page
+  can hold fewer rows than asked for. So the helper pages in accession order from the number
+  of records received until a page comes back empty, refuses a repeat, and stops with
+  `Truncated` only when more records remain past 50,000.
+- **The API serves the current release only,** and its records don't say which release they
+  belong to. So the helper reads the release before and after every lookup and raises
+  `ReleaseChanged` if it moved; every result names its release. For reproducible work, pin
   the flat file (see Get the files).
 
 ## Setup
@@ -208,11 +215,18 @@ def deleted_acs(version):
     m = re.search(r"^ Version: (\S+)$", text, re.M)
     if not m or m.group(1) != version:
         raise ReleaseChanged(f"deleted-ACs file is for release {m and m.group(1)}, API is {version}")
+    head, sep, rows = text.rpartition("\n" + "-" * 76 + "\n")
+    if not sep:
+        raise CellosaurusError("deleted-ACs file: no header rule")
     out = {}
-    for line in text.split("\n"):
-        m = re.fullmatch(r"(CVCL_[A-Z0-9]{4})  (.+)", line.rstrip("\r"))
-        if m:
-            out[m.group(1)] = m.group(2)
+    for line in rows.split("\n"):
+        line = line.rstrip("\r")
+        if not line:
+            continue
+        m = re.fullmatch(r"(CVCL_[A-Z0-9]{4})  (\S.*)", line)
+        if not m or m.group(1) in out:
+            raise CellosaurusError(f"deleted-ACs file: malformed or repeated row {line!r}")
+        out[m.group(1)] = m.group(2)
     if len(out) < 10:
         raise CellosaurusError("deleted-ACs file has implausibly few entries")
     return out
@@ -251,7 +265,10 @@ def _names(cl):
 
 def _problems(cl):
     out = []
-    for c in cl.get("comment-list") or []:
+    comments = cl.get("comment-list", [])
+    if not isinstance(comments, list):
+        raise CellosaurusError(f"malformed comment-list {comments!r}")
+    for c in comments:
         if not isinstance(c, dict) or not isinstance(c.get("category"), str):
             raise CellosaurusError(f"malformed comment {c!r}")
         if c["category"] == PROBLEMATIC:
@@ -261,16 +278,19 @@ def _problems(cl):
     return out
 
 
+def _text(v):
+    if not isinstance(v, str) or not v.strip():
+        raise CellosaurusError(f"empty or non-text STR field {v!r}")
+    return v
+
+
 def _source(s):
-    if not isinstance(s, dict):
-        raise CellosaurusError(f"malformed STR source {s!r}")
-    if "xref" in s:
-        x = s["xref"]
-        return f"{x['database']}:{x['accession']}"
-    if "reference" in s:
-        return s["reference"]["resource-internal-ref"]
-    if "institution" in s or set(s) == {"value"}:
-        return s["value"]
+    if set(s) == {"xref"}:
+        return f"{_text(s['xref']['database'])}:{_text(s['xref']['accession'])}"
+    if set(s) == {"reference"}:
+        return _text(s["reference"]["resource-internal-ref"])
+    if set(s) in ({"institution", "value"}, {"value"}):
+        return _text(s["value"])
     raise CellosaurusError(f"unknown STR source {s!r}")
 
 
@@ -280,11 +300,15 @@ def _str(cl):
         return None
     try:
         markers = []
+        if not s["marker-list"] or not isinstance(s["marker-list"], list):
+            raise CellosaurusError("STR profile without markers")
         for m in s["marker-list"]:
+            _text(m["id"])
             if m["conflict"] not in ("true", "false"):
                 raise CellosaurusError(f"bad conflict flag {m['conflict']!r}")
             calls = [{"alleles": d["marker-alleles"],
                       "sources": [_source(x) for x in d.get("source-list", [])]}
+                     if isinstance(d, dict) else _text(None)
                      for d in m["marker-data-list"]]
             if not calls or any(not isinstance(c["alleles"], str) or not c["alleles"] for c in calls):
                 raise CellosaurusError(f"marker {m['id']} has no alleles")
@@ -313,6 +337,8 @@ def cell_line(ac, rel=None):
         raise ValueError(f"not a Cellosaurus accession: {ac!r}")
     rel = rel or release()
     status, d = _json(f"{API}/cell-line/{ac}?format=json")
+    if release() != rel:
+        raise ReleaseChanged(f"{ac}: Cellosaurus is no longer at release {rel['version']}; run again")
     if status == 404:
         if d != {"code": 404, "message": f"Item not found, ac: {ac}"}:
             raise CellosaurusError(f"{ac}: undocumented 404 reply {d!r}")
@@ -322,7 +348,10 @@ def cell_line(ac, rel=None):
         if len(holders) > 1:
             raise CellosaurusError(f"{ac} is a secondary accession of several lines: {holders}")
         if holders:
-            out = cell_line(holders[0], rel)
+            try:
+                out = cell_line(holders[0], rel)
+            except (NotFound, Deleted) as e:
+                raise CellosaurusError(f"search says {holders[0]} holds {ac}, but: {e}")
             if ac not in out["secondary"]:
                 raise CellosaurusError(f"{holders[0]} does not list {ac} as secondary")
             return dict(out, requested=ac, via_secondary=True)
@@ -358,13 +387,14 @@ def cell_line(ac, rel=None):
 def _search(q, fields, max_pages=50):
     """All search records for q, paged in accession order.
 
-    The search reply carries no total, so completeness rests on a short last
-    page; repeats across pages and runaway paging raise.
+    The search reply carries no total, and a server may return fewer rows than
+    asked, so paging continues from the number of records received until a page
+    comes back empty. Repeats across pages and runaway paging raise.
     """
     out, seen = [], set()
-    for page in range(max_pages):
+    for page in range(max_pages + 1):
         qs = urllib.parse.urlencode({"q": q, "format": "json", "fields": fields,
-                                     "rows": ROWS, "start": page * ROWS, "sort": "ac asc"})
+                                     "rows": ROWS, "start": len(out), "sort": "ac asc"})
         status, d = _json(f"{API}/search/cell-line?{qs}")
         if status != 200:
             raise CellosaurusError(f"search: HTTP {status}")
@@ -376,15 +406,17 @@ def _search(q, fields, max_pages=50):
             raise CellosaurusError("search: cell-line-list is not a list of records")
         if len(lines) > ROWS:
             raise CellosaurusError(f"search: page holds {len(lines)} records, asked for {ROWS}")
+        if not lines:
+            return out          # an empty page past the last record: the list is complete
+        if page == max_pages:
+            break
         for cl in lines:
             prim, _ = _acs(cl)
             if prim in seen:
                 raise CellosaurusError(f"search: {prim} appeared twice while paging")
             seen.add(prim)
             out.append(cl)
-        if len(lines) < ROWS:
-            return out
-    raise Truncated(f"{q!r}: more than {max_pages * ROWS} candidates; narrow the query")
+    raise Truncated(f"{q!r}: more than {len(out)} candidates; narrow the query")
 
 
 def _holders(ac):
@@ -394,7 +426,9 @@ def _holders(ac):
         prim, sec = _acs(cl)
         if ac in sec:
             out.append(prim)
-        elif ac != prim:
+        elif ac == prim:
+            raise CellosaurusError(f"the record route 404s for {ac}, but search lists it as a primary accession")
+        else:
             raise CellosaurusError(f"search for {ac} returned unrelated {prim}")
     return out
 
@@ -409,7 +443,8 @@ def resolve(name):
     """Every cell line whose identifier or synonym is exactly `name` (case-sensitive).
 
     Returns {'release', 'exact': [...], 'case_only': [...]}; each match has
-    ac, name, matched_as ('identifier' or 'synonym') and problematic.
+    ac, name, matched_as ('identifier', 'identifier_base' or 'synonym') and
+    problematic; case_only matches also give matched_name, the stored spelling.
     """
     before = release()
     lines = _search(f"idsy:{_phrase(name)}", "ac,idsy,problematic")
@@ -425,8 +460,11 @@ def resolve(name):
             exact.append(dict(hit, matched_as="identifier_base"))
         elif name in syn:
             exact.append(dict(hit, matched_as="synonym"))
-        elif name.casefold() in {n.casefold() for n in [ident, base] + syn}:
-            case_only.append(hit)
+        else:
+            near = [(kind, n) for kind, n in [("identifier", ident), ("identifier_base", base)]
+                    + [("synonym", x) for x in syn] if n.casefold() == name.casefold()]
+            if near:
+                case_only.append(dict(hit, matched_as=near[0][0], matched_name=near[0][1]))
     if release() != before:
         raise ReleaseChanged("Cellosaurus released a new version mid-lookup; run again")
     return {"release": before["version"], "exact": exact, "case_only": case_only}
@@ -439,10 +477,11 @@ def one(name):
         raise Ambiguous(f"{name!r} names {len(r['exact'])} cell lines: "
                         + ", ".join(f"{m['ac']} ({m['name']})" for m in r["exact"]), r["exact"])
     if not r["exact"]:
-        hint = ", ".join(f"{m['ac']} ({m['name']})" for m in r["case_only"])
+        hint = ", ".join(f"{m['ac']} ({m['name']}; {m['matched_as']} {m['matched_name']!r})"
+                         for m in r["case_only"])
         raise NotFound(f"no cell line is called exactly {name!r} in {r['release']}"
                        + (f"; differs only in case: {hint}" if hint else ""))
-    return r["exact"][0]
+    return dict(r["exact"][0], release=r["release"])
 
 
 def download_txt(dest="cellosaurus_data"):
@@ -567,18 +606,28 @@ CVCL_6659  11-18 (asked for CVCL_A596, a secondary accession)
 `one(name)` gives the single line called exactly `name`, or raises `Ambiguous` (several
 lines) or `NotFound` (none; the message lists lines that differ only in case).
 `resolve(name)` returns every exact match, each with `matched_as`: `identifier`,
-`identifier_base` (the name before a bracketed qualifier) or `synonym`.
+`identifier_base` (the name before a bracketed qualifier) or `synonym`, plus near misses
+in `case_only` with the stored spelling in `matched_name`. Both name the release. The
+example prints every warning in full, for ambiguous candidates too.
 
 ```bash
 cat > names.py <<'PY'
-from cellosaurus_api import resolve, one, Ambiguous, NotFound
+from cellosaurus_api import one, Ambiguous, NotFound
+
+def warn(m):
+    for p in m["problematic"]:
+        print(f"    PROBLEMATIC ({m['ac']}): {p}")
+
 for name in ["Hep-2", "MCF7", "10C9", "hela"]:
     try:
         m = one(name)
-        flag = "  PROBLEMATIC: " + m["problematic"][0][:70] if m["problematic"] else ""
-        print(f"{name!r:9} -> {m['ac']} {m['name']} (matched as {m['matched_as']}){flag}")
+        print(f"{name!r:9} -> {m['ac']} {m['name']} (matched as {m['matched_as']}; release {m['release']})")
+        warn(m)
     except Ambiguous as e:
-        print(f"{name!r:9} -> AMBIGUOUS:", ", ".join(f"{x['ac']} {x['name']}" for x in e.matches))
+        print(f"{name!r:9} -> AMBIGUOUS, {len(e.matches)} lines:")
+        for x in e.matches:
+            print(f"    {x['ac']} {x['name']}")
+            warn(x)
     except NotFound as e:
         print(f"{name!r:9} -> {e}")
 PY
@@ -588,10 +637,15 @@ python3 names.py
 Expect (release 57.0):
 
 ```text
-'Hep-2'   -> CVCL_1906 HEp-2 (matched as synonym)  PROBLEMATIC: Contaminated. Shown to be a HeLa derivative (PubMed=4864103; PubMed=56
-'MCF7'    -> CVCL_0031 MCF-7 (matched as synonym)
-'10C9'    -> AMBIGUOUS: CVCL_A0NZ 10C9 [Mouse hybridoma against aflatoxins], CVCL_A6LF 10C9 [Mouse hybridoma against Drosophila lmb], CVCL_C4DF 10C9 [Mouse hybridoma against ciguatoxin CTX3C], CVCL_R704 10C9 [Human lymphoma]
-'hela'    -> no cell line is called exactly 'hela' in 57.0; differs only in case: CVCL_0030 (HeLa)
+'Hep-2'   -> CVCL_1906 HEp-2 (matched as synonym; release 57.0)
+    PROBLEMATIC (CVCL_1906): Contaminated. Shown to be a HeLa derivative (PubMed=4864103; PubMed=5641128; PubMed=566722; PubMed=1246601; PubMed=20143388). Originally thought to originate from a 56 year old male patient with a laryngeal carcinoma.
+'MCF7'    -> CVCL_0031 MCF-7 (matched as synonym; release 57.0)
+'10C9'    -> AMBIGUOUS, 4 lines:
+    CVCL_A0NZ 10C9 [Mouse hybridoma against aflatoxins]
+    CVCL_A6LF 10C9 [Mouse hybridoma against Drosophila lmb]
+    CVCL_C4DF 10C9 [Mouse hybridoma against ciguatoxin CTX3C]
+    CVCL_R704 10C9 [Human lymphoma]
+'hela'    -> no cell line is called exactly 'hela' in 57.0; differs only in case: CVCL_0030 (HeLa; identifier 'HeLa')
 ```
 
 ## Joining to other resources
@@ -641,20 +695,25 @@ codes `AC`, `AS`, `SY`, `CC`, `ST`, `HI` and so on).
 
 **Data.** The live Cellosaurus API (release 57.0 or later) and its deleted-accession list.
 Open, no key. Confirmed reachable on 2026-12-15. The block writes the helper, looks up HeLa,
-HEp-2, a secondary and a deleted accession, resolves four names, and then feeds the helper
-malformed replies and bad downloads to check that each one raises.
+HEp-2, a secondary and a deleted accession, resolves four names, checks the shipped
+flat-file pin, and then feeds the helper malformed replies and bad downloads to check that
+each one raises. Two of its live requests are deliberate 404s (the record routes for
+CVCL_A596 and CVCL_0222), so they aren't listed in `datasets:`.
 
 **Invariants** (a failure means the skill is wrong): HeLa is CVCL_0030, human, DepMap
 ACH-001086, with its D13S317 calls kept per source; HEp-2 carries a HeLa-contamination
 warning and derives from CVCL_0030; CVCL_A596 resolves to CVCL_6659; CVCL_0222 is
-`Deleted`; `Hep-2` resolves to CVCL_1906; `10C9` is ambiguous across exactly four lines;
-`hela` is `NotFound` with a case hint. HTML, odd 404s, wrong or duplicate records, duplicate
-JSON keys, short bodies, empty warnings, unknown STR shapes, over-full, repeated or endless
-pages, a release change mid-lookup, a deleted list from another release, and a download that
-doesn't match its pin all raise.
+`Deleted`; `Hep-2` resolves to CVCL_1906 and names its release; `10C9` is ambiguous across
+exactly four lines; `hela` is `NotFound` with a hint naming the stored spelling; the
+shipped pin is release 57.0's size and SHA-256. HTML, odd or contradictory 404s, wrong or
+duplicate records, duplicate JSON keys, short bodies, a malformed Content-Length, empty
+warnings, a malformed comment list, unknown or empty STR data, over-full, repeated or
+endless pages, a release change during a lookup, a malformed or mismatched deleted list,
+and a download that doesn't match its pin all raise; a server that caps its pages still
+yields every record.
 
-**Pass condition:** it prints `all 38 checks passed`. Removing any one of the helper's 29
-checks makes it fail.
+**Pass condition:** it prints `all 53 checks passed`. Removing any one of the helper's
+42 checks makes it fail.
 
 ```bash
 d=$(mktemp -d) || exit 1; cd "$d" || exit 1
@@ -777,11 +836,18 @@ def deleted_acs(version):
     m = re.search(r"^ Version: (\S+)$", text, re.M)
     if not m or m.group(1) != version:
         raise ReleaseChanged(f"deleted-ACs file is for release {m and m.group(1)}, API is {version}")
+    head, sep, rows = text.rpartition("\n" + "-" * 76 + "\n")
+    if not sep:
+        raise CellosaurusError("deleted-ACs file: no header rule")
     out = {}
-    for line in text.split("\n"):
-        m = re.fullmatch(r"(CVCL_[A-Z0-9]{4})  (.+)", line.rstrip("\r"))
-        if m:
-            out[m.group(1)] = m.group(2)
+    for line in rows.split("\n"):
+        line = line.rstrip("\r")
+        if not line:
+            continue
+        m = re.fullmatch(r"(CVCL_[A-Z0-9]{4})  (\S.*)", line)
+        if not m or m.group(1) in out:
+            raise CellosaurusError(f"deleted-ACs file: malformed or repeated row {line!r}")
+        out[m.group(1)] = m.group(2)
     if len(out) < 10:
         raise CellosaurusError("deleted-ACs file has implausibly few entries")
     return out
@@ -820,7 +886,10 @@ def _names(cl):
 
 def _problems(cl):
     out = []
-    for c in cl.get("comment-list") or []:
+    comments = cl.get("comment-list", [])
+    if not isinstance(comments, list):
+        raise CellosaurusError(f"malformed comment-list {comments!r}")
+    for c in comments:
         if not isinstance(c, dict) or not isinstance(c.get("category"), str):
             raise CellosaurusError(f"malformed comment {c!r}")
         if c["category"] == PROBLEMATIC:
@@ -830,16 +899,19 @@ def _problems(cl):
     return out
 
 
+def _text(v):
+    if not isinstance(v, str) or not v.strip():
+        raise CellosaurusError(f"empty or non-text STR field {v!r}")
+    return v
+
+
 def _source(s):
-    if not isinstance(s, dict):
-        raise CellosaurusError(f"malformed STR source {s!r}")
-    if "xref" in s:
-        x = s["xref"]
-        return f"{x['database']}:{x['accession']}"
-    if "reference" in s:
-        return s["reference"]["resource-internal-ref"]
-    if "institution" in s or set(s) == {"value"}:
-        return s["value"]
+    if set(s) == {"xref"}:
+        return f"{_text(s['xref']['database'])}:{_text(s['xref']['accession'])}"
+    if set(s) == {"reference"}:
+        return _text(s["reference"]["resource-internal-ref"])
+    if set(s) in ({"institution", "value"}, {"value"}):
+        return _text(s["value"])
     raise CellosaurusError(f"unknown STR source {s!r}")
 
 
@@ -849,11 +921,15 @@ def _str(cl):
         return None
     try:
         markers = []
+        if not s["marker-list"] or not isinstance(s["marker-list"], list):
+            raise CellosaurusError("STR profile without markers")
         for m in s["marker-list"]:
+            _text(m["id"])
             if m["conflict"] not in ("true", "false"):
                 raise CellosaurusError(f"bad conflict flag {m['conflict']!r}")
             calls = [{"alleles": d["marker-alleles"],
                       "sources": [_source(x) for x in d.get("source-list", [])]}
+                     if isinstance(d, dict) else _text(None)
                      for d in m["marker-data-list"]]
             if not calls or any(not isinstance(c["alleles"], str) or not c["alleles"] for c in calls):
                 raise CellosaurusError(f"marker {m['id']} has no alleles")
@@ -882,6 +958,8 @@ def cell_line(ac, rel=None):
         raise ValueError(f"not a Cellosaurus accession: {ac!r}")
     rel = rel or release()
     status, d = _json(f"{API}/cell-line/{ac}?format=json")
+    if release() != rel:
+        raise ReleaseChanged(f"{ac}: Cellosaurus is no longer at release {rel['version']}; run again")
     if status == 404:
         if d != {"code": 404, "message": f"Item not found, ac: {ac}"}:
             raise CellosaurusError(f"{ac}: undocumented 404 reply {d!r}")
@@ -891,7 +969,10 @@ def cell_line(ac, rel=None):
         if len(holders) > 1:
             raise CellosaurusError(f"{ac} is a secondary accession of several lines: {holders}")
         if holders:
-            out = cell_line(holders[0], rel)
+            try:
+                out = cell_line(holders[0], rel)
+            except (NotFound, Deleted) as e:
+                raise CellosaurusError(f"search says {holders[0]} holds {ac}, but: {e}")
             if ac not in out["secondary"]:
                 raise CellosaurusError(f"{holders[0]} does not list {ac} as secondary")
             return dict(out, requested=ac, via_secondary=True)
@@ -927,13 +1008,14 @@ def cell_line(ac, rel=None):
 def _search(q, fields, max_pages=50):
     """All search records for q, paged in accession order.
 
-    The search reply carries no total, so completeness rests on a short last
-    page; repeats across pages and runaway paging raise.
+    The search reply carries no total, and a server may return fewer rows than
+    asked, so paging continues from the number of records received until a page
+    comes back empty. Repeats across pages and runaway paging raise.
     """
     out, seen = [], set()
-    for page in range(max_pages):
+    for page in range(max_pages + 1):
         qs = urllib.parse.urlencode({"q": q, "format": "json", "fields": fields,
-                                     "rows": ROWS, "start": page * ROWS, "sort": "ac asc"})
+                                     "rows": ROWS, "start": len(out), "sort": "ac asc"})
         status, d = _json(f"{API}/search/cell-line?{qs}")
         if status != 200:
             raise CellosaurusError(f"search: HTTP {status}")
@@ -945,15 +1027,17 @@ def _search(q, fields, max_pages=50):
             raise CellosaurusError("search: cell-line-list is not a list of records")
         if len(lines) > ROWS:
             raise CellosaurusError(f"search: page holds {len(lines)} records, asked for {ROWS}")
+        if not lines:
+            return out          # an empty page past the last record: the list is complete
+        if page == max_pages:
+            break
         for cl in lines:
             prim, _ = _acs(cl)
             if prim in seen:
                 raise CellosaurusError(f"search: {prim} appeared twice while paging")
             seen.add(prim)
             out.append(cl)
-        if len(lines) < ROWS:
-            return out
-    raise Truncated(f"{q!r}: more than {max_pages * ROWS} candidates; narrow the query")
+    raise Truncated(f"{q!r}: more than {len(out)} candidates; narrow the query")
 
 
 def _holders(ac):
@@ -963,7 +1047,9 @@ def _holders(ac):
         prim, sec = _acs(cl)
         if ac in sec:
             out.append(prim)
-        elif ac != prim:
+        elif ac == prim:
+            raise CellosaurusError(f"the record route 404s for {ac}, but search lists it as a primary accession")
+        else:
             raise CellosaurusError(f"search for {ac} returned unrelated {prim}")
     return out
 
@@ -978,7 +1064,8 @@ def resolve(name):
     """Every cell line whose identifier or synonym is exactly `name` (case-sensitive).
 
     Returns {'release', 'exact': [...], 'case_only': [...]}; each match has
-    ac, name, matched_as ('identifier' or 'synonym') and problematic.
+    ac, name, matched_as ('identifier', 'identifier_base' or 'synonym') and
+    problematic; case_only matches also give matched_name, the stored spelling.
     """
     before = release()
     lines = _search(f"idsy:{_phrase(name)}", "ac,idsy,problematic")
@@ -994,8 +1081,11 @@ def resolve(name):
             exact.append(dict(hit, matched_as="identifier_base"))
         elif name in syn:
             exact.append(dict(hit, matched_as="synonym"))
-        elif name.casefold() in {n.casefold() for n in [ident, base] + syn}:
-            case_only.append(hit)
+        else:
+            near = [(kind, n) for kind, n in [("identifier", ident), ("identifier_base", base)]
+                    + [("synonym", x) for x in syn] if n.casefold() == name.casefold()]
+            if near:
+                case_only.append(dict(hit, matched_as=near[0][0], matched_name=near[0][1]))
     if release() != before:
         raise ReleaseChanged("Cellosaurus released a new version mid-lookup; run again")
     return {"release": before["version"], "exact": exact, "case_only": case_only}
@@ -1008,10 +1098,11 @@ def one(name):
         raise Ambiguous(f"{name!r} names {len(r['exact'])} cell lines: "
                         + ", ".join(f"{m['ac']} ({m['name']})" for m in r["exact"]), r["exact"])
     if not r["exact"]:
-        hint = ", ".join(f"{m['ac']} ({m['name']})" for m in r["case_only"])
+        hint = ", ".join(f"{m['ac']} ({m['name']}; {m['matched_as']} {m['matched_name']!r})"
+                         for m in r["case_only"])
         raise NotFound(f"no cell line is called exactly {name!r} in {r['release']}"
                        + (f"; differs only in case: {hint}" if hint else ""))
-    return r["exact"][0]
+    return dict(r["exact"][0], release=r["release"])
 
 
 def download_txt(dest="cellosaurus_data"):
@@ -1132,14 +1223,18 @@ ok(s["ac"] == "CVCL_6659" and s["requested"] == "CVCL_A596" and s["via_secondary
 raises(c.Deleted, lambda: c.cell_line("CVCL_0222", rel), "CVCL_0222 is reported deleted, not missing", "COS")
 
 m = c.one("Hep-2")
-ok(m["ac"] == "CVCL_1906" and m["matched_as"] == "synonym" and m["problematic"], "'Hep-2' -> CVCL_1906 (synonym, flagged)")
+ok(m["ac"] == "CVCL_1906" and m["matched_as"] == "synonym" and m["problematic"] and m["release"] == rel["version"],
+   "'Hep-2' -> CVCL_1906 (synonym, flagged, release named)")
 ok(c.one("MCF7")["ac"] == "CVCL_0031", "'MCF7' -> CVCL_0031")
 try:
     c.one("10C9"); sys.exit("FAIL: 10C9 should be ambiguous")
 except c.Ambiguous as a:
     ok({x["ac"] for x in a.matches} == {"CVCL_R704", "CVCL_A0NZ", "CVCL_C4DF", "CVCL_A6LF"}
        and all(x["matched_as"] == "identifier_base" for x in a.matches), "'10C9' is ambiguous across its 4 lines")
-raises(c.NotFound, lambda: c.one("hela"), "'hela' is not a name; case hint points to HeLa", "CVCL_0030")
+raises(c.NotFound, lambda: c.one("hela"), "'hela' is not a name; case hint names the stored spelling", "identifier 'HeLa'")
+ok(c.PINNED_TXT == {"version": "57.0", "updated": "22-October-2026", "size": 122355499,
+                    "sha256": "3b5a9fc56b49854230ae90fb7cee57a3bf9f961df98be215a634203526f476ef"},
+   "the shipped flat-file pin is the documented release 57.0")
 
 # ---- stubbed failures ---------------------------------------------------------
 class R:
@@ -1155,9 +1250,12 @@ class R:
 
 real_urlopen = urllib.request.urlopen
 c._sleep = lambda s: None
-def stub(fn):
+def stub(fn, rel_reply=None):
     def urlopen(req, timeout=None):
-        return fn(req.full_url if hasattr(req, "full_url") else req)
+        u = req.full_url if hasattr(req, "full_url") else req
+        if "release-info" in u and rel_reply is not False:
+            return R(200, rel_reply or REL)
+        return fn(u)
     urllib.request.urlopen = urlopen
 REL = json.dumps({"Cellosaurus": {"header": {"release": {"nb-cell-lines": "169026", "nb-publications": "1",
                                                           "updated": "2026-10-22", "version": "57.0"}}}})
@@ -1175,7 +1273,7 @@ stub(lambda u: R(404, '{"code": 404, "message": "Item not found, ac: CVCL_0031"}
 raises(c.CellosaurusError, lambda: c.cell_line("CVCL_0030", rel57), "404 naming another ac is not NotFound", "undocumented 404")
 stub(lambda u: R(200, rec().replace("]}}", ", " + json.loads(rec())["Cellosaurus"]["cell-line-list"][0].__repr__().replace("'", '"') + "]}}")))
 raises(c.CellosaurusError, lambda: c.cell_line("CVCL_0030", rel57), "two records for one ac are refused", "exactly one")
-stub(lambda u: R(200, REL.replace('"169026"', '"5"')))
+stub(lambda u: R(200, REL.replace('"169026"', '"5"')), rel_reply=False)
 raises(c.CellosaurusError, lambda: c.release(), "an implausible release header is refused", "implausible")
 stub(lambda u: R(200, rec("CVCL_0031")))
 raises(c.CellosaurusError, lambda: c.cell_line("CVCL_0030", rel57), "a record for another ac is refused", "got CVCL_0031")
@@ -1197,7 +1295,8 @@ raises(c.CellosaurusError, lambda: c.cell_line("CVCL_0030", rel57), "two identif
 
 NF = '{"code": 404, "message": "Item not found, ac: CVCL_ZZZZ"}'
 EMPTY = '{"Cellosaurus": {"cell-line-list": []}}'
-DEL = " Version: 57.0\n\nCVCL_0048  Was never publicly available\n" + "".join(f"CVCL_00{i:02d}  gone\n" for i in range(10, 22))
+DEL = (" Version: 57.0\n\n" + "-" * 76 + "\n\nCVCL_0048  Was never publicly available\n"
+       + "".join(f"CVCL_00{i:02d}  gone\n" for i in range(10, 22)))
 def route(u):
     if "/cell-line/" in u: return R(404, NF)
     if "/search/" in u: return R(200, EMPTY)
@@ -1207,9 +1306,45 @@ stub(route)
 raises(c.NotFound, lambda: c.cell_line("CVCL_ZZZZ", rel57), "an unknown ac with no holder and no deletion is NotFound")
 stub(lambda u: route(u) if "deleted" not in u else R(200, DEL.replace("57.0", "56.0"), "text/plain"))
 raises(c.ReleaseChanged, lambda: c.cell_line("CVCL_ZZZZ", rel57), "a deleted-ACs file from another release is refused")
-stub(lambda u: route(u) if "/search/" not in u else R(200, json.dumps({"Cellosaurus": {"cell-line-list": [
+stub(lambda u: route(u) if "deleted" not in u else R(200, DEL.replace("CVCL_0048  Was", "CVCL_0048 Was"), "text/plain"))
+raises(c.CellosaurusError, lambda: c.cell_line("CVCL_ZZZZ", rel57), "a malformed row in the deleted list is refused", "malformed")
+SELF = json.dumps({"Cellosaurus": {"cell-line-list": [{"accession-list": [{"type": "primary", "value": "CVCL_ZZZZ"}]}]}})
+srch = iter([SELF, EMPTY])
+stub(lambda u: route(u) if "/search/" not in u else R(200, next(srch)))
+raises(c.CellosaurusError, lambda: c.cell_line("CVCL_ZZZZ", rel57), "a 404 for an ac search lists as primary is a contradiction", "primary")
+HOLD = json.dumps({"Cellosaurus": {"cell-line-list": [{"accession-list": [{"type": "primary", "value": "CVCL_0001"},
+                                                                         {"type": "secondary", "value": "CVCL_ZZZZ"}]}]}})
+srch2 = iter([HOLD, EMPTY, EMPTY])
+stub(lambda u: (R(404, NF.replace("CVCL_ZZZZ", "CVCL_0001")) if "CVCL_0001" in u else route(u)) if "/search/" not in u else R(200, next(srch2)))
+raises(c.CellosaurusError, lambda: c.cell_line("CVCL_ZZZZ", rel57), "a holder that 404s is a contradiction, not NotFound", "holds")
+stub(lambda u: R(200, rec()), rel_reply=REL2)
+raises(c.ReleaseChanged, lambda: c.cell_line("CVCL_0030", rel57), "a release change during a lookup is refused")
+stub(lambda u: R(200, rec(extra={"comment-list": False})))
+raises(c.CellosaurusError, lambda: c.cell_line("CVCL_0030", rel57), "a malformed comment-list is refused", "comment-list")
+for what, strl in [("a null STR source", {"source-list": [], "marker-list": [{"conflict": "true", "id": "TH01",
+                        "marker-data-list": [{"marker-alleles": "7", "source-list": [None]}]}]}),
+                   ("an empty STR marker", {"source-list": [], "marker-list": [{}]}),
+                   ("an empty STR source", {"source-list": [{}], "marker-list": [{"conflict": "false", "id": "TH01",
+                        "marker-data-list": [{"marker-alleles": "7"}]}]}),
+                   ("an STR profile with no markers", {"source-list": [], "marker-list": []})]:
+    stub(lambda u, strl=strl: R(200, rec(extra={"str-list": strl})))
+    raises(c.CellosaurusError, lambda: c.cell_line("CVCL_0030", rel57), f"{what} is refused")
+stub(lambda u: R(200, rec(extra={"str-list": {"source-list": [{"xref": {"database": "ATCC", "accession": " "}}],
+                                              "marker-list": [{"conflict": "false", "id": "TH01",
+                                                               "marker-data-list": [{"marker-alleles": "7"}]}]}})))
+raises(c.CellosaurusError, lambda: c.cell_line("CVCL_0030", rel57), "a blank STR source accession is refused", "empty")
+ALIAS = json.dumps({"Cellosaurus": {"cell-line-list": [{"accession-list": [{"type": "primary", "value": "CVCL_0007"}],
+    "name-list": [{"type": "identifier", "value": "Canon"}, {"type": "synonym", "value": "ALIAS"}]}]}})
+seq0 = iter([ALIAS, '{"Cellosaurus": {"cell-line-list": []}}'])
+stub(lambda u: R(200, next(seq0)))
+raises(c.NotFound, lambda: c.one("alias"), "a case-only hint names the stored synonym", "synonym 'ALIAS'")
+stub(lambda u: R(200, rec(), clen="abc"))
+raises(c.CellosaurusError, lambda: c.cell_line("CVCL_0030", rel57), "a malformed Content-Length is refused", "bad Content-Length")
+TWO = json.dumps({"Cellosaurus": {"cell-line-list": [
     {"accession-list": [{"type": "primary", "value": "CVCL_0001"}, {"type": "secondary", "value": "CVCL_ZZZZ"}]},
-    {"accession-list": [{"type": "primary", "value": "CVCL_0002"}, {"type": "secondary", "value": "CVCL_ZZZZ"}]}]}})))
+    {"accession-list": [{"type": "primary", "value": "CVCL_0002"}, {"type": "secondary", "value": "CVCL_ZZZZ"}]}]}})
+srch3 = iter([TWO, EMPTY])
+stub(lambda u: route(u) if "/search/" not in u else R(200, next(srch3)))
 raises(c.CellosaurusError, lambda: c.cell_line("CVCL_ZZZZ", rel57), "a secondary ac held by two lines is refused", "several")
 
 def page(start, n_rows, base=0):
@@ -1217,21 +1352,26 @@ def page(start, n_rows, base=0):
         {"accession-list": [{"type": "primary", "value": f"CVCL_{base + start + i:04d}"}],
          "name-list": [{"type": "identifier", "value": f"N{base + start + i}"}]} for i in range(n_rows)]}})
 calls = []
+def start_of(u): return int(u.split("start=")[1].split("&")[0])
 def paged(u):
     calls.append(u)
-    start = int(u.split("start=")[1].split("&")[0])
-    return R(200, page(start, 1000 if start < 1000 else 5))
+    st = start_of(u)
+    return R(200, page(st, max(0, min(1000, 1005 - st))))
 stub(paged)
 got = c._search("idsy:x", "ac,idsy")
-ok(len(got) == 1005 and len(calls) == 2 and "sort=ac+asc" in calls[0], "paging follows to a short page, sorted by ac")
+ok(len(got) == 1005 and len(calls) == 3 and "sort=ac+asc" in calls[0], "paging runs to an empty page, sorted by ac")
+stub(lambda u: R(200, page(start_of(u), max(0, min(100, 250 - start_of(u))))))
+ok(len(c._search("idsy:x", "ac")) == 250, "a server that caps pages at 100 still yields all 250")
+stub(lambda u: R(200, page(start_of(u), max(0, min(1000, 2000 - start_of(u))))))
+ok(len(c._search("idsy:x", "ac", max_pages=2)) == 2000, "exactly the page limit is complete, not truncated")
 stub(lambda u: R(200, page(0, 1000)))
 raises(c.CellosaurusError, lambda: c._search("idsy:x", "ac"), "a repeat across pages is refused", "twice")
 stub(lambda u: R(200, page(0, 1001)))
 raises(c.CellosaurusError, lambda: c._search("idsy:x", "ac"), "an over-full page is refused", "asked for")
-stub(lambda u: R(200, page(int(u.split("start=")[1].split("&")[0]), 1000)))
+stub(lambda u: R(200, page(start_of(u), 1000)))
 raises(c.Truncated, lambda: c._search("idsy:x", "ac", max_pages=2), "endless full pages stop as Truncated")
-seq = iter([REL, page(0, 3), REL2])
-stub(lambda u: R(200, next(seq)))
+seq = iter([REL, page(0, 3), '{"Cellosaurus": {"cell-line-list": []}}', REL2])
+stub(lambda u: R(200, next(seq)), rel_reply=False)
 raises(c.ReleaseChanged, lambda: c.resolve("N1"), "a release change mid-lookup is refused")
 
 # download: a bad file never replaces a good one
