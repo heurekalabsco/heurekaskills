@@ -347,6 +347,8 @@ def documents(x, limit=5000):
                          "title": titles[0] if titles else None})
         if len(docs) > found:
             raise SureChemblError(f"{len(docs)} publications returned for numFound {found}")
+        if not docs:
+            raise SureChemblError(f"numFound {found} but no publications returned")
     return {"schembl_id": f"SCHEMBL{n}", "num_found": found, "returned": len(docs),
             "complete": len(docs) == found, "docs": docs}
 
@@ -371,7 +373,8 @@ def patent(ucid):
 
     def texts(key):
         v = j.get(key)
-        v = [] if v is None else v
+        if v is None:
+            return None    # absent or null: the API did not send this section
         if not isinstance(v, list) or any(not isinstance(t, dict) or not isinstance(t.get("text"), str)
                                           for t in v):
             raise SureChemblError(f"{ucid}: malformed {key}")
@@ -382,52 +385,56 @@ def patent(ucid):
             "description": texts("description")}
 
 
-def export(x, out="surechembl_publications.tsv", limit=5000):
-    """Write the publications of a compound to a TSV and a sidecar that names its sha256.
+def export(x, out_dir, limit=5000):
+    """Write the publications of a compound into a new directory: publications.tsv and
+    publications.json (the query, the time, the counts and the TSV's sha256).
 
-    The TSV is moved into place first, then the sidecar, so an interrupted run leaves a
-    sidecar whose sha256 does not match: check_export() refuses that pair.
+    Both files are written into a temporary directory that is renamed to `out_dir` in one
+    step, so a reader sees both files or neither. An existing `out_dir` is refused.
     """
-    import csv, datetime, hashlib, os, tempfile
+    import csv, datetime, hashlib, os, shutil, tempfile
+    out_dir = os.path.abspath(out_dir)
+    if os.path.exists(out_dir):
+        raise SureChemblError(f"{out_dir} exists; export into a new directory")
     d = documents(x, limit)
-    folder = os.path.dirname(os.path.abspath(out))
     buf = io.StringIO()
     w = csv.writer(buf, delimiter="\t", lineterminator="\n")
     w.writerow(["ucid", "published", "assignees", "title"])
     for doc in sorted(d["docs"], key=lambda r: (r["published"], r["ucid"])):
         w.writerow([doc["ucid"], doc["published"], "|".join(doc["assignees"]), doc["title"] or ""])
     data = buf.getvalue().encode()
-    meta = {"compound": d["schembl_id"], "num_found": d["num_found"], "returned": d["returned"],
-            "complete": d["complete"], "retrieved": datetime.date.today().isoformat(),
-            "source": API, "tsv": os.path.basename(out),
+    meta = {"query": {"compound": d["schembl_id"], "limit": limit}, "num_found": d["num_found"],
+            "returned": d["returned"], "complete": d["complete"],
+            "written": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds"),
+            "source": API, "tsv": "publications.tsv",
             "tsv_sha256": hashlib.sha256(data).hexdigest(), "tsv_bytes": len(data),
             "licence": "CC BY 4.0 (https://creativecommons.org/licenses/by/4.0/)",
             "attribution": "SureChEMBL (https://www.surechembl.org), EMBL-EBI, CC BY 4.0"}
-    for target, payload in ((out, data), (out + ".json", json.dumps(meta, indent=2).encode())):
-        fd, tmp = tempfile.mkstemp(dir=folder, suffix=".part")
-        try:
-            with os.fdopen(fd, "wb") as fh:
-                fh.write(payload)
-            os.replace(tmp, target)
-        finally:
-            if os.path.exists(tmp):
-                os.remove(tmp)
+    tmp = tempfile.mkdtemp(dir=os.path.dirname(out_dir), prefix=".surechembl-export-")
+    try:
+        with open(os.path.join(tmp, "publications.tsv"), "wb") as fh:
+            fh.write(data)
+        with open(os.path.join(tmp, "publications.json"), "w") as fh:
+            json.dump(meta, fh, indent=2)
+        os.rename(tmp, out_dir)
+    finally:
+        if os.path.exists(tmp):
+            shutil.rmtree(tmp)
     return meta
 
 
-def check_export(out="surechembl_publications.tsv"):
-    """The sidecar of an export, after checking it describes the TSV beside it."""
+def check_export(out_dir):
+    """The sidecar of an export directory, after checking it describes the TSV beside it."""
     import hashlib, os
     try:
-        with open(out + ".json") as fh:
+        with open(os.path.join(out_dir, "publications.json")) as fh:
             meta = json.load(fh)
-        with open(out, "rb") as fh:
+        with open(os.path.join(out_dir, "publications.tsv"), "rb") as fh:
             data = fh.read()
     except (OSError, ValueError) as e:
-        raise SureChemblError(f"unreadable export {out}: {e}") from None
-    if meta.get("tsv") != os.path.basename(out) or meta.get("tsv_bytes") != len(data) \
-            or meta.get("tsv_sha256") != hashlib.sha256(data).hexdigest():
-        raise SureChemblError(f"{out} and its sidecar do not match")
+        raise SureChemblError(f"unreadable export {out_dir}: {e}") from None
+    if meta.get("tsv_bytes") != len(data) or meta.get("tsv_sha256") != hashlib.sha256(data).hexdigest():
+        raise SureChemblError(f"{out_dir}: publications.tsv does not match its sidecar")
     return meta
 
 
@@ -655,7 +662,9 @@ earliest: US-4681893-A 19870721 WARNER LAMBERT CO
 ```
 
 `patent("US-4681893-A")` returns that publication's titles, abstract, claims and description,
-each with its language. Its English title is "Trans-6-[2-(3- or 4-carboxamido-substituted
+each a list of texts with their language. A section the API did not send (absent or null) is
+`None`; an empty list means the API sent the section with nothing in it. A compound hit "in the
+claims" can only be checked against text when `claims` is not `None`. Its English title is "Trans-6-[2-(3- or 4-carboxamido-substituted
 pyrrol-1-yl)alkyl]-4-hydroxypyran-2-one inhibitors of cholesterol synthesis": this is the 1987
 Warner-Lambert patent behind atorvastatin.
 
@@ -700,19 +709,21 @@ claims.
 
 ## Get the files
 
-`export()` writes the publications for a compound to a TSV, with a sidecar beside it: the
-compound, the API's `numFound` and the number returned, the date, the licence, the attribution
-line, and the TSV's size and sha256. The TSV is moved into place first and the sidecar second,
-so after an interrupted run the sidecar describes a different TSV, and `check_export()` refuses
-the pair instead of reporting stale completeness.
+`export()` writes the publications for a compound into a new directory: `publications.tsv`, and
+`publications.json` with the query, the UTC time of writing, the API's `numFound` and the
+number returned, the licence, the attribution line, and the TSV's size and sha256. Both files
+are written into a temporary directory that is renamed into place in one step, so a reader sees
+both or neither, and an existing directory is refused rather than overwritten. A reply that
+reports publications but returns none raises before anything is written. `check_export()`
+confirms the TSV still matches its sidecar.
 
 ```python
 import surechembl as sc
 
-meta = sc.export("SCHEMBL1065", "surechembl_publications.tsv")
-checked = sc.check_export("surechembl_publications.tsv")
-print(checked["compound"], checked["num_found"], checked["returned"], checked["complete"],
-      checked["tsv_bytes"], "bytes")
+meta = sc.export("SCHEMBL1065", "surechembl_SCHEMBL1065")
+checked = sc.check_export("surechembl_SCHEMBL1065")
+print(checked["query"]["compound"], checked["num_found"], checked["returned"],
+      checked["complete"], checked["tsv_bytes"], "bytes")
 ```
 
 Output on 2026-12-15:
@@ -993,6 +1004,8 @@ def documents(x, limit=5000):
                          "title": titles[0] if titles else None})
         if len(docs) > found:
             raise SureChemblError(f"{len(docs)} publications returned for numFound {found}")
+        if not docs:
+            raise SureChemblError(f"numFound {found} but no publications returned")
     return {"schembl_id": f"SCHEMBL{n}", "num_found": found, "returned": len(docs),
             "complete": len(docs) == found, "docs": docs}
 
@@ -1017,7 +1030,8 @@ def patent(ucid):
 
     def texts(key):
         v = j.get(key)
-        v = [] if v is None else v
+        if v is None:
+            return None    # absent or null: the API did not send this section
         if not isinstance(v, list) or any(not isinstance(t, dict) or not isinstance(t.get("text"), str)
                                           for t in v):
             raise SureChemblError(f"{ucid}: malformed {key}")
@@ -1028,52 +1042,56 @@ def patent(ucid):
             "description": texts("description")}
 
 
-def export(x, out="surechembl_publications.tsv", limit=5000):
-    """Write the publications of a compound to a TSV and a sidecar that names its sha256.
+def export(x, out_dir, limit=5000):
+    """Write the publications of a compound into a new directory: publications.tsv and
+    publications.json (the query, the time, the counts and the TSV's sha256).
 
-    The TSV is moved into place first, then the sidecar, so an interrupted run leaves a
-    sidecar whose sha256 does not match: check_export() refuses that pair.
+    Both files are written into a temporary directory that is renamed to `out_dir` in one
+    step, so a reader sees both files or neither. An existing `out_dir` is refused.
     """
-    import csv, datetime, hashlib, os, tempfile
+    import csv, datetime, hashlib, os, shutil, tempfile
+    out_dir = os.path.abspath(out_dir)
+    if os.path.exists(out_dir):
+        raise SureChemblError(f"{out_dir} exists; export into a new directory")
     d = documents(x, limit)
-    folder = os.path.dirname(os.path.abspath(out))
     buf = io.StringIO()
     w = csv.writer(buf, delimiter="\t", lineterminator="\n")
     w.writerow(["ucid", "published", "assignees", "title"])
     for doc in sorted(d["docs"], key=lambda r: (r["published"], r["ucid"])):
         w.writerow([doc["ucid"], doc["published"], "|".join(doc["assignees"]), doc["title"] or ""])
     data = buf.getvalue().encode()
-    meta = {"compound": d["schembl_id"], "num_found": d["num_found"], "returned": d["returned"],
-            "complete": d["complete"], "retrieved": datetime.date.today().isoformat(),
-            "source": API, "tsv": os.path.basename(out),
+    meta = {"query": {"compound": d["schembl_id"], "limit": limit}, "num_found": d["num_found"],
+            "returned": d["returned"], "complete": d["complete"],
+            "written": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds"),
+            "source": API, "tsv": "publications.tsv",
             "tsv_sha256": hashlib.sha256(data).hexdigest(), "tsv_bytes": len(data),
             "licence": "CC BY 4.0 (https://creativecommons.org/licenses/by/4.0/)",
             "attribution": "SureChEMBL (https://www.surechembl.org), EMBL-EBI, CC BY 4.0"}
-    for target, payload in ((out, data), (out + ".json", json.dumps(meta, indent=2).encode())):
-        fd, tmp = tempfile.mkstemp(dir=folder, suffix=".part")
-        try:
-            with os.fdopen(fd, "wb") as fh:
-                fh.write(payload)
-            os.replace(tmp, target)
-        finally:
-            if os.path.exists(tmp):
-                os.remove(tmp)
+    tmp = tempfile.mkdtemp(dir=os.path.dirname(out_dir), prefix=".surechembl-export-")
+    try:
+        with open(os.path.join(tmp, "publications.tsv"), "wb") as fh:
+            fh.write(data)
+        with open(os.path.join(tmp, "publications.json"), "w") as fh:
+            json.dump(meta, fh, indent=2)
+        os.rename(tmp, out_dir)
+    finally:
+        if os.path.exists(tmp):
+            shutil.rmtree(tmp)
     return meta
 
 
-def check_export(out="surechembl_publications.tsv"):
-    """The sidecar of an export, after checking it describes the TSV beside it."""
+def check_export(out_dir):
+    """The sidecar of an export directory, after checking it describes the TSV beside it."""
     import hashlib, os
     try:
-        with open(out + ".json") as fh:
+        with open(os.path.join(out_dir, "publications.json")) as fh:
             meta = json.load(fh)
-        with open(out, "rb") as fh:
+        with open(os.path.join(out_dir, "publications.tsv"), "rb") as fh:
             data = fh.read()
     except (OSError, ValueError) as e:
-        raise SureChemblError(f"unreadable export {out}: {e}") from None
-    if meta.get("tsv") != os.path.basename(out) or meta.get("tsv_bytes") != len(data) \
-            or meta.get("tsv_sha256") != hashlib.sha256(data).hexdigest():
-        raise SureChemblError(f"{out} and its sidecar do not match")
+        raise SureChemblError(f"unreadable export {out_dir}: {e}") from None
+    if meta.get("tsv_bytes") != len(data) or meta.get("tsv_sha256") != hashlib.sha256(data).hexdigest():
+        raise SureChemblError(f"{out_dir}: publications.tsv does not match its sidecar")
     return meta
 
 
@@ -1427,6 +1445,8 @@ check(r["complete"] is False and r["num_found"] == 2 and r["returned"] == 1
       and r["docs"][0]["assignees"] == ["ACME"], "fewer publications than numFound: complete=False")
 serve(Resp(200, rec()), dreply(0, []))
 check(sc.documents(7)["docs"] == [], "a known compound in no publication: empty, complete")
+serve(Resp(200, rec()), dreply(2, [DOC]), dreply(2, []))
+raises(sc.SureChemblError, sc.documents, 7, text="no publications returned")
 serve(Resp(200, rec()), dreply(0, [DOC]))
 raises(sc.SureChemblError, sc.documents, 7, text="numFound 0 but documents")
 serve(Resp(200, rec()), dreply(1, [DOC]), Resp(200, json.dumps({"numFound": 1, "start": 1, "docs": [DOC]})))
@@ -1455,6 +1475,11 @@ serve(Resp(200, json.dumps(dict(PREC, claims=[{"language": "EN", "text": None}])
 raises(sc.SureChemblError, sc.patent, "US-1234567-A", text="malformed claims")
 serve(Resp(200, json.dumps(dict(PREC, claims=False))))
 raises(sc.SureChemblError, sc.patent, "US-1234567-A", text="malformed claims")
+serve(Resp(200, json.dumps(dict(PREC, claims=None, description=[]))))
+pt = sc.patent("US-1234567-A")
+check(pt["claims"] is None and pt["description"] == [], "null claims read as None (not sent), an empty list as []")
+serve(Resp(200, json.dumps({k: v for k, v in PREC.items() if k != "claims"})))
+check(sc.patent("US-1234567-A")["claims"] is None, "absent claims read as None")
 serve(Resp(200, json.dumps(dict(PREC, error="backend failure"))))
 raises(sc.SureChemblError, sc.patent, "US-1234567-A", text="error in a 200 reply")
 SENT.clear()
@@ -1557,37 +1582,43 @@ raises(sc.SureChemblError, sc.fields, text="field table changed")
 sc._parquet = real_parquet
 ok("map and patent lookups: unsorted map, unknown field, duplicate rows and changed fields refused")
 import os, tempfile
-real_documents, real_replace = sc.documents, os.replace
+real_documents = sc.documents
 work = tempfile.mkdtemp()
-out = os.path.join(work, "pubs.tsv")
+out = os.path.join(work, "export1")
 sc.documents = lambda x, limit=5000: {"schembl_id": "SCHEMBL7", "num_found": 1, "returned": 1,
                                        "complete": True, "docs": [dict(DOC, published="19900101",
                                                                        assignees=["ACME"], title="T")]}
 meta = sc.export(7, out)
-check(sc.check_export(out)["tsv_sha256"] == meta["tsv_sha256"], "an export and its sidecar match")
-sc.documents = lambda x, limit=5000: {"schembl_id": "SCHEMBL7", "num_found": 1, "returned": 1,
-                                       "complete": True, "docs": [dict(DOC, published="19900101",
-                                                                       assignees=["ACME"], title="U")]}
-calls = []
-def failing_replace(a, b):
-    calls.append(b)
-    if b.endswith(".json"):
-        raise OSError("disk full")
-    real_replace(a, b)
-os.replace = failing_replace
-raises(OSError, sc.export, 7, out)
-os.replace = real_replace
-raises(sc.SureChemblError, sc.check_export, out, text="do not match")
-check(not [f for f in os.listdir(work) if f.endswith(".part")], "an export interrupted before its sidecar (same size, new content) is refused on read, no temp files left")
+got = sc.check_export(out)
+check(got["tsv_sha256"] == meta["tsv_sha256"] and got["query"] == {"compound": "SCHEMBL7", "limit": 5000}
+      and got["written"], "an export directory holds a matching TSV and sidecar with the query and time")
+raises(sc.SureChemblError, sc.export, 7, out, text="exists")
+with open(os.path.join(out, "publications.tsv"), "r+b") as fh:
+    fh.seek(-2, 2)
+    fh.write(b"U\n")
+raises(sc.SureChemblError, sc.check_export, out, text="does not match")
+def broken(x, limit=5000):
+    raise sc.SureChemblError("numFound 2 but no publications returned")
+sc.documents = broken
+raises(sc.SureChemblError, sc.export, 7, os.path.join(work, "export2"), text="no publications")
+sc.documents = lambda x, limit=5000: {"schembl_id": "SCHEMBL7", "num_found": 0, "returned": 0,
+                                       "complete": True, "docs": []}
+real_rename = os.rename
+def failing_rename(a, b):
+    raise OSError("rename failed")
+os.rename = failing_rename
+raises(OSError, sc.export, 7, os.path.join(work, "export3"))
+os.rename = real_rename
+check(sorted(os.listdir(work)) == ["export1"], "a failed export writes nothing and leaves no temporary directory")
 sc.documents = real_documents
 print(f"all checks passed ({n_ok})")
 PYEOF
 python -I test_surechembl.py
 ```
 
-Expected: 36 `ok` lines, then `all checks passed (36)`.
+Expected: 38 `ok` lines, then `all checks passed (38)`.
 
-Each of the helper's 52 guards was removed or weakened in turn, and Try it failed every time.
+Each of the helper's 55 guards was removed or weakened in turn, and Try it failed every time.
 
 ## Sources
 
