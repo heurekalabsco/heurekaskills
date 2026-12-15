@@ -84,7 +84,11 @@ dataset licence as `CC-BY-SA-4.0`. The repository's code is licensed separately
 - **Amounts** are one of mass, moles, volume or unmeasured, each with its own unit enum
   (`MILLIGRAM`, `MICROMOLE`, `MICROLITER` and so on). A unit can be `UNSPECIFIED`, and a value
   can be absent. `summary()` reports both as recorded: `None` for a missing value, the string
-  `UNSPECIFIED` for a missing unit. It never assumes one.
+  `UNSPECIFIED` for a missing unit. It never assumes one. A volume carries
+  `volume_includes_solutes` (true, false or not recorded), because 150 µL of solvent and
+  150 µL of a solution are different amounts. An unmeasured amount keeps its type and any
+  text (`CUSTOM`, "1 drop"), and a crude input whose amount is derived from its source
+  reaction reads as `derived`, not as missing.
 - **Values are 32-bit floats** in the protocol buffer. `summary()` gives each as the shortest
   decimal that reads back as the same float32: 0.13 mg, not 0.12999999523. Two different
   stored values never print the same (1.0 and 1.0000001 stay apart). Where the record has a
@@ -200,13 +204,19 @@ def _fetch(url, *, data=None, headers=None, cap=SMALL):
         if not _allowed(url):
             raise OrdError(f"refused request to {url[:80]}")
         with _OPENER.open(req, timeout=120) as r:
-            body = r.read(cap + 1)
-            n = r.headers.get("Content-Length")
-            if n is not None and n.isdigit() and len(body) <= cap and len(body) != int(n):
-                raise http.client.IncompleteRead(body, int(n) - len(body))
-            return r.status, r.headers.get("Content-Type", ""), body
+            return r.status, r.headers.get("Content-Type", ""), _whole(r, r.headers, cap)
     except urllib.error.HTTPError as e:
-        return e.code, e.headers.get("Content-Type", "") if e.headers else "", (e.read(cap + 1) if e.fp else b"")
+        hdrs = e.headers or {}
+        return e.code, hdrs.get("Content-Type", ""), (_whole(e, hdrs, cap) if e.fp else b"")
+
+
+def _whole(r, headers, cap):
+    """Read at most cap + 1 bytes; a body shorter or longer than its Content-Length is retried."""
+    body = r.read(cap + 1)
+    n = headers.get("Content-Length")
+    if n is not None and n.isdigit() and len(body) <= cap and len(body) != int(n):
+        raise http.client.IncompleteRead(body, int(n) - len(body))
+    return body
 
 
 def _get(url, **kw):
@@ -408,10 +418,19 @@ def _amount(a):
     if kind is None:
         return None                                       # no amount recorded
     if kind == "unmeasured":
-        return {"kind": "unmeasured", "value": None, "precision": None,
+        return {"kind": "unmeasured", "value": None, "precision": None, "details": a.unmeasured.details,
                 "units": a.unmeasured.UnmeasuredAmountType.Name(a.unmeasured.type)}
     value, units, prec = _quantity(getattr(a, kind))
-    return {"kind": kind, "value": value, "units": units, "precision": prec}
+    out = {"kind": kind, "value": value, "units": units, "precision": prec}
+    if kind == "volume":                                  # solvent volume, or solution volume?
+        out["volume_includes_solutes"] = a.volume_includes_solutes if a.HasField("volume_includes_solutes") else None
+    return out
+
+
+def _crude_amount(c):
+    if c.has_derived_amount:
+        return {"kind": "derived", "value": None, "units": None, "precision": None}  # from the source reaction
+    return _amount(c.amount)
 
 
 def _ids(identifiers):
@@ -436,7 +455,7 @@ def summary(rxn):
                 inputs.append({"input": key, "crude": crude,
                                "role": role(c.reaction_role) if not crude else None,
                                "identifiers": _ids(c.identifiers) if not crude else [("REACTION_ID", c.reaction_id, "")],
-                               "amount": _amount(c.amount),
+                               "amount": _crude_amount(c) if crude else _amount(c.amount),
                                "is_limiting": c.is_limiting if not crude and c.HasField("is_limiting") else None})
     t = rxn.conditions.temperature
     temp = _quantity(t.setpoint) if t.HasField("setpoint") else None
@@ -499,7 +518,8 @@ def with_product(ds, smiles):
     """Reactions whose recorded products include this structure, matched by canonical SMILES.
 
     Only compounds with role PRODUCT are compared, and each readable SMILES on a product is
-    compared on its own. Returns (matches, n_unread): n_unread counts products with no
+    compared on its own. Both sides are canonicalised the same way: atom maps are removed and
+    the comparison is on CXSMILES, so enhanced stereo groups (|o1:2| and the like) must agree. Returns (matches, n_unread): n_unread counts products with no
     readable SMILES (name or molblock only), which were not compared.
     """
     from rdkit import Chem, RDLogger
@@ -508,7 +528,11 @@ def with_product(ds, smiles):
     q = Chem.MolFromSmiles(smiles)
     if q is None:
         raise ValueError(f"not a valid SMILES: {smiles!r}")
-    target, matches, unread = Chem.MolToSmiles(q), [], 0
+    def canon(m):                                         # same on both sides: no atom maps, CXSMILES
+        for atom in m.GetAtoms():
+            atom.SetAtomMapNum(0)
+        return Chem.MolToCXSmiles(m)
+    target, matches, unread = canon(q), [], 0
     for rid, rxn in ds["reactions"].items():
         for o in rxn.outcomes:
             for p in o.products:
@@ -518,7 +542,7 @@ def with_product(ds, smiles):
                 mols = [m for m in mols if m is not None]
                 if not mols:
                     unread += 1
-                elif any(Chem.MolToSmiles(m) == target for m in mols):
+                elif any(canon(m) == target for m in mols):
                     matches.append(rid)
     return sorted(set(matches)), unread
 PYEOF
@@ -623,10 +647,12 @@ records unreacted starting material (role REACTANT) with its own "yield".
 
 ## Compare outcomes across a screen
 
-Rank the 24 ligands by the LC-MS yield of the desired product in the first outcome, keeping
-the yield recorded under the `1H-NMR` key beside it where there is one. Yields are keyed by
-outcome, product and analysis key, so two products' numbers are never mixed. A measured 0.0
-ranks below every measured yield and above reactions with no yield.
+Rank the 24 ligands by the LC-MS yield of the desired product, keeping
+the yields recorded under the `1H-NMR` key beside them. The desired product is chosen by
+`is_desired_product`, not by its position, and every yield is keyed by outcome, product,
+analysis key and measurement, so two products' numbers are never mixed and a repeated
+measurement never overwrites another. A measured 0.0 ranks below every measured yield and
+above reactions with no yield.
 
 ```bash
 ord-venv/bin/python - <<'EOF'
@@ -637,38 +663,38 @@ for rid, rxn in ds["reactions"].items():
     s = ordsk.summary(rxn)
     lig = [i for i in s["inputs"] if i["input"] == "Ligand"]
     name = lig[0]["identifiers"][0][1] if lig else "(no ligand)"
-    y = {}                    # (outcome, product, analysis key) -> (analysis type, %)
-    for k, o in enumerate(s["outcomes"]):
-        for j, p in enumerate(o["products"]):
-            if p["role"] == "PRODUCT" and p["is_desired_product"]:
-                for m in p["measurements"]:
-                    if m["type"] == "YIELD":
-                        y[(k, j, m["analysis"])] = (m["analysis_type"], m["percentage"])
-    rows.append((y.get((0, 0, "LC-MS")), y.get((0, 0, "1H-NMR")), name))
+    # every desired-product yield, keyed (outcome, product, analysis key, measurement) so none overwrite
+    y = {(k, j, m["analysis"], n): (m["analysis_type"], m["percentage"])
+         for k, o in enumerate(s["outcomes"]) for j, p in enumerate(o["products"]) if p["is_desired_product"]
+         for n, m in enumerate(p["measurements"]) if m["type"] == "YIELD"}
+    lc = [v for key, v in y.items() if key[2] == "LC-MS" and v[1] is not None]
+    nmr = [v for key, v in y.items() if key[2] == "1H-NMR"]
+    rows.append((max((v[1] for v in lc), default=None), lc, nmr, name))
 # measured yields first (highest to lowest, 0.0 included); reactions with no LC-MS yield last
-rows.sort(key=lambda r: (r[0] is None or r[0][1] is None, -(r[0][1] if r[0] and r[0][1] is not None else 0)))
-for lc, nmr, name in rows[:5]:
-    print(f"LC-MS {lc}  1H-NMR {nmr}  {name[:44]}")
-print(sum(r[1] is not None for r in rows), "of", len(rows), "reactions also have a yield under the key 1H-NMR")
-print("analysis types recorded under 1H-NMR:", sorted({r[1][0] for r in rows if r[1]}))
+rows.sort(key=lambda r: (r[0] is None, -(r[0] or 0)))
+for best, lc, nmr, name in rows[:5]:
+    print(f"LC-MS {lc}  1H-NMR {nmr}  {name[:40]}")
+print(sum(bool(r[2]) for r in rows), "of", len(rows), "reactions also have a desired-product yield under the key 1H-NMR")
 EOF
 ```
 
 ```text
-LC-MS ('LCMS', 39.0)  1H-NMR ('IR', 40.0)  (R)-1,1’-binaphthyl-2,2’-diyl ethyl phosphit
-LC-MS ('LCMS', 20.0)  1H-NMR ('IR', 19.0)  (R)-ShiP
-LC-MS ('LCMS', 11.0)  1H-NMR None  BIPOL-Al (R)
-LC-MS ('LCMS', 10.0)  1H-NMR ('IR', 7.0)  Tris[3,5-bis(trifluoromethyl)phenyl]phosphin
-LC-MS ('LCMS', 8.0)  1H-NMR None  (S)-PipPhos
-5 of 24 reactions also have a yield under the key 1H-NMR
-analysis types recorded under 1H-NMR: ['IR']
+LC-MS [('LCMS', 39.0)]  1H-NMR [('IR', 40.0)]  (R)-1,1’-binaphthyl-2,2’-diyl ethyl phos
+LC-MS [('LCMS', 20.0)]  1H-NMR [('IR', 19.0)]  (R)-ShiP
+LC-MS [('LCMS', 11.0)]  1H-NMR []  BIPOL-Al (R)
+LC-MS [('LCMS', 10.0)]  1H-NMR [('IR', 7.0)]  Tris[3,5-bis(trifluoromethyl)phenyl]phos
+LC-MS [('LCMS', 8.0)]  1H-NMR []  (S)-PipPhos
+5 of 24 reactions also have a desired-product yield under the key 1H-NMR
 ```
 
 ## Find precedent for a product
 
 `with_product()` canonicalises the query and each SMILES recorded on a PRODUCT-role compound
-with RDKit and compares them one at a time, so a malformed alternate never hides a readable
-match. Products recorded only by name or molblock can't be compared, so the second number
+the same way with RDKit (atom maps removed, written as CXSMILES) and compares them one at a
+time, so a malformed alternate never hides a readable match. An unmapped query matches an
+atom-mapped record. Enhanced stereo groups are part of the comparison: a query written with
+`|o1:1|` (stereo known only relative to another centre) matches only records with the same
+group, and a plain stereo query doesn't match them. Products recorded only by name or molblock can't be compared, so the second number
 says how many were skipped. A result of zero matches with zero skipped means the
 dataset has no such product; with skipped products, it means only that none of the readable
 ones matched.
@@ -772,7 +798,7 @@ licence) with the attribution, licence link and change note from the provenance 
 `ord_dataset-5e8318f0dda04b398c14f4c3adfeb32c`, two retired ids, and the live dataset index.
 **Run:** the block makes its own environment and helper in a fresh directory, checks the live
 files and replies, then checks that malformed or failing replies, served by stubs, raise
-`OrdError` rather than reading as "not found" or "none". **Expect:** `all 73 checks passed`.
+`OrdError` rather than reading as "not found" or "none". **Expect:** `all 80 checks passed`.
 It takes about two minutes, mostly installing `ord-schema`.
 
 ```bash
@@ -862,13 +888,19 @@ def _fetch(url, *, data=None, headers=None, cap=SMALL):
         if not _allowed(url):
             raise OrdError(f"refused request to {url[:80]}")
         with _OPENER.open(req, timeout=120) as r:
-            body = r.read(cap + 1)
-            n = r.headers.get("Content-Length")
-            if n is not None and n.isdigit() and len(body) <= cap and len(body) != int(n):
-                raise http.client.IncompleteRead(body, int(n) - len(body))
-            return r.status, r.headers.get("Content-Type", ""), body
+            return r.status, r.headers.get("Content-Type", ""), _whole(r, r.headers, cap)
     except urllib.error.HTTPError as e:
-        return e.code, e.headers.get("Content-Type", "") if e.headers else "", (e.read(cap + 1) if e.fp else b"")
+        hdrs = e.headers or {}
+        return e.code, hdrs.get("Content-Type", ""), (_whole(e, hdrs, cap) if e.fp else b"")
+
+
+def _whole(r, headers, cap):
+    """Read at most cap + 1 bytes; a body shorter or longer than its Content-Length is retried."""
+    body = r.read(cap + 1)
+    n = headers.get("Content-Length")
+    if n is not None and n.isdigit() and len(body) <= cap and len(body) != int(n):
+        raise http.client.IncompleteRead(body, int(n) - len(body))
+    return body
 
 
 def _get(url, **kw):
@@ -1070,10 +1102,19 @@ def _amount(a):
     if kind is None:
         return None                                       # no amount recorded
     if kind == "unmeasured":
-        return {"kind": "unmeasured", "value": None, "precision": None,
+        return {"kind": "unmeasured", "value": None, "precision": None, "details": a.unmeasured.details,
                 "units": a.unmeasured.UnmeasuredAmountType.Name(a.unmeasured.type)}
     value, units, prec = _quantity(getattr(a, kind))
-    return {"kind": kind, "value": value, "units": units, "precision": prec}
+    out = {"kind": kind, "value": value, "units": units, "precision": prec}
+    if kind == "volume":                                  # solvent volume, or solution volume?
+        out["volume_includes_solutes"] = a.volume_includes_solutes if a.HasField("volume_includes_solutes") else None
+    return out
+
+
+def _crude_amount(c):
+    if c.has_derived_amount:
+        return {"kind": "derived", "value": None, "units": None, "precision": None}  # from the source reaction
+    return _amount(c.amount)
 
 
 def _ids(identifiers):
@@ -1098,7 +1139,7 @@ def summary(rxn):
                 inputs.append({"input": key, "crude": crude,
                                "role": role(c.reaction_role) if not crude else None,
                                "identifiers": _ids(c.identifiers) if not crude else [("REACTION_ID", c.reaction_id, "")],
-                               "amount": _amount(c.amount),
+                               "amount": _crude_amount(c) if crude else _amount(c.amount),
                                "is_limiting": c.is_limiting if not crude and c.HasField("is_limiting") else None})
     t = rxn.conditions.temperature
     temp = _quantity(t.setpoint) if t.HasField("setpoint") else None
@@ -1161,7 +1202,8 @@ def with_product(ds, smiles):
     """Reactions whose recorded products include this structure, matched by canonical SMILES.
 
     Only compounds with role PRODUCT are compared, and each readable SMILES on a product is
-    compared on its own. Returns (matches, n_unread): n_unread counts products with no
+    compared on its own. Both sides are canonicalised the same way: atom maps are removed and
+    the comparison is on CXSMILES, so enhanced stereo groups (|o1:2| and the like) must agree. Returns (matches, n_unread): n_unread counts products with no
     readable SMILES (name or molblock only), which were not compared.
     """
     from rdkit import Chem, RDLogger
@@ -1170,7 +1212,11 @@ def with_product(ds, smiles):
     q = Chem.MolFromSmiles(smiles)
     if q is None:
         raise ValueError(f"not a valid SMILES: {smiles!r}")
-    target, matches, unread = Chem.MolToSmiles(q), [], 0
+    def canon(m):                                         # same on both sides: no atom maps, CXSMILES
+        for atom in m.GetAtoms():
+            atom.SetAtomMapNum(0)
+        return Chem.MolToCXSmiles(m)
+    target, matches, unread = canon(q), [], 0
     for rid, rxn in ds["reactions"].items():
         for o in rxn.outcomes:
             for p in o.products:
@@ -1180,7 +1226,7 @@ def with_product(ds, smiles):
                 mols = [m for m in mols if m is not None]
                 if not mols:
                     unread += 1
-                elif any(Chem.MolToSmiles(m) == target for m in mols):
+                elif any(canon(m) == target for m in mols):
                     matches.append(rid)
     return sorted(set(matches)), unread
 PYEOF
@@ -1231,6 +1277,10 @@ s = ordsk.summary(ds["reactions"]["ord-ee2b8f502505413bb1872c30562289ff"])
 react = [i for i in s["inputs"] if i["role"] == "REACTANT"]
 ok(len(react) == 1 and react[0]["amount"] == {"kind": "mass", "value": 1.49, "units": "MILLIGRAM", "precision": None} and react[0]["is_limiting"] is True,
    "the limiting reactant is 1.49 MILLIGRAM")
+mecn = {i["input"]: i["amount"] for i in s["inputs"] if i["role"] == "SOLVENT"}
+ok(mecn == {"Catalysts": {"kind": "volume", "value": 150.0, "units": "MICROLITER", "precision": None, "volume_includes_solutes": True},
+            "Reactant": {"kind": "volume", "value": 150.0, "units": "MICROLITER", "precision": None, "volume_includes_solutes": None}},
+   "the two 150 MICROLITER acetonitrile volumes keep their recorded solute flags (true, and not recorded)")
 tba = [i for i in s["inputs"] if any(x[1] == "tributylamine" for x in i["identifiers"])]
 ok(len(tba) == 1 and tba[0]["input"] == "Catalysts" and tba[0]["role"] == "REAGENT",
    "tributylamine sits under the 'Catalysts' input but its role is REAGENT")
@@ -1373,6 +1423,13 @@ real_open = ordsk._OPENER
 ordsk._OPENER = FakeOpener()
 raises(ordsk.OrdError, lambda: ordsk.pointer(A), "a body shorter than its Content-Length is retried, then raises", "after 4 attempts")
 ordsk._OPENER = real_open
+class ShortErrOpener:
+    def open(self, req, timeout=0):
+        raise ordsk.urllib.error.HTTPError(req.full_url, 404, "Not Found", {"Content-Length": "28", "Content-Type": "text/plain"},
+                                           io.BytesIO(b"404: Not Found"))
+ordsk._OPENER = ShortErrOpener()
+raises(ordsk.OrdError, lambda: ordsk.pointer(A), "a 404 whose body is shorter than its Content-Length is retried, never NotFound", "after 4 attempts")
+ordsk._OPENER = real_open
 real_fetch, calls = ordsk._fetch, []
 def flaky(url, **kw):
     if not calls:
@@ -1427,9 +1484,11 @@ c3 = rxn.inputs["cat"].components.add(); c3.reaction_role = R.ReactionRole.CATAL
 c3.amount.moles.units = R.Moles.MILLIMOLE                 # units, but no value
 c4 = rxn.inputs["cat2"].components.add(); c4.reaction_role = R.ReactionRole.CATALYST
 c4.amount.unmeasured.type = R.UnmeasuredAmount.CATALYTIC
+c6 = rxn.inputs["drop"].components.add(); c6.reaction_role = R.ReactionRole.REAGENT
+c6.amount.unmeasured.type = R.UnmeasuredAmount.CUSTOM; c6.amount.unmeasured.details = "1 drop"
 c5 = rxn.inputs["w"].components.add(); c5.reaction_role = R.ReactionRole.WORKUP
 c5.amount.mass.value = 1.0000001192092896; c5.amount.mass.units = R.Mass.GRAM; c5.amount.mass.precision = 0.5
-cr = rxn.inputs["crude"].crude_components.add(); cr.reaction_id = r2
+cr = rxn.inputs["crude"].crude_components.add(); cr.reaction_id = r2; cr.has_derived_amount = True
 o = rxn.outcomes.add(); p = o.products.add(); p.reaction_role = R.ReactionRole.PRODUCT
 mm = p.measurements.add(); mm.type = R.ProductMeasurement.YIELD; mm.percentage.value = 50; mm.analysis_key = "hplc"
 o.analyses["hplc"].type = R.Analysis.LC
@@ -1438,11 +1497,13 @@ by_input = {i["input"]: i for i in sx["inputs"]}
 by_role = {i["role"]: i for i in sx["inputs"] if i["input"] in ("solvent", "cat")}
 ok(by_role["SOLVENT"]["amount"] is None and sx["temperature"] is None, "a missing amount and setpoint read as None")
 ok(by_role["REACTANT"]["amount"] == {"kind": "mass", "value": 5.0, "units": "UNSPECIFIED", "precision": None}, "unrecorded units stay UNSPECIFIED")
-ok(by_input["cat2"]["amount"] == {"kind": "unmeasured", "value": None, "precision": None, "units": "CATALYTIC"}, "an unmeasured catalytic amount reads as CATALYTIC")
+ok(by_input["cat2"]["amount"] == {"kind": "unmeasured", "value": None, "precision": None, "details": "", "units": "CATALYTIC"}, "an unmeasured catalytic amount reads as CATALYTIC")
+ok(by_input["drop"]["amount"] == {"kind": "unmeasured", "value": None, "precision": None, "details": "1 drop", "units": "CUSTOM"}, "a custom amount keeps its text")
 ok(by_input["w"]["amount"] == {"kind": "mass", "value": 1.0000001, "units": "GRAM", "precision": 0.5},
    "a float32 value just above 1.0 stays distinct from 1.0, and its precision is kept")
 ok(by_input["crude"]["crude"] is True and by_input["crude"]["role"] is None and by_input["crude"]["identifiers"] == [("REACTION_ID", r2, "")],
    "a crude component has no invented role")
+ok(by_input["crude"]["amount"] == {"kind": "derived", "value": None, "units": None, "precision": None}, "a derived crude amount reads as derived, not as missing")
 ok(by_role["CATALYST"]["amount"] == {"kind": "moles", "value": None, "units": "MILLIMOLE", "precision": None},
    "an amount with units but no value reads value None, not 0")
 ok(sx["outcomes"][0]["products"][0]["measurements"][0]["analysis_type"] == "LC", "the measurement's analysis type comes from its analysis key")
@@ -1459,6 +1520,14 @@ prod2.identifiers.add(type=R.CompoundIdentifier.SMILES, value="not((a smiles")
 prod2.identifiers.add(type=R.CompoundIdentifier.SMILES, value="OCC")
 ok(ordsk.with_product({"reactions": {r1: q, r2: q2}}, "CCO") == ([r2], 0),
    "a REACTANT is never a match, and a readable SMILES matches beside a malformed one")
+def one(rid, smi):
+    x = R.Reaction(reaction_id=rid); pp = x.outcomes.add().products.add(); pp.reaction_role = R.ReactionRole.PRODUCT
+    pp.identifiers.add(type=R.CompoundIdentifier.SMILES, value=smi); return x
+r3 = "ord-" + "c" * 32
+ok(ordsk.with_product({"reactions": {r1: one(r1, "[CH3:1][CH2:2][OH:3]")}}, "CCO") == ([r1], 0), "an unmapped query matches an atom-mapped record")
+pair = {"reactions": {r1: one(r1, "C[C@H](O)CC"), r3: one(r3, "C[C@H](O)CC |o1:1|")}}
+ok(ordsk.with_product(pair, "C[C@H](O)CC |o1:1|") == ([r3], 0), "a query with an enhanced-stereo group matches only the record with that group")
+ok(ordsk.with_product(pair, "C[C@H](O)CC") == ([r1], 0), "a plain stereo query doesn't match a record whose stereo is only relative")
 
 # ---- the live index's shape ----------------------------------------------------------
 entry = {"dataset_id": A, "name": "x", "description": "y", "reactions": 3}
@@ -1476,7 +1545,7 @@ PYEOF
 ord-venv/bin/python checks.py
 ```
 
-Each check in the helper was removed in turn (43 mutations, run 2026-12-15), and the
+Each check in the helper was removed in turn (49 mutations, run 2026-12-15), and the
 block failed for every one.
 
 ## Sources
