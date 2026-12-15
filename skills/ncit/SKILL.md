@@ -9,7 +9,7 @@ tags: [public-data, ontology, clinical-trials]
 covers: [nci thesaurus, ncit, nci evs, enterprise vocabulary services, evs rest api, cancer terminology, c-code, concept code, preferred name, synonym, term type, cdisc, sdtm, send, adam, codelist, controlled terminology, submission value, value set, subset, concept history, retired concept, merged concept, split concept, oncology, clinical trial data, regulatory submission, fda, gdc, ctep]
 papers: [PMID:16697710, PMID:15360769]
 access: [open]
-datasets: ["https://api-evsrest.nci.nih.gov/api/v1/metadata/terminologies?terminology=ncit", "https://api-evsrest.nci.nih.gov/api/v1/concept/ncit/C3224?include=synonyms,definitions,properties", "https://api-evsrest.nci.nih.gov/api/v1/concept/ncit/C100421/history", "https://api-evsrest.nci.nih.gov/api/v1/concept/ncit/C158542/history", "https://api-evsrest.nci.nih.gov/api/v1/concept/ncit/C66767?include=synonyms,properties", "https://api-evsrest.nci.nih.gov/api/v1/concept/search?terminology=ncit&subset=C66767&include=synonyms&pageSize=1000&fromRecord=0"]
+datasets: ["https://api-evsrest.nci.nih.gov/api/v1/metadata/terminologies?terminology=ncit", "https://api-evsrest.nci.nih.gov/api/v1/concept/ncit_26.11e/C3224?include=synonyms,definitions,properties", "https://api-evsrest.nci.nih.gov/api/v1/concept/ncit_26.11e/C100421/history", "https://api-evsrest.nci.nih.gov/api/v1/concept/ncit_26.11e/C158542/history", "https://api-evsrest.nci.nih.gov/api/v1/concept/ncit_26.11e/C66767?include=synonyms,properties", "https://api-evsrest.nci.nih.gov/api/v1/concept/search?terminology=ncit_26.11e&subset=C66767&include=synonyms&pageSize=1000&fromRecord=0", "https://api-evsrest.nci.nih.gov/api/v1/concept/ncit_26.11e/C66731?include=synonyms,properties", "https://api-evsrest.nci.nih.gov/api/v1/concept/search?terminology=ncit_26.11e&subset=C66731&include=synonyms&pageSize=1000&fromRecord=0"]
 allowed-tools: Read, Write, Edit, Bash
 verified:
   date: 2026-12-15
@@ -43,14 +43,16 @@ Checked at source on 2026-12-15:
 https://evs.nci.nih.gov/ftp1/NCI_Thesaurus/ThesaurusTermsofUse.htm says "The NCI Thesaurus™ is
 released under the Creative Commons Attribution 4.0 International license (CC BY 4.0)" and
 that "The name 'NCI Thesaurus' is trademarked. Only the NCI Thesaurus™ published by the NCI can
-be released under this name." Commercial use is allowed. When you share NCIt content or
-anything built from it, credit the NCI Thesaurus (NCI Enterprise Vocabulary Services) and the
-release you used, link the licence (https://creativecommons.org/licenses/by/4.0/), and say what
-you changed. Don't call a modified copy "NCI Thesaurus".
+be released under this name." That notice covers the NCIt release. When you share NCIt
+content or anything built from it, credit the NCI Thesaurus (NCI Enterprise Vocabulary Services)
+and the release you used, link the licence (https://creativecommons.org/licenses/by/4.0/), and
+say what you changed. Don't call a modified copy "NCI Thesaurus".
 
-Some synonyms and definitions are contributed by other organisations (CDISC, CTEP, GDC and
-others); each carries its `source`. NCI publishes them under the licence above; check the
-contributing organisation's own terms before reusing its content outside NCIt.
+Many synonyms and definitions are contributed by other organisations (CDISC, CTEP, GDC and
+others), and each carries its `source`. Contributed content may also carry its contributor's
+own terms; the NCIt notice doesn't say otherwise. CDISC's controlled terminology, for example,
+is governed by CDISC's terms as well. Check the contributor's terms before reusing its content
+outside NCIt.
 
 The API needs no account or key.
 
@@ -72,8 +74,11 @@ builds in between (`26.12a`, 2026-12-07). On 2026-12-15 the API held three month
 (26.09d, 26.10d, 26.11e) and one weekly build. Two entries were marked `latest`: the weekly
 build and the newest monthly. A request to plain `ncit` answers from the newest monthly, so this
 skill never relies on that: `current_monthly()` picks the newest monthly release, every request
-names it (`ncit_26.11e`), and every reply must state it. Older releases leave the API as new
-ones arrive; a request for one that is gone raises `VersionUnavailable`.
+names it (`ncit_26.11e`), and every reply must state it (search replies echo it in
+`parameters.terminology`). Only monthly releases the API lists are accepted; a weekly build, or
+a release that has left the API, raises `VersionUnavailable`. The `datasets:` URLs name 26.11e,
+so the nightly dataset check fails once that release leaves the API, which is the signal to
+re-verify against a newer one.
 
 ## Traps measured on 2026-12-15 (release 26.11e)
 
@@ -92,7 +97,9 @@ ones arrive; a request for one that is gone raises `VersionUnavailable`.
   two merges), 2 lead to two (C158542 Myeloid Stem Cell into C13456 and C12552), and 3,357 lead
   to none. `current()` raises `Ambiguous` for the two-way cases and an error for the dead ends.
 - **A survivor's history also lists the codes merged into it**, as rows whose `code` is the old
-  code. They are allowed, and never read as the survivor's own actions.
+  code, and often a row merging it into itself (C98862 has `C98862 merge C98862`, the survivor's
+  side of C100421's merge). Both are allowed on an active concept and never followed. A retired
+  code whose only merge row names itself is refused.
 - **The CDISC submission value depends on the codelist.** C17998 Unknown is `UNKNOWN` in the
   SDTM-ACN codelist and `U` in SDTM-SEX. NCIt records these as CDISC preferred terms tagged with
   the codelist's short name (`code: SDTM-SEX`). A single untagged CDISC preferred term applies
@@ -102,7 +109,8 @@ ones arrive; a request for one that is gone raises `VersionUnavailable`.
   ncit_99.99z`. Only the first is `NotFound`.
 - **The API host's IPv6 addresses did not answer from the test network**, so Python's default
   connection waited about 20 seconds per request before falling back to IPv4. The helper tries
-  IPv4 first.
+  IPv4 first, but only when no HTTPS proxy is configured; behind a proxy it uses urllib's
+  normal connection, which tunnels through the proxy and may hit the slow IPv6 fallback.
 
 ## Setup
 
@@ -132,7 +140,8 @@ SUCCESSOR_ACTIONS = ("merge", "split")
 class _IPv4FirstHTTPS(http.client.HTTPSConnection):
     """The API host publishes IPv6 addresses that did not answer from the network this skill was
     tested on (2026-12-15); the default connection waits out each one before trying IPv4.
-    Try IPv4 addresses first, then the rest."""
+    Try IPv4 addresses first, then the rest. Used only when no proxy is configured, because a
+    proxied request must go through urllib's own CONNECT tunnel."""
     def connect(self):
         infos = socket.getaddrinfo(self.host, self.port, 0, socket.SOCK_STREAM)
         infos.sort(key=lambda a: a[0] != socket.AF_INET)
@@ -154,7 +163,14 @@ class _Handler(urllib.request.HTTPSHandler):
         return self.do_open(_IPv4FirstHTTPS, req, context=ssl.create_default_context())
 
 
-_OPENER = urllib.request.build_opener(_Handler)
+def _opener():
+    proxies = urllib.request.getproxies()
+    if proxies.get("https") or proxies.get("all"):
+        return urllib.request.build_opener()      # default path: honours the proxy tunnel
+    return urllib.request.build_opener(_Handler)
+
+
+_OPENER = _opener()
 
 
 class NcitError(Exception):
@@ -226,9 +242,18 @@ def _check_code(code):
         raise ValueError(f"not an NCIt code (C followed by digits): {code!r}")
 
 
+_MONTHLY = None   # monthly releases the API holds, read once per process from its metadata
+
+
 def _check_version(version):
+    """A version must look like '26.11e' AND be a monthly release the API lists. Weekly builds are refused."""
+    global _MONTHLY
     if not isinstance(version, str) or not VERSION.match(version):
         raise ValueError(f"not an NCIt version like '26.11e': {version!r}")
+    if _MONTHLY is None:
+        _MONTHLY = {v["version"] for v in versions() if v["monthly"]}
+    if version not in _MONTHLY:
+        raise VersionUnavailable(f"{version} is not a monthly NCIt release the API holds ({sorted(_MONTHLY)})")
 
 
 def _ok(status, data, code, path):
@@ -236,6 +261,8 @@ def _ok(status, data, code, path):
     if status == 200:
         return data
     if status == 404 and isinstance(data, dict):
+        if "version" in data or "terminology" in data:
+            raise NcitError(f"a 404 for {path} declared {data.get('terminology')!r} {data.get('version')!r}")
         msg = data.get("message")
         if data.get("status") == 404 and msg == f"{code} not found" and data.get("path") == f"/api/v1/{path}":
             raise NotFound(f"{code} is not in NCIt")
@@ -286,10 +313,20 @@ def concept(code, version, include="synonyms,definitions,properties"):
     _check_code(code); _check_version(version)
     path = f"concept/ncit_{version}/{code}"
     rec = _check_record(_ok(*_get(path, {"include": include}), code, path), code, version)
-    for s in rec.get("synonyms", []) if "synonyms" in include else []:
-        if not isinstance(s, dict) or not isinstance(s.get("name"), str) or not isinstance(s.get("source", ""), str):
-            raise NcitError(f"{code}: malformed synonym {str(s)[:100]}")
+    if "synonyms" in include:
+        _check_synonyms(rec)
     return rec
+
+
+def _check_synonyms(rec):
+    syns = rec.get("synonyms", [])
+    if not isinstance(syns, list):
+        raise NcitError(f"{rec.get('code')}: synonyms is not a list")
+    for s in syns:
+        # name and type always; source and termType when present (Display_Name rows carry neither).
+        if not (isinstance(s, dict) and all(isinstance(s.get(k), str) and s.get(k) for k in ("name", "type"))
+                and all(isinstance(s[k], str) and s[k] for k in ("source", "termType", "code") if k in s)):
+            raise NcitError(f"{rec.get('code')}: malformed synonym {str(s)[:100]}")
 
 
 def history(code, version):
@@ -308,48 +345,56 @@ def history(code, version):
             raise NcitError(f"{code}: malformed replacement code {rc!r}")
         if e["action"] in SUCCESSOR_ACTIONS and not (rc and CODE.match(rc)):
             raise NcitError(f"{code}: {e['action']} row without a valid successor code: {str(e)[:100]}")
-        # A survivor's history also lists the codes merged into it (code=old, replacementCode=this).
-        if e["code"] != code and rc != code:
-            raise NcitError(f"{code}: history entry for unrelated code {e['code']}")
+        # A survivor's history also lists the codes merged or split into it
+        # (code=old, replacementCode=this, action merge or split). Nothing else about another code.
+        if e["code"] != code and not (rc == code and e["action"] in SUCCESSOR_ACTIONS):
+            raise NcitError(f"{code}: history entry for unrelated code {e['code']}: {str(e)[:100]}")
     return rec
 
 
-def resolve(code, version, _seen=None):
+def resolve(code, version, _path=()):
     """Follow a code to the active concept(s) it now means, through merge and split history.
 
-    Returns {"code", "active", "status", "endpoints": [active codes], "path": [(from, action, to)]}.
-    status is "active", "replaced" (one or more active successors) or "retired" (no active
-    successor). Only merge and split rows are followed. Codes on "retire" rows are broader
-    concepts, not successors; they are returned in "retire_references" and never followed.
+    Returns {"code", "active", "status", "endpoints": [active codes], "path": [(from, action, to)],
+    "retire_references": [(code, action, reference)]}. status is "active", "replaced" (one or
+    more active successors) or "retired" (no active successor). Only merge and split rows are
+    followed. Codes on "retire" rows are broader concepts, not successors; they are returned in
+    "retire_references", for every code along the chain, and never followed.
     """
-    seen = set() if _seen is None else _seen
-    if code in seen:
-        raise NcitError(f"history loops back to {code}")
-    seen.add(code)
+    if code in _path:
+        raise NcitError(f"history loops back to {code} via {' -> '.join(_path)}")
     rec = history(code, version)
+    refs = [(code, e["action"], e["replacementCode"]) for e in rec["history"]
+            if e["code"] == code and e.get("replacementCode") and e["action"] not in SUCCESSOR_ACTIONS]
     if rec["active"]:
         return {"code": code, "active": True, "status": "active", "endpoints": [code], "path": [],
-                "retire_references": []}
-    reps, refs = {}, []
-    for e in rec["history"]:
-        rc = e.get("replacementCode")
-        if not rc or rc == code:   # rows about codes merged into this one name it as rc
-            continue
-        if e["action"] in SUCCESSOR_ACTIONS:
-            reps.setdefault(rc, []).append(e["action"])
-        else:
-            refs.append((e["action"], rc))
-    if not reps:
-        return {"code": code, "active": False, "status": "retired", "endpoints": [], "path": [],
                 "retire_references": refs}
+    reps, self_rows = {}, False
+    for e in rec["history"]:
+        if e["code"] == code and e["action"] in SUCCESSOR_ACTIONS:
+            if e["replacementCode"] == code:
+                # The survivor's side of a merge (C98862 lists "C98862 merge C98862"). Normal on an
+                # active concept; on a retired one with no other successor it explains nothing.
+                self_rows = True
+                continue
+            reps.setdefault(e["replacementCode"], []).append(e["action"])
+    if self_rows and not reps:
+        raise NcitError(f"{code} is retired, and its only merge or split row names itself")
     endpoints, path = [], []
     for rc, actions in reps.items():
-        sub = resolve(rc, version, seen)
-        path.append((code, "+".join(sorted(set(actions))), rc))
-        path += sub["path"]
+        sub = resolve(rc, version, _path + (code,))
+        step = (code, "+".join(sorted(set(actions))), rc)
+        if step not in path:
+            path.append(step)
+        for x in sub["path"]:
+            if x not in path:
+                path.append(x)
         for x in sub["endpoints"]:
             if x not in endpoints:
                 endpoints.append(x)
+        for x in sub["retire_references"]:
+            if x not in refs:
+                refs.append(x)
     return {"code": code, "active": False, "status": "replaced" if endpoints else "retired",
             "endpoints": endpoints, "path": path, "retire_references": refs}
 
@@ -360,7 +405,9 @@ def current(code, version):
     if len(r["endpoints"]) == 1:
         return r["endpoints"][0]
     if not r["endpoints"]:
-        raise NcitError(f"{code} is retired in {version} with no replacement recorded")
+        if r["path"]:
+            raise NcitError(f"{code} was merged or split ({r['path']}) but nothing it leads to is active in {version}")
+        raise NcitError(f"{code} is retired in {version} with no merge or split recorded")
     raise Ambiguous(f"{code} leads to {len(r['endpoints'])} active concepts: {r['endpoints']}", r["endpoints"])
 
 
@@ -382,12 +429,18 @@ def subset(code, version):
 def members(subset_code, version, page_size=1000):
     """Every member of a subset in the named release. Count must equal the reported total."""
     _check_code(subset_code); _check_version(version)
+    if not isinstance(page_size, int) or isinstance(page_size, bool) or page_size < 1:
+        raise ValueError(f"page_size must be a positive integer: {page_size!r}")
     out, seen, total, frm = [], set(), None, 0
     while True:
         status, data = _get("concept/search", {"terminology": f"ncit_{version}", "subset": subset_code,
                                                "include": "synonyms", "pageSize": page_size, "fromRecord": frm})
         if status != 200 or not isinstance(data, dict) or not isinstance(data.get("total"), int) or isinstance(data.get("total"), bool):
             raise NcitError(f"subset {subset_code}: bad search reply (HTTP {status})")
+        p = data.get("parameters")
+        if not isinstance(p, dict) or p.get("terminology") != [f"ncit_{version}"] or p.get("subset") != [subset_code] \
+                or p.get("fromRecord") != frm or p.get("pageSize") != page_size:
+            raise NcitError(f"subset {subset_code}: reply does not echo the request for ncit_{version} at {frm}: {str(p)[:160]}")
         if total is None:
             total = data["total"]
         elif data["total"] != total:
@@ -399,10 +452,12 @@ def members(subset_code, version, page_size=1000):
         if len(concepts) != expected:
             raise NcitError(f"subset {subset_code}: page at {frm} has {len(concepts)} rows, expected {expected}")
         for c in concepts:
-            if not isinstance(c, dict) or not CODE.match(str(c.get("code"))) or c.get("version") != version:
+            if not isinstance(c, dict) or not CODE.match(str(c.get("code"))) or c.get("terminology") != "ncit" \
+                    or c.get("version") != version:
                 raise NcitError(f"subset {subset_code}: bad member {str(c)[:100]}")
             if c["code"] in seen:
                 raise NcitError(f"subset {subset_code}: {c['code']} returned twice")
+            _check_synonyms(c)
             seen.add(c["code"]); out.append(c)
         if len(out) == total:
             return out
@@ -434,9 +489,12 @@ def export_subset(subset_code, version, path):
     sidecar JSON recording the NCIt version, the subset, the row count and the TSV's sha256.
     Written to temporary files and renamed into place only when complete."""
     sub = subset(subset_code, version)
+    cdisc = "CDISC" in sub["contributing_source"]
+    if cdisc and not sub["codelist"]:
+        raise NcitError(f"{subset_code}: a CDISC subset without one codelist short name; submission values would be guesses")
     rows = []
     for m in members(subset_code, version):
-        sv = submission_value(m, sub["codelist"]) if sub["codelist"] and "CDISC" in sub["contributing_source"] else ""
+        sv = submission_value(m, sub["codelist"]) if cdisc else ""
         rows.append((m["code"], m["name"], sv))
     rows.sort()
     buf = io.StringIO()
@@ -510,7 +568,7 @@ except n.Ambiguous as e:
 C3224 active -> ['C3224'] | path: [] | retire refs: []
 C100421 replaced -> ['C98862'] | path: [('C100421', 'merge', 'C98862')] | retire refs: []
 C157349 replaced -> ['C157350'] | path: [('C157349', 'merge', 'C157346'), ('C157346', 'merge', 'C157350')] | retire refs: []
-C12241 retired -> [] | path: [] | retire refs: [('retire', 'C13036')]
+C12241 retired -> [] | path: [] | retire refs: [('C12241', 'retire', 'C13036')]
 C158542 replaced -> ['C13456', 'C12552'] | path: [('C158542', 'merge', 'C13456'), ('C158542', 'merge', 'C12552')] | retire refs: []
 C158542 needs a choice: ['C13456', 'C12552']
 ```
@@ -592,9 +650,10 @@ between releases while codes stay fixed. For ontology cross-walks to MONDO, EFO 
 Runs in about 15 seconds.
 
 **Expect:**
-- *Invariants:* every reply names the requested code and release; failures, HTML pages,
-  truncated or malformed replies, unrelated history rows and short subset pages raise rather
-  than reading as "nothing found" (the stubbed cases).
+- *Invariants:* every reply names the requested code and release; weekly builds are refused;
+  failures, HTML pages, truncated or malformed replies, wrong-release replies (empty ones
+  included), unrelated history rows and short subset pages raise rather than reading as
+  "nothing found" (the stubbed cases).
 - *Observed values (26.11e, 2026-12-15):* C3224 is Melanoma, with CDISC preferred term
   `MELANOMA, MALIGNANT`; C100421 resolves through a merge to C98862, and C157349 through two
   merges to C157350; C12241 is retired with no successor and retire reference C13036; C158542
@@ -625,7 +684,8 @@ SUCCESSOR_ACTIONS = ("merge", "split")
 class _IPv4FirstHTTPS(http.client.HTTPSConnection):
     """The API host publishes IPv6 addresses that did not answer from the network this skill was
     tested on (2026-12-15); the default connection waits out each one before trying IPv4.
-    Try IPv4 addresses first, then the rest."""
+    Try IPv4 addresses first, then the rest. Used only when no proxy is configured, because a
+    proxied request must go through urllib's own CONNECT tunnel."""
     def connect(self):
         infos = socket.getaddrinfo(self.host, self.port, 0, socket.SOCK_STREAM)
         infos.sort(key=lambda a: a[0] != socket.AF_INET)
@@ -647,7 +707,14 @@ class _Handler(urllib.request.HTTPSHandler):
         return self.do_open(_IPv4FirstHTTPS, req, context=ssl.create_default_context())
 
 
-_OPENER = urllib.request.build_opener(_Handler)
+def _opener():
+    proxies = urllib.request.getproxies()
+    if proxies.get("https") or proxies.get("all"):
+        return urllib.request.build_opener()      # default path: honours the proxy tunnel
+    return urllib.request.build_opener(_Handler)
+
+
+_OPENER = _opener()
 
 
 class NcitError(Exception):
@@ -719,9 +786,18 @@ def _check_code(code):
         raise ValueError(f"not an NCIt code (C followed by digits): {code!r}")
 
 
+_MONTHLY = None   # monthly releases the API holds, read once per process from its metadata
+
+
 def _check_version(version):
+    """A version must look like '26.11e' AND be a monthly release the API lists. Weekly builds are refused."""
+    global _MONTHLY
     if not isinstance(version, str) or not VERSION.match(version):
         raise ValueError(f"not an NCIt version like '26.11e': {version!r}")
+    if _MONTHLY is None:
+        _MONTHLY = {v["version"] for v in versions() if v["monthly"]}
+    if version not in _MONTHLY:
+        raise VersionUnavailable(f"{version} is not a monthly NCIt release the API holds ({sorted(_MONTHLY)})")
 
 
 def _ok(status, data, code, path):
@@ -729,6 +805,8 @@ def _ok(status, data, code, path):
     if status == 200:
         return data
     if status == 404 and isinstance(data, dict):
+        if "version" in data or "terminology" in data:
+            raise NcitError(f"a 404 for {path} declared {data.get('terminology')!r} {data.get('version')!r}")
         msg = data.get("message")
         if data.get("status") == 404 and msg == f"{code} not found" and data.get("path") == f"/api/v1/{path}":
             raise NotFound(f"{code} is not in NCIt")
@@ -779,10 +857,20 @@ def concept(code, version, include="synonyms,definitions,properties"):
     _check_code(code); _check_version(version)
     path = f"concept/ncit_{version}/{code}"
     rec = _check_record(_ok(*_get(path, {"include": include}), code, path), code, version)
-    for s in rec.get("synonyms", []) if "synonyms" in include else []:
-        if not isinstance(s, dict) or not isinstance(s.get("name"), str) or not isinstance(s.get("source", ""), str):
-            raise NcitError(f"{code}: malformed synonym {str(s)[:100]}")
+    if "synonyms" in include:
+        _check_synonyms(rec)
     return rec
+
+
+def _check_synonyms(rec):
+    syns = rec.get("synonyms", [])
+    if not isinstance(syns, list):
+        raise NcitError(f"{rec.get('code')}: synonyms is not a list")
+    for s in syns:
+        # name and type always; source and termType when present (Display_Name rows carry neither).
+        if not (isinstance(s, dict) and all(isinstance(s.get(k), str) and s.get(k) for k in ("name", "type"))
+                and all(isinstance(s[k], str) and s[k] for k in ("source", "termType", "code") if k in s)):
+            raise NcitError(f"{rec.get('code')}: malformed synonym {str(s)[:100]}")
 
 
 def history(code, version):
@@ -801,48 +889,56 @@ def history(code, version):
             raise NcitError(f"{code}: malformed replacement code {rc!r}")
         if e["action"] in SUCCESSOR_ACTIONS and not (rc and CODE.match(rc)):
             raise NcitError(f"{code}: {e['action']} row without a valid successor code: {str(e)[:100]}")
-        # A survivor's history also lists the codes merged into it (code=old, replacementCode=this).
-        if e["code"] != code and rc != code:
-            raise NcitError(f"{code}: history entry for unrelated code {e['code']}")
+        # A survivor's history also lists the codes merged or split into it
+        # (code=old, replacementCode=this, action merge or split). Nothing else about another code.
+        if e["code"] != code and not (rc == code and e["action"] in SUCCESSOR_ACTIONS):
+            raise NcitError(f"{code}: history entry for unrelated code {e['code']}: {str(e)[:100]}")
     return rec
 
 
-def resolve(code, version, _seen=None):
+def resolve(code, version, _path=()):
     """Follow a code to the active concept(s) it now means, through merge and split history.
 
-    Returns {"code", "active", "status", "endpoints": [active codes], "path": [(from, action, to)]}.
-    status is "active", "replaced" (one or more active successors) or "retired" (no active
-    successor). Only merge and split rows are followed. Codes on "retire" rows are broader
-    concepts, not successors; they are returned in "retire_references" and never followed.
+    Returns {"code", "active", "status", "endpoints": [active codes], "path": [(from, action, to)],
+    "retire_references": [(code, action, reference)]}. status is "active", "replaced" (one or
+    more active successors) or "retired" (no active successor). Only merge and split rows are
+    followed. Codes on "retire" rows are broader concepts, not successors; they are returned in
+    "retire_references", for every code along the chain, and never followed.
     """
-    seen = set() if _seen is None else _seen
-    if code in seen:
-        raise NcitError(f"history loops back to {code}")
-    seen.add(code)
+    if code in _path:
+        raise NcitError(f"history loops back to {code} via {' -> '.join(_path)}")
     rec = history(code, version)
+    refs = [(code, e["action"], e["replacementCode"]) for e in rec["history"]
+            if e["code"] == code and e.get("replacementCode") and e["action"] not in SUCCESSOR_ACTIONS]
     if rec["active"]:
         return {"code": code, "active": True, "status": "active", "endpoints": [code], "path": [],
-                "retire_references": []}
-    reps, refs = {}, []
-    for e in rec["history"]:
-        rc = e.get("replacementCode")
-        if not rc or rc == code:   # rows about codes merged into this one name it as rc
-            continue
-        if e["action"] in SUCCESSOR_ACTIONS:
-            reps.setdefault(rc, []).append(e["action"])
-        else:
-            refs.append((e["action"], rc))
-    if not reps:
-        return {"code": code, "active": False, "status": "retired", "endpoints": [], "path": [],
                 "retire_references": refs}
+    reps, self_rows = {}, False
+    for e in rec["history"]:
+        if e["code"] == code and e["action"] in SUCCESSOR_ACTIONS:
+            if e["replacementCode"] == code:
+                # The survivor's side of a merge (C98862 lists "C98862 merge C98862"). Normal on an
+                # active concept; on a retired one with no other successor it explains nothing.
+                self_rows = True
+                continue
+            reps.setdefault(e["replacementCode"], []).append(e["action"])
+    if self_rows and not reps:
+        raise NcitError(f"{code} is retired, and its only merge or split row names itself")
     endpoints, path = [], []
     for rc, actions in reps.items():
-        sub = resolve(rc, version, seen)
-        path.append((code, "+".join(sorted(set(actions))), rc))
-        path += sub["path"]
+        sub = resolve(rc, version, _path + (code,))
+        step = (code, "+".join(sorted(set(actions))), rc)
+        if step not in path:
+            path.append(step)
+        for x in sub["path"]:
+            if x not in path:
+                path.append(x)
         for x in sub["endpoints"]:
             if x not in endpoints:
                 endpoints.append(x)
+        for x in sub["retire_references"]:
+            if x not in refs:
+                refs.append(x)
     return {"code": code, "active": False, "status": "replaced" if endpoints else "retired",
             "endpoints": endpoints, "path": path, "retire_references": refs}
 
@@ -853,7 +949,9 @@ def current(code, version):
     if len(r["endpoints"]) == 1:
         return r["endpoints"][0]
     if not r["endpoints"]:
-        raise NcitError(f"{code} is retired in {version} with no replacement recorded")
+        if r["path"]:
+            raise NcitError(f"{code} was merged or split ({r['path']}) but nothing it leads to is active in {version}")
+        raise NcitError(f"{code} is retired in {version} with no merge or split recorded")
     raise Ambiguous(f"{code} leads to {len(r['endpoints'])} active concepts: {r['endpoints']}", r["endpoints"])
 
 
@@ -875,12 +973,18 @@ def subset(code, version):
 def members(subset_code, version, page_size=1000):
     """Every member of a subset in the named release. Count must equal the reported total."""
     _check_code(subset_code); _check_version(version)
+    if not isinstance(page_size, int) or isinstance(page_size, bool) or page_size < 1:
+        raise ValueError(f"page_size must be a positive integer: {page_size!r}")
     out, seen, total, frm = [], set(), None, 0
     while True:
         status, data = _get("concept/search", {"terminology": f"ncit_{version}", "subset": subset_code,
                                                "include": "synonyms", "pageSize": page_size, "fromRecord": frm})
         if status != 200 or not isinstance(data, dict) or not isinstance(data.get("total"), int) or isinstance(data.get("total"), bool):
             raise NcitError(f"subset {subset_code}: bad search reply (HTTP {status})")
+        p = data.get("parameters")
+        if not isinstance(p, dict) or p.get("terminology") != [f"ncit_{version}"] or p.get("subset") != [subset_code] \
+                or p.get("fromRecord") != frm or p.get("pageSize") != page_size:
+            raise NcitError(f"subset {subset_code}: reply does not echo the request for ncit_{version} at {frm}: {str(p)[:160]}")
         if total is None:
             total = data["total"]
         elif data["total"] != total:
@@ -892,10 +996,12 @@ def members(subset_code, version, page_size=1000):
         if len(concepts) != expected:
             raise NcitError(f"subset {subset_code}: page at {frm} has {len(concepts)} rows, expected {expected}")
         for c in concepts:
-            if not isinstance(c, dict) or not CODE.match(str(c.get("code"))) or c.get("version") != version:
+            if not isinstance(c, dict) or not CODE.match(str(c.get("code"))) or c.get("terminology") != "ncit" \
+                    or c.get("version") != version:
                 raise NcitError(f"subset {subset_code}: bad member {str(c)[:100]}")
             if c["code"] in seen:
                 raise NcitError(f"subset {subset_code}: {c['code']} returned twice")
+            _check_synonyms(c)
             seen.add(c["code"]); out.append(c)
         if len(out) == total:
             return out
@@ -927,9 +1033,12 @@ def export_subset(subset_code, version, path):
     sidecar JSON recording the NCIt version, the subset, the row count and the TSV's sha256.
     Written to temporary files and renamed into place only when complete."""
     sub = subset(subset_code, version)
+    cdisc = "CDISC" in sub["contributing_source"]
+    if cdisc and not sub["codelist"]:
+        raise NcitError(f"{subset_code}: a CDISC subset without one codelist short name; submission values would be guesses")
     rows = []
     for m in members(subset_code, version):
-        sv = submission_value(m, sub["codelist"]) if sub["codelist"] and "CDISC" in sub["contributing_source"] else ""
+        sv = submission_value(m, sub["codelist"]) if cdisc else ""
         rows.append((m["code"], m["name"], sv))
     rows.sort()
     buf = io.StringIO()
@@ -957,7 +1066,7 @@ def export_subset(subset_code, version, path):
 PY
 cat > try_it.py <<'PY'
 """Try it: live checks against the current monthly NCIt, then stubbed failure cases."""
-import io, json, os, hashlib, time
+import io, json, os, hashlib, signal, time
 import ncit_api as n
 
 passed = 0
@@ -982,6 +1091,13 @@ def raises(exc, fn, what, text=None):
         raise SystemExit(f"FAIL: {what}: raised {type(e).__name__}, wanted {exc.__name__}: {e}")
     raise SystemExit(f"FAIL: {what}: nothing raised")
 
+def value(fn, what):
+    """Run fn; any exception is a named failure, not a crash."""
+    try:
+        return fn()
+    except Exception as e:
+        raise SystemExit(f"FAIL: {what}: raised {type(e).__name__}: {e}")
+
 # ---- live -----------------------------------------------------------------
 v = n.current_monthly()
 ok(bool(n.VERSION.match(v)), f"current monthly release is a version string ({v})")
@@ -997,7 +1113,7 @@ ok(r["status"] == "replaced" and r["endpoints"] == ["C98862"] and r["path"] == [
 r = n.resolve("C157349", v)
 ok(r["endpoints"] == ["C157350"] and len(r["path"]) == 2, "C157349 resolves through two merges to C157350")
 r = n.resolve("C12241", v)
-ok(r["status"] == "retired" and r["endpoints"] == [] and ("retire", "C13036") in r["retire_references"],
+ok(r["status"] == "retired" and r["endpoints"] == [] and ("C12241", "retire", "C13036") in r["retire_references"],
    "C12241 is retired with no successor; its retire reference C13036 is reported, not followed")
 e = raises(n.Ambiguous, lambda: n.current("C158542", v), "C158542 merged into two concepts: current() is Ambiguous")
 ok(sorted(e.endpoints) == ["C12552", "C13456"], "the two successors are C12552 and C13456")
@@ -1016,6 +1132,9 @@ ok(meta["rows"] == 4 and meta["version"] == v and hashlib.sha256(data).hexdigest
 ok(b"C17998\tUnknown\tU\n" in data and b"C16576\tFemale\tF\n" in data, "export carries the SDTM-SEX submission values")
 
 # ---- stubbed failures: the HTTP boundary --------------------------------------
+def _timeout(sig, frame):
+    raise SystemExit("FAIL: the stubbed phase did not finish within 120 s (a loop that never ends)")
+signal.signal(signal.SIGALRM, _timeout); signal.alarm(120)
 real_open, real_sleep = n._OPENER.open, time.sleep
 n.time.sleep = lambda s: None
 
@@ -1051,6 +1170,8 @@ serve(Fake(200, b'{"a":NaN}'))
 raises(n.NcitError, lambda: n._get("x"), "NaN in JSON is refused", "non-standard")
 serve(*[Fake(503, b'{"error":"busy"}')] * 3)
 raises(n.NcitError, lambda: n._get("x"), "repeated 5xx is retried, then a failure", "HTTP 503")
+serve(Fake(503, b'{"error":"busy"}'), Fake(502, b'{"error":"busy"}'), Fake(200, b'{"a":1}'))
+ok(value(lambda: n._get("x"), "a 5xx is retried") == (200, {"a": 1}), "a 5xx is retried and a later 200 is used")
 serve(Fake(200, b"x" * 10, length=None))
 n.MAX_BYTES, keep = 5, n.MAX_BYTES
 raises(n.NcitError, lambda: n._get("x"), "a reply over the byte cap is refused", "over")
@@ -1067,6 +1188,7 @@ def routes(table):
         raise AssertionError(f"unexpected request {path} {params}")
     n._get = get
 V = "26.11e"
+n._MONTHLY = {"26.11e", "26.10d"}
 def rec(code, active=True, version=V, history=None, **kw):
     d = {"code": code, "name": "N " + code, "terminology": "ncit", "version": version, "active": active}
     if history is not None: d["history"] = history
@@ -1081,6 +1203,21 @@ routes({p: (404, {"status": 404, "message": "C1 not found", "path": f"/api/v1/{p
 raises(n.NotFound, lambda: n.concept("C1", V, include="minimal"), "the exact not-found reply is NotFound")
 routes({p: (404, {"status": 404, "message": "Not Found", "path": f"/api/v1/{p}"})})
 raises(n.NcitError, lambda: n.concept("C1", V, include="minimal"), "any other 404 is a failure, not NotFound", "HTTP 404")
+routes({p: (404, {"status": 404, "message": "C1 not found", "path": f"/api/v1/{p}", "version": "26.10d"})})
+raises(n.NcitError, lambda: n.concept("C1", V, include="minimal"), "a 404 declaring another release is not NotFound", "declared")
+routes({p: (404, {"status": 404, "message": "Terminology not found = ncit_26.11e", "path": f"/api/v1/{p}"})})
+raises(n.VersionUnavailable, lambda: n.concept("C1", V, include="minimal"), "the API's unloaded-release reply is VersionUnavailable")
+routes({})
+raises(n.VersionUnavailable, lambda: n.concept("C1", "26.12a", include="minimal"), "a weekly build is refused before any request")
+raises(ValueError, lambda: n.concept("C1", "26.11", include="minimal"), "a malformed version is refused before any request")
+routes({p: (200, rec("C1", synonyms={}))})
+raises(n.NcitError, lambda: n.concept("C1", V), "a synonym container that is not a list is refused", "not a list")
+routes({p: (200, rec("C1", synonyms=[{"name": "X", "source": "NCI", "termType": "PT"}]))})
+raises(n.NcitError, lambda: n.concept("C1", V), "a synonym without a type is refused", "malformed synonym")
+routes({p: (200, rec("C1", synonyms=[{"name": "X", "type": "FULL_SYN", "source": "", "termType": "PT"}]))})
+raises(n.NcitError, lambda: n.concept("C1", V), "a synonym with an empty source is refused", "malformed synonym")
+routes({p: (200, rec("C1", synonyms=[{"name": None, "type": "FULL_SYN", "source": "CDISC", "termType": "PT"}]))})
+raises(n.NcitError, lambda: n.concept("C1", V), "a CDISC preferred term with no name is refused", "malformed synonym")
 routes({p: (404, {"status": 404, "message": "C1 not found", "path": "/api/v1/elsewhere"})})
 raises(n.NcitError, lambda: n.concept("C1", V, include="minimal"), "a not-found naming another path is a failure", "HTTP 404")
 raises(ValueError, lambda: n.concept("c3224", V), "a malformed code is refused before any request")
@@ -1096,7 +1233,24 @@ e = raises(n.Ambiguous, lambda: n.current("C1", V), "a split into two active con
 ok(e.endpoints == ["C2", "C3"], "both split successors are listed")
 routes({H("C1"): (200, rec("C1", False, history=[{"code": "C1", "action": "retire", "replacementCode": "C9"}]))})
 r = n.resolve("C1", V)
-ok(r["status"] == "retired" and r["retire_references"] == [("retire", "C9")], "a retire reference is reported, never followed")
+ok(r["status"] == "retired" and r["retire_references"] == [("C1", "retire", "C9")], "a retire reference is reported, never followed")
+routes({H("C1"): (200, rec("C1", False, history=[{"code": "C1", "action": "split", "replacementCode": "C2"},
+                                                 {"code": "C1", "action": "split", "replacementCode": "C3"}])),
+        H("C2"): (200, rec("C2", False, history=[{"code": "C2", "action": "merge", "replacementCode": "C4"}])),
+        H("C3"): (200, rec("C3", False, history=[{"code": "C3", "action": "merge", "replacementCode": "C4"}])),
+        H("C4"): (200, rec("C4", history=[]))})
+ok(value(lambda: n.current("C1", V), "converging branches") == "C4", "a split whose branches merge back into one concept resolves to it")
+routes({H("C1"): (200, rec("C1", False, history=[{"code": "C1", "action": "merge", "replacementCode": "C1"}]))})
+raises(n.NcitError, lambda: n.resolve("C1", V), "a retired code whose only merge names itself is refused", "names itself")
+routes({H("C5"): (200, rec("C5", True, history=[{"code": "C5", "action": "merge", "replacementCode": "C5"}]))})
+ok(n.resolve("C5", V)["endpoints"] == ["C5"], "an active survivor's own merge row is allowed")
+routes({H("C2"): (200, rec("C2", True, history=[{"code": "C3", "action": "retire", "replacementCode": "C2"}]))})
+raises(n.NcitError, lambda: n.history("C2", V), "another code's retire row is refused", "unrelated")
+routes({H("C2"): (200, rec("C2", False, history=[{"code": "C2", "action": "merge", "replacementCode": "C4"}])),
+        H("C4"): (200, rec("C4", False, history=[{"code": "C4", "action": "retire", "replacementCode": "ROOT"}]))})
+r = n.resolve("C2", V)
+ok(r["status"] == "retired" and r["retire_references"] == [("C4", "retire", "ROOT")], "retire references along a chain are kept")
+raises(n.NcitError, lambda: n.current("C2", V), "a merge into a dead end says it was merged", "merged or split")
 routes({H("C1"): (200, rec("C1", False, history=[{"code": "C1", "action": "merge"}]))})
 raises(n.NcitError, lambda: n.resolve("C1", V), "a merge row with no successor is refused", "without a valid successor")
 routes({H("C1"): (200, rec("C1", False, history=[{"code": "C5", "action": "merge", "replacementCode": "C6"}]))})
@@ -1107,21 +1261,40 @@ ok(n.history("C2", V)["history"][0]["code"] == "C1", "a survivor's history may l
 def S(frm, page=1000):
     return ("concept/search", tuple(sorted({"terminology": f"ncit_{V}", "subset": "C7", "include": "synonyms",
                                              "pageSize": str(page), "fromRecord": str(frm)}.items())))
-def m_(code, version=V): return {"code": code, "name": code, "version": version}
-routes({S(0, 2): (200, {"total": 3, "concepts": [m_("C1"), m_("C2")]}), S(2, 2): (200, {"total": 3, "concepts": []})})
+def m_(code, version=V, term="ncit"): return {"code": code, "name": code, "terminology": term, "version": version, "synonyms": []}
+def SR(total, concepts, frm, page=2, version=V):
+    d = {"total": total, "parameters": {"terminology": [f"ncit_{version}"], "subset": ["C7"], "fromRecord": frm, "pageSize": page}}
+    if concepts is not None: d["concepts"] = concepts
+    return (200, d)
+routes({S(0, 2): SR(3, [m_("C1"), m_("C2")], 0), S(2, 2): SR(3, [], 2)})
 raises(n.NcitError, lambda: n.members("C7", V, page_size=2), "a subset that ends early is refused", "expected 1")
-routes({S(0, 2): (200, {"total": 3, "concepts": [m_("C1"), m_("C2")]}), S(2, 2): (200, {"total": 3, "concepts": [m_("C2")]})})
+routes({S(0, 2): SR(3, [m_("C1"), m_("C2")], 0), S(2, 2): SR(3, [m_("C2")], 2)})
 raises(n.NcitError, lambda: n.members("C7", V, page_size=2), "a member returned twice is refused", "twice")
-routes({S(0, 2): (200, {"total": 3, "concepts": [m_("C1"), m_("C2")]}), S(2, 2): (200, {"total": 4, "concepts": [m_("C3"), m_("C4")]})})
+routes({S(0, 2): SR(3, [m_("C1"), m_("C2")], 0), S(2, 2): SR(4, [m_("C3"), m_("C4")], 2)})
 raises(n.NcitError, lambda: n.members("C7", V, page_size=2), "a total that changes mid-walk is refused", "total changed")
-routes({S(0, 2): (200, {"total": 2, "concepts": [m_("C1"), m_("C2", "26.10d")]})})
+routes({S(0, 2): SR(2, [m_("C1"), m_("C2", "26.10d")], 0)})
 raises(n.NcitError, lambda: n.members("C7", V, page_size=2), "a member from another release is refused", "bad member")
-routes({S(0, 2): (200, {"total": 2, "concepts": [m_("C1"), m_("C2"), m_("C3")]})})
+routes({S(0, 2): SR(2, [m_("C1"), m_("C2"), m_("C3")], 0)})
 raises(n.NcitError, lambda: n.members("C7", V, page_size=2), "an over-full page is refused", "expected 2")
-routes({S(0, 2): (200, {"total": True, "concepts": []})})
+routes({S(0, 2): (200, {"total": True, "concepts": [], "parameters": SR(0, None, 0)[1]["parameters"]})})
 raises(n.NcitError, lambda: n.members("C7", V, page_size=2), "a non-integer total is refused", "bad search reply")
-routes({S(0, 2): (200, {"total": 3, "concepts": [m_("C1"), m_("C2")]}), S(2, 2): (200, {"total": 3, "concepts": [m_("C3")]})})
+routes({S(0, 2): SR(3, [m_("C1"), m_("C2")], 0), S(2, 2): SR(3, [m_("C3")], 2)})
 ok([x["code"] for x in n.members("C7", V, page_size=2)] == ["C1", "C2", "C3"], "a two-page subset is walked to its total")
+routes({S(0, 2): SR(0, None, 0, version="26.10d")})
+raises(n.NcitError, lambda: n.members("C7", V, page_size=2), "an empty reply for another release is not an empty subset", "does not echo")
+routes({S(0, 2): (200, {"total": 0})})
+raises(n.NcitError, lambda: n.members("C7", V, page_size=2), "an empty reply with no echo of the request is refused", "does not echo")
+routes({S(0, 2): SR(2, [m_("C1"), m_("C2", term="go")], 0)})
+raises(n.NcitError, lambda: n.members("C7", V, page_size=2), "a member from another terminology is refused", "bad member")
+routes({S(0, 2): SR(1, [dict(m_("C1"), synonyms=[{"name": "A", "type": "FULL_SYN", "source": 7}])], 0)})
+raises(n.NcitError, lambda: n.members("C7", V, page_size=2), "a member with a malformed synonym is refused", "malformed synonym")
+routes({})
+raises(ValueError, lambda: n.members("C7", V, page_size=0), "a page size of 0 is refused before any request")
+syn2 = [{"name": "SDTM-A", "type": "FULL_SYN", "source": "NCI", "termType": "AB"}, {"name": "SDTM-B", "type": "FULL_SYN", "source": "NCI", "termType": "AB"}]
+routes({(p, (("include", "synonyms,properties"),)): (200, rec("C1", synonyms=syn2, properties=[
+    {"type": "Publish_Value_Set", "value": "Yes"}, {"type": "Contributing_Source", "value": "CDISC"}]))})
+raises(n.NcitError, lambda: n.export_subset("C1", V, "never.tsv"), "a CDISC subset with two codelist names is not exported", "without one codelist")
+ok(not os.path.exists("never.tsv"), "...and nothing is written")
 
 routes({(p, (("include", "synonyms,properties"),)): (200, rec("C1", synonyms=[], properties=[{"type": "Publish_Value_Set", "value": "No"}]))})
 raises(n.NcitError, lambda: n.subset("C1", V), "a concept that is not a published subset is refused", "not a published subset")
@@ -1139,14 +1312,17 @@ routes({("metadata/terminologies", (("terminology", "ncit"),)): (200, [
     {"terminology": "ncit", "version": "26.11e", "tags": {"monthly": "true"}, "latest": True},
     {"terminology": "ncit", "version": "26.10d", "tags": {"monthly": "true"}, "latest": True}])})
 raises(n.NcitError, lambda: n.current_monthly(), "two current monthly releases are refused", "expected one")
+signal.alarm(0)
 n._get, n.time.sleep = real_get, real_sleep
 print(f"all {passed} checks passed")
 PY
 python3 try_it.py
 ```
 
-The last line printed is `all 49 checks passed`. Each of the helper's 28 checks was removed in
-turn on 2026-12-15, and Try it failed for every one.
+The last line printed is `all 71 checks passed`. Each of 41 single-check mutations of the
+helper made Try it fail at a named check on 2026-12-15. A run that hangs counts as a failure of
+the test, not a pass: the stubbed phase stops itself after 120 seconds. The IPv4-first
+connection and the proxy switch are not covered by a mutation.
 
 ## Sources
 
