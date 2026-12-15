@@ -58,9 +58,14 @@ Four facts measured on 2026-12-15, which the helper relies on:
    the declared unit, must equal `s_min` (within 0.001, since `s_min` is rounded to three
    decimals). A start that fits only the other unit is refused. At the far end the file may run
    past `s_max`, because the entry's range can be shorter than the measured curve (SASDRE6); a
-   file that stops well short of `s_max` is refused as truncated. Of 79 entries' curves checked on
+   file that stops well short of `s_max` is refused as truncated. Some files also name their q
+   unit in a column header (SASDGW8 has `q(1/A)`, SASDCN8 `q(A-1)`). The helper reads that too:
+   it must agree with a passing range check, and it decides when the range cannot. Of 79 entries' curves checked on
    2026-12-15, 75 matched at both ends, 1 matched at the start with the entry's range ending
    before the file (SASDRE6), and 3 lipid temperature series give no range to check; none failed.
+   Six of the 79 name their unit in a header, all `1/A` and all agreeing with the range. The three
+   lipid series have neither a range nor a header unit, so their unit is SASBDB's declaration
+   alone: the helper saves them marked unverified and will not convert their q.
 3. **Model fits have their own unit.** Each fit's `fit_unit` can differ from the entry's: both
    fits of SASDA52 are in `1/A` while its curve is in `1/nm`. Read `fit_unit` for every fit file.
 4. **Rg and Dmax are in nm, MW in kDa and the Porod volume in nm³**, as SASBDB's entry pages
@@ -90,9 +95,10 @@ like the rest.
 accession with no entries both come back as `500` with an HTML error page, the same reply as a
 real server failure. So:
 
-- **Not found** needs two things: the code is missing from the complete list of published codes
-  (`/rest-api/entry/codes/all/`), and its summary then answers 500. A code missing from the list
-  whose summary is served is returned, since the list could lag behind.
+- **Not found** needs two things: the summary answers 500, and the code is missing from a freshly
+  re-read list of published codes (`/rest-api/entry/codes/all/`). A listed code whose summary
+  answers 500 raises `NoAnswer`. A code missing from the list whose summary is served is
+  returned, since the list could lag behind.
 - **A UniProt lookup that answers 500 is `NoAnswer`**, never "no entries": the reply cannot
   distinguish them. There is no reverse lookup by PDB code.
 - **Each UniProt hit is checked against its own summary**: the lookup row must say `Published`,
@@ -141,6 +147,8 @@ def _read(resp, url, limit):
     final = urllib.parse.urlsplit(resp.geturl())
     if final.scheme != "https" or final.hostname != "www.sasbdb.org":
         raise SasbdbError(f"{url}: redirected off SASBDB to {resp.geturl()}")
+    if final.path != urllib.parse.urlsplit(url).path:
+        raise SasbdbError(f"{url}: redirected to a different resource, {resp.geturl()}")
     clen = resp.headers.get("Content-Length")
     if clen is not None and (not clen.isdigit() or int(clen) > limit):
         raise SasbdbError(f"{url}: Content-Length {clen!r} is invalid or over {limit} bytes")
@@ -180,6 +188,10 @@ def _bad_constant(name):
 
 def _json(url):
     status, ctype, body, _ = _fetch(url, MAX_JSON)
+    return _parse_json(url, status, ctype, body)
+
+
+def _parse_json(url, status, ctype, body):
     if status != 200:
         raise SasbdbError(f"{url}: HTTP {status}")
     if ctype.split(";")[0].strip() != "application/json":
@@ -201,10 +213,10 @@ def _num(v, field):
 _codes = None
 
 
-def codes():
-    """All published entry codes, as {code: status}. Fetched once per process and checked."""
+def codes(refresh=False):
+    """All published entry codes, as {code: status}. Fetched once per process (or on refresh) and checked."""
     global _codes
-    if _codes is None:
+    if _codes is None or refresh:
         data = _json(f"{BASE}/rest-api/entry/codes/all/")
         out = {}
         for item in data if isinstance(data, list) else [data]:
@@ -244,13 +256,14 @@ def entry(code):
     """One entry's summary, with units and methods made explicit."""
     code = _code(code)
     url = f"{BASE}/rest-api/entry/summary/{code}/"
-    if code not in codes():
-        # SASBDB answers an unknown code with HTTP 500; confirm before saying NotFound
-        status, _, _, _ = _fetch(url, MAX_JSON)
-        if status == 500:
-            raise NotFound(f"{code} is not among SASBDB's {len(codes())} published entries, "
-                           "and its summary answers 500")
-    d = _json(url)
+    status, ctype, body, _ = _fetch(url, MAX_JSON)
+    if status == 500:
+        # SASBDB answers an unknown code and a failing lookup alike; decide from a fresh code list
+        if code in codes(refresh=True):
+            raise NoAnswer(f"{code} is a published entry, but its summary answered 500")
+        raise NotFound(f"{code} is not among SASBDB's {len(codes())} published entries, "
+                       "and its summary answers 500")
+    d = _parse_json(url, status, ctype, body)
     if not isinstance(d, dict) or d.get("code") != code:
         raise SasbdbError(f"asked for {code}, got {d.get('code') if isinstance(d, dict) else d!r}")
     unit = d.get("angular_unit")
@@ -393,7 +406,9 @@ def parse_curve(text):
         raise SasbdbError("q column has a negative or non-finite value")
     if any(b < a for a, b in zip(qs, qs[1:])):
         raise SasbdbError("q decreases: not a single scattering curve")
+    first = main[0][0]
     stats = {
+        "header_unit": header_unit("\n".join(line for n, line, _ in lines if n < first)),
         "tied_q": sum(1 for a, b in zip(qs, qs[1:]) if a == b),
         "nonfinite_intensity": sum(1 for r in rows if not math.isfinite(r[1])),
         "nonfinite_other": sum(1 for r in rows if not all(math.isfinite(v) for v in r[2:])),
@@ -401,6 +416,23 @@ def parse_curve(text):
     if stats["nonfinite_intensity"] == len(rows):
         raise SasbdbError("every intensity is NaN or inf")
     return rows, stats
+
+
+_UNIT_WORDS = {
+    "1/A": r"1/a|a-1|a\^-1|1/å|å-1|å\^-1|1/angstrom|angstrom-1|angstrom\^-1",
+    "1/nm": r"1/nm|nm-1|nm\^-1",
+}
+
+
+def header_unit(header):
+    """The q unit a file's own header declares for its q column, e.g. 'q(1/A)' or 'q(A-1)'; None if none."""
+    found = set()
+    for unit, words in _UNIT_WORDS.items():
+        if re.search(r"\b[qs]\s*[\(\[]\s*(?:" + words + r")\s*[\)\]]", header.lower()):
+            found.add(unit)
+    if len(found) > 1:
+        raise SasbdbError(f"the file header declares conflicting q units {sorted(found)}")
+    return found.pop() if found else None
 
 
 def _check_units(e, rows):
@@ -431,6 +463,32 @@ def _check_units(e, rows):
                       f"{smax}: the file looks truncated")
 
 
+def determine_unit(e, rows, from_header):
+    """(unit, source, note): the q unit of this curve and what established it.
+
+    The entry's s range decides when it can; a file header that disagrees with a passing range
+    check is an error. When the range cannot decide, the header decides. With neither, the
+    entry's angular_unit stands, marked unverified."""
+    note = _check_units(e, rows)
+    declared = e["angular_unit"]
+    if note.startswith("consistent"):
+        if from_header and from_header != declared:
+            raise SasbdbError(f"{e['code']}: the file header says q is in {from_header}, but the curve "
+                              f"fits the entry's range in {declared}")
+        return declared, "the entry's s range" + (" and the file header" if from_header else ""), note
+    if from_header:
+        return from_header, "the file header (the entry's s range could not decide)", note
+    return declared, "declared only, unverified", note
+
+
+def q_in_nm(rows, meta):
+    """q converted to nm^-1; refused unless the unit was established by the s range or the file header."""
+    if meta["unit_source"] == "declared only, unverified":
+        raise SasbdbError(f"{meta['code']}: the q unit is SASBDB's declaration alone; not converting it")
+    f = TO_NM[meta["unit"]]
+    return [r[0] * f for r in rows]
+
+
 def _sha256(data):
     return hashlib.sha256(data).hexdigest()
 
@@ -453,12 +511,13 @@ CURVE_TYPES = {"application/octet-stream", "text/plain"}
 def _verify(e, url, data, headers):
     """Parse and check a curve's bytes; return (rows, sidecar) built from this check alone."""
     rows, stats = parse_curve(data.decode("latin-1"))
-    check = _check_units(e, rows)
-    f = TO_NM[e["angular_unit"]]
+    unit, source, check = determine_unit(e, rows, stats["header_unit"])
+    f = TO_NM[unit]
     meta = {
         "code": e["code"], "url": url, "size": len(data), "sha256": _sha256(data),
         "etag": headers.get("ETag"), "http_last_modified": headers.get("Last-Modified"),
-        "entry_last_modified": e["last_modified"], "angular_unit": e["angular_unit"],
+        "entry_last_modified": e["last_modified"], "entry_angular_unit": e["angular_unit"],
+        "unit": unit, "unit_source": source,
         "points": len(rows), "columns": len(rows[0]), **stats,
         "q_range_file_unit": [rows[0][0], rows[-1][0]],
         "q_range_nm": [rows[0][0] * f, rows[-1][0] * f],
@@ -514,16 +573,22 @@ What each function returns, and what it refuses:
   code, a status other than `Published`, or fewer than 5,500 entries.
 - `entry(code)` returns one entry with units and methods made explicit (`rg_nm`, `dmax_nm`,
   `mw_kda` as a list of `{method, kda}`, `porod_volume_nm3`, `s_range_nm`, `molecules`, `fits`).
-  It raises `NotFound` only when the code is missing from the list and its summary answers 500.
+  When the summary answers 500 it re-reads the code list: a code in the fresh list raises
+  `NoAnswer`, and only a code missing from it raises `NotFound`.
   A reply that isn't a JSON record for that same code raises `SasbdbError`. So do an unknown
   `angular_unit` or `fit_unit`, a missing sample or molecule list, a malformed `fits`, `models`
   or `pdb_link`, a malformed UniProt accession or PDB code, a repeated JSON key, and a NaN,
   overflowing or text value where a number belongs.
 - `uniprot_entries(accession)` returns the entry codes naming that accession, each confirmed
   against its own summary. It raises `NoAnswer` on SASBDB's 500.
-- `curve(code, dest)` downloads the entry's own curve file (its URL must be
+- `curve(code, dest)` downloads the entry's own curve file (its URL, and any redirect, must be
   `…/intensities_files/CODE.dat`, `.txt` or `.csv`, served as a data file, not HTML), parses it,
-  checks the unit, and only then writes it and `….sidecar.json`, each through a temporary file.
+  establishes the q unit, and only then writes it and `….sidecar.json`, each through a temporary
+  file. The sidecar's `unit` and `unit_source` say how the unit was established: by the entry's
+  s range, by the file's own header (`q(1/A)`, `q(A-1)`, `q (1/nm)`), or by both. A header that
+  disagrees with a passing range check is refused. With neither, the unit is SASBDB's
+  declaration alone, marked `declared only, unverified`.
+- `q_in_nm(rows, meta)` converts q to nm⁻¹, and refuses when the unit is unverified.
   A cached copy is reused only if its sha256, URL and entry `last_modified` match the sidecar;
   its sidecar is then rebuilt from the current checks. A malformed sidecar means a fresh download.
 - `parse_curve(text)` takes the one block of numeric rows (2 to 4 columns, 10 or more rows) and
@@ -608,16 +673,17 @@ import os
 import sasbdb as s
 
 rows, meta = s.curve("SASDGW8", "sasbdb_files")
-f = s.TO_NM[meta["angular_unit"]]
-print(meta["points"], "points | q", meta["q_range_file_unit"], meta["angular_unit"], "=", meta["q_range_nm"], "nm^-1")
+print(meta["points"], "points | q", meta["q_range_file_unit"], meta["unit"], "=", meta["q_range_nm"], "nm^-1")
+print("unit from", meta["unit_source"])
 print(meta["unit_check"], "| tied q:", meta["tied_q"], "| NaN/inf intensities:", meta["nonfinite_intensity"])
 header = ["q_per_nm", "intensity", "error"][: len(rows[0])]
 header += [f"column_{i + 1}" for i in range(len(header), len(rows[0]))]
+q_nm = s.q_in_nm(rows, meta)  # refuses a unit that nothing confirmed
 with open("sasbdb_files/SASDGW8_q_per_nm.tsv", "w", newline="") as out:
     w = csv.writer(out, delimiter="\t")
     w.writerow(header)
-    for r in rows:
-        w.writerow([r[0] * f, *r[1:]])
+    for q, r in zip(q_nm, rows):
+        w.writerow([q, *r[1:]])
 print(sorted(os.listdir("sasbdb_files")))
 ```
 
@@ -625,6 +691,7 @@ Output on 2026-12-15:
 
 ```text
 1650 points | q [0.003, 0.37] 1/A = [0.03, 3.7] nm^-1
+unit from the entry's s range and the file header
 consistent at both ends | tied q: 0 | NaN/inf intensities: 0
 ['SASDGW8.dat', 'SASDGW8.dat.sidecar.json', 'SASDGW8_q_per_nm.tsv']
 ```
@@ -692,6 +759,8 @@ def _read(resp, url, limit):
     final = urllib.parse.urlsplit(resp.geturl())
     if final.scheme != "https" or final.hostname != "www.sasbdb.org":
         raise SasbdbError(f"{url}: redirected off SASBDB to {resp.geturl()}")
+    if final.path != urllib.parse.urlsplit(url).path:
+        raise SasbdbError(f"{url}: redirected to a different resource, {resp.geturl()}")
     clen = resp.headers.get("Content-Length")
     if clen is not None and (not clen.isdigit() or int(clen) > limit):
         raise SasbdbError(f"{url}: Content-Length {clen!r} is invalid or over {limit} bytes")
@@ -731,6 +800,10 @@ def _bad_constant(name):
 
 def _json(url):
     status, ctype, body, _ = _fetch(url, MAX_JSON)
+    return _parse_json(url, status, ctype, body)
+
+
+def _parse_json(url, status, ctype, body):
     if status != 200:
         raise SasbdbError(f"{url}: HTTP {status}")
     if ctype.split(";")[0].strip() != "application/json":
@@ -752,10 +825,10 @@ def _num(v, field):
 _codes = None
 
 
-def codes():
-    """All published entry codes, as {code: status}. Fetched once per process and checked."""
+def codes(refresh=False):
+    """All published entry codes, as {code: status}. Fetched once per process (or on refresh) and checked."""
     global _codes
-    if _codes is None:
+    if _codes is None or refresh:
         data = _json(f"{BASE}/rest-api/entry/codes/all/")
         out = {}
         for item in data if isinstance(data, list) else [data]:
@@ -795,13 +868,14 @@ def entry(code):
     """One entry's summary, with units and methods made explicit."""
     code = _code(code)
     url = f"{BASE}/rest-api/entry/summary/{code}/"
-    if code not in codes():
-        # SASBDB answers an unknown code with HTTP 500; confirm before saying NotFound
-        status, _, _, _ = _fetch(url, MAX_JSON)
-        if status == 500:
-            raise NotFound(f"{code} is not among SASBDB's {len(codes())} published entries, "
-                           "and its summary answers 500")
-    d = _json(url)
+    status, ctype, body, _ = _fetch(url, MAX_JSON)
+    if status == 500:
+        # SASBDB answers an unknown code and a failing lookup alike; decide from a fresh code list
+        if code in codes(refresh=True):
+            raise NoAnswer(f"{code} is a published entry, but its summary answered 500")
+        raise NotFound(f"{code} is not among SASBDB's {len(codes())} published entries, "
+                       "and its summary answers 500")
+    d = _parse_json(url, status, ctype, body)
     if not isinstance(d, dict) or d.get("code") != code:
         raise SasbdbError(f"asked for {code}, got {d.get('code') if isinstance(d, dict) else d!r}")
     unit = d.get("angular_unit")
@@ -944,7 +1018,9 @@ def parse_curve(text):
         raise SasbdbError("q column has a negative or non-finite value")
     if any(b < a for a, b in zip(qs, qs[1:])):
         raise SasbdbError("q decreases: not a single scattering curve")
+    first = main[0][0]
     stats = {
+        "header_unit": header_unit("\n".join(line for n, line, _ in lines if n < first)),
         "tied_q": sum(1 for a, b in zip(qs, qs[1:]) if a == b),
         "nonfinite_intensity": sum(1 for r in rows if not math.isfinite(r[1])),
         "nonfinite_other": sum(1 for r in rows if not all(math.isfinite(v) for v in r[2:])),
@@ -952,6 +1028,23 @@ def parse_curve(text):
     if stats["nonfinite_intensity"] == len(rows):
         raise SasbdbError("every intensity is NaN or inf")
     return rows, stats
+
+
+_UNIT_WORDS = {
+    "1/A": r"1/a|a-1|a\^-1|1/å|å-1|å\^-1|1/angstrom|angstrom-1|angstrom\^-1",
+    "1/nm": r"1/nm|nm-1|nm\^-1",
+}
+
+
+def header_unit(header):
+    """The q unit a file's own header declares for its q column, e.g. 'q(1/A)' or 'q(A-1)'; None if none."""
+    found = set()
+    for unit, words in _UNIT_WORDS.items():
+        if re.search(r"\b[qs]\s*[\(\[]\s*(?:" + words + r")\s*[\)\]]", header.lower()):
+            found.add(unit)
+    if len(found) > 1:
+        raise SasbdbError(f"the file header declares conflicting q units {sorted(found)}")
+    return found.pop() if found else None
 
 
 def _check_units(e, rows):
@@ -982,6 +1075,32 @@ def _check_units(e, rows):
                       f"{smax}: the file looks truncated")
 
 
+def determine_unit(e, rows, from_header):
+    """(unit, source, note): the q unit of this curve and what established it.
+
+    The entry's s range decides when it can; a file header that disagrees with a passing range
+    check is an error. When the range cannot decide, the header decides. With neither, the
+    entry's angular_unit stands, marked unverified."""
+    note = _check_units(e, rows)
+    declared = e["angular_unit"]
+    if note.startswith("consistent"):
+        if from_header and from_header != declared:
+            raise SasbdbError(f"{e['code']}: the file header says q is in {from_header}, but the curve "
+                              f"fits the entry's range in {declared}")
+        return declared, "the entry's s range" + (" and the file header" if from_header else ""), note
+    if from_header:
+        return from_header, "the file header (the entry's s range could not decide)", note
+    return declared, "declared only, unverified", note
+
+
+def q_in_nm(rows, meta):
+    """q converted to nm^-1; refused unless the unit was established by the s range or the file header."""
+    if meta["unit_source"] == "declared only, unverified":
+        raise SasbdbError(f"{meta['code']}: the q unit is SASBDB's declaration alone; not converting it")
+    f = TO_NM[meta["unit"]]
+    return [r[0] * f for r in rows]
+
+
 def _sha256(data):
     return hashlib.sha256(data).hexdigest()
 
@@ -1004,12 +1123,13 @@ CURVE_TYPES = {"application/octet-stream", "text/plain"}
 def _verify(e, url, data, headers):
     """Parse and check a curve's bytes; return (rows, sidecar) built from this check alone."""
     rows, stats = parse_curve(data.decode("latin-1"))
-    check = _check_units(e, rows)
-    f = TO_NM[e["angular_unit"]]
+    unit, source, check = determine_unit(e, rows, stats["header_unit"])
+    f = TO_NM[unit]
     meta = {
         "code": e["code"], "url": url, "size": len(data), "sha256": _sha256(data),
         "etag": headers.get("ETag"), "http_last_modified": headers.get("Last-Modified"),
-        "entry_last_modified": e["last_modified"], "angular_unit": e["angular_unit"],
+        "entry_last_modified": e["last_modified"], "entry_angular_unit": e["angular_unit"],
+        "unit": unit, "unit_source": source,
         "points": len(rows), "columns": len(rows[0]), **stats,
         "q_range_file_unit": [rows[0][0], rows[-1][0]],
         "q_range_nm": [rows[0][0] * f, rows[-1][0] * f],
@@ -1113,8 +1233,10 @@ check(meta["sha256"].startswith("5526770f3320b8be") and meta["size"] == 98752,
 rows2, meta2 = s.curve("SASDGW8", d)
 check(meta2["points"] == 1650 and meta2["q_range_file_unit"] == [0.003, 0.37] and meta2["q_range_nm"] == [0.03, 3.7],
       "SASDGW8 curve: q 0.003..0.37 1/A = 0.03..3.7 1/nm")
-check(meta2["angular_unit"] == "1/A" and meta2["unit_check"] == "consistent at both ends",
-      "SASDGW8 curve: the 1/A unit was verified against the entry's nm range at both ends")
+check(meta2["unit"] == "1/A" and meta2["unit_check"] == "consistent at both ends"
+      and meta2["header_unit"] == "1/A" and meta2["unit_source"] == "the entry's s range and the file header",
+      "SASDGW8 curve: the 1/A unit was verified against the entry's nm range at both ends, and the header agrees")
+check(s.q_in_nm(rows2, meta2)[-1] == 3.7, "SASDGW8 curve: q converts to 3.7 nm^-1 at the end")
 path = os.path.join(d, "SASDA52.dat")
 with open(path, "rb") as fh:
     raw = fh.read()
@@ -1143,14 +1265,14 @@ s.curve("SASDA52", d)
 check(sum(u.endswith("SASDA52.dat") for u in calls) == 1, "a cached curve is downloaded again when the entry has changed since")
 with open(side) as fh:
     sc = json.load(fh)
-sc["angular_unit"] = "1/A"
+sc["unit"] = "1/A"
 with open(side, "w") as fh:
     json.dump(sc, fh)
 calls.clear()
 _, rebuilt = s.curve("SASDA52", d)
 with open(side) as fh:
     on_disk = json.load(fh)
-check(not any(u.endswith(".dat") for u in calls) and rebuilt["angular_unit"] == on_disk["angular_unit"] == "1/nm",
+check(not any(u.endswith(".dat") for u in calls) and rebuilt["unit"] == on_disk["unit"] == "1/nm",
       "a stale sidecar field is rebuilt from the current check, not trusted")
 with open(side, "w") as fh:
     fh.write("[]")
@@ -1227,9 +1349,8 @@ summ(lambda d: None, raw=b'{"code": "SASDA52", "code": "SASDB12"}')
 check(raises(s.SasbdbError, s.entry, "SASDA52", text="duplicate JSON key"), "a reply with a repeated key is refused")
 summ(lambda d: d.update(code="SASDB12"))
 check(raises(s.SasbdbError, s.entry, "SASDA52", text="asked for SASDA52"), "a summary for another entry is refused")
-summ(lambda d: None, status=500, ctype="text/html", raw=b"")
-check(raises(s.SasbdbError, s.entry, "SASDA52", text="HTTP 500", exact=True),
-      "a listed entry answering 500 is an error, not NotFound")
+stub({SUM: (500, "text/html", b""), CODES: (200, J, good_codes)})
+check(raises(s.NoAnswer, s.entry, "SASDA52", text="published entry"), "a listed entry answering 500 is NoAnswer, not NotFound")
 summ(lambda d: d.update(angular_unit="nm"))
 check(raises(s.SasbdbError, s.entry, "SASDA52", text="unknown angular_unit"), "an unknown q unit is refused")
 summ(lambda d: d["experiment"]["sample"]["molecule"][0].update(uniprot_code="p00330x"))
@@ -1251,11 +1372,17 @@ check(raises(s.SasbdbError, s.entry, "SASDA52", text="no experiment"), "an entry
 summ(lambda d: d["fits"][0].update(fit_unit="A"))
 check(raises(s.SasbdbError, s.entry, "SASDA52", text="unknown fit_unit"), "an unknown fit unit is refused")
 
+without = json.dumps([{"code": c, "status": "Published"} for c in codes if c != "SASDA52"]).encode()
 s._codes = {c: "Published" for c in codes if c != "SASDA52"}
 summ(lambda d: None)
 check(s.entry("SASDA52")["code"] == "SASDA52", "an entry missing from the list but served by its summary is returned")
-summ(lambda d: None, status=500, ctype="text/html", raw=b"")
-check(raises(s.NotFound, s.entry, "SASDA52"), "missing from the list and answering 500 is NotFound")
+s._codes = {c: "Published" for c in codes if c != "SASDA52"}
+stub({SUM: (500, "text/html", b""), CODES: (200, J, good_codes)})
+check(raises(s.NoAnswer, s.entry, "SASDA52"), "missing from a stale list, listed in a fresh one, and answering 500 is NoAnswer")
+s._codes = {c: "Published" for c in codes if c != "SASDA52"}
+stub({SUM: (500, "text/html", b""), CODES: (200, J, without)})
+check(raises(s.NotFound, s.entry, "SASDA52"), "missing from a fresh list and answering 500 is NotFound")
+s._codes = {c: "Published" for c in codes if c != "SASDA52"}
 summ(lambda d: None, status=404, ctype="text/html", raw=b"")
 check(raises(s.SasbdbError, s.entry, "SASDA52", text="HTTP 404", exact=True), "missing from the list and answering 404 is an error")
 s._codes = {c: "Published" for c in codes}
@@ -1276,10 +1403,10 @@ check(raises(s.SasbdbError, s.uniprot_entries, "P00330", text="not a published e
 
 body = "header line\n" + "".join(f"{0.1 * (i + 1):.4f} {100 - i}.0 0.5\n" for i in range(50)) + "footer\n"
 rows, st = s.parse_curve(body)
-check(len(rows) == 50 and st == {"tied_q": 0, "nonfinite_intensity": 0, "nonfinite_other": 0},
+check(len(rows) == 50 and st == {"header_unit": None, "tied_q": 0, "nonfinite_intensity": 0, "nonfinite_other": 0},
       "a clean 50-point curve parses with its header and footer skipped")
 rows, st = s.parse_curve("0.0 nan nan\n" + "0.1 5 1\n0.1 4 1\n" + "".join(f"{0.2 + i/100:.3f} 3 inf\n" for i in range(20)))
-check(len(rows) == 23 and st == {"tied_q": 1, "nonfinite_intensity": 1, "nonfinite_other": 21},
+check(len(rows) == 23 and st == {"header_unit": None, "tied_q": 1, "nonfinite_intensity": 1, "nonfinite_other": 21},
       "NaN and inf rows and a tied q are kept and counted")
 rows, st = s.parse_curve("".join(f"{0.1 + i / 100:.3f} 5 inf\n" for i in range(20)))
 check(len(rows) == 20 and st["nonfinite_other"] == 20, "finite intensities with inf uncertainties are kept")
@@ -1311,6 +1438,18 @@ check(s._check_units(ent, [[0.05, 1.0], [0.9, 1.0]]).startswith("inconclusive"),
 check(s._check_units({**ent, "s_range_nm": (0.0, 3.7)}, [[0.00005, 1.0], [0.37, 1.0]]).startswith("inconclusive"),
       "a range starting at zero certifies nothing, even for a curve starting near zero")
 check(s._check_units({**ent, "s_range_nm": (None, None)}, q_a).startswith("not possible"), "no s range is reported")
+check(raises(s.SasbdbError, s.determine_unit, ent, q_a, "1/nm", text="file header says"),
+      "a header unit that disagrees with a passing range check is refused")
+nm_ent = {"code": "SASDX02", "angular_unit": "1/nm", "s_range_nm": (None, None)}
+unit, source, _ = s.determine_unit(nm_ent, q_a, "1/A")
+check(unit == "1/A" and source.startswith("the file header"), "with no usable range, the header unit decides, and says so")
+unit, source, _ = s.determine_unit(nm_ent, q_a, None)
+check(source == "declared only, unverified", "with neither, the entry's unit stands, marked unverified")
+check(raises(s.SasbdbError, s.q_in_nm, q_a, {"code": "SASDX02", "unit": unit, "unit_source": source}, text="not converting"),
+      "an unverified unit is never converted")
+rows_h, st_h = s.parse_curve("q(1/A)   I   err\n" + "".join(f"{0.01 + i / 100:.3f} 5 1\n" for i in range(12)))
+check(st_h["header_unit"] == "1/A", "a q(1/A) column header is read")
+check(raises(s.SasbdbError, s.header_unit, "q(1/A) I ... s(1/nm)", text="conflicting"), "a header naming both units is refused")
 
 summ(lambda d: d.update(intensities_data="https://elsewhere.example/SASDA52.dat"))
 check(raises(s.SasbdbError, s.curve, "SASDA52", "stub", text="not this entry's own file"), "a curve URL off SASBDB is refused")
@@ -1355,16 +1494,19 @@ class Resp:
         return self.u
 
 
-check(raises(s.SasbdbError, s._read, Resp(b"abc", "10"), "u", 100, text="got 3 of 10"), "a body shorter than its Content-Length is refused")
-check(raises(s.SasbdbError, s._read, Resp(b"x" * 200, None), "u", 100, text="over 100"), "a body over the cap is refused")
-check(raises(s.SasbdbError, s._read, Resp(b"abc", "1000"), "u", 100, text="invalid or over"),
+check(raises(s.SasbdbError, s._read, Resp(b"abc", "10"), "https://www.sasbdb.org/x", 100, text="got 3 of 10"), "a body shorter than its Content-Length is refused")
+check(raises(s.SasbdbError, s._read, Resp(b"x" * 200, None), "https://www.sasbdb.org/x", 100, text="over 100"), "a body over the cap is refused")
+check(raises(s.SasbdbError, s._read, Resp(b"abc", "1000"), "https://www.sasbdb.org/x", 100, text="invalid or over"),
       "a Content-Length over the cap is refused before reading")
-check(raises(s.SasbdbError, s._read, Resp(b"abc", "3x"), "u", 100, text="invalid or over"), "a malformed Content-Length is refused")
-check(raises(s.SasbdbError, s._read, Resp(b"abc", "3", "http://www.sasbdb.org/x"), "u", 100, text="redirected"),
+check(raises(s.SasbdbError, s._read, Resp(b"abc", "3x"), "https://www.sasbdb.org/x", 100, text="invalid or over"), "a malformed Content-Length is refused")
+check(raises(s.SasbdbError, s._read, Resp(b"abc", "3", "http://www.sasbdb.org/x"), "https://www.sasbdb.org/x", 100, text="redirected"),
       "a redirect to plain http is refused")
-check(raises(s.SasbdbError, s._read, Resp(b"abc", "3", "https://sasbdb.example.org/x"), "u", 100, text="redirected"),
+check(raises(s.SasbdbError, s._read, Resp(b"abc", "3", "https://sasbdb.example.org/x"), "https://www.sasbdb.org/x", 100, text="redirected"),
       "a redirect to another host is refused")
-check(s._read(Resp(b"abc", "3"), "u", 100) == b"abc", "a complete body is read")
+check(raises(s.SasbdbError, s._read, Resp(b"abc", "3", "https://www.sasbdb.org/media/intensities_files/SASDGW8.dat"),
+             "https://www.sasbdb.org/media/intensities_files/SASDQZ3.dat", 100, text="different resource"),
+      "a same-host redirect to another entry's file is refused")
+check(s._read(Resp(b"abc", "3"), "https://www.sasbdb.org/x", 100) == b"abc", "a complete body is read")
 
 s._fetch = real_fetch
 print(f"all checks passed ({ok})")
@@ -1372,14 +1514,16 @@ PYEOF
 python3 try_sasbdb.py
 ```
 
-**Expect:** about a minute, ending in `all checks passed (87)`.
+**Expect:** about a minute, ending in `all checks passed (96)`.
 
 - **Invariants**, true whatever SASBDB adds:
   - each summary names the code requested;
-  - a curve's declared unit is verified at both ends for SASDA52 (1/nm) and SASDGW8 (1/A);
+  - a curve's unit is verified at both ends for SASDA52 (1/nm) and SASDGW8 (1/A), whose header also says `q(1/A)`;
+  - a header unit that disagrees with a passing range check is refused, the header decides when the range cannot, and an unverified unit is never converted;
+  - a listed entry whose summary answers 500 is `NoAnswer`, and `NotFound` needs a fresh code list;
   - an intact cached curve is reused without a download, and its sidecar is rebuilt;
   - a cached curve with one digit changed, whose entry has changed since, or whose sidecar is malformed is downloaded again;
-  - every stubbed bad reply fails loudly: an incomplete, malformed or HTML codes list, a repeated key, a record for another code, a listed entry answering 500, a missing entry answering 404, unknown units, NaN, overflowing or text numbers, a missing sample or molecule list, malformed `fits`, `models` or `pdb_link`, malformed UniProt or PDB ids, two numeric blocks, a malformed line inside the data, a negative or decreasing q, a curve whose start fits only the other unit or which stops short of the entry's range, another entry's curve file, an HTML curve, a curve or UniProt lookup answering 404, a short, over-size or mislabelled body, a redirect to `http` or to another host, and UniProt hits that are unlisted, unpublished, empty or whose sample lacks the accession.
+  - every stubbed bad reply fails loudly: an incomplete, malformed or HTML codes list, a repeated key, a record for another code, a listed entry answering 500, a missing entry answering 404, unknown units, NaN, overflowing or text numbers, a missing sample or molecule list, malformed `fits`, `models` or `pdb_link`, malformed UniProt or PDB ids, two numeric blocks, a malformed line inside the data, a negative or decreasing q, a curve whose start fits only the other unit or which stops short of the entry's range, another entry's curve file, an HTML curve, a curve or UniProt lookup answering 404, a short, over-size or mislabelled body, a redirect to `http`, to another host or to another entry's file, and UniProt hits that are unlisted, unpublished, empty or whose sample lacks the accession.
 - **Observed values, 2026-12-15**, which move only when SASBDB revises an entry:
   - 5,768 published entries;
   - SASDA52: Rg 3.16 nm (Guinier) and 3.22 nm (P(r)), Dmax 8.93 nm, MW 79 kDa from I(0);
@@ -1389,7 +1533,7 @@ python3 try_sasbdb.py
 
   A mismatch in any of these is drift to look into, not necessarily a bug.
 
-Each of the helper's 50 checks was removed or weakened in turn on 2026-12-15, and Try it failed every time. Two guards that other checks already covered were removed rather than kept untested.
+Each of the helper's 56 checks was removed or weakened in turn on 2026-12-15, and Try it failed every time. Two guards that other checks already covered were removed rather than kept untested.
 
 ## Sources
 
