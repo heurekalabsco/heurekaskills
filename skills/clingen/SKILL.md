@@ -1,19 +1,19 @@
 ---
 name: clingen
-description: Look up ClinGen expert curations (CC0) — gene–disease validity classifications with MONDO id, inheritance and date, dosage sensitivity per gene, and Allele Registry canonical allele (CA) ids with HGVS on GRCh38/37 — from the daily downloads and the registry API. Not clinical advice.
+description: Look up ClinGen expert curations (CC0) — gene–disease validity classifications with MONDO id, inheritance and date, dosage sensitivity scores per gene, and Allele Registry canonical allele (CA) ids with checked GRCh38/37 coordinates and VCF form. Not clinical advice.
 category: data
 license: CC-BY-4.0
 author: Heureka Labs
 version: 1.0.0
 tags: [public-data, human-genetics, rare-disease, variant-effect]
-covers: [clingen, clinical genome resource, gene-disease validity, gene curation, gcep, expert panel, definitive, strong, moderate, limited, disputed, refuted, mondo, mode of inheritance, dosage sensitivity, haploinsufficiency, triplosensitivity, allele registry, canonical allele id, ca id, hgvs, grch38, grch37, clinvar, dbsnp, cftr, brca1, scn1a, rare disease]
+covers: [clingen, clinical genome resource, gene-disease validity, gene curation, gcep, expert panel, definitive, strong, moderate, limited, disputed, refuted, mondo, mode of inheritance, dosage sensitivity, haploinsufficiency, triplosensitivity, allele registry, canonical allele id, ca id, hgvs, vcf, grch38, grch37, clinvar, dbsnp, cftr, brca1, scn1a, rare disease]
 papers: [PMID:26014595, PMID:28552198, PMID:31690835, PMID:30311374]
 access: [open]
-datasets: [https://search.clinicalgenome.org/kb/gene-validity/download, https://search.clinicalgenome.org/kb/gene-dosage/download, https://reg.clinicalgenome.org/allele/CA000713, "https://reg.clinicalgenome.org/allele?hgvs=NC_000017.11:g.43094464del"]
+datasets: [https://search.clinicalgenome.org/kb/gene-validity/download, https://search.clinicalgenome.org/kb/gene-dosage/download, https://reg.clinicalgenome.org/allele/CA000713, "https://reg.clinicalgenome.org/allele?hgvs=NC_000017.11:g.43094464del", "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/efetch.fcgi?db=nuccore&id=NC_000017.11&seq_start=43094463&seq_stop=43094463&rettype=fasta&retmode=text"]
 allowed-tools: Read, Write, Edit, Bash
 verified:
   date: 2026-12-15
-  against: ClinGen gene-validity and dosage downloads with FILE CREATED 2026-12-15 (3,749 validity curations, 1,720 dosage curations) / ClinGen Allele Registry API (x-car-version 5.1.0) / Python 3.14.6 standard library / macOS arm64, no key
+  against: ClinGen gene-validity and dosage downloads with FILE CREATED 2026-12-15 (3,749 validity curations, 1,720 dosage curations) / ClinGen Allele Registry API (x-car-version 5.1.0) / NCBI efetch on NC_000017.11 and NC_000017.10 / Python 3.14.6 standard library / macOS arm64, no key
   executed: 4
   unverified: 0
 ---
@@ -29,9 +29,9 @@ public resources:
   operating procedure (SOP).
 - **Dosage sensitivity:** whether losing one copy (haploinsufficiency) or gaining one
   (triplosensitivity) of a gene is an established disease mechanism.
-- **The Allele Registry:** a canonical allele id (`CA…` for nucleotide, `PA…` for protein)
-  for a variant, with its HGVS on each reference sequence and links to ClinVar and dbSNP.
-  It is the join key across variant resources.
+- **The Allele Registry:** a canonical allele id (`CA…`) for a nucleotide variant, with its
+  HGVS on each reference sequence and links to ClinVar and dbSNP. It is the join key across
+  variant resources.
 
 **This skill retrieves published curations. It gives no clinical advice**, and a
 classification here is not a diagnosis or a recommendation about a patient. Curations change
@@ -40,21 +40,27 @@ as evidence accumulates: always report the classification with its date and the 
 
 ## Terms of use
 
-ClinGen's [terms of use](https://clinicalgenome.org/docs/terms-of-use/) put all curated
-content under the **CC0 1.0 Universal Public Domain Dedication**, which allows any use,
+**Curations.** ClinGen's [terms of use](https://clinicalgenome.org/docs/terms-of-use/) put all
+curated content under the **CC0 1.0 Universal Public Domain Dedication**, which allows any use,
 including commercial use. ClinGen asks for attribution and the date accessed, for example:
 "The following curated content was obtained from the Clinical Genome Resource
 (www.clinicalgenome.org): Gene-Disease Validity classifications, accessed 2026-12-15."
 Cite the programme paper (Rehm et al. 2015, PMID:26014595) and, for each curation, its
 expert panel.
 
-The Allele Registry has no separate terms page. Its records are identifiers, coordinates and
-links to other databases. This skill treats them as ClinGen-published content under the same
-terms, and every result here carries the CA id, so the source stays traceable.
+**Allele Registry.** The registry's own terms of use aren't stated anywhere we could find
+(checked 2026-12-15; reg.clinicalgenome.org publishes no terms page), and ClinGen's terms
+above name *curated content*, not registry records. So this skill treats registry records
+as identifiers to look up, link and cite (Pawliczek et al. 2018, PMID:30311374), not as a
+dataset to redistribute in bulk. Per-variant lookups, as shown here, are the registry's
+documented public use.
+
+**Reference bases.** NCBI efetch serves RefSeq sequence under NCBI's policy, which places no
+restrictions on use or distribution.
 
 ## The data model
 
-**Gene–disease validity** (one row per gene, disease, inheritance and expert panel):
+**Gene–disease validity** (one row per curation report):
 
 | Field | Meaning |
 |---|---|
@@ -63,35 +69,59 @@ terms, and every result here carries the CA id, so the source stays traceable.
 | `moi` | Mode of inheritance: `AD`, `AR`, `XL`, `SD` (semidominant), `MT` (mitochondrial), `UD` (undetermined). |
 | `classification` | Exactly as published: `Definitive`, `Strong`, `Moderate`, `Limited`, `Disputed`, `Refuted`, or `No Known Disease Relationship`. |
 | `sop` | The SOP version the curation followed (`SOP4` … `SOP12`). Classifications under different SOPs used different evidence rules. |
-| `classification_date`, `gcep`, `report` | When it was classified, by which panel, and the public report. |
+| `classification_date`, `gcep`, `report` | When it was classified, by which panel, and the public report. The report URL identifies the curation. |
 
-A gene can have several curations: different diseases, different inheritance modes, or the
-same disease curated by two panels. `validity()` returns them all; never collapse them to one
-"verdict" per gene.
+A gene can have several curations: different diseases, different inheritance modes, or even
+the same disease, mode and panel curated more than once. `validity()` returns them all; never
+collapse them to one "verdict" per gene. Each report URL appears once.
 
 **Dosage sensitivity** (one row per gene in the gene file). The two columns are ClinGen's
-evidence statements, verbatim: `Sufficient Evidence for Haploinsufficiency`, `Emerging …`,
-`Little …`, `No Evidence …`, `Dosage Sensitivity Unlikely …`,
-`Gene Associated with Autosomal Recessive Phenotype`, and `Not yet evaluated`. These
-correspond to ClinGen's numeric scores 3, 2, 1, 0, 40 and 30. Region-level (multi-gene)
-dosage curations aren't in this file, and this skill doesn't cover them.
+evidence statements, verbatim. The helper adds ClinGen's numeric score for each:
 
-**Allele Registry records.** These carry a CA (or PA) id and, per reference genome, HGVS
-expressions plus coordinates. **Coordinates are interbase, 0-based half-open**: BRCA1
-`c.1067del` is `start0=43094463, end0=43094464` on GRCh38 chr17, so its 1-based VCF position is
-`start0 + 1`. Three behaviours are traps:
+| Score | Haploinsufficiency (or the matching triplosensitivity) statement |
+|---|---|
+| 0 | No Evidence for … |
+| 1 | Little Evidence for … |
+| 2 | Emerging Evidence for … (ClinGen also calls this "some evidence") |
+| 3 | Sufficient Evidence for … |
+| 30 | Gene Associated with Autosomal Recessive Phenotype |
+| 40 | Dosage Sensitivity Unlikely for … |
 
-- **The registry normalises.** `g.43094464delT` and `g.43094464delinsA` are rewritten to their
-  canonical forms (`del`, and the SNV `T>A`). `allele()` checks that the returned allele is on
-  the same reference sequence and starts at the same position, and sets `normalised=True`
-  when the string changed.
-- **An unregistered allele still answers 200.** A valid HGVS that nobody has registered comes back
-  with `"@id": "_:CA"`, a blank node rather than a CA id. `allele()` raises `NotRegistered`
-  instead of handing back a fake id.
+`Not yet evaluated` is a status, not a score, and its `haplo_score` or `triplo_score` is `None`.
+A score of 0 means ClinGen *evaluated* the gene and found no evidence, which is different.
+Region-level (multi-gene) dosage curations aren't in this file, and this skill doesn't cover them.
+
+**Allele Registry records** carry a CA id and, for each build, an HGVS on that build's RefSeq
+chromosome plus coordinates. The helper checks each build's accession against the build:
+for example `NC_000017.11` is GRCh38 chr17 and `NC_000017.10` is GRCh37 chr17. It also requires
+a chromosome, and `0 ≤ start0 ≤ end0`. **Coordinates are interbase, 0-based half-open**: BRCA1
+`c.1067del` is `start0=43094463, end0=43094464` on GRCh38, deleting the T at 1-based position
+43094464.
+
+**VCF form.** VCF anchors a deletion or insertion on the base *before* it. So `c.1067del` is
+`17 43094463 CT C`, not position 43094464. `vcf()` fetches that padding base from NCBI efetch.
+The result isn't left-normalised: the registry places an indel at its 3′ (HGVS) position while
+VCF tools left-align, so run `bcftools norm -f <reference>` before joining on position.
+
+**Three registry behaviours are traps:**
+
+- **The registry rewrites HGVS.** `g.43094464delT` comes back as `g.43094464del`, `delinsA`
+  becomes the SNV `T>A`, and a deletion written at a shifted position inside a repeat comes back
+  at the canonical position. `allele()` accepts a rewritten reply only if it can prove it is the
+  same allele:
+  - an identical interval and alternate sequence; or
+  - for genomic (`NC_…:g.`) deletions, insertions, delins and SNVs, applying the request and the
+    reply to the reference sequence from NCBI gives the same result.
+
+  It flags this with `normalised=True`. A rewritten `c.` or other expression it can't check is
+  refused, so query the genomic HGVS instead. An SNV never matches a deletion, and `c.1068del`
+  never matches `c.1067del`.
+- **An unregistered allele still answers 200.** A valid HGVS that nobody has registered comes
+  back with `"@id": "_:CA"`, a blank node rather than a CA id. For an HGVS lookup, `allele()`
+  raises `NotRegistered`. For a CA id lookup, the reply must carry exactly the CA id asked for.
 - **Bad input answers 400** with an `errorType` (`HgvsParsingError`, `IncorrectReferenceAllele`,
-  `IncorrectHgvsPosition`, …). The registry checks the reference base for you, so a
-  `NC_000001.11:g.123456789A>C` where the genome has a T is refused. `allele()` raises
-  `InvalidInput` carrying that errorType.
+  `IncorrectHgvsPosition`, …). The registry checks the reference base for you. `allele()`
+  raises `InvalidInput` carrying that errorType.
 
 ## Setup
 
@@ -101,8 +131,11 @@ cached:
 - exact title block and header;
 - every row the same width;
 - known vocabulary only, with an unknown classification raising `LayoutChanged`;
-- HGNC, MONDO and date formats;
-- no duplicate records;
+- ASCII HGNC and MONDO ids;
+- dates that parse exactly;
+- a dosage report URL that names its own row's gene;
+- unique report URLs;
+- a `FILE CREATED` date that isn't in the future;
 - a row-count floor.
 
 Files are written to a temporary name and moved into place, with a sidecar recording size,
@@ -112,7 +145,7 @@ sha256 and source URL. A cached copy that fails any check is downloaded again.
 (set -o noclobber; cat > clingen.py <<'PYHELPER_EOF'
 """ClinGen gene-disease validity, dosage sensitivity and Allele Registry lookups.
 
-Standard library only. Curated content is CC0 1.0 (clinicalgenome.org/docs/terms-of-use).
+Standard library only. ClinGen's curated content is CC0 1.0 (clinicalgenome.org/docs/terms-of-use).
 """
 import csv, datetime, hashlib, http.client, io, json, os, re, tempfile, time
 import urllib.error, urllib.parse, urllib.request
@@ -123,6 +156,7 @@ FILES = {
     "dosage": "https://search.clinicalgenome.org/kb/gene-dosage/download",
 }
 REGISTRY = "https://reg.clinicalgenome.org"
+EFETCH = "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/efetch.fcgi"
 
 VALIDITY_HEADER = ["GENE SYMBOL", "GENE ID (HGNC)", "DISEASE LABEL", "DISEASE ID (MONDO)",
                    "MOI", "SOP", "CLASSIFICATION", "ONLINE REPORT", "CLASSIFICATION DATE", "GCEP"]
@@ -136,18 +170,34 @@ CLASSIFICATIONS = {"Definitive", "Strong", "Moderate", "Limited", "Disputed", "R
                    "No Known Disease Relationship"}
 MOI = {"AD": "autosomal dominant", "AR": "autosomal recessive", "XL": "X-linked",
        "SD": "semidominant", "MT": "mitochondrial", "UD": "undetermined"}
-HAPLO = {"Sufficient Evidence for Haploinsufficiency", "Emerging Evidence for Haploinsufficiency",
-         "Little Evidence for Haploinsufficiency", "No Evidence for Haploinsufficiency",
-         "Gene Associated with Autosomal Recessive Phenotype",
-         "Dosage Sensitivity Unlikely for Haploinsufficiency", "Not yet evaluated"}
-TRIPLO = {"Sufficient Evidence for Triplosensitivity", "Emerging Evidence for Triplosensitivity",
-          "Little Evidence for Triplosensitivity", "No Evidence for Triplosensitivity",
-          "Dosage Sensitivity Unlikely for Triplosensitivity", "Not yet evaluated"}
+# ClinGen dosage scores; "Not yet evaluated" is a status, not a score.
+HAPLO = {"No Evidence for Haploinsufficiency": 0, "Little Evidence for Haploinsufficiency": 1,
+         "Emerging Evidence for Haploinsufficiency": 2, "Sufficient Evidence for Haploinsufficiency": 3,
+         "Gene Associated with Autosomal Recessive Phenotype": 30,
+         "Dosage Sensitivity Unlikely for Haploinsufficiency": 40, "Not yet evaluated": None}
+TRIPLO = {"No Evidence for Triplosensitivity": 0, "Little Evidence for Triplosensitivity": 1,
+          "Emerging Evidence for Triplosensitivity": 2, "Sufficient Evidence for Triplosensitivity": 3,
+          "Gene Associated with Autosomal Recessive Phenotype": 30,
+          "Dosage Sensitivity Unlikely for Triplosensitivity": 40, "Not yet evaluated": None}
 
-HGNC_RE = re.compile(r"HGNC:[1-9]\d*")
-MONDO_RE = re.compile(r"MONDO:\d{7}")
-CA_RE = re.compile(r"(CA|PA)\d+")
-DATE_RE = re.compile(r"\d{4}-\d{2}-\d{2}")
+HGNC_RE = re.compile(r"HGNC:[1-9][0-9]*")
+MONDO_RE = re.compile(r"MONDO:[0-9]{7}")
+CA_RE = re.compile(r"CA[0-9]+")
+STAMP_RE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]{3})?(Z|[+-][0-9]{2}:[0-9]{2})?")
+VALIDITY_URL = re.compile(r"https://search\.clinicalgenome\.org/kb/gene-validity/(CGGV|CGGCIEX):assertion_[A-Za-z0-9_.:-]+")
+DOSAGE_URL = "https://search.clinicalgenome.org/kb/gene-dosage/"
+
+# Primary-assembly RefSeq accessions (NCBI assembly reports GRCh38.p14 and GRCh37.p13).
+GRCH38 = {"1": "NC_000001.11", "2": "NC_000002.12", "3": "NC_000003.12", "4": "NC_000004.12",
+          "5": "NC_000005.10", "6": "NC_000006.12", "7": "NC_000007.14", "8": "NC_000008.11",
+          "9": "NC_000009.12", "10": "NC_000010.11", "11": "NC_000011.10", "12": "NC_000012.12",
+          "13": "NC_000013.11", "14": "NC_000014.9", "15": "NC_000015.10", "16": "NC_000016.10",
+          "17": "NC_000017.11", "18": "NC_000018.10", "19": "NC_000019.10", "20": "NC_000020.11",
+          "21": "NC_000021.9", "22": "NC_000022.11", "X": "NC_000023.11", "Y": "NC_000024.10",
+          "MT": "NC_012920.1"}
+GRCH37 = {c: (a if c == "MT" else a.rsplit(".", 1)[0] + "." + str(int(a.rsplit(".", 1)[1]) - 1))
+          for c, a in GRCH38.items()}
+ACCESSIONS = {"GRCh38": GRCH38, "GRCh37": GRCH37}
 
 
 class ClinGenError(Exception):
@@ -157,7 +207,7 @@ class LayoutChanged(ClinGenError):
     """A download no longer has the documented layout or vocabulary."""
 
 class NotFound(ClinGenError):
-    """The Allele Registry's documented NotFound reply for the requested id."""
+    """The Allele Registry's documented NotFound reply for the requested CA id."""
 
 class NotRegistered(ClinGenError):
     """A valid HGVS expression that has no canonical allele (CA) id yet."""
@@ -199,7 +249,18 @@ def _open(url, accept):
 
 # ---------- curation files ----------
 
-def _rows(raw, kind):
+def _stamp(value, what):
+    if not STAMP_RE.fullmatch(value):
+        raise LayoutChanged(f"{what}: bad date {value!r}")
+    try:
+        datetime.date.fromisoformat(value[:10])
+    except ValueError:
+        raise LayoutChanged(f"{what}: impossible date {value!r}")
+
+
+def parse(raw, kind):
+    """Parse a downloaded curation file. Returns (file_created, records)."""
+    header = {"validity": VALIDITY_HEADER, "dosage": DOSAGE_HEADER}[kind]
     if raw[:3] == b"\xef\xbb\xbf":
         raw = raw[3:]
     try:
@@ -212,13 +273,6 @@ def _rows(raw, kind):
         rows = list(csv.reader(io.StringIO(text, newline=""), strict=True))
     except csv.Error as e:
         raise LayoutChanged(f"{kind}: CSV error {e}")
-    return rows
-
-
-def parse(raw, kind):
-    """Parse a downloaded curation file. Returns (file_created, rows as dicts)."""
-    header = {"validity": VALIDITY_HEADER, "dosage": DOSAGE_HEADER}[kind]
-    rows = _rows(raw, kind)
     width = len(header)
     if len(rows) < 7 or any(len(r) != width for r in rows):
         raise LayoutChanged(f"{kind}: expected {width} fields on every line")
@@ -226,9 +280,11 @@ def parse(raw, kind):
         raise LayoutChanged(f"{kind}: title block changed")
     created = rows[1][0][len("FILE CREATED: "):]
     try:
-        datetime.date.fromisoformat(created)
+        day = datetime.date.fromisoformat(created)
     except ValueError:
         raise LayoutChanged(f"{kind}: bad FILE CREATED {created!r}")
+    if day > datetime.date.today() + datetime.timedelta(days=1):
+        raise LayoutChanged(f"{kind}: FILE CREATED {created} is in the future")
     if rows[4] != header or not all(set(c) <= {"+"} and c for c in rows[3] + rows[5]):
         raise LayoutChanged(f"{kind}: header changed: {rows[4]}")
     out, seen = [], set()
@@ -245,23 +301,26 @@ def parse(raw, kind):
                 raise LayoutChanged(f"validity: unknown classification {rec['classification']!r}")
             if rec["moi"] not in MOI:
                 raise LayoutChanged(f"validity: unknown MOI {rec['moi']!r}")
-            if not re.fullmatch(r"SOP\d+", rec["sop"]):
+            if not re.fullmatch(r"SOP[0-9]+", rec["sop"]):
                 raise LayoutChanged(f"validity: bad SOP {rec['sop']!r}")
-            key = (rec["hgnc_id"], rec["mondo_id"], rec["moi"], rec["gcep"])
-            date = rec["classification_date"]
+            if not VALIDITY_URL.fullmatch(rec["report"]):
+                raise LayoutChanged(f"validity: unexpected report URL {rec['report']!r}")
+            _stamp(rec["classification_date"], "validity")
         else:
             rec = {"gene_symbol": r[0], "hgnc_id": r[1], "haploinsufficiency": r[2],
                    "triplosensitivity": r[3], "report": r[4], "date": r[5]}
             if rec["haploinsufficiency"] not in HAPLO or rec["triplosensitivity"] not in TRIPLO:
                 raise LayoutChanged(f"dosage: unknown score text for {rec['hgnc_id']}")
-            key = rec["hgnc_id"]
-            date = rec["date"]
+            rec["haplo_score"] = HAPLO[rec["haploinsufficiency"]]
+            rec["triplo_score"] = TRIPLO[rec["triplosensitivity"]]
+            if rec["report"] != DOSAGE_URL + rec["hgnc_id"]:
+                raise LayoutChanged(f"dosage: report URL {rec['report']!r} is not this row's gene")
+            _stamp(rec["date"], "dosage")
         if not HGNC_RE.fullmatch(rec["hgnc_id"]):
             raise LayoutChanged(f"{kind}: bad HGNC id {rec['hgnc_id']!r}")
-        if not rec["report"].startswith("https://search.clinicalgenome.org/kb/"):
-            raise LayoutChanged(f"{kind}: unexpected report URL {rec['report']!r}")
-        if not DATE_RE.match(date):
-            raise LayoutChanged(f"{kind}: bad date {date!r}")
+        # One curation per report (validity) or per gene (dosage). A gene can have several
+        # validity curations for the same disease, mode and panel; they differ by report.
+        key = rec["report"]
         if key in seen:
             raise LayoutChanged(f"{kind}: duplicate record {key}")
         seen.add(key)
@@ -342,7 +401,99 @@ def dosage(hgnc_id, cache_dir=".clingen"):
     return created, (hits[0] if hits else None)
 
 
+# ---------- reference bases (NCBI) ----------
+
+def ref_bases(accession, start0, end0):
+    """Reference bases [start0, end0) of a RefSeq sequence, from NCBI efetch."""
+    if not (isinstance(start0, int) and isinstance(end0, int) and 0 <= start0 < end0
+            and end0 - start0 <= 10000):
+        raise ValueError(f"bad interval [{start0}, {end0})")
+    q = urllib.parse.urlencode({"db": "nuccore", "id": accession, "seq_start": start0 + 1,
+                                "seq_stop": end0, "rettype": "fasta", "retmode": "text"})
+    resp, raw = _open(f"{EFETCH}?{q}", "text/plain")
+    if isinstance(resp, urllib.error.HTTPError):
+        raise ClinGenError(f"NCBI efetch {accession}: HTTP {resp.code}")
+    lines = raw.decode("ascii", "replace").strip().splitlines()
+    if not lines or not lines[0].startswith(f">{accession}:{start0 + 1}-{end0} "):
+        raise ClinGenError(f"NCBI efetch {accession}: unexpected reply {lines[:1]}")
+    seq = "".join(lines[1:]).upper()
+    if len(seq) != end0 - start0 or not re.fullmatch(r"[ACGTN]+", seq):
+        raise ClinGenError(f"NCBI efetch {accession}: got {len(seq)} bases, expected {end0 - start0}")
+    return seq
+
+
 # ---------- Allele Registry ----------
+
+_G = re.compile(r"(?P<acc>NC_[0-9]+\.[0-9]+):g\.(?P<s>[0-9]+)(?:_(?P<e>[0-9]+))?"
+                r"(?:(?P<snv>[ACGT])>(?P<alt>[ACGT])|del(?P<delref>[ACGT]*)|delins(?P<ins>[ACGT]+)"
+                r"|ins(?P<insseq>[ACGT]+))")
+
+
+def _parse_g(hgvs):
+    """A genomic HGVS on an NC accession as (accession, start0, end0, ref-or-None, alt), or None."""
+    m = _G.fullmatch(hgvs)
+    if not m:
+        return None
+    s = int(m["s"]); e = int(m["e"]) if m["e"] else s
+    if s < 1 or e < s:
+        return None
+    if m["snv"]:
+        if m["e"]:
+            return None
+        return m["acc"], s - 1, s, m["snv"], m["alt"]
+    if m["insseq"] is not None:
+        if e != s + 1:
+            return None
+        return m["acc"], s, s, "", m["insseq"]     # between s and s+1
+    if m["ins"] is not None:
+        return m["acc"], s - 1, e, None, m["ins"]
+    ref = m["delref"] or None
+    if ref is not None and len(ref) != e - s + 1:
+        return None
+    return m["acc"], s - 1, e, ref, ""
+
+
+def _same_allele(req, got):
+    """True if two (start0, end0, ref, alt) edits on one sequence give the same result."""
+    (s1, e1, r1, a1), (s2, e2, r2, a2) = req, got
+    if (s1, e1, a1) == (s2, e2, a2):
+        return True
+    lo, hi = max(0, min(s1, s2) - 1), max(e1, e2) + 1
+    return lo, hi
+
+
+def _check_genomic(ca, entries):
+    out = []
+    for g in entries:
+        build = g.get("referenceGenome")
+        if build not in ACCESSIONS:
+            continue
+        chrom = g.get("chromosome")
+        coords = g.get("coordinates")
+        hg = g["hgvs"]
+        nc = [h.split(":", 1)[0] for h in hg if h.startswith("NC_")]
+        if not isinstance(chrom, str) or chrom not in ACCESSIONS[build]:
+            raise ClinGenError(f"{ca}: {build} allele without a known chromosome")
+        if not nc or set(nc) != {ACCESSIONS[build][chrom]}:
+            raise ClinGenError(f"{ca}: {build} chr{chrom} allele on {nc}, expected {ACCESSIONS[build][chrom]}")
+        if not (isinstance(coords, list) and len(coords) == 1 and isinstance(coords[0], dict)):
+            raise ClinGenError(f"{ca}: expected one coordinate block")
+        c = coords[0]
+        s, e, ref, alt = c.get("start"), c.get("end"), c.get("referenceAllele"), c.get("allele")
+        if not (type(s) is int and type(e) is int and 0 <= s <= e and isinstance(ref, str)
+                and isinstance(alt, str) and len(ref) == e - s and re.fullmatch(r"[ACGTN]*", ref + alt)):
+            raise ClinGenError(f"{ca}: malformed coordinates {c}")
+        out.append({"build": build, "chromosome": chrom, "accession": nc[0],
+                    "start0": s, "end0": e, "ref": ref, "alt": alt, "hgvs": hg})
+    return out
+
+
+def _links(ca, ext, key, field):
+    items = ext.get(key, [])
+    if not isinstance(items, list) or not all(isinstance(x, dict) and type(x.get(field)) is int for x in items):
+        raise ClinGenError(f"{ca}: malformed {key} links")
+    return [x[field] for x in items]
+
 
 def _allele_reply(url, requested_ca=None, requested_hgvs=None):
     resp, raw = _open(url, "application/json")
@@ -363,71 +514,100 @@ def _allele_reply(url, requested_ca=None, requested_hgvs=None):
             raise InvalidInput(etype, str(msg))
         raise ClinGenError(f"{url}: HTTP {status} {etype}: {msg}")
     ident = doc.get("@id")
-    if not isinstance(ident, str):
-        raise ClinGenError(f"{url}: reply has no @id")
-    if ident == "_:CA":
-        raise NotRegistered(f"{requested_hgvs or requested_ca}: valid, but no CA id is registered")
-    m = re.fullmatch(r"https?://reg\.genome\.network/allele/((?:CA|PA)\d+)", ident)
+    if requested_hgvs and ident == "_:CA":
+        raise NotRegistered(f"{requested_hgvs}: valid, but no CA id is registered")
+    m = re.fullmatch(r"https?://reg\.genome\.network/allele/(CA[0-9]+)", ident) if isinstance(ident, str) else None
     if not m:
         raise ClinGenError(f"{url}: unexpected @id {ident!r}")
     ca = m.group(1)
     if requested_ca and ca != requested_ca:
         raise ClinGenError(f"asked for {requested_ca}, got {ca}")
-    genomic, all_hgvs = [], set()
+    if doc.get("type") != "nucleotide":
+        raise ClinGenError(f"{ca}: type {doc.get('type')!r}, expected 'nucleotide'")
+    all_hgvs = {}
     for kind in ("genomicAlleles", "transcriptAlleles"):
-        for g in doc.get(kind, []) if isinstance(doc.get(kind, []), list) else [None]:
+        items = doc.get(kind, [])
+        if not isinstance(items, list):
+            raise ClinGenError(f"{ca}: {kind} is not a list")
+        for g in items:
             hg = g.get("hgvs") if isinstance(g, dict) else None
-            if not isinstance(hg, list) or not all(isinstance(h, str) for h in hg):
+            if not isinstance(hg, list) or not hg or not all(isinstance(h, str) for h in hg):
                 raise ClinGenError(f"{ca}: {kind} entry without an hgvs list")
-            all_hgvs.update(hg)
-            if kind == "genomicAlleles" and g.get("referenceGenome") in ("GRCh38", "GRCh37"):
-                coords = g.get("coordinates")
-                if not (isinstance(coords, list) and len(coords) == 1 and isinstance(coords[0], dict)):
-                    raise ClinGenError(f"{ca}: expected one coordinate block")
-                c = coords[0]
-                if not (isinstance(c.get("start"), int) and isinstance(c.get("end"), int)
-                        and isinstance(c.get("referenceAllele"), str) and isinstance(c.get("allele"), str)):
-                    raise ClinGenError(f"{ca}: malformed coordinates")
-                genomic.append({"build": g["referenceGenome"], "chromosome": str(g.get("chromosome")),
-                                "start0": c["start"], "end0": c["end"],
-                                "ref": c["referenceAllele"], "alt": c["allele"], "hgvs": hg})
-    same_ref = []
-    if requested_hgvs:
-        # The registry normalises (delT -> del, delinsA -> T>A), so an exact string match is too
-        # strict. Require an allele on the same reference sequence, and for g. expressions one
-        # whose HGVS carries the same first position.
-        acc, _, rest = requested_hgvs.partition(":")
-        same_ref = [h for h in all_hgvs if h.startswith(acc + ":")]
-        if not same_ref:
-            raise ClinGenError(f"{ca}: reply has no allele on {acc} (asked {requested_hgvs})")
-        pos = re.match(r"g\.(\d+)", rest)
-        if pos and not any(re.match(rf"{re.escape(acc)}:g\.{pos.group(1)}(?!\d)", h) for h in same_ref):
-            raise ClinGenError(f"{ca}: reply on {acc} does not start at position {pos.group(1)}")
+            for h in hg:
+                all_hgvs[h] = kind
+    genomic = _check_genomic(ca, doc.get("genomicAlleles", []))
+    if not any(g["build"] == "GRCh38" for g in genomic):
+        raise ClinGenError(f"{ca}: no GRCh38 genomic allele in the reply")
     ext = doc.get("externalRecords", {})
     if not isinstance(ext, dict):
         raise ClinGenError(f"{ca}: externalRecords is not an object")
-    rs = [x.get("rs") for x in ext.get("dbSNP", []) if isinstance(x, dict)]
-    vcv = [x.get("variationId") for x in ext.get("ClinVarVariations", []) if isinstance(x, dict)]
-    if any(not isinstance(v, int) for v in rs + vcv):
-        raise ClinGenError(f"{ca}: malformed dbSNP or ClinVar links")
-    return {"ca_id": ca, "type": doc.get("type"), "genomic": genomic,
-            "requested_hgvs": requested_hgvs, "normalised": bool(requested_hgvs) and requested_hgvs not in all_hgvs,
-            "rsids": [f"rs{v}" for v in rs], "clinvar_variation_ids": vcv,
-            "titles": doc.get("communityStandardTitle", [])}
+    rs = _links(ca, ext, "dbSNP", "rs")
+    vcv = _links(ca, ext, "ClinVarVariations", "variationId")
+    titles = doc.get("communityStandardTitle", [])
+    if not isinstance(titles, list) or not all(isinstance(t, str) for t in titles):
+        raise ClinGenError(f"{ca}: malformed communityStandardTitle")
+    normalised = False
+    if requested_hgvs and requested_hgvs not in all_hgvs:
+        # The registry rewrote the expression. Accept only if it is provably the same allele:
+        # a genomic request on a GRCh37/38 chromosome whose edit, applied to the reference,
+        # gives the same sequence as the registry's allele on that accession.
+        req = _parse_g(requested_hgvs)
+        if req is None:
+            raise ClinGenError(f"{ca}: registry rewrote {requested_hgvs}; only genomic NC_ "
+                               "del/ins/delins/SNV expressions can be checked. Query the genomic HGVS")
+        acc, s1, e1, r1, a1 = req
+        mine = [g for g in genomic if g["accession"] == acc]
+        if len(mine) != 1:
+            raise ClinGenError(f"{ca}: reply has no allele on {acc} (asked {requested_hgvs})")
+        g = mine[0]
+        same = _same_allele((s1, e1, r1, a1), (g["start0"], g["end0"], g["ref"], g["alt"]))
+        if same is not True:
+            lo, hi = same
+            window = ref_bases(acc, lo, hi)
+            def apply(s, e, alt):
+                return window[:s - lo] + alt + window[e - lo:]
+            if r1 is not None and window[s1 - lo:e1 - lo] != r1:
+                raise ClinGenError(f"{requested_hgvs}: stated reference {r1} is not the reference")
+            if window[g["start0"] - lo:g["end0"] - lo] != g["ref"]:
+                raise ClinGenError(f"{ca}: registry reference allele does not match NCBI")
+            if apply(s1, e1, a1) != apply(g["start0"], g["end0"], g["alt"]):
+                raise ClinGenError(f"{ca}: registry allele {g['hgvs'][0]} is not the same allele as {requested_hgvs}")
+        normalised = True
+    return {"ca_id": ca, "genomic": genomic, "rsids": [f"rs{v}" for v in rs],
+            "clinvar_variation_ids": vcv, "titles": titles,
+            "requested_hgvs": requested_hgvs, "normalised": normalised}
 
 
 def allele(ca_id=None, hgvs=None):
-    """Look up one canonical allele by CA/PA id or by HGVS (exactly one of the two)."""
+    """Look up one canonical nucleotide allele by CA id or by HGVS (exactly one of the two)."""
     if (ca_id is None) == (hgvs is None):
         raise ValueError("give exactly one of ca_id or hgvs")
     if ca_id is not None:
         if not isinstance(ca_id, str) or not CA_RE.fullmatch(ca_id):
-            raise ValueError(f"expected an id like 'CA000713', got {ca_id!r}")
+            raise ValueError(f"expected a nucleotide id like 'CA000713', got {ca_id!r}")
         return _allele_reply(f"{REGISTRY}/allele/{ca_id}", requested_ca=ca_id)
     if not isinstance(hgvs, str) or hgvs != hgvs.strip() or not hgvs:
         raise ValueError(f"bad HGVS {hgvs!r}")
     q = urllib.parse.urlencode({"hgvs": hgvs})
     return _allele_reply(f"{REGISTRY}/allele?{q}", requested_hgvs=hgvs)
+
+
+def vcf(rec, build="GRCh38"):
+    """CHROM, POS, REF, ALT for one build. Indels get the preceding (padding) base from NCBI.
+
+    Not left-normalised: the registry places indels at their 3' (HGVS) position, while VCF
+    tools left-align. Run `bcftools norm -f <reference>` before joining to a VCF.
+    """
+    mine = [g for g in rec["genomic"] if g["build"] == build]
+    if len(mine) != 1:
+        raise ClinGenError(f"{rec['ca_id']}: no single {build} allele")
+    g = mine[0]
+    if len(g["ref"]) == len(g["alt"]) == 1:
+        return g["chromosome"], g["start0"] + 1, g["ref"], g["alt"]
+    if g["start0"] == 0:
+        raise ClinGenError(f"{rec['ca_id']}: indel at the first base needs a trailing pad")
+    pad = ref_bases(g["accession"], g["start0"] - 1, g["start0"])
+    return g["chromosome"], g["start0"], pad + g["ref"], pad + g["alt"]
 PYHELPER_EOF
 ) && python3 -c "import clingen; print('clingen.py ready')"
 ```
@@ -444,7 +624,7 @@ created, recs = cg.validity("HGNC:10585")          # SCN1A
 for r in sorted(recs, key=lambda r: r["classification_date"]):
     print(f'{r["classification"]:<10} {r["moi"]}  {r["mondo_id"]}  {r["disease_label"]}  ({r["classification_date"][:10]})')
 _, d = cg.dosage("HGNC:10585")
-print("dosage:", d["haploinsufficiency"], "|", d["triplosensitivity"], "|", d["date"][:10])
+print("dosage:", d["haploinsufficiency"], f'(score {d["haplo_score"]})', "|", d["triplosensitivity"], "|", d["date"][:10])
 _, allv = cg.curations("validity")
 print("file created", created, "|", len(allv), "curations |",
       dict(collections.Counter(r["classification"] for r in allv).most_common()))
@@ -457,7 +637,7 @@ Definitive AD  MONDO:0100135  Dravet syndrome  (2019-08-20)
 Definitive AD  MONDO:0018214  generalized epilepsy with febrile seizures plus  (2019-09-06)
 Moderate   AD  MONDO:0000700  familial hemiplegic migraine  (2021-09-14)
 Definitive AD  MONDO:0100062  genetic developmental and epileptic encephalopathy  (2025-12-16)
-dosage: Sufficient Evidence for Haploinsufficiency | No Evidence for Triplosensitivity | 2012-07-06
+dosage: Sufficient Evidence for Haploinsufficiency (score 3) | No Evidence for Triplosensitivity | 2012-07-06
 file created 2026-12-15 | 3749 curations | {'Definitive': 2345, 'Limited': 558, 'Moderate': 462, 'Disputed': 202, 'Strong': 83, 'No Known Disease Relationship': 50, 'Refuted': 49}
 ```
 
@@ -474,8 +654,9 @@ import clingen as cg
 a = cg.allele(ca_id="CA000713")
 print(a["ca_id"], a["titles"][0], a["rsids"], "ClinVar", a["clinvar_variation_ids"])
 for g in a["genomic"]:
-    print(f'  {g["build"]} chr{g["chromosome"]} [{g["start0"]},{g["end0"]}) {g["ref"] or "-"}>{g["alt"] or "-"}  {g["hgvs"][0]}')
-for h in ["NM_007294.4:c.1067del", "NC_000017.11:g.43094464delT"]:
+    print(f'  {g["build"]} {g["accession"]} [{g["start0"]},{g["end0"]}) {g["ref"] or "-"}>{g["alt"] or "-"}  {g["hgvs"][0]}')
+print("VCF GRCh38:", *cg.vcf(a))
+for h in ["NM_007294.4:c.1067del", "NC_000017.11:g.43094464delT", "NC_000017.11:g.43124026_43124027del"]:
     b = cg.allele(hgvs=h)
     print(h, "->", b["ca_id"], *(["(normalised)"] if b["normalised"] else []))
 try:
@@ -488,15 +669,20 @@ Output on 2026-12-15:
 
 ```text
 CA000713 NM_007294.4(BRCA1):c.1067del (p.Gln356ArgfsTer18) ['rs80357796'] ClinVar [54115]
-  GRCh38 chr17 [43094463,43094464) T>-  NC_000017.11:g.43094464del
-  GRCh37 chr17 [41246480,41246481) T>-  NC_000017.10:g.41246481del
+  GRCh38 NC_000017.11 [43094463,43094464) T>-  NC_000017.11:g.43094464del
+  GRCh37 NC_000017.10 [41246480,41246481) T>-  NC_000017.10:g.41246481del
+VCF GRCh38: 17 43094463 CT C
 NM_007294.4:c.1067del -> CA000713
 NC_000017.11:g.43094464delT -> CA000713 (normalised)
+NC_000017.11:g.43124026_43124027del -> CA10590041 (normalised)
 not registered: NC_000001.11:g.123456789T>C: valid, but no CA id is registered
 ```
 
-`NotFound` is raised only for the registry's documented `NotFound` reply to a CA id. A 404 on
-an HGVS lookup, any 5xx, or a reply that isn't the documented JSON raises `ClinGenError`.
+The third lookup is a 2-base deletion written one base earlier inside a repeat. The registry
+returns it at its canonical position, and the helper confirmed it is the same allele by
+applying both to the GRCh38 reference. `NotFound` is raised only for the registry's documented
+`NotFound` reply to a CA id. A 404 on an HGVS lookup, any 5xx, or a reply that isn't the
+documented JSON raises `ClinGenError`.
 
 ## Get the files
 
@@ -514,9 +700,9 @@ a 4-line title block, the header on line 5, and `+++` separator rows on lines 4 
 
 - **`clinvar`:** an allele's `clinvar_variation_ids` are ClinVar VCV ids. ClinGen expert-panel
   *variant* classifications appear in ClinVar as 3-star (expert panel) submissions.
-- **`gnomad`:** use the GRCh38 coordinates (`start0 + 1` for the VCF position) and the
-  `rsids`. For dosage, gnomAD's LOEUF is population evidence and ClinGen's haploinsufficiency
-  call is an expert curation; keep the two apart.
+- **`gnomad`:** join on the `vcf()` form (CHROM, POS, REF, ALT on GRCh38) after left-normalising
+  it, or on the `rsids`. For dosage, gnomAD's LOEUF is population evidence and ClinGen's
+  haploinsufficiency score is an expert curation; keep the two apart.
 - **`hpo-monarch` and `orphanet`:** join diseases on `mondo_id`. Orphanet maps ORPHAcodes to
   MONDO through its own cross-references.
 
@@ -529,7 +715,7 @@ d=$(mktemp -d) || exit 1; cd "$d" || exit 1
 cat > clingen.py <<'PYHELPER_EOF'
 """ClinGen gene-disease validity, dosage sensitivity and Allele Registry lookups.
 
-Standard library only. Curated content is CC0 1.0 (clinicalgenome.org/docs/terms-of-use).
+Standard library only. ClinGen's curated content is CC0 1.0 (clinicalgenome.org/docs/terms-of-use).
 """
 import csv, datetime, hashlib, http.client, io, json, os, re, tempfile, time
 import urllib.error, urllib.parse, urllib.request
@@ -540,6 +726,7 @@ FILES = {
     "dosage": "https://search.clinicalgenome.org/kb/gene-dosage/download",
 }
 REGISTRY = "https://reg.clinicalgenome.org"
+EFETCH = "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/efetch.fcgi"
 
 VALIDITY_HEADER = ["GENE SYMBOL", "GENE ID (HGNC)", "DISEASE LABEL", "DISEASE ID (MONDO)",
                    "MOI", "SOP", "CLASSIFICATION", "ONLINE REPORT", "CLASSIFICATION DATE", "GCEP"]
@@ -553,18 +740,34 @@ CLASSIFICATIONS = {"Definitive", "Strong", "Moderate", "Limited", "Disputed", "R
                    "No Known Disease Relationship"}
 MOI = {"AD": "autosomal dominant", "AR": "autosomal recessive", "XL": "X-linked",
        "SD": "semidominant", "MT": "mitochondrial", "UD": "undetermined"}
-HAPLO = {"Sufficient Evidence for Haploinsufficiency", "Emerging Evidence for Haploinsufficiency",
-         "Little Evidence for Haploinsufficiency", "No Evidence for Haploinsufficiency",
-         "Gene Associated with Autosomal Recessive Phenotype",
-         "Dosage Sensitivity Unlikely for Haploinsufficiency", "Not yet evaluated"}
-TRIPLO = {"Sufficient Evidence for Triplosensitivity", "Emerging Evidence for Triplosensitivity",
-          "Little Evidence for Triplosensitivity", "No Evidence for Triplosensitivity",
-          "Dosage Sensitivity Unlikely for Triplosensitivity", "Not yet evaluated"}
+# ClinGen dosage scores; "Not yet evaluated" is a status, not a score.
+HAPLO = {"No Evidence for Haploinsufficiency": 0, "Little Evidence for Haploinsufficiency": 1,
+         "Emerging Evidence for Haploinsufficiency": 2, "Sufficient Evidence for Haploinsufficiency": 3,
+         "Gene Associated with Autosomal Recessive Phenotype": 30,
+         "Dosage Sensitivity Unlikely for Haploinsufficiency": 40, "Not yet evaluated": None}
+TRIPLO = {"No Evidence for Triplosensitivity": 0, "Little Evidence for Triplosensitivity": 1,
+          "Emerging Evidence for Triplosensitivity": 2, "Sufficient Evidence for Triplosensitivity": 3,
+          "Gene Associated with Autosomal Recessive Phenotype": 30,
+          "Dosage Sensitivity Unlikely for Triplosensitivity": 40, "Not yet evaluated": None}
 
-HGNC_RE = re.compile(r"HGNC:[1-9]\d*")
-MONDO_RE = re.compile(r"MONDO:\d{7}")
-CA_RE = re.compile(r"(CA|PA)\d+")
-DATE_RE = re.compile(r"\d{4}-\d{2}-\d{2}")
+HGNC_RE = re.compile(r"HGNC:[1-9][0-9]*")
+MONDO_RE = re.compile(r"MONDO:[0-9]{7}")
+CA_RE = re.compile(r"CA[0-9]+")
+STAMP_RE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]{3})?(Z|[+-][0-9]{2}:[0-9]{2})?")
+VALIDITY_URL = re.compile(r"https://search\.clinicalgenome\.org/kb/gene-validity/(CGGV|CGGCIEX):assertion_[A-Za-z0-9_.:-]+")
+DOSAGE_URL = "https://search.clinicalgenome.org/kb/gene-dosage/"
+
+# Primary-assembly RefSeq accessions (NCBI assembly reports GRCh38.p14 and GRCh37.p13).
+GRCH38 = {"1": "NC_000001.11", "2": "NC_000002.12", "3": "NC_000003.12", "4": "NC_000004.12",
+          "5": "NC_000005.10", "6": "NC_000006.12", "7": "NC_000007.14", "8": "NC_000008.11",
+          "9": "NC_000009.12", "10": "NC_000010.11", "11": "NC_000011.10", "12": "NC_000012.12",
+          "13": "NC_000013.11", "14": "NC_000014.9", "15": "NC_000015.10", "16": "NC_000016.10",
+          "17": "NC_000017.11", "18": "NC_000018.10", "19": "NC_000019.10", "20": "NC_000020.11",
+          "21": "NC_000021.9", "22": "NC_000022.11", "X": "NC_000023.11", "Y": "NC_000024.10",
+          "MT": "NC_012920.1"}
+GRCH37 = {c: (a if c == "MT" else a.rsplit(".", 1)[0] + "." + str(int(a.rsplit(".", 1)[1]) - 1))
+          for c, a in GRCH38.items()}
+ACCESSIONS = {"GRCh38": GRCH38, "GRCh37": GRCH37}
 
 
 class ClinGenError(Exception):
@@ -574,7 +777,7 @@ class LayoutChanged(ClinGenError):
     """A download no longer has the documented layout or vocabulary."""
 
 class NotFound(ClinGenError):
-    """The Allele Registry's documented NotFound reply for the requested id."""
+    """The Allele Registry's documented NotFound reply for the requested CA id."""
 
 class NotRegistered(ClinGenError):
     """A valid HGVS expression that has no canonical allele (CA) id yet."""
@@ -616,7 +819,18 @@ def _open(url, accept):
 
 # ---------- curation files ----------
 
-def _rows(raw, kind):
+def _stamp(value, what):
+    if not STAMP_RE.fullmatch(value):
+        raise LayoutChanged(f"{what}: bad date {value!r}")
+    try:
+        datetime.date.fromisoformat(value[:10])
+    except ValueError:
+        raise LayoutChanged(f"{what}: impossible date {value!r}")
+
+
+def parse(raw, kind):
+    """Parse a downloaded curation file. Returns (file_created, records)."""
+    header = {"validity": VALIDITY_HEADER, "dosage": DOSAGE_HEADER}[kind]
     if raw[:3] == b"\xef\xbb\xbf":
         raw = raw[3:]
     try:
@@ -629,13 +843,6 @@ def _rows(raw, kind):
         rows = list(csv.reader(io.StringIO(text, newline=""), strict=True))
     except csv.Error as e:
         raise LayoutChanged(f"{kind}: CSV error {e}")
-    return rows
-
-
-def parse(raw, kind):
-    """Parse a downloaded curation file. Returns (file_created, rows as dicts)."""
-    header = {"validity": VALIDITY_HEADER, "dosage": DOSAGE_HEADER}[kind]
-    rows = _rows(raw, kind)
     width = len(header)
     if len(rows) < 7 or any(len(r) != width for r in rows):
         raise LayoutChanged(f"{kind}: expected {width} fields on every line")
@@ -643,9 +850,11 @@ def parse(raw, kind):
         raise LayoutChanged(f"{kind}: title block changed")
     created = rows[1][0][len("FILE CREATED: "):]
     try:
-        datetime.date.fromisoformat(created)
+        day = datetime.date.fromisoformat(created)
     except ValueError:
         raise LayoutChanged(f"{kind}: bad FILE CREATED {created!r}")
+    if day > datetime.date.today() + datetime.timedelta(days=1):
+        raise LayoutChanged(f"{kind}: FILE CREATED {created} is in the future")
     if rows[4] != header or not all(set(c) <= {"+"} and c for c in rows[3] + rows[5]):
         raise LayoutChanged(f"{kind}: header changed: {rows[4]}")
     out, seen = [], set()
@@ -662,23 +871,26 @@ def parse(raw, kind):
                 raise LayoutChanged(f"validity: unknown classification {rec['classification']!r}")
             if rec["moi"] not in MOI:
                 raise LayoutChanged(f"validity: unknown MOI {rec['moi']!r}")
-            if not re.fullmatch(r"SOP\d+", rec["sop"]):
+            if not re.fullmatch(r"SOP[0-9]+", rec["sop"]):
                 raise LayoutChanged(f"validity: bad SOP {rec['sop']!r}")
-            key = (rec["hgnc_id"], rec["mondo_id"], rec["moi"], rec["gcep"])
-            date = rec["classification_date"]
+            if not VALIDITY_URL.fullmatch(rec["report"]):
+                raise LayoutChanged(f"validity: unexpected report URL {rec['report']!r}")
+            _stamp(rec["classification_date"], "validity")
         else:
             rec = {"gene_symbol": r[0], "hgnc_id": r[1], "haploinsufficiency": r[2],
                    "triplosensitivity": r[3], "report": r[4], "date": r[5]}
             if rec["haploinsufficiency"] not in HAPLO or rec["triplosensitivity"] not in TRIPLO:
                 raise LayoutChanged(f"dosage: unknown score text for {rec['hgnc_id']}")
-            key = rec["hgnc_id"]
-            date = rec["date"]
+            rec["haplo_score"] = HAPLO[rec["haploinsufficiency"]]
+            rec["triplo_score"] = TRIPLO[rec["triplosensitivity"]]
+            if rec["report"] != DOSAGE_URL + rec["hgnc_id"]:
+                raise LayoutChanged(f"dosage: report URL {rec['report']!r} is not this row's gene")
+            _stamp(rec["date"], "dosage")
         if not HGNC_RE.fullmatch(rec["hgnc_id"]):
             raise LayoutChanged(f"{kind}: bad HGNC id {rec['hgnc_id']!r}")
-        if not rec["report"].startswith("https://search.clinicalgenome.org/kb/"):
-            raise LayoutChanged(f"{kind}: unexpected report URL {rec['report']!r}")
-        if not DATE_RE.match(date):
-            raise LayoutChanged(f"{kind}: bad date {date!r}")
+        # One curation per report (validity) or per gene (dosage). A gene can have several
+        # validity curations for the same disease, mode and panel; they differ by report.
+        key = rec["report"]
         if key in seen:
             raise LayoutChanged(f"{kind}: duplicate record {key}")
         seen.add(key)
@@ -759,7 +971,99 @@ def dosage(hgnc_id, cache_dir=".clingen"):
     return created, (hits[0] if hits else None)
 
 
+# ---------- reference bases (NCBI) ----------
+
+def ref_bases(accession, start0, end0):
+    """Reference bases [start0, end0) of a RefSeq sequence, from NCBI efetch."""
+    if not (isinstance(start0, int) and isinstance(end0, int) and 0 <= start0 < end0
+            and end0 - start0 <= 10000):
+        raise ValueError(f"bad interval [{start0}, {end0})")
+    q = urllib.parse.urlencode({"db": "nuccore", "id": accession, "seq_start": start0 + 1,
+                                "seq_stop": end0, "rettype": "fasta", "retmode": "text"})
+    resp, raw = _open(f"{EFETCH}?{q}", "text/plain")
+    if isinstance(resp, urllib.error.HTTPError):
+        raise ClinGenError(f"NCBI efetch {accession}: HTTP {resp.code}")
+    lines = raw.decode("ascii", "replace").strip().splitlines()
+    if not lines or not lines[0].startswith(f">{accession}:{start0 + 1}-{end0} "):
+        raise ClinGenError(f"NCBI efetch {accession}: unexpected reply {lines[:1]}")
+    seq = "".join(lines[1:]).upper()
+    if len(seq) != end0 - start0 or not re.fullmatch(r"[ACGTN]+", seq):
+        raise ClinGenError(f"NCBI efetch {accession}: got {len(seq)} bases, expected {end0 - start0}")
+    return seq
+
+
 # ---------- Allele Registry ----------
+
+_G = re.compile(r"(?P<acc>NC_[0-9]+\.[0-9]+):g\.(?P<s>[0-9]+)(?:_(?P<e>[0-9]+))?"
+                r"(?:(?P<snv>[ACGT])>(?P<alt>[ACGT])|del(?P<delref>[ACGT]*)|delins(?P<ins>[ACGT]+)"
+                r"|ins(?P<insseq>[ACGT]+))")
+
+
+def _parse_g(hgvs):
+    """A genomic HGVS on an NC accession as (accession, start0, end0, ref-or-None, alt), or None."""
+    m = _G.fullmatch(hgvs)
+    if not m:
+        return None
+    s = int(m["s"]); e = int(m["e"]) if m["e"] else s
+    if s < 1 or e < s:
+        return None
+    if m["snv"]:
+        if m["e"]:
+            return None
+        return m["acc"], s - 1, s, m["snv"], m["alt"]
+    if m["insseq"] is not None:
+        if e != s + 1:
+            return None
+        return m["acc"], s, s, "", m["insseq"]     # between s and s+1
+    if m["ins"] is not None:
+        return m["acc"], s - 1, e, None, m["ins"]
+    ref = m["delref"] or None
+    if ref is not None and len(ref) != e - s + 1:
+        return None
+    return m["acc"], s - 1, e, ref, ""
+
+
+def _same_allele(req, got):
+    """True if two (start0, end0, ref, alt) edits on one sequence give the same result."""
+    (s1, e1, r1, a1), (s2, e2, r2, a2) = req, got
+    if (s1, e1, a1) == (s2, e2, a2):
+        return True
+    lo, hi = max(0, min(s1, s2) - 1), max(e1, e2) + 1
+    return lo, hi
+
+
+def _check_genomic(ca, entries):
+    out = []
+    for g in entries:
+        build = g.get("referenceGenome")
+        if build not in ACCESSIONS:
+            continue
+        chrom = g.get("chromosome")
+        coords = g.get("coordinates")
+        hg = g["hgvs"]
+        nc = [h.split(":", 1)[0] for h in hg if h.startswith("NC_")]
+        if not isinstance(chrom, str) or chrom not in ACCESSIONS[build]:
+            raise ClinGenError(f"{ca}: {build} allele without a known chromosome")
+        if not nc or set(nc) != {ACCESSIONS[build][chrom]}:
+            raise ClinGenError(f"{ca}: {build} chr{chrom} allele on {nc}, expected {ACCESSIONS[build][chrom]}")
+        if not (isinstance(coords, list) and len(coords) == 1 and isinstance(coords[0], dict)):
+            raise ClinGenError(f"{ca}: expected one coordinate block")
+        c = coords[0]
+        s, e, ref, alt = c.get("start"), c.get("end"), c.get("referenceAllele"), c.get("allele")
+        if not (type(s) is int and type(e) is int and 0 <= s <= e and isinstance(ref, str)
+                and isinstance(alt, str) and len(ref) == e - s and re.fullmatch(r"[ACGTN]*", ref + alt)):
+            raise ClinGenError(f"{ca}: malformed coordinates {c}")
+        out.append({"build": build, "chromosome": chrom, "accession": nc[0],
+                    "start0": s, "end0": e, "ref": ref, "alt": alt, "hgvs": hg})
+    return out
+
+
+def _links(ca, ext, key, field):
+    items = ext.get(key, [])
+    if not isinstance(items, list) or not all(isinstance(x, dict) and type(x.get(field)) is int for x in items):
+        raise ClinGenError(f"{ca}: malformed {key} links")
+    return [x[field] for x in items]
+
 
 def _allele_reply(url, requested_ca=None, requested_hgvs=None):
     resp, raw = _open(url, "application/json")
@@ -780,71 +1084,100 @@ def _allele_reply(url, requested_ca=None, requested_hgvs=None):
             raise InvalidInput(etype, str(msg))
         raise ClinGenError(f"{url}: HTTP {status} {etype}: {msg}")
     ident = doc.get("@id")
-    if not isinstance(ident, str):
-        raise ClinGenError(f"{url}: reply has no @id")
-    if ident == "_:CA":
-        raise NotRegistered(f"{requested_hgvs or requested_ca}: valid, but no CA id is registered")
-    m = re.fullmatch(r"https?://reg\.genome\.network/allele/((?:CA|PA)\d+)", ident)
+    if requested_hgvs and ident == "_:CA":
+        raise NotRegistered(f"{requested_hgvs}: valid, but no CA id is registered")
+    m = re.fullmatch(r"https?://reg\.genome\.network/allele/(CA[0-9]+)", ident) if isinstance(ident, str) else None
     if not m:
         raise ClinGenError(f"{url}: unexpected @id {ident!r}")
     ca = m.group(1)
     if requested_ca and ca != requested_ca:
         raise ClinGenError(f"asked for {requested_ca}, got {ca}")
-    genomic, all_hgvs = [], set()
+    if doc.get("type") != "nucleotide":
+        raise ClinGenError(f"{ca}: type {doc.get('type')!r}, expected 'nucleotide'")
+    all_hgvs = {}
     for kind in ("genomicAlleles", "transcriptAlleles"):
-        for g in doc.get(kind, []) if isinstance(doc.get(kind, []), list) else [None]:
+        items = doc.get(kind, [])
+        if not isinstance(items, list):
+            raise ClinGenError(f"{ca}: {kind} is not a list")
+        for g in items:
             hg = g.get("hgvs") if isinstance(g, dict) else None
-            if not isinstance(hg, list) or not all(isinstance(h, str) for h in hg):
+            if not isinstance(hg, list) or not hg or not all(isinstance(h, str) for h in hg):
                 raise ClinGenError(f"{ca}: {kind} entry without an hgvs list")
-            all_hgvs.update(hg)
-            if kind == "genomicAlleles" and g.get("referenceGenome") in ("GRCh38", "GRCh37"):
-                coords = g.get("coordinates")
-                if not (isinstance(coords, list) and len(coords) == 1 and isinstance(coords[0], dict)):
-                    raise ClinGenError(f"{ca}: expected one coordinate block")
-                c = coords[0]
-                if not (isinstance(c.get("start"), int) and isinstance(c.get("end"), int)
-                        and isinstance(c.get("referenceAllele"), str) and isinstance(c.get("allele"), str)):
-                    raise ClinGenError(f"{ca}: malformed coordinates")
-                genomic.append({"build": g["referenceGenome"], "chromosome": str(g.get("chromosome")),
-                                "start0": c["start"], "end0": c["end"],
-                                "ref": c["referenceAllele"], "alt": c["allele"], "hgvs": hg})
-    same_ref = []
-    if requested_hgvs:
-        # The registry normalises (delT -> del, delinsA -> T>A), so an exact string match is too
-        # strict. Require an allele on the same reference sequence, and for g. expressions one
-        # whose HGVS carries the same first position.
-        acc, _, rest = requested_hgvs.partition(":")
-        same_ref = [h for h in all_hgvs if h.startswith(acc + ":")]
-        if not same_ref:
-            raise ClinGenError(f"{ca}: reply has no allele on {acc} (asked {requested_hgvs})")
-        pos = re.match(r"g\.(\d+)", rest)
-        if pos and not any(re.match(rf"{re.escape(acc)}:g\.{pos.group(1)}(?!\d)", h) for h in same_ref):
-            raise ClinGenError(f"{ca}: reply on {acc} does not start at position {pos.group(1)}")
+            for h in hg:
+                all_hgvs[h] = kind
+    genomic = _check_genomic(ca, doc.get("genomicAlleles", []))
+    if not any(g["build"] == "GRCh38" for g in genomic):
+        raise ClinGenError(f"{ca}: no GRCh38 genomic allele in the reply")
     ext = doc.get("externalRecords", {})
     if not isinstance(ext, dict):
         raise ClinGenError(f"{ca}: externalRecords is not an object")
-    rs = [x.get("rs") for x in ext.get("dbSNP", []) if isinstance(x, dict)]
-    vcv = [x.get("variationId") for x in ext.get("ClinVarVariations", []) if isinstance(x, dict)]
-    if any(not isinstance(v, int) for v in rs + vcv):
-        raise ClinGenError(f"{ca}: malformed dbSNP or ClinVar links")
-    return {"ca_id": ca, "type": doc.get("type"), "genomic": genomic,
-            "requested_hgvs": requested_hgvs, "normalised": bool(requested_hgvs) and requested_hgvs not in all_hgvs,
-            "rsids": [f"rs{v}" for v in rs], "clinvar_variation_ids": vcv,
-            "titles": doc.get("communityStandardTitle", [])}
+    rs = _links(ca, ext, "dbSNP", "rs")
+    vcv = _links(ca, ext, "ClinVarVariations", "variationId")
+    titles = doc.get("communityStandardTitle", [])
+    if not isinstance(titles, list) or not all(isinstance(t, str) for t in titles):
+        raise ClinGenError(f"{ca}: malformed communityStandardTitle")
+    normalised = False
+    if requested_hgvs and requested_hgvs not in all_hgvs:
+        # The registry rewrote the expression. Accept only if it is provably the same allele:
+        # a genomic request on a GRCh37/38 chromosome whose edit, applied to the reference,
+        # gives the same sequence as the registry's allele on that accession.
+        req = _parse_g(requested_hgvs)
+        if req is None:
+            raise ClinGenError(f"{ca}: registry rewrote {requested_hgvs}; only genomic NC_ "
+                               "del/ins/delins/SNV expressions can be checked. Query the genomic HGVS")
+        acc, s1, e1, r1, a1 = req
+        mine = [g for g in genomic if g["accession"] == acc]
+        if len(mine) != 1:
+            raise ClinGenError(f"{ca}: reply has no allele on {acc} (asked {requested_hgvs})")
+        g = mine[0]
+        same = _same_allele((s1, e1, r1, a1), (g["start0"], g["end0"], g["ref"], g["alt"]))
+        if same is not True:
+            lo, hi = same
+            window = ref_bases(acc, lo, hi)
+            def apply(s, e, alt):
+                return window[:s - lo] + alt + window[e - lo:]
+            if r1 is not None and window[s1 - lo:e1 - lo] != r1:
+                raise ClinGenError(f"{requested_hgvs}: stated reference {r1} is not the reference")
+            if window[g["start0"] - lo:g["end0"] - lo] != g["ref"]:
+                raise ClinGenError(f"{ca}: registry reference allele does not match NCBI")
+            if apply(s1, e1, a1) != apply(g["start0"], g["end0"], g["alt"]):
+                raise ClinGenError(f"{ca}: registry allele {g['hgvs'][0]} is not the same allele as {requested_hgvs}")
+        normalised = True
+    return {"ca_id": ca, "genomic": genomic, "rsids": [f"rs{v}" for v in rs],
+            "clinvar_variation_ids": vcv, "titles": titles,
+            "requested_hgvs": requested_hgvs, "normalised": normalised}
 
 
 def allele(ca_id=None, hgvs=None):
-    """Look up one canonical allele by CA/PA id or by HGVS (exactly one of the two)."""
+    """Look up one canonical nucleotide allele by CA id or by HGVS (exactly one of the two)."""
     if (ca_id is None) == (hgvs is None):
         raise ValueError("give exactly one of ca_id or hgvs")
     if ca_id is not None:
         if not isinstance(ca_id, str) or not CA_RE.fullmatch(ca_id):
-            raise ValueError(f"expected an id like 'CA000713', got {ca_id!r}")
+            raise ValueError(f"expected a nucleotide id like 'CA000713', got {ca_id!r}")
         return _allele_reply(f"{REGISTRY}/allele/{ca_id}", requested_ca=ca_id)
     if not isinstance(hgvs, str) or hgvs != hgvs.strip() or not hgvs:
         raise ValueError(f"bad HGVS {hgvs!r}")
     q = urllib.parse.urlencode({"hgvs": hgvs})
     return _allele_reply(f"{REGISTRY}/allele?{q}", requested_hgvs=hgvs)
+
+
+def vcf(rec, build="GRCh38"):
+    """CHROM, POS, REF, ALT for one build. Indels get the preceding (padding) base from NCBI.
+
+    Not left-normalised: the registry places indels at their 3' (HGVS) position, while VCF
+    tools left-align. Run `bcftools norm -f <reference>` before joining to a VCF.
+    """
+    mine = [g for g in rec["genomic"] if g["build"] == build]
+    if len(mine) != 1:
+        raise ClinGenError(f"{rec['ca_id']}: no single {build} allele")
+    g = mine[0]
+    if len(g["ref"]) == len(g["alt"]) == 1:
+        return g["chromosome"], g["start0"] + 1, g["ref"], g["alt"]
+    if g["start0"] == 0:
+        raise ClinGenError(f"{rec['ca_id']}: indel at the first base needs a trailing pad")
+    pad = ref_bases(g["accession"], g["start0"] - 1, g["start0"])
+    return g["chromosome"], g["start0"], pad + g["ref"], pad + g["alt"]
 PYHELPER_EOF
 cat > tryit.py <<'TRYIT_EOF'
 import copy, datetime, io, json, os, sys, tempfile, urllib.error
@@ -863,14 +1196,22 @@ def raises(exc, fn, *a, **k):
         fail(f"expected {exc.__name__}, got {type(e).__name__}: {e}")
     fail(f"expected {exc.__name__}, nothing raised")
 
+def exactly(exc, fn, *a, **k):
+    e = raises(exc, fn, *a, **k)
+    if type(e) is not exc:
+        fail(f"expected exactly {exc.__name__}, got {type(e).__name__}: {e}")
+    return e
+
 cache = os.path.join(os.getcwd(), "cache")
 real_open = cg._open
+today = datetime.date.today()
 
 # ---- live: curation files ----
 created, vrec = cg.curations("validity", cache)
-today = datetime.date.today()
-if not (datetime.date.fromisoformat(created) <= today + datetime.timedelta(days=1)):
-    fail(f"FILE CREATED {created} is in the future")
+dcreated, drec = cg.curations("dosage", cache)
+for c in (created, dcreated):
+    if datetime.date.fromisoformat(c) > today + datetime.timedelta(days=1):
+        fail(f"FILE CREATED {c} is in the future")
 if len(vrec) < 3000 or not {r["classification"] for r in vrec} <= cg.CLASSIFICATIONS:
     fail("validity file too small or unknown classifications")
 _, cftr = cg.validity("HGNC:1884", cache)
@@ -879,10 +1220,11 @@ if not (len(want) == 1 and want[0]["classification"] == "Definitive" and want[0]
         and want[0]["disease_label"] == "cystic fibrosis"):
     fail(f"CFTR / cystic fibrosis curation not as expected: {want}")
 ok(f"validity file of {created}: {len(vrec)} curations; CFTR-cystic fibrosis Definitive, AR")
-dcreated, d = cg.dosage("HGNC:1100", cache)
-if not (d and d["gene_symbol"] == "BRCA1" and d["haploinsufficiency"] == "Sufficient Evidence for Haploinsufficiency"):
+_, d = cg.dosage("HGNC:1100", cache)
+if not (d and d["gene_symbol"] == "BRCA1" and d["haplo_score"] == 3 and d["triplo_score"] == 0
+        and d["report"] == "https://search.clinicalgenome.org/kb/gene-dosage/HGNC:1100"):
     fail(f"BRCA1 dosage not as expected: {d}")
-ok("BRCA1 (HGNC:1100) dosage: Sufficient Evidence for Haploinsufficiency")
+ok("BRCA1 (HGNC:1100) dosage: haploinsufficiency score 3, triplosensitivity 0")
 if cg.validity("HGNC:999999", cache)[1] != [] or cg.dosage("HGNC:999999", cache)[1] is not None:
     fail("an uncurated HGNC id should give [] and None")
 ok("an uncurated gene gives [] / None (documented empty)")
@@ -900,91 +1242,127 @@ ok("a verified cache is reused without a request")
 
 # ---- live: Allele Registry ----
 a = cg.allele(ca_id="CA000713")
-g38 = [g for g in a["genomic"] if g["build"] == "GRCh38"]
-if not (len(g38) == 1 and g38[0]["chromosome"] == "17" and g38[0]["start0"] == 43094463
-        and g38[0]["end0"] == 43094464 and g38[0]["ref"] == "T" and g38[0]["alt"] == ""):
-    fail(f"CA000713 GRCh38 coordinates not as expected: {g38}")
+want = {"GRCh38": ("17", "NC_000017.11", 43094463, 43094464, "T", "", "NC_000017.11:g.43094464del"),
+        "GRCh37": ("17", "NC_000017.10", 41246480, 41246481, "T", "", "NC_000017.10:g.41246481del")}
+got = {g["build"]: (g["chromosome"], g["accession"], g["start0"], g["end0"], g["ref"], g["alt"], g["hgvs"][0])
+       for g in a["genomic"]}
+if got != want:
+    fail(f"CA000713 alleles not as expected: {got}")
 if a["rsids"] != ["rs80357796"] or a["clinvar_variation_ids"] != [54115]:
     fail(f"CA000713 links not as expected: {a['rsids']} {a['clinvar_variation_ids']}")
-ok("CA000713: GRCh38 chr17 [43094463,43094464) T>-, rs80357796, ClinVar 54115")
+ok("CA000713: exact GRCh38 and GRCh37 accession, interval, alleles and HGVS; rs80357796; ClinVar 54115")
+if cg.vcf(a) != ("17", 43094463, "CT", "C") or cg.vcf(a, "GRCh37") != ("17", 41246480, "CT", "C"):
+    fail(f"VCF conversion wrong: {cg.vcf(a)} {cg.vcf(a, 'GRCh37')}")
+ok("VCF: the deletion is anchored on the preceding base, 17:43094463 CT>C (GRCh38)")
 b = cg.allele(hgvs="NC_000017.11:g.43094464del")
 c = cg.allele(hgvs="NM_007294.4:c.1067del")
 n = cg.allele(hgvs="NC_000017.11:g.43094464delT")
-if not (b["ca_id"] == c["ca_id"] == n["ca_id"] == "CA000713" and not b["normalised"] and n["normalised"]):
+if not (b["ca_id"] == c["ca_id"] == n["ca_id"] == "CA000713" and not b["normalised"] and not c["normalised"]
+        and n["normalised"]):
     fail("HGVS lookups did not all resolve to CA000713 with the right normalised flags")
 ok("genomic, transcript and normalised HGVS all resolve to CA000713")
-raises(cg.NotRegistered, cg.allele, hgvs="NC_000001.11:g.123456789T>C")
+s = cg.allele(hgvs="NC_000017.11:g.43124026_43124027del")
+if not (s["ca_id"] == "CA10590041" and s["normalised"]):
+    fail(f"shifted deletion not resolved: {s['ca_id']}")
+ok("a repeat-shifted deletion is accepted only after the reference proves it is the same allele")
+exactly(cg.NotRegistered, cg.allele, hgvs="NC_000001.11:g.123456789T>C")
 ok("a valid but unregistered allele raises NotRegistered (the registry's '_:CA')")
-e = raises(cg.InvalidInput, cg.allele, hgvs="NC_000001.11:g.123456789A>C")
+e = exactly(cg.InvalidInput, cg.allele, hgvs="NC_000001.11:g.123456789A>C")
 if e.error_type != "IncorrectReferenceAllele":
     fail(f"wrong errorType {e.error_type}")
-e = raises(cg.InvalidInput, cg.allele, hgvs="garbage")
+e = exactly(cg.InvalidInput, cg.allele, hgvs="garbage")
 if e.error_type != "HgvsParsingError":
     fail(f"wrong errorType {e.error_type}")
 ok("a wrong reference base and unparseable HGVS raise InvalidInput with the registry's errorType")
-raises(cg.NotFound, cg.allele, ca_id="CA999999999999")
+exactly(cg.NotFound, cg.allele, ca_id="CA999999999999")
 ok("an unknown CA id raises NotFound")
 
-# ---- stubbed failures ----
-with open(os.path.join(cache, "clingen_validity.csv"), "rb") as f:
-    good = f.read()
-lines = good.decode().splitlines(keepends=True)
-
-def serve(body):
-    def fake(url, accept):
-        return {}, body
-    return fake
-
-def stub_curations(body):
-    cg._open = serve(body)
-    try:
-        return cg.curations("validity", tempfile.mkdtemp())
-    finally:
-        cg._open = real_open
-
-for label, body in [
-    ("changed title", "".join(lines).replace("CLINGEN GENE DISEASE VALIDITY CURATIONS", "CLINGEN CURATIONS", 1).encode()),
-    ("short row", "".join(lines).replace(',"General Gene Curation Expert Panel"', '', 1).encode()),
-    ("unknown classification", "".join(lines).replace('"Moderate"', '"Plausible"', 1).encode()),
-    ("changed header", "".join(lines).replace('"GCEP"', '"EXPERT PANEL"', 1).encode()),
-    ("truncated file", "".join(lines[:500]).encode()),
-    ("duplicated record", "".join(lines + lines[6:7]).encode()),
-    ("padded field", "".join(lines).replace('"cystic fibrosis"', '"cystic fibrosis "', 1).encode()),
-]:
-    raises(cg.ClinGenError, stub_curations, body)
-    ok(f"curations: {label} is refused")
-e = raises(cg.ClinGenError, stub_curations, b"<!doctype html><html><body>maintenance</body></html>")
-if "HTML" not in str(e):
-    fail(f"an HTML page should be reported as HTML, got: {e}")
-ok("curations: an HTML page is refused as HTML")
+# ---- stubbed: Allele Registry replies ----
+_, raw713 = real_open(f"{cg.REGISTRY}/allele/CA000713", "application/json")
+base = json.loads(raw713)
 
 def stub_allele(status, doc, **kw):
     def fake(url, accept):
-        raw = doc if isinstance(doc, bytes) else json.dumps(doc).encode()
+        if "efetch" in url:
+            return real_open(url, accept)           # real reference bases
+        body = doc if isinstance(doc, bytes) else json.dumps(doc).encode()
         if status == 200:
-            return {}, raw
-        return urllib.error.HTTPError(url, status, "x", {}, io.BytesIO()), raw
+            return {}, body
+        return urllib.error.HTTPError(url, status, "x", {}, io.BytesIO()), body
     cg._open = fake
     try:
         return cg.allele(**kw)
     finally:
         cg._open = real_open
 
-raises(cg.ClinGenError, stub_allele, 200, {"@id": "http://reg.genome.network/allele/CA1", "type": "nucleotide"}, ca_id="CA000713")
-ok("a reply for a different CA id is refused")
-raises(cg.ClinGenError, stub_allele, 200, b"<html>busy</html>", ca_id="CA000713")
-ok("a non-JSON 200 is refused")
-e = raises(cg.ClinGenError, stub_allele, 404, {"errorType": "NotFound", "description": "x"}, hgvs="NC_000017.11:g.43094464del")
-if isinstance(e, cg.NotFound):
-    fail("a 404 for an HGVS lookup must not read as NotFound")
-ok("a 404 on an HGVS lookup is a failure, not NotFound")
-raises(cg.ClinGenError, stub_allele, 200, {"@id": "http://reg.genome.network/allele/CA000713", "genomicAlleles": "x"}, ca_id="CA000713")
-ok("a malformed allele body is refused")
-raises(cg.ClinGenError, stub_allele, 200, {"@id": "http://reg.genome.network/allele/CA000713",
-       "genomicAlleles": [{"hgvs": ["NC_000001.11:g.5A>C"], "referenceGenome": "GRCh38", "chromosome": "1",
-       "coordinates": [{"start": 4, "end": 5, "referenceAllele": "A", "allele": "C"}]}]},
-       hgvs="NM_007294.4:c.1067del")
-ok("a reply on another reference sequence is refused")
+def edited(fn):
+    d = copy.deepcopy(base); fn(d); return d
+
+def g38(d):
+    return [g for g in d["genomicAlleles"] if g.get("referenceGenome") == "GRCh38"][0]
+
+cases = [
+    ("an SNV answered with the deletion at that position", base, dict(hgvs="NC_000017.11:g.43094464T>A")),
+    ("c.1068del answered with the c.1067del record", base, dict(hgvs="NM_007294.4:c.1068del")),
+    ("a reply for a different CA id", edited(lambda d: d.update({"@id": "http://reg.genome.network/allele/CA1"})), dict(ca_id="CA000713")),
+    ("'_:CA' on a CA id lookup", {"@id": "_:CA", "type": "nucleotide"}, dict(ca_id="CA000713")),
+    ("a body with only the matching @id", {"@id": "http://reg.genome.network/allele/CA000713"}, dict(ca_id="CA000713")),
+    ("a GRCh38 allele on the GRCh37 accession", edited(lambda d: g38(d).update({"hgvs": ["NC_000017.10:g.43094464del"]})), dict(ca_id="CA000713")),
+    ("a GRCh38 allele without a chromosome", edited(lambda d: g38(d).pop("chromosome")), dict(ca_id="CA000713")),
+    ("negative coordinates", edited(lambda d: g38(d)["coordinates"][0].update({"start": -1, "end": 0})), dict(ca_id="CA000713")),
+    ("a protein (non-nucleotide) record", edited(lambda d: d.update({"type": "aminoAcid"})), dict(ca_id="CA000713")),
+    ("a record with no GRCh38 allele", edited(lambda d: d.update({"genomicAlleles": [g for g in d["genomicAlleles"] if g.get("referenceGenome") != "GRCh38"]})), dict(ca_id="CA000713")),
+    ("dbSNP as an object", edited(lambda d: d["externalRecords"].update({"dbSNP": {"rs": 80357796}})), dict(ca_id="CA000713")),
+    ("dbSNP as null", edited(lambda d: d["externalRecords"].update({"dbSNP": None})), dict(ca_id="CA000713")),
+    ("a non-JSON 200", b"<html>busy</html>", dict(ca_id="CA000713")),
+]
+for label, doc, kw in cases:
+    exactly(cg.ClinGenError, stub_allele, 200, doc, **kw)
+    ok(f"allele: {label} is refused")
+exactly(cg.ClinGenError, stub_allele, 404, {"errorType": "NotFound", "description": "x"}, hgvs="NC_000017.11:g.43094464del")
+ok("allele: a 404 on an HGVS lookup is a failure, not NotFound")
+
+# ---- stubbed: curation files ----
+with open(os.path.join(cache, "clingen_validity.csv"), "rb") as f:
+    good = f.read()
+with open(os.path.join(cache, "clingen_dosage.csv"), "rb") as f:
+    goodd = f.read()
+lines = good.decode().splitlines(keepends=True)
+dlines = goodd.decode().splitlines(keepends=True)
+
+def stub_curations(body, kind="validity"):
+    cg._open = lambda url, accept: ({}, body)
+    try:
+        return cg.curations(kind, tempfile.mkdtemp())
+    finally:
+        cg._open = real_open
+
+for label, body, kind in [
+    ("changed title", "".join(lines).replace("CLINGEN GENE DISEASE VALIDITY CURATIONS", "CLINGEN CURATIONS", 1).encode(), "validity"),
+    ("short row", "".join(lines).replace(',"General Gene Curation Expert Panel"', '', 1).encode(), "validity"),
+    ("unknown classification", "".join(lines).replace('"Moderate"', '"Plausible"', 1).encode(), "validity"),
+    ("changed header", "".join(lines).replace('"GCEP"', '"EXPERT PANEL"', 1).encode(), "validity"),
+    ("truncated file", "".join(lines[:500]).encode(), "validity"),
+    ("a repeated report", "".join(lines + lines[6:7]).encode(), "validity"),
+    ("padded field", "".join(lines).replace('"cystic fibrosis"', '"cystic fibrosis "', 1).encode(), "validity"),
+    ("a non-ASCII digit in an HGNC id", "".join(lines).replace('"HGNC:1884"', '"HGNC:188٤"', 1).encode(), "validity"),
+    ("a date with trailing junk", "".join(lines).replace('2022-06-01T04:00:00.000Z', '2022-06-01T04:00:00.000Zjunk', 1).encode(), "validity"),
+    ("an impossible date", "".join(lines).replace('2022-06-01T04:00:00.000Z', '2022-02-31T04:00:00.000Z', 1).encode(), "validity"),
+    ("FILE CREATED in the future", "".join(lines).replace(f"FILE CREATED: {created}", "FILE CREATED: 2099-01-01", 1).encode(), "validity"),
+    ("a dosage report URL for another gene", "".join(dlines).replace("gene-dosage/HGNC:1100", "gene-dosage/HGNC:99999999", 1).encode(), "dosage"),
+]:
+    raises(cg.ClinGenError, stub_curations, body, kind)
+    ok(f"curations: {label} is refused")
+e = raises(cg.ClinGenError, stub_curations, b"<!doctype html><html><body>maintenance</body></html>")
+if "HTML" not in str(e):
+    fail(f"an HTML page should be reported as HTML, got: {e}")
+ok("curations: an HTML page is refused as HTML")
+cftr_row = [l for l in lines if '"HGNC:1884","cystic fibrosis"' in l][0]
+second = cftr_row.replace("CGGV:assertion_", "CGGV:assertion_x", 1).replace('"Definitive"', '"Limited"', 1)
+_, recs = stub_curations("".join(lines + [second]).encode())
+if sum(1 for r in recs if r["hgnc_id"] == "HGNC:1884" and r["mondo_id"] == "MONDO:0009061") != 2:
+    fail("two curations of the same gene, disease, mode and panel should both be kept")
+ok("curations: two curations of one gene-disease pair with different reports are both kept")
 
 # transport: a short body (Content-Length mismatch) is a failure, not data
 class _Resp:
@@ -1027,19 +1405,30 @@ python3 tryit.py
 
 It checks:
 
-- **Live curation files:** CFTR–cystic fibrosis is `Definitive`, `AR`; BRCA1 is
-  haploinsufficient; an uncurated gene gives an empty result; a verified cache is reused
-  without a request.
-- **Live Allele Registry:** CA000713's exact GRCh38 coordinates and links; genomic, transcript
-  and normalised HGVS resolving to it; and the registry's unregistered, bad-input and
-  not-found answers.
-- **Stubbed failures:**
-  - HTML in place of a file, an unknown classification, a changed header, a truncated or
-    duplicated file, and a padded field;
-  - a reply for the wrong CA id, a non-JSON 200, a 404 on an HGVS lookup, a malformed body,
-    and an allele on another reference;
+- **Live curation files:** CFTR–cystic fibrosis is `Definitive`, `AR`; BRCA1 has
+  haploinsufficiency score 3; an uncurated gene gives an empty result; the `FILE CREATED` date
+  isn't in the future; a verified cache is reused without a request.
+- **Live Allele Registry:**
+  - CA000713's exact accession, interval, alleles and HGVS on both builds, its links, and its
+    padded VCF form;
+  - genomic, transcript, normalised and repeat-shifted HGVS lookups;
+  - the registry's unregistered, bad-input and not-found answers.
+- **Stubbed failures, each of which must be refused:**
+  - an SNV answered with the deletion at the same position, and `c.1068del` answered with the
+    `c.1067del` record;
+  - the wrong CA id, `_:CA` on a CA lookup, and a body holding only the `@id`;
+  - a GRCh38 allele on a GRCh37 accession, a missing chromosome, negative coordinates, a
+    protein record, and a record with no GRCh38 allele;
+  - a malformed or null `dbSNP`, and a non-JSON 200;
+  - a 404 on an HGVS lookup;
+  - in the files: HTML, a changed title or header, a short row, an unknown classification, a
+    truncated file, a repeated report, a padded field, a non-ASCII digit, a malformed or
+    impossible date, a future `FILE CREATED`, and a dosage report URL for another gene;
   - a body shorter than its `Content-Length`;
   - a same-size corrupted cache, which must be fetched again.
+
+  It also checks that two curations of one gene–disease pair with different reports are both
+  kept.
 
 ## Sources
 
@@ -1048,6 +1437,8 @@ It checks:
 - Dosage sensitivity: https://search.clinicalgenome.org/kb/gene-dosage
 - Allele Registry: https://reg.clinicalgenome.org (API guide:
   https://reg.clinicalgenome.org/doc/AlleleRegistry_1.01.xx_api_v1.pdf)
+- NCBI assembly reports for GRCh38.p14 and GRCh37.p13 (accessions per chromosome):
+  https://ftp.ncbi.nlm.nih.gov/genomes/all/GCF/000/001/405/
 - Rehm HL et al. ClinGen — the Clinical Genome Resource. N Engl J Med 2015. PMID:26014595
 - Strande NT et al. Evaluating the clinical validity of gene-disease associations. Am J Hum
   Genet 2017. PMID:28552198
