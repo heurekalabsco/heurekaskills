@@ -55,11 +55,13 @@ it; cite Bastian et al. 2021 and Bastian et al. 2025 (below). Third-party materi
 
 - **Release.** Everything here is **Bgee 16.0** (released November 2026). The REST API at
   `www.bgee.org/api/` serves only the **current** release and reports no release number in its
-  answers; Bgee moves superseded releases to `archives.bgee.org/api-15-2/` and the like. Before
-  its first call the helper checks the live API's source list names Ensembl 113 and Ensembl
-  Metazoa 60, the genome releases Bgee 16.0 was built on, and refuses every call otherwise.
-  When Bgee 17 goes live the API examples stop working rather than mixing releases. Release
-  files are read from the versioned folder `ftp/16-0/`, never `current/`.
+  answers or headers; Bgee moves superseded releases to `archives.bgee.org/api-15-2/` and the
+  like. **So the API's release can't be pinned, only fingerprinted.** Before every data call the
+  helper re-reads the API's source list and refuses unless it matches what Bgee 16.0 was built
+  from: Ensembl 113, Ensembl Metazoa 60, OMA of 2026-05-01, and the ZFIN, MGI, FlyBase, WormBase,
+  Xenbase and RefSeq dates (all measured 2026-12-14). A new release that changes any of those
+  is refused; one that kept all of them would not be detected. **Only the release files are
+  pinned**: read from the versioned folder `ftp/16-0/`, never `current/`, and checked by SHA-256.
 - **Genes** are Ensembl ids (`ENSG…`, `ENSMUSG…`, `WBGene…` for worms, `FBgn…` for flies),
   always paired with an NCBI taxon id. Every row the helper returns carries `species_id`.
 - **Calls.** One per gene × condition. A condition is an anatomical entity (UBERON, or a
@@ -136,8 +138,16 @@ import zlib
 RELEASE = "16.0"
 API = "https://www.bgee.org/api/"      # serves the CURRENT Bgee release only
 FILES = "https://www.bgee.org/ftp/16-0/download/calls/expr_calls/"
-# Bgee 16.0 is built on Ensembl 113 and Ensembl Metazoa 60 (release notes; API source list)
-GENOME_SOURCES = {"Ensembl": "113", "EnsemblMetazoa": "60"}
+# The API names no Bgee release. The closest signal is its source list: the genome and
+# annotation releases each Bgee release was built from. These are the 16.0 values (release
+# notes; API source list, 2026-12-14). A later Bgee release that kept every one of them
+# would pass, so the API's release is fingerprinted, not pinned. Only the files are pinned.
+SOURCE_FINGERPRINT = {
+    "Ensembl": ("113", "2024-10-17"), "EnsemblMetazoa": ("60", "2024-10-17"),
+    "OMA": ("", "2026-05-01"), "ZFIN": ("", "2025-08-05"), "MGI": ("", "2025-07-21"),
+    "FlyBase": ("", "2025-07-23"), "WormBase": ("", "2025-03-31"),
+    "Xenbase": ("", "2025-09-03"), "RefSeq genomic": ("", "2025-06-19"),
+}
 # Release-16.0 call files pinned on 2026-12-14: taxon -> (file stem, bytes, sha256, rows,
 # genes, gene-id prefix, control gene). Bgee publishes no checksums; these were measured here.
 PINNED = {
@@ -212,11 +222,9 @@ class _PageNotFound(BgeeError):
     pass
 
 
-_release_ok = False
-
-
 def api(**params):
-    """Call the REST API; return its `data` dict, or raise. Checks the release first."""
+    """Call the REST API; return its `data` dict, or raise. Every data call re-checks the
+    source fingerprint first (one small extra request), so a release switch is refused."""
     if params.get("page") != "source":
         check_release()
     params["display_type"] = "json"
@@ -237,21 +245,17 @@ def api(**params):
 
 
 def check_release():
-    """The API reports no release number and serves only the current release. Bgee 16.0 is
-    the release built on Ensembl 113 and Ensembl Metazoa 60; anything else is refused."""
-    global _release_ok
-    if _release_ok:
-        return RELEASE
+    """The API reports no release number and serves only the current release. Refuse unless
+    its source list matches the Bgee 16.0 fingerprint (SOURCE_FINGERPRINT)."""
     sources = api(page="source").get("sources")
     if not isinstance(sources, list):
         raise BgeeError("source list missing")
-    for name, want in GENOME_SOURCES.items():
-        got = [s.get("releaseVersion") for s in sources
+    for name, want in SOURCE_FINGERPRINT.items():
+        got = [(s.get("releaseVersion"), s.get("releaseDate")) for s in sources
                if isinstance(s, dict) and s.get("name") == name]
         if got != [want]:
-            raise BgeeError(f"API {name} release {got}, expected [{want!r}]: the live API is "
-                            f"no longer Bgee {RELEASE} (older releases: archives.bgee.org)")
-    _release_ok = True
+            raise BgeeError(f"API source {name} is {got}, expected [{want}]: the live API no "
+                            f"longer matches Bgee {RELEASE} (older releases: archives.bgee.org)")
     return RELEASE
 
 
@@ -378,7 +382,7 @@ def present_calls(gene_id, species_id, data_types=("RNA_SEQ", "SC_RNA_SEQ", "IN_
         types = c.get("dataTypesWithData")
         if not isinstance(types, list) or not types or not set(types) <= allowed_types:
             raise BgeeError(f"call data types {types!r}")
-        if "cellType" in keys and "cellType" not in cond \
+        if "cellType" in keys and cond.get("cellType") is None \
                 and set(types) <= {"single-cell RNA-Seq"}:
             raise BgeeError(f"single-cell-only call without a cell type: {cond!r}")
         for k in keys:
@@ -533,8 +537,13 @@ def read_calls(path, species_id):
     different from an explicit 'absent' row, which means confidently not expressed."""
     if species_id not in PINNED:
         raise ValueError(f"no pinned call file for taxon {species_id}")
+    size, sha = PINNED[species_id][1:3]
+    with open(path, "rb") as f:
+        raw = f.read()
+    if len(raw) != size or hashlib.sha256(raw).hexdigest() != sha:
+        raise BgeeError(f"{path} is not the pinned Bgee {RELEASE} file for taxon {species_id}")
     try:
-        with gzip.open(path, "rt", encoding="utf-8", newline="") as f:
+        with gzip.open(io.BytesIO(raw), "rt", encoding="utf-8", newline="") as f:
             yield from _simple_rows(f, species_id)
     except (OSError, EOFError, zlib.error, UnicodeDecodeError) as e:
         raise BgeeError(f"{path}: {e}") from e
@@ -679,8 +688,16 @@ import zlib
 RELEASE = "16.0"
 API = "https://www.bgee.org/api/"      # serves the CURRENT Bgee release only
 FILES = "https://www.bgee.org/ftp/16-0/download/calls/expr_calls/"
-# Bgee 16.0 is built on Ensembl 113 and Ensembl Metazoa 60 (release notes; API source list)
-GENOME_SOURCES = {"Ensembl": "113", "EnsemblMetazoa": "60"}
+# The API names no Bgee release. The closest signal is its source list: the genome and
+# annotation releases each Bgee release was built from. These are the 16.0 values (release
+# notes; API source list, 2026-12-14). A later Bgee release that kept every one of them
+# would pass, so the API's release is fingerprinted, not pinned. Only the files are pinned.
+SOURCE_FINGERPRINT = {
+    "Ensembl": ("113", "2024-10-17"), "EnsemblMetazoa": ("60", "2024-10-17"),
+    "OMA": ("", "2026-05-01"), "ZFIN": ("", "2025-08-05"), "MGI": ("", "2025-07-21"),
+    "FlyBase": ("", "2025-07-23"), "WormBase": ("", "2025-03-31"),
+    "Xenbase": ("", "2025-09-03"), "RefSeq genomic": ("", "2025-06-19"),
+}
 # Release-16.0 call files pinned on 2026-12-14: taxon -> (file stem, bytes, sha256, rows,
 # genes, gene-id prefix, control gene). Bgee publishes no checksums; these were measured here.
 PINNED = {
@@ -755,11 +772,9 @@ class _PageNotFound(BgeeError):
     pass
 
 
-_release_ok = False
-
-
 def api(**params):
-    """Call the REST API; return its `data` dict, or raise. Checks the release first."""
+    """Call the REST API; return its `data` dict, or raise. Every data call re-checks the
+    source fingerprint first (one small extra request), so a release switch is refused."""
     if params.get("page") != "source":
         check_release()
     params["display_type"] = "json"
@@ -780,21 +795,17 @@ def api(**params):
 
 
 def check_release():
-    """The API reports no release number and serves only the current release. Bgee 16.0 is
-    the release built on Ensembl 113 and Ensembl Metazoa 60; anything else is refused."""
-    global _release_ok
-    if _release_ok:
-        return RELEASE
+    """The API reports no release number and serves only the current release. Refuse unless
+    its source list matches the Bgee 16.0 fingerprint (SOURCE_FINGERPRINT)."""
     sources = api(page="source").get("sources")
     if not isinstance(sources, list):
         raise BgeeError("source list missing")
-    for name, want in GENOME_SOURCES.items():
-        got = [s.get("releaseVersion") for s in sources
+    for name, want in SOURCE_FINGERPRINT.items():
+        got = [(s.get("releaseVersion"), s.get("releaseDate")) for s in sources
                if isinstance(s, dict) and s.get("name") == name]
         if got != [want]:
-            raise BgeeError(f"API {name} release {got}, expected [{want!r}]: the live API is "
-                            f"no longer Bgee {RELEASE} (older releases: archives.bgee.org)")
-    _release_ok = True
+            raise BgeeError(f"API source {name} is {got}, expected [{want}]: the live API no "
+                            f"longer matches Bgee {RELEASE} (older releases: archives.bgee.org)")
     return RELEASE
 
 
@@ -921,7 +932,7 @@ def present_calls(gene_id, species_id, data_types=("RNA_SEQ", "SC_RNA_SEQ", "IN_
         types = c.get("dataTypesWithData")
         if not isinstance(types, list) or not types or not set(types) <= allowed_types:
             raise BgeeError(f"call data types {types!r}")
-        if "cellType" in keys and "cellType" not in cond \
+        if "cellType" in keys and cond.get("cellType") is None \
                 and set(types) <= {"single-cell RNA-Seq"}:
             raise BgeeError(f"single-cell-only call without a cell type: {cond!r}")
         for k in keys:
@@ -1076,8 +1087,13 @@ def read_calls(path, species_id):
     different from an explicit 'absent' row, which means confidently not expressed."""
     if species_id not in PINNED:
         raise ValueError(f"no pinned call file for taxon {species_id}")
+    size, sha = PINNED[species_id][1:3]
+    with open(path, "rb") as f:
+        raw = f.read()
+    if len(raw) != size or hashlib.sha256(raw).hexdigest() != sha:
+        raise BgeeError(f"{path} is not the pinned Bgee {RELEASE} file for taxon {species_id}")
     try:
-        with gzip.open(path, "rt", encoding="utf-8", newline="") as f:
+        with gzip.open(io.BytesIO(raw), "rt", encoding="utf-8", newline="") as f:
             yield from _simple_rows(f, species_id)
     except (OSError, EOFError, zlib.error, UnicodeDecodeError) as e:
         raise BgeeError(f"{path}: {e}") from e
@@ -1100,7 +1116,7 @@ def raises(exc, fn, msg):
         raise SystemExit(f"FAIL: {msg}: raised {type(e).__name__}: {e}")
     raise SystemExit(f"FAIL: {msg}: no exception")
 
-check(bgee.check_release() == "16.0", "live API is Bgee 16.0 (Ensembl 113, Ensembl Metazoa 60)")
+check(bgee.check_release() == "16.0", "live API matches the Bgee 16.0 source fingerprint")
 sp = bgee.species()
 check(len(sp) == 52 and sp[9606]["speciesFullNameWithoutSpace"] == "Homo_sapiens"
       and sp[6239]["speciesFullNameWithoutSpace"] == "Caenorhabditis_elegans", "52 species")
@@ -1226,17 +1242,25 @@ except bgee.NotFound:
 except bgee.BgeeError:
     print("ok   an undocumented 404 on the gene route is BgeeError, not NotFound")
 
-# the release check refuses an API on other genome releases, and gates every call
-for label, srcs in {"Ensembl 114": [{"name": "Ensembl", "releaseVersion": "114"},
-                                    {"name": "EnsemblMetazoa", "releaseVersion": "60"}],
-                    "Metazoa 61": [{"name": "Ensembl", "releaseVersion": "113"},
-                                   {"name": "EnsemblMetazoa", "releaseVersion": "61"}]}.items():
-    bgee._release_ok = False
+# the release fingerprint is checked before EVERY data call: a switch mid-session is refused
+good_src = [{"name": n, "releaseVersion": v, "releaseDate": d}
+            for n, (v, d) in bgee.SOURCE_FINGERPRINT.items()]
+def with_sources(srcs):
     src = env(200, "SUCCESS", "ok", {"sources": srcs})
-    bgee._get = lambda url, timeout=120, tries=3, src=src: (200, {}, src if "page=source" in url else info)
+    return lambda url, timeout=120, tries=3: (200, {}, src if "page=source" in url else info)
+bgee._get = with_sources(good_src)
+check(bgee.gene("ENSG00000139618", 9606)["geneId"] == "ENSG00000139618",
+      "a matching fingerprint is accepted")
+for label, change in {"Ensembl 114": ("Ensembl", "114", "2025-01-01"),
+                      "Metazoa 61": ("EnsemblMetazoa", "61", "2024-10-17"),
+                      "a newer OMA": ("OMA", "", "2026-11-01")}.items():
+    srcs = [dict(x, releaseVersion=change[1], releaseDate=change[2]) if x["name"] == change[0]
+            else x for x in good_src]
+    bgee._get = with_sources(srcs)
     raises(bgee.BgeeError, lambda: bgee.gene("ENSG00000139618", 9606),
-           f"an API on {label} is refused before any data call")
-bgee._release_ok = True
+           f"an API on {label} is refused before the data call, even after a good check")
+real_check = bgee.check_release
+bgee.check_release = lambda: "16.0"     # the stubs below test response handling only
 
 # malformed calls are refused
 good = {"requestedCallType": "EXPRESSED",
@@ -1265,6 +1289,9 @@ bad = {
     "score 0": with_calls([dict(call, expressionScore={"expressionScore": 0})]),
     "a single-cell-only call without a cell type": with_calls(
         [dict(call, dataTypesWithData=["single-cell RNA-Seq"])]),
+    "a single-cell-only call with cellType null": with_calls(
+        [dict(call, dataTypesWithData=["single-cell RNA-Seq"],
+              condition=dict(call["condition"], cellType=None))]),
 }
 for label, fn in bad.items():
     bgee._get = fn
@@ -1290,6 +1317,11 @@ for label, blob in {
 open("header_only.gz", "wb").write(gz(hdr))
 raises(bgee.BgeeError, lambda: list(bgee.read_calls("header_only.gz", 6239)),
        "read_calls on a header-only file -> BgeeError")
+raises(bgee.BgeeError, lambda: list(bgee.read_calls(path, 7955)),
+       "read_calls checks the pin: the worm file read as zebrafish -> BgeeError")
+open("valid_unpinned.gz", "wb").write(gz(hdr + line))
+raises(bgee.BgeeError, lambda: list(bgee.read_calls("valid_unpinned.gz", 6239)),
+       "read_calls refuses a well-formed worm file that is not the pinned one")
 os.makedirs("cache2")
 blob = gz(hdr + line)
 bgee._get = lambda url, timeout=120, tries=3: (200, {"Content-Length": str(len(blob) + 10)}, blob)
@@ -1306,11 +1338,12 @@ raises(bgee.BgeeError, lambda: bgee.calls_file(6239, "cache2"),
 bgee.PINNED[6239] = pin
 check(os.listdir("cache2") == [], "nothing written after a failed download")
 bgee._get = real_get
+bgee.check_release = real_check
 print("all checks passed")
 PYEOF
 ```
 
-Output on 2026-12-14 ends with `all checks passed` (63 checks).
+Output on 2026-12-14 ends with `all checks passed` (68 checks).
 
 ## Sources
 
