@@ -114,7 +114,7 @@ decompresses with the published header and a constant column count.
 ```bash
 cat > swisslipids.py <<'PYEOF'
 """SwissLipids client: entity lookup, LIPID MAPS mapping, verified bulk files. Standard library only."""
-import gzip, hashlib, http.client, json, os, re, socket, tempfile, time, urllib.error, urllib.parse, urllib.request, zlib
+import gzip, hashlib, io, http.client, json, os, re, socket, tempfile, time, urllib.error, urllib.parse, urllib.request, zlib
 
 API = "https://www.swisslipids.org/api/index.php"
 FILES = "https://www.swisslipids.org/api/file.php?cas=download_files&file="
@@ -395,8 +395,30 @@ def download(name, dest="."):
 
 
 def rows(path, name):
-    """Iterate a verified bulk file as dicts keyed by the published column names."""
-    with gzip.open(path, "rt", encoding="utf-8", newline="") as f:
+    """Iterate a bulk file installed by download() or adopt() as dicts keyed by the published columns.
+    Before the first row, through one handle: size and sha256 must match the sidecar, and the whole
+    gzip must decompress (trailer and CRC included)."""
+    try:
+        with open(path + ".json") as s:
+            meta = json.load(s)
+        size, digest = meta["size"], meta["sha256"]
+    except (OSError, ValueError, KeyError, TypeError):
+        raise RequestFailed(f"{path}: no usable sidecar; install it with download() or adopt()") from None
+    with open(path, "rb") as raw:
+        h, n = hashlib.sha256(), 0
+        while block := raw.read(2**20):
+            h.update(block); n += len(block)
+        if n != size or h.hexdigest() != digest:
+            raise RequestFailed(f"{path}: size or sha256 differs from its sidecar")
+        raw.seek(0)
+        try:
+            with gzip.GzipFile(fileobj=raw) as g:
+                while g.read(2**20):
+                    pass
+        except (OSError, EOFError, zlib.error) as e:
+            raise RequestFailed(f"{path}: corrupt or truncated gzip ({type(e).__name__})") from None
+        raw.seek(0)
+        f = io.TextIOWrapper(gzip.GzipFile(fileobj=raw), encoding="utf-8", newline="")
         head = f.readline().rstrip("\r\n").split("\t")
         if head != COLUMNS[name]:
             raise RequestFailed(f"{path}: header differs from the published columns")
@@ -407,9 +429,14 @@ def rows(path, name):
             yield dict(zip(head, cells))
 
 
-def rhea_directions(dest="."):
-    """Rhea's id table (master, LR, RL, BI), fetched whole and checked: header, four digit ids per row.
-    Returns (map from every id to 'RHEA:<master>', meta with size, sha256, Last-Modified and URL)."""
+RHEA_MIN_ROWS = 18000          # 19,005 rows on 2026-12-15 (Rhea release 143)
+
+
+def rhea_directions(require=()):
+    """Rhea's id table (master, LR, RL, BI), fetched whole and checked: header, four digit ids per row,
+    at least RHEA_MIN_ROWS rows, and every id in `require` present. The table at this URL is not
+    versioned; the returned meta (size, sha256, Last-Modified, URL) is the only record of which copy
+    was read. Returns (map from every id to 'RHEA:<master>', meta)."""
     try:
         with _open(RHEA_DIRECTIONS) as r:
             if r.status != 200:
@@ -427,6 +454,11 @@ def rhea_directions(dest="."):
             raise RequestFailed(f"rhea-directions.tsv: row {n} malformed")
         for i in ids:
             master[i] = "RHEA:" + ids[0]
+    if len(lines) - 1 < RHEA_MIN_ROWS:                 # also catches a short reply sent without Content-Length
+        raise RequestFailed(f"rhea-directions.tsv: {len(lines) - 1} rows, fewer than {RHEA_MIN_ROWS}")
+    absent = [r for r in require if str(r).removeprefix("RHEA:") not in master]
+    if absent:
+        raise RequestFailed(f"rhea-directions.tsv lacks {absent[:5]}")
     meta = {"url": RHEA_DIRECTIONS, "size": len(body), "sha256": hashlib.sha256(body).hexdigest(),
             "last_modified": modified, "rows": len(lines) - 1}
     return master, meta
@@ -487,17 +519,19 @@ taxon) that catalyse it. For every enzyme–reaction pair at once, use `enzymes.
 `enzymes.tsv` built 2026-12-15 carry a directional id: 5,385 left-to-right and 329
 right-to-left (2,572 and 156 distinct ids), none a master id. UniProt's catalytic activity and
 the `chebi-rhea` skill use the master id written `RHEA:<n>`, so convert with Rhea's
-`rhea-directions.tsv` before joining. `to_master()` raises if any id is missing from the table,
-so a stale table cannot drop reactions silently; record the table's sha256 and Last-Modified
-date (`rhea_directions()` returns both) with the result.
+`rhea-directions.tsv` before joining. The table at that URL is not versioned: `rhea_directions()`
+refuses a copy with fewer than 18,000 rows (19,005 on 2026-12-15, Rhea release 143) or without
+the ids you pass as `require`, and returns its sha256 and Last-Modified date, which are the only
+record of the copy you read; keep them with the result. `to_master()` raises if any id is missing,
+so a stale table cannot drop reactions silently.
 
 ```python
 import swisslipids as sl
 
 sl.download("enzymes.tsv")
-master, rmeta = sl.rhea_directions()
-print(rmeta)
 rows = list(sl.rows("enzymes.tsv.gz", "enzymes.tsv"))
+master, rmeta = sl.rhea_directions(require={row["Rhea ID"] for row in rows})
+print(rmeta)
 to_m = sl.to_master({row["Rhea ID"] for row in rows}, master)
 print(len(to_m), "Rhea ids, all resolved")
 nte1 = sorted({to_m[row["Rhea ID"]] for row in rows if row["UniProtKB AC(s)"] == "Q04958"})
@@ -528,8 +562,10 @@ reached, and the block below was reset by the server after 20 minutes. `download
 short file and left nothing behind, so the block below is declared unverified. Run it from a
 host with a faster route to Switzerland, or fetch the file from the downloads page in a browser
 and install it with `sl.adopt("lipids.tsv", "path/to/lipids.tsv.gz")`, which runs the same full
-verification as `download()` and writes the same sidecar. `rows()` also refuses any row whose
-width differs from the header. The column names it checks were read from the
+verification as `download()` and writes the same sidecar. `rows()` reads only files installed
+that way: before the first row it checks the file's size and sha256 against the sidecar and
+decompresses the whole gzip (trailer and CRC included) through the same handle, and it refuses
+any row whose width differs from the header. The column names it checks were read from the
 `downloadData` listing and from the first 18 MB of the file, which parsed with 29 columns per row.
 
 ```python
@@ -568,14 +604,15 @@ values that change. The second half feeds the helper stubbed failures (an HTML p
 body, a BOM, truncated bodies including a truncated not-found reply, another entity's record, a
 500 that is not the not-found reply, malformed reaction lists, a typed parent listed first,
 mapping rows for the wrong ids or namespace, a partial Rhea table, short and truncated
-downloads, a hand-fetched file with short rows) and checks that each is refused rather than read
+downloads, a hand-fetched file with short rows, a short Rhea table sent without `Content-Length`, a
+gzip with its trailer cut, a cached file swapped under its sidecar) and checks that each is refused rather than read
 as an answer.
 
 ```bash
 d=$(mktemp -d) || exit 1; cd "$d" || exit 1
 cat > swisslipids.py <<'PYEOF'
 """SwissLipids client: entity lookup, LIPID MAPS mapping, verified bulk files. Standard library only."""
-import gzip, hashlib, http.client, json, os, re, socket, tempfile, time, urllib.error, urllib.parse, urllib.request, zlib
+import gzip, hashlib, io, http.client, json, os, re, socket, tempfile, time, urllib.error, urllib.parse, urllib.request, zlib
 
 API = "https://www.swisslipids.org/api/index.php"
 FILES = "https://www.swisslipids.org/api/file.php?cas=download_files&file="
@@ -856,8 +893,30 @@ def download(name, dest="."):
 
 
 def rows(path, name):
-    """Iterate a verified bulk file as dicts keyed by the published column names."""
-    with gzip.open(path, "rt", encoding="utf-8", newline="") as f:
+    """Iterate a bulk file installed by download() or adopt() as dicts keyed by the published columns.
+    Before the first row, through one handle: size and sha256 must match the sidecar, and the whole
+    gzip must decompress (trailer and CRC included)."""
+    try:
+        with open(path + ".json") as s:
+            meta = json.load(s)
+        size, digest = meta["size"], meta["sha256"]
+    except (OSError, ValueError, KeyError, TypeError):
+        raise RequestFailed(f"{path}: no usable sidecar; install it with download() or adopt()") from None
+    with open(path, "rb") as raw:
+        h, n = hashlib.sha256(), 0
+        while block := raw.read(2**20):
+            h.update(block); n += len(block)
+        if n != size or h.hexdigest() != digest:
+            raise RequestFailed(f"{path}: size or sha256 differs from its sidecar")
+        raw.seek(0)
+        try:
+            with gzip.GzipFile(fileobj=raw) as g:
+                while g.read(2**20):
+                    pass
+        except (OSError, EOFError, zlib.error) as e:
+            raise RequestFailed(f"{path}: corrupt or truncated gzip ({type(e).__name__})") from None
+        raw.seek(0)
+        f = io.TextIOWrapper(gzip.GzipFile(fileobj=raw), encoding="utf-8", newline="")
         head = f.readline().rstrip("\r\n").split("\t")
         if head != COLUMNS[name]:
             raise RequestFailed(f"{path}: header differs from the published columns")
@@ -868,9 +927,14 @@ def rows(path, name):
             yield dict(zip(head, cells))
 
 
-def rhea_directions(dest="."):
-    """Rhea's id table (master, LR, RL, BI), fetched whole and checked: header, four digit ids per row.
-    Returns (map from every id to 'RHEA:<master>', meta with size, sha256, Last-Modified and URL)."""
+RHEA_MIN_ROWS = 18000          # 19,005 rows on 2026-12-15 (Rhea release 143)
+
+
+def rhea_directions(require=()):
+    """Rhea's id table (master, LR, RL, BI), fetched whole and checked: header, four digit ids per row,
+    at least RHEA_MIN_ROWS rows, and every id in `require` present. The table at this URL is not
+    versioned; the returned meta (size, sha256, Last-Modified, URL) is the only record of which copy
+    was read. Returns (map from every id to 'RHEA:<master>', meta)."""
     try:
         with _open(RHEA_DIRECTIONS) as r:
             if r.status != 200:
@@ -888,6 +952,11 @@ def rhea_directions(dest="."):
             raise RequestFailed(f"rhea-directions.tsv: row {n} malformed")
         for i in ids:
             master[i] = "RHEA:" + ids[0]
+    if len(lines) - 1 < RHEA_MIN_ROWS:                 # also catches a short reply sent without Content-Length
+        raise RequestFailed(f"rhea-directions.tsv: {len(lines) - 1} rows, fewer than {RHEA_MIN_ROWS}")
+    absent = [r for r in require if str(r).removeprefix("RHEA:") not in master]
+    if absent:
+        raise RequestFailed(f"rhea-directions.tsv lacks {absent[:5]}")
     meta = {"url": RHEA_DIRECTIONS, "size": len(body), "sha256": hashlib.sha256(body).hexdigest(),
             "last_modified": modified, "rows": len(lines) - 1}
     return master, meta
@@ -908,7 +977,7 @@ def to_master(rhea_ids, master):
     return out
 PYEOF
 cat > test_swisslipids.py <<'PYEOF'
-import io, json, os, sys, urllib.error, urllib.parse
+import gzip as gz, io, json, os, sys, urllib.error, urllib.parse
 sys.path.insert(0, os.getcwd())
 import swisslipids as sl
 
@@ -970,9 +1039,9 @@ nte = {row["Rhea ID"] for row in sl.rows("enzymes.tsv.gz", "enzymes.tsv") if row
 check({"15178", "32908"} <= nte, "NTE1 rows carry Rhea 15178 and 32908")
 
 # 6b. directional Rhea ids to master ids, all or nothing
-master, rmeta = sl.rhea_directions()
+master, rmeta = sl.rhea_directions(require=["15177", "15178", "32908"])
 check(len(rmeta["sha256"]) == 64 and rmeta["rows"] > 10000, f"rhea-directions.tsv: {rmeta['rows']} rows, Last-Modified {rmeta['last_modified']}")
-check(sl.to_master(["15178", "RHEA:15178"], master) == {"15178": "RHEA:15177", "RHEA:15178": "RHEA:15177"}, "15178 (right-to-left) maps to master RHEA:15177")
+check(sl.to_master(["15178", "RHEA:15178"], master) == {"15178": "RHEA:15177", "RHEA:15178": "RHEA:15177"}, "15178 (left-to-right) maps to master RHEA:15177")
 every = sl.to_master({row["Rhea ID"] for row in sl.rows("enzymes.tsv.gz", "enzymes.tsv")}, master)
 check({every["15178"], every["32908"]} == {"RHEA:15177", "RHEA:32907"}, f"all {len(every)} enzyme Rhea ids resolve; NTE1's masters are RHEA:15177 and RHEA:32907")
 fails(lambda: sl.to_master(["15178", "32908"], {"15178": "RHEA:15177"}), sl.RequestFailed, "a partial directions table raises, never a partial answer")
@@ -1035,6 +1104,12 @@ stub(lambda u: Resp(json.dumps([{"from": {"id": "LMGP01010005", "name": "x"}, "t
 fails(lambda: sl.map_ids(["LMGP01010005"]), sl.RequestFailed, "a target outside the requested namespace is a failure")
 stub(lambda u: Resp(json.dumps([{"from": {"id": "LMGP01010005"}, "to": [{"id": "SLM:000000651"}]}]).encode()))
 check(sl.map_ids(["LMGP01010005"]) == {"LMGP01010005": ("mapped", ["SLM:000000651"])}, "an SLM link with no source name is kept")
+short = b"RHEA_ID_MASTER\tRHEA_ID_LR\tRHEA_ID_RL\tRHEA_ID_BI\n15177\t15178\t15179\t15180\n"
+stub(lambda u: Resp(short, length=False))
+fails(lambda: sl.rhea_directions(), sl.RequestFailed, "a one-row Rhea table sent without Content-Length is refused")
+big = short + b"".join(b"%d\t%d\t%d\t%d\n" % (i, i + 1, i + 2, i + 3) for i in range(100000, 100000 + 4 * 19000, 4))
+stub(lambda u: Resp(big))
+fails(lambda: sl.rhea_directions(require=["32908"]), sl.RequestFailed, "a Rhea table lacking a required id is refused")
 stub(lambda u: Resp(b"[]"))
 fails(lambda: sl.map_ids(["LMGP01010005"]), sl.RequestFailed, "a mapping with the id missing is a failure")
 
@@ -1049,12 +1124,26 @@ fails(lambda: sl.download("enzymes.tsv", "bad"), sl.RequestFailed, "a download w
 check(os.listdir("bad") == [], "nothing is left behind after a refused download")
 
 # 8. a copy fetched by hand goes through the same verification
-import gzip as gz
 text = gz.decompress(full).decode("utf-8").splitlines(True)
 with open("narrow.gz", "wb") as f:
     f.write(gz.compress((text[0] + "\t".join(text[1].split("\t")[:6]) + "\n").encode(), mtime=0))
 fails(lambda: sl.adopt("enzymes.tsv", "narrow.gz", "bad"), sl.RequestFailed, "a hand-fetched file with short rows is refused")
+import hashlib
+with open("narrow.gz.json", "w") as f:          # a sidecar that matches, so only the row width is wrong
+    data = open("narrow.gz", "rb").read()
+    json.dump({"size": len(data), "sha256": hashlib.sha256(data).hexdigest()}, f)
 fails(lambda: list(sl.rows("narrow.gz", "enzymes.tsv")), sl.RequestFailed, "rows() refuses a short row too")
+with open("cut.gz", "wb") as f:
+    f.write(full[:-8])                          # gzip trailer (CRC and size) removed
+with open("cut.gz.json", "w") as f:
+    json.dump({"size": len(full) - 8, "sha256": hashlib.sha256(full[:-8]).hexdigest()}, f)
+fails(lambda: next(sl.rows("cut.gz", "enzymes.tsv")), sl.RequestFailed, "rows() yields nothing from a gzip with no trailer")
+with open("enzymes.tsv.gz", "wb") as f:        # a valid gzip swapped in under the cache's good sidecar
+    f.write(gz.compress(full_text := gz.decompress(full), mtime=0))
+fails(lambda: next(sl.rows("enzymes.tsv.gz", "enzymes.tsv")), sl.RequestFailed, "rows() refuses a file that differs from its sidecar")
+with open("plain.gz", "wb") as f:
+    f.write(full)
+fails(lambda: next(sl.rows("plain.gz", "enzymes.tsv")), sl.RequestFailed, "rows() refuses a file with no sidecar")
 check(os.listdir("bad") == [], "nothing is installed from a refused copy")
 with open("notime.gz", "wb") as f:
     f.write(gz.compress("".join(text).encode(), mtime=0))
