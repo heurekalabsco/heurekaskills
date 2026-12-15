@@ -9,7 +9,7 @@ tags: [public-data, cancer, variant-effect]
 covers: [civic, clinical interpretation of variants in cancer, cancer variant, somatic variant, evidence item, evidence level, predictive, prognostic, diagnostic, predisposing, oncogenic, molecular profile, assertion, amp tier, therapy response, drug sensitivity, resistance, braf v600e, egfr, kras, precision oncology, graphql, doid, ncit, clingen allele registry, caid]
 papers: [PMID:28138153, PMID:36373660]
 access: [open]
-datasets: ["https://civicdb.org/downloads/01-Dec-2026/01-Dec-2026-AcceptedClinicalEvidenceSummaries.tsv", "https://civicdb.org/downloads/01-Dec-2026/01-Dec-2026-AcceptedAssertionSummaries.tsv", "https://civicdb.org/downloads/nightly/nightly-AcceptedClinicalEvidenceSummaries.tsv"]
+datasets: ["https://civicdb.org/downloads/01-Dec-2026/01-Dec-2026-AcceptedClinicalEvidenceSummaries.tsv", "https://civicdb.org/downloads/01-Dec-2026/01-Dec-2026-AcceptedAssertionSummaries.tsv"]
 allowed-tools: Read, Write, Edit, Bash
 verified:
   date: 2026-12-14
@@ -43,8 +43,10 @@ does not recommend treatment, and a CIViC record is not a test result.
 
 The content of CIViC is released under the Creative Commons Public Domain Dedication (CC0 1.0
 Universal), and the CIViC application code is MIT-licensed (CIViC documentation, FAQ, "How is
-CIViC licensed?", checked 2026-12-14). CC0 allows any use, commercial included, with no
-conditions. CIViC asks that work using it cite Griffith et al. 2017 (Nat Genet,
+CIViC licensed?", checked 2026-12-14). Under CC0 the dedicator waives its copyright and
+related rights, so the content can be reused commercially without permission; CC0 does not
+grant patent or trademark rights, and rights a third party may hold in cited material are
+not affected. CIViC asks that work using it cite Griffith et al. 2017 (Nat Genet,
 PMID:28138153) and the current database paper, Krysiak et al. 2023 (Nucleic Acids Res,
 PMID:36373660).
 
@@ -74,7 +76,7 @@ variation id, not on a coordinate you assume is GRCh38.
 |---|---|---|
 | `evidenceType` | PREDICTIVE, PROGNOSTIC, DIAGNOSTIC, PREDISPOSING, FUNCTIONAL, ONCOGENIC | What question the statement answers. It sets which `significance` values are valid. |
 | `evidenceLevel` | A, B, C, D, E | A validated association, B clinical evidence, C case study, D preclinical, E inferential. |
-| `evidenceDirection` | SUPPORTS, DOES_NOT_SUPPORT, NA | Whether the source supports or contradicts the significance. `DOES_NOT_SUPPORT` with `SENSITIVITYRESPONSE` means the source found **no** sensitivity. |
+| `evidenceDirection` | SUPPORTS, DOES_NOT_SUPPORT, NA | Whether the source supports the stated significance. `DOES_NOT_SUPPORT` with `SENSITIVITYRESPONSE` means the evidence does not support sensitivity. It does not establish that there is no sensitivity, and it is not evidence of resistance; an inconclusive study can carry it. Never read it as the opposite significance. |
 | `significance` | e.g. SENSITIVITYRESPONSE, RESISTANCE, POOR_OUTCOME, POSITIVE, PATHOGENIC, ONCOGENICITY | Read together with type and direction, never alone. |
 | `variantOrigin` | SOMATIC, RARE_GERMLINE, COMMON_GERMLINE, MIXED, COMBINED, UNKNOWN, NA | Somatic and germline evidence are different claims. |
 | `evidenceRating` | 1–5 | The curator's confidence in the source, not the strength of the effect. |
@@ -132,8 +134,12 @@ FILTERS = {"molecularProfileId": "Int", "variantId": "Int", "diseaseId": "Int", 
            "evidenceDirection": "EvidenceDirection", "significance": "EvidenceSignificance",
            "variantOrigin": "VariantOrigin"}
 EVIDENCE = ("id name status evidenceLevel evidenceType evidenceDirection significance variantOrigin "
-            "evidenceRating therapyInteractionType flagged disease { name doid } "
-            "therapies { name ncitId } molecularProfile { id name } source { citationId sourceType }")
+            "evidenceRating therapyInteractionType flagged disease { id name doid } "
+            "therapies { id name ncitId } molecularProfile { id name variants { id } } "
+            "source { id citationId sourceType }")
+CHECKED = {"evidenceType": "evidenceType", "evidenceLevel": "evidenceLevel",
+           "evidenceDirection": "evidenceDirection", "significance": "significance",
+           "variantOrigin": "variantOrigin"}   # filter -> field it must equal on every record
 
 
 def _post(body, tries=4):
@@ -177,13 +183,24 @@ def gql(query, **variables):
     return doc["data"]
 
 
+def _field(data, key):
+    """data[key]; a reply that omits the field is malformed, not an absence."""
+    if key not in data:
+        raise CivicError(f"reply has no {key!r} field")
+    return data[key]
+
+
+def _id(x):
+    return type(x) is int and x > 0
+
+
 def _pages(field, decl, args, fields, **variables):
     """Collect every node of a connection; the count must equal totalCount, with no repeats."""
     query = (f"query($first: Int!, $after: String{decl}) {{ {field}(first: $first, after: $after{args}) "
              f"{{ totalCount pageInfo {{ hasNextPage endCursor }} nodes {{ {fields} }} }} }}")
     out, seen, total, after = [], set(), None, None
     while True:
-        conn = gql(query, first=PAGE, after=after, **variables).get(field)
+        conn = _field(gql(query, first=PAGE, after=after, **variables), field)
         if not isinstance(conn, dict):
             raise CivicError(f"{field}: reply has no connection object")
         t, nodes, info = conn.get("totalCount"), conn.get("nodes"), conn.get("pageInfo")
@@ -195,18 +212,23 @@ def _pages(field, decl, args, fields, **variables):
             raise CivicError(f"{field}: total changed from {total} to {t} while paging; re-run")
         if len(nodes) > PAGE:
             raise CivicError(f"{field}: page longer than {PAGE}")
+        more = info.get("hasNextPage")
+        if type(more) is not bool:
+            raise CivicError(f"{field}: pageInfo.hasNextPage is not a boolean")
         for n in nodes:
-            if not isinstance(n, dict) or type(n.get("id")) is not int:
+            if not isinstance(n, dict) or not _id(n.get("id")):
                 raise CivicError(f"{field}: node without an integer id")
             if n["id"] in seen:
                 raise CivicError(f"{field}: id {n['id']} returned twice")
             seen.add(n["id"])
             out.append(n)
-        if info.get("hasNextPage") is not True:
+        if len(out) > total:
+            raise CivicError(f"{field}: {len(out)} records for a total of {total}")
+        if not more:
             break
         cursor = info.get("endCursor")
-        if not nodes or not isinstance(cursor, str) or cursor == after or len(out) > total:
-            raise CivicError(f"{field}: paging stalled")
+        if len(out) == total or not nodes or not isinstance(cursor, str) or not cursor or cursor == after:
+            raise CivicError(f"{field}: page claims more results but cannot continue")
         after = cursor
     if len(out) != total:
         raise CivicError(f"{field}: collected {len(out)} of {total}")
@@ -215,10 +237,10 @@ def _pages(field, decl, args, fields, **variables):
 
 def gene(symbol):
     """Gene record by symbol. NotFound only when CIViC returns null for it."""
-    g = gql("query($s: String!) { gene(entrezSymbol: $s) { id name entrezId } }", s=symbol).get("gene")
+    g = _field(gql("query($s: String!) { gene(entrezSymbol: $s) { id name entrezId } }", s=symbol), "gene")
     if g is None:
         raise NotFound(f"CIViC has no gene {symbol!r}")
-    if not isinstance(g, dict) or g.get("name") != symbol or type(g.get("id")) is not int:
+    if not isinstance(g, dict) or g.get("name") != symbol or not _id(g.get("id")) or not _id(g.get("entrezId")):
         raise CivicError(f"gene lookup for {symbol!r} returned {g!r}")
     return g
 
@@ -226,7 +248,9 @@ def gene(symbol):
 def profile_id(name):
     """The id of the molecular profile whose name is exactly `name` (the search is a substring match)."""
     hits = _pages("molecularProfiles", ", $n: String", ", name: $n", "id name", n=name)
-    exact = [h["id"] for h in hits if h.get("name") == name]
+    if any(not isinstance(h.get("name"), str) or not h["name"] for h in hits):
+        raise CivicError("molecularProfiles: a record has no name")
+    exact = [h["id"] for h in hits if h["name"] == name]
     if not exact:
         raise NotFound(f"no molecular profile named exactly {name!r} ({len(hits)} contain it)")
     if len(exact) > 1:
@@ -239,15 +263,19 @@ def profile(mp_id):
     q = ("query($id: Int!) { molecularProfile(id: $id) { id name variants { id name __typename "
          "... on GeneVariant { alleleRegistryId clinvarIds hgvsDescriptions feature { name } "
          "coordinates { referenceBuild chromosome start stop referenceBases variantBases } } } } }")
-    p = gql(q, id=mp_id).get("molecularProfile")
+    p = _field(gql(q, id=mp_id), "molecularProfile")
     if p is None:
         raise NotFound(f"CIViC has no molecular profile {mp_id}")
-    if not isinstance(p, dict) or p.get("id") != mp_id or not isinstance(p.get("variants"), list):
+    if not isinstance(p, dict) or p.get("id") != mp_id or not isinstance(p.get("name"), str) or not p["name"] \
+            or not isinstance(p.get("variants"), list) or not p["variants"]:
         raise CivicError(f"molecular profile lookup for {mp_id} returned {p!r}")
+    for v in p["variants"]:
+        if not isinstance(v, dict) or not _id(v.get("id")) or not isinstance(v.get("name"), str) or not v["name"]:
+            raise CivicError(f"molecular profile {mp_id}: malformed variant {v!r}")
     return p
 
 
-def _evidence_record(n, wanted, mp):
+def _evidence_record(n, wanted, filters):
     for key, allowed in ENUMS.items():
         if n.get(key) not in allowed:
             raise CivicError(f"EID{n['id']}: unexpected {key} {n.get(key)!r}")
@@ -258,17 +286,27 @@ def _evidence_record(n, wanted, mp):
     prof, src, ther = n.get("molecularProfile"), n.get("source"), n.get("therapies")
     if not isinstance(prof, dict) or type(prof.get("id")) is not int:
         raise CivicError(f"EID{n['id']}: no molecular profile")
-    if mp is not None and prof["id"] != mp:
-        raise CivicError(f"EID{n['id']}: belongs to profile {prof['id']}, not {mp}")
-    if not isinstance(src, dict) or not isinstance(ther, list):
+    if not isinstance(src, dict) or not isinstance(ther, list) or not all(isinstance(t, dict) for t in ther):
         raise CivicError(f"EID{n['id']}: malformed source or therapies")
     disease = n.get("disease") or {}
+    if not isinstance(disease, dict):
+        raise CivicError(f"EID{n['id']}: malformed disease")
+    got = {"molecularProfileId": prof["id"], "diseaseId": disease.get("id"), "sourceId": src.get("id")}
+    for key, value in filters.items():           # every requested predicate holds on every record
+        if key in CHECKED and n.get(CHECKED[key]) != value:
+            raise CivicError(f"EID{n['id']}: {CHECKED[key]} {n.get(CHECKED[key])!r} does not match the filter {value!r}")
+        if key in got and got[key] != value:
+            raise CivicError(f"EID{n['id']}: {key} {got[key]!r} does not match the filter {value!r}")
+        if key == "therapyId" and value not in [t.get("id") for t in ther]:
+            raise CivicError(f"EID{n['id']}: therapy {value} is not on this item")
+        if key == "variantId" and value not in [v.get("id") for v in prof.get("variants") or [] if isinstance(v, dict)]:
+            raise CivicError(f"EID{n['id']}: variant {value} is not in its molecular profile")
     return {"eid": n["id"], "status": n["status"], "level": n["evidenceLevel"], "type": n["evidenceType"],
             "direction": n["evidenceDirection"], "significance": n["significance"],
             "origin": n["variantOrigin"], "rating": n.get("evidenceRating"),
             "profile_id": prof["id"], "profile": prof.get("name"),
             "disease": disease.get("name"), "doid": disease.get("doid"),
-            "therapies": [t.get("name") for t in ther if isinstance(t, dict)],
+            "therapies": [t.get("name") for t in ther],
             "therapy_interaction": n.get("therapyInteractionType"),
             "source": f"{src.get('sourceType')}:{src.get('citationId')}", "flagged": n.get("flagged")}
 
@@ -283,7 +321,7 @@ def evidence(status="ACCEPTED", **filters):
     decl = ", $status: EvidenceStatusFilter" + "".join(f", ${k}: {FILTERS[k]}" for k in filters)
     args = ", status: $status" + "".join(f", {k}: ${k}" for k in filters)
     nodes = _pages("evidenceItems", decl, args, EVIDENCE, status=status, **filters)
-    return [_evidence_record(n, STATUS_FILTER[status], filters.get("molecularProfileId")) for n in nodes]
+    return [_evidence_record(n, STATUS_FILTER[status], filters) for n in nodes]
 
 
 # ---- release files ---------------------------------------------------------------
@@ -301,6 +339,7 @@ KINDS = {  # kind -> expected header (all three use the same layout family, chec
 KINDS["acceptedAndSubmittedEvidenceTsv"] = KINDS["acceptedEvidenceTsv"]
 ID_COLUMN = {"acceptedEvidenceTsv": "evidence_id", "acceptedAndSubmittedEvidenceTsv": "evidence_id",
              "acceptedAssertionTsv": "assertion_id"}
+STATUSES = {"acceptedEvidenceTsv": {"accepted"}, "acceptedAndSubmittedEvidenceTsv": {"accepted", "submitted"}}
 PINS = {  # (release, kind) -> (bytes, sha256); monthly releases do not change once published
     ("01-Dec-2026", "acceptedEvidenceTsv"):
         (4257293, "f0939052f19ee64154061ed6183a9cdc1e406a96db90fccce14fcddcda427d08"),
@@ -319,9 +358,14 @@ def read_tsv(path, kind):
         if len(r) != len(head):
             raise CivicError(f"{path}: line {i} has {len(r)} fields, expected {len(head)}")
         rec = dict(zip(head, r))
-        if not rec[ID_COLUMN[kind]].isdigit() or rec[ID_COLUMN[kind]] in ids:
-            raise CivicError(f"{path}: line {i} has a missing or repeated id")
-        ids.add(rec[ID_COLUMN[kind]])
+        rid, mp = rec[ID_COLUMN[kind]], rec["molecular_profile_id"]
+        if not (rid.isdigit() and rid[0] != "0") or rid in ids:
+            raise CivicError(f"{path}: line {i} has a missing, malformed or repeated id {rid!r}")
+        if not (mp.isdigit() and mp[0] != "0"):
+            raise CivicError(f"{path}: line {i} has a missing or malformed molecular_profile_id {mp!r}")
+        if kind in STATUSES and rec["evidence_status"] not in STATUSES[kind]:
+            raise CivicError(f"{path}: line {i} has status {rec['evidence_status']!r} in a {kind} file")
+        ids.add(rid)
         out.append(rec)
     if not out:
         raise CivicError(f"{path}: no rows")
@@ -332,7 +376,7 @@ def release_file(release, kind):
     """(filename, url) for one file of a named release ('nightly' or e.g. '01-Dec-2026')."""
     if kind not in KINDS:
         raise ValueError(f"kind must be one of {sorted(KINDS)}")
-    rels = gql("{ dataReleases { name %s { filename path } } }" % kind).get("dataReleases")
+    rels = _field(gql("{ dataReleases { name %s { filename path } } }" % kind), "dataReleases")
     if not isinstance(rels, list):
         raise CivicError("dataReleases reply is not a list")
     match = [r for r in rels if isinstance(r, dict) and r.get("name") == release]
@@ -353,6 +397,20 @@ def _sha256(path):
     return h.hexdigest()
 
 
+def _remote(url):
+    """(ETag, Last-Modified, Content-Length) of the file now served at `url`, by HEAD."""
+    req = urllib.request.Request(url, method="HEAD", headers={"User-Agent": UA})
+    try:
+        with OPEN(req, timeout=60) as r:
+            if r.status != 200:
+                raise CivicError(f"{url}: HEAD returned HTTP {r.status}")
+            return [r.headers.get(k) for k in ("ETag", "Last-Modified", "Content-Length")]
+    except urllib.error.HTTPError as e:
+        raise CivicError(f"{url}: HEAD returned HTTP {e.code}") from None
+    except (http.client.HTTPException, OSError) as e:
+        raise CivicError(f"{url}: HEAD failed: {e!r}") from None
+
+
 def _cached_ok(path, url, kind, pin):
     try:
         with open(path + ".sha256.json", encoding="utf-8") as f:
@@ -363,9 +421,11 @@ def _cached_ok(path, url, kind, pin):
         if size != side.get("bytes") or sha != side.get("sha256") or (pin and (size, sha) != pin):
             return False
         read_tsv(path, kind)
-        return True
     except (OSError, ValueError, CivicError):
         return False
+    # A pinned monthly file never changes. An unpinned one (nightly) must still be what the
+    # server serves now: compare the validators recorded at download with a fresh HEAD.
+    return bool(pin) or _remote(url) == side.get("remote")
 
 
 def download(release, kind, dest="."):
@@ -381,6 +441,7 @@ def download(release, kind, dest="."):
             try:
                 with OPEN(req, timeout=300) as r:
                     length = r.headers.get("Content-Length")
+                    remote = [r.headers.get(k) for k in ("ETag", "Last-Modified", "Content-Length")]
                     if r.status != 200 or not (length or "").isdigit():
                         raise CivicError(f"{url}: HTTP {r.status}, Content-Length {length!r}")
                     got = 0
@@ -402,7 +463,7 @@ def download(release, kind, dest="."):
         read_tsv(tmp, kind)
         side_fd, side_tmp = tempfile.mkstemp(dir=dest, prefix=".civic-", suffix=".json")
         with os.fdopen(side_fd, "w", encoding="utf-8") as s:
-            json.dump({"url": url, "bytes": size, "sha256": sha}, s)
+            json.dump({"url": url, "bytes": size, "sha256": sha, "remote": remote}, s)
         os.replace(tmp, final)
         os.replace(side_tmp, final + ".sha256.json")
         return final
@@ -436,11 +497,17 @@ both = civic.evidence(status="NON_REJECTED", molecularProfileId=mp_id)
 print(f"  evidence: {len(acc)} accepted, {len(both)} accepted or submitted")
 print("  accepted by level:", dict(sorted(Counter(r['level'] for r in acc).items())))
 
-# Predictive level-A evidence that supports sensitivity, with its qualifiers kept
+# Predictive level-A evidence that supports sensitivity, with its qualifiers kept.
+# How several therapies relate is part of the claim: a combination is not evidence for each drug alone.
+JOIN = {"COMBINATION": " + ", "SEQUENTIAL": " then ", "SUBSTITUTES": " or "}
+def therapies(r):
+    if len(r["therapies"]) < 2:
+        return "".join(r["therapies"])
+    return JOIN.get(r["therapy_interaction"], " ? ").join(r["therapies"]) + f" [{r['therapy_interaction']}]"
+
 for r in sorted(acc, key=lambda r: r["eid"]):
-    if r["type"] == "PREDICTIVE" and r["level"] == "A" and r["direction"] == "SUPPORTS":
-        drugs = (" + " if r["therapy_interaction"] == "COMBINATION" else ", ").join(r["therapies"])
-        print(f"  EID{r['eid']} {r['significance']} to {drugs} in {r['disease']} "
+    if (r["type"], r["level"], r["direction"], r["significance"]) == ("PREDICTIVE", "A", "SUPPORTS", "SENSITIVITYRESPONSE"):
+        print(f"  EID{r['eid']} {r['significance']} ({r['direction']}) to {therapies(r)} in {r['disease']} "
               f"(DOID:{r['doid']}, {r['origin']}, {r['source']})")
 ```
 
@@ -451,12 +518,12 @@ BRAF (Entrez 673): profile 12 BRAF V600E
   variant V600E: GRCH37 chr7:140453136  ClinGen CA123643  ClinVar ['13961', '376069']
   evidence: 97 accepted, 227 accepted or submitted
   accepted by level: {'A': 6, 'B': 62, 'C': 17, 'D': 12}
-  EID1409 SENSITIVITYRESPONSE to Vemurafenib in Skin Melanoma (DOID:8923, SOMATIC, PUBMED:21639808)
-  EID3017 SENSITIVITYRESPONSE to Dabrafenib + Trametinib in Lung Non-small Cell Carcinoma (DOID:3908, SOMATIC, PUBMED:27283860)
-  EID9851 SENSITIVITYRESPONSE to Encorafenib + Cetuximab in Colorectal Cancer (DOID:9256, SOMATIC, PUBMED:31566309)
-  EID12161 SENSITIVITYRESPONSE to Dabrafenib + Trametinib in Solid Tumor (DOID:None, SOMATIC, PUBMED:37059834)
-  EID12162 SENSITIVITYRESPONSE to Trametinib + Dabrafenib in Low Grade Glioma (DOID:0080829, SOMATIC, PUBMED:36375115)
-  EID13309 SENSITIVITYRESPONSE to Encorafenib + Cetuximab + Oxaliplatin + Leucovorin + Fluorouracil in Colorectal Adenocarcinoma (DOID:0050861, SOMATIC, PUBMED:40444708)
+  EID1409 SENSITIVITYRESPONSE (SUPPORTS) to Vemurafenib in Skin Melanoma (DOID:8923, SOMATIC, PUBMED:21639808)
+  EID3017 SENSITIVITYRESPONSE (SUPPORTS) to Dabrafenib + Trametinib [COMBINATION] in Lung Non-small Cell Carcinoma (DOID:3908, SOMATIC, PUBMED:27283860)
+  EID9851 SENSITIVITYRESPONSE (SUPPORTS) to Encorafenib + Cetuximab [COMBINATION] in Colorectal Cancer (DOID:9256, SOMATIC, PUBMED:31566309)
+  EID12161 SENSITIVITYRESPONSE (SUPPORTS) to Dabrafenib + Trametinib [COMBINATION] in Solid Tumor (DOID:None, SOMATIC, PUBMED:37059834)
+  EID12162 SENSITIVITYRESPONSE (SUPPORTS) to Trametinib + Dabrafenib [COMBINATION] in Low Grade Glioma (DOID:0080829, SOMATIC, PUBMED:36375115)
+  EID13309 SENSITIVITYRESPONSE (SUPPORTS) to Encorafenib + Cetuximab + Oxaliplatin + Leucovorin + Fluorouracil [COMBINATION] in Colorectal Adenocarcinoma (DOID:0050861, SOMATIC, PUBMED:40444708)
 ```
 
 A disease can lack a DOID: EID12161 is filed under "Solid Tumor" with none, so check `doid`
@@ -517,8 +584,12 @@ print("BRAF V600E (profile 12):", len(braf), "accepted evidence items")
 
 The download is written to a temporary file, checked (byte count against `Content-Length`,
 the pin when there is one, and a strict parse), and only then moved into place, with a
-`.sha256.json` sidecar recording its URL, size and hash. A cached copy is reused only when
-the sidecar, the file and the pin all agree; otherwise it is downloaded again. The TSVs use
+`.sha256.json` sidecar recording its URL, size, hash and the server's ETag, Last-Modified and
+Content-Length. A cached copy is reused only when the sidecar, the file and the pin all agree.
+A pinned monthly file is never re-checked against the server, because a monthly release does
+not change. An unpinned file, such as a nightly one, is re-checked with a HEAD request on every
+call and downloaded again when any of those three validators has changed; if the HEAD request
+fails, the call raises rather than serving a copy whose freshness is unknown. The TSVs use
 CIViC's labels (`Predictive`, `Supports`, `accepted`) rather than the API's enum names.
 
 On 2026-12-14 this printed:
@@ -577,8 +648,12 @@ FILTERS = {"molecularProfileId": "Int", "variantId": "Int", "diseaseId": "Int", 
            "evidenceDirection": "EvidenceDirection", "significance": "EvidenceSignificance",
            "variantOrigin": "VariantOrigin"}
 EVIDENCE = ("id name status evidenceLevel evidenceType evidenceDirection significance variantOrigin "
-            "evidenceRating therapyInteractionType flagged disease { name doid } "
-            "therapies { name ncitId } molecularProfile { id name } source { citationId sourceType }")
+            "evidenceRating therapyInteractionType flagged disease { id name doid } "
+            "therapies { id name ncitId } molecularProfile { id name variants { id } } "
+            "source { id citationId sourceType }")
+CHECKED = {"evidenceType": "evidenceType", "evidenceLevel": "evidenceLevel",
+           "evidenceDirection": "evidenceDirection", "significance": "significance",
+           "variantOrigin": "variantOrigin"}   # filter -> field it must equal on every record
 
 
 def _post(body, tries=4):
@@ -622,13 +697,24 @@ def gql(query, **variables):
     return doc["data"]
 
 
+def _field(data, key):
+    """data[key]; a reply that omits the field is malformed, not an absence."""
+    if key not in data:
+        raise CivicError(f"reply has no {key!r} field")
+    return data[key]
+
+
+def _id(x):
+    return type(x) is int and x > 0
+
+
 def _pages(field, decl, args, fields, **variables):
     """Collect every node of a connection; the count must equal totalCount, with no repeats."""
     query = (f"query($first: Int!, $after: String{decl}) {{ {field}(first: $first, after: $after{args}) "
              f"{{ totalCount pageInfo {{ hasNextPage endCursor }} nodes {{ {fields} }} }} }}")
     out, seen, total, after = [], set(), None, None
     while True:
-        conn = gql(query, first=PAGE, after=after, **variables).get(field)
+        conn = _field(gql(query, first=PAGE, after=after, **variables), field)
         if not isinstance(conn, dict):
             raise CivicError(f"{field}: reply has no connection object")
         t, nodes, info = conn.get("totalCount"), conn.get("nodes"), conn.get("pageInfo")
@@ -640,18 +726,23 @@ def _pages(field, decl, args, fields, **variables):
             raise CivicError(f"{field}: total changed from {total} to {t} while paging; re-run")
         if len(nodes) > PAGE:
             raise CivicError(f"{field}: page longer than {PAGE}")
+        more = info.get("hasNextPage")
+        if type(more) is not bool:
+            raise CivicError(f"{field}: pageInfo.hasNextPage is not a boolean")
         for n in nodes:
-            if not isinstance(n, dict) or type(n.get("id")) is not int:
+            if not isinstance(n, dict) or not _id(n.get("id")):
                 raise CivicError(f"{field}: node without an integer id")
             if n["id"] in seen:
                 raise CivicError(f"{field}: id {n['id']} returned twice")
             seen.add(n["id"])
             out.append(n)
-        if info.get("hasNextPage") is not True:
+        if len(out) > total:
+            raise CivicError(f"{field}: {len(out)} records for a total of {total}")
+        if not more:
             break
         cursor = info.get("endCursor")
-        if not nodes or not isinstance(cursor, str) or cursor == after or len(out) > total:
-            raise CivicError(f"{field}: paging stalled")
+        if len(out) == total or not nodes or not isinstance(cursor, str) or not cursor or cursor == after:
+            raise CivicError(f"{field}: page claims more results but cannot continue")
         after = cursor
     if len(out) != total:
         raise CivicError(f"{field}: collected {len(out)} of {total}")
@@ -660,10 +751,10 @@ def _pages(field, decl, args, fields, **variables):
 
 def gene(symbol):
     """Gene record by symbol. NotFound only when CIViC returns null for it."""
-    g = gql("query($s: String!) { gene(entrezSymbol: $s) { id name entrezId } }", s=symbol).get("gene")
+    g = _field(gql("query($s: String!) { gene(entrezSymbol: $s) { id name entrezId } }", s=symbol), "gene")
     if g is None:
         raise NotFound(f"CIViC has no gene {symbol!r}")
-    if not isinstance(g, dict) or g.get("name") != symbol or type(g.get("id")) is not int:
+    if not isinstance(g, dict) or g.get("name") != symbol or not _id(g.get("id")) or not _id(g.get("entrezId")):
         raise CivicError(f"gene lookup for {symbol!r} returned {g!r}")
     return g
 
@@ -671,7 +762,9 @@ def gene(symbol):
 def profile_id(name):
     """The id of the molecular profile whose name is exactly `name` (the search is a substring match)."""
     hits = _pages("molecularProfiles", ", $n: String", ", name: $n", "id name", n=name)
-    exact = [h["id"] for h in hits if h.get("name") == name]
+    if any(not isinstance(h.get("name"), str) or not h["name"] for h in hits):
+        raise CivicError("molecularProfiles: a record has no name")
+    exact = [h["id"] for h in hits if h["name"] == name]
     if not exact:
         raise NotFound(f"no molecular profile named exactly {name!r} ({len(hits)} contain it)")
     if len(exact) > 1:
@@ -684,15 +777,19 @@ def profile(mp_id):
     q = ("query($id: Int!) { molecularProfile(id: $id) { id name variants { id name __typename "
          "... on GeneVariant { alleleRegistryId clinvarIds hgvsDescriptions feature { name } "
          "coordinates { referenceBuild chromosome start stop referenceBases variantBases } } } } }")
-    p = gql(q, id=mp_id).get("molecularProfile")
+    p = _field(gql(q, id=mp_id), "molecularProfile")
     if p is None:
         raise NotFound(f"CIViC has no molecular profile {mp_id}")
-    if not isinstance(p, dict) or p.get("id") != mp_id or not isinstance(p.get("variants"), list):
+    if not isinstance(p, dict) or p.get("id") != mp_id or not isinstance(p.get("name"), str) or not p["name"] \
+            or not isinstance(p.get("variants"), list) or not p["variants"]:
         raise CivicError(f"molecular profile lookup for {mp_id} returned {p!r}")
+    for v in p["variants"]:
+        if not isinstance(v, dict) or not _id(v.get("id")) or not isinstance(v.get("name"), str) or not v["name"]:
+            raise CivicError(f"molecular profile {mp_id}: malformed variant {v!r}")
     return p
 
 
-def _evidence_record(n, wanted, mp):
+def _evidence_record(n, wanted, filters):
     for key, allowed in ENUMS.items():
         if n.get(key) not in allowed:
             raise CivicError(f"EID{n['id']}: unexpected {key} {n.get(key)!r}")
@@ -703,17 +800,27 @@ def _evidence_record(n, wanted, mp):
     prof, src, ther = n.get("molecularProfile"), n.get("source"), n.get("therapies")
     if not isinstance(prof, dict) or type(prof.get("id")) is not int:
         raise CivicError(f"EID{n['id']}: no molecular profile")
-    if mp is not None and prof["id"] != mp:
-        raise CivicError(f"EID{n['id']}: belongs to profile {prof['id']}, not {mp}")
-    if not isinstance(src, dict) or not isinstance(ther, list):
+    if not isinstance(src, dict) or not isinstance(ther, list) or not all(isinstance(t, dict) for t in ther):
         raise CivicError(f"EID{n['id']}: malformed source or therapies")
     disease = n.get("disease") or {}
+    if not isinstance(disease, dict):
+        raise CivicError(f"EID{n['id']}: malformed disease")
+    got = {"molecularProfileId": prof["id"], "diseaseId": disease.get("id"), "sourceId": src.get("id")}
+    for key, value in filters.items():           # every requested predicate holds on every record
+        if key in CHECKED and n.get(CHECKED[key]) != value:
+            raise CivicError(f"EID{n['id']}: {CHECKED[key]} {n.get(CHECKED[key])!r} does not match the filter {value!r}")
+        if key in got and got[key] != value:
+            raise CivicError(f"EID{n['id']}: {key} {got[key]!r} does not match the filter {value!r}")
+        if key == "therapyId" and value not in [t.get("id") for t in ther]:
+            raise CivicError(f"EID{n['id']}: therapy {value} is not on this item")
+        if key == "variantId" and value not in [v.get("id") for v in prof.get("variants") or [] if isinstance(v, dict)]:
+            raise CivicError(f"EID{n['id']}: variant {value} is not in its molecular profile")
     return {"eid": n["id"], "status": n["status"], "level": n["evidenceLevel"], "type": n["evidenceType"],
             "direction": n["evidenceDirection"], "significance": n["significance"],
             "origin": n["variantOrigin"], "rating": n.get("evidenceRating"),
             "profile_id": prof["id"], "profile": prof.get("name"),
             "disease": disease.get("name"), "doid": disease.get("doid"),
-            "therapies": [t.get("name") for t in ther if isinstance(t, dict)],
+            "therapies": [t.get("name") for t in ther],
             "therapy_interaction": n.get("therapyInteractionType"),
             "source": f"{src.get('sourceType')}:{src.get('citationId')}", "flagged": n.get("flagged")}
 
@@ -728,7 +835,7 @@ def evidence(status="ACCEPTED", **filters):
     decl = ", $status: EvidenceStatusFilter" + "".join(f", ${k}: {FILTERS[k]}" for k in filters)
     args = ", status: $status" + "".join(f", {k}: ${k}" for k in filters)
     nodes = _pages("evidenceItems", decl, args, EVIDENCE, status=status, **filters)
-    return [_evidence_record(n, STATUS_FILTER[status], filters.get("molecularProfileId")) for n in nodes]
+    return [_evidence_record(n, STATUS_FILTER[status], filters) for n in nodes]
 
 
 # ---- release files ---------------------------------------------------------------
@@ -746,6 +853,7 @@ KINDS = {  # kind -> expected header (all three use the same layout family, chec
 KINDS["acceptedAndSubmittedEvidenceTsv"] = KINDS["acceptedEvidenceTsv"]
 ID_COLUMN = {"acceptedEvidenceTsv": "evidence_id", "acceptedAndSubmittedEvidenceTsv": "evidence_id",
              "acceptedAssertionTsv": "assertion_id"}
+STATUSES = {"acceptedEvidenceTsv": {"accepted"}, "acceptedAndSubmittedEvidenceTsv": {"accepted", "submitted"}}
 PINS = {  # (release, kind) -> (bytes, sha256); monthly releases do not change once published
     ("01-Dec-2026", "acceptedEvidenceTsv"):
         (4257293, "f0939052f19ee64154061ed6183a9cdc1e406a96db90fccce14fcddcda427d08"),
@@ -764,9 +872,14 @@ def read_tsv(path, kind):
         if len(r) != len(head):
             raise CivicError(f"{path}: line {i} has {len(r)} fields, expected {len(head)}")
         rec = dict(zip(head, r))
-        if not rec[ID_COLUMN[kind]].isdigit() or rec[ID_COLUMN[kind]] in ids:
-            raise CivicError(f"{path}: line {i} has a missing or repeated id")
-        ids.add(rec[ID_COLUMN[kind]])
+        rid, mp = rec[ID_COLUMN[kind]], rec["molecular_profile_id"]
+        if not (rid.isdigit() and rid[0] != "0") or rid in ids:
+            raise CivicError(f"{path}: line {i} has a missing, malformed or repeated id {rid!r}")
+        if not (mp.isdigit() and mp[0] != "0"):
+            raise CivicError(f"{path}: line {i} has a missing or malformed molecular_profile_id {mp!r}")
+        if kind in STATUSES and rec["evidence_status"] not in STATUSES[kind]:
+            raise CivicError(f"{path}: line {i} has status {rec['evidence_status']!r} in a {kind} file")
+        ids.add(rid)
         out.append(rec)
     if not out:
         raise CivicError(f"{path}: no rows")
@@ -777,7 +890,7 @@ def release_file(release, kind):
     """(filename, url) for one file of a named release ('nightly' or e.g. '01-Dec-2026')."""
     if kind not in KINDS:
         raise ValueError(f"kind must be one of {sorted(KINDS)}")
-    rels = gql("{ dataReleases { name %s { filename path } } }" % kind).get("dataReleases")
+    rels = _field(gql("{ dataReleases { name %s { filename path } } }" % kind), "dataReleases")
     if not isinstance(rels, list):
         raise CivicError("dataReleases reply is not a list")
     match = [r for r in rels if isinstance(r, dict) and r.get("name") == release]
@@ -798,6 +911,20 @@ def _sha256(path):
     return h.hexdigest()
 
 
+def _remote(url):
+    """(ETag, Last-Modified, Content-Length) of the file now served at `url`, by HEAD."""
+    req = urllib.request.Request(url, method="HEAD", headers={"User-Agent": UA})
+    try:
+        with OPEN(req, timeout=60) as r:
+            if r.status != 200:
+                raise CivicError(f"{url}: HEAD returned HTTP {r.status}")
+            return [r.headers.get(k) for k in ("ETag", "Last-Modified", "Content-Length")]
+    except urllib.error.HTTPError as e:
+        raise CivicError(f"{url}: HEAD returned HTTP {e.code}") from None
+    except (http.client.HTTPException, OSError) as e:
+        raise CivicError(f"{url}: HEAD failed: {e!r}") from None
+
+
 def _cached_ok(path, url, kind, pin):
     try:
         with open(path + ".sha256.json", encoding="utf-8") as f:
@@ -808,9 +935,11 @@ def _cached_ok(path, url, kind, pin):
         if size != side.get("bytes") or sha != side.get("sha256") or (pin and (size, sha) != pin):
             return False
         read_tsv(path, kind)
-        return True
     except (OSError, ValueError, CivicError):
         return False
+    # A pinned monthly file never changes. An unpinned one (nightly) must still be what the
+    # server serves now: compare the validators recorded at download with a fresh HEAD.
+    return bool(pin) or _remote(url) == side.get("remote")
 
 
 def download(release, kind, dest="."):
@@ -826,6 +955,7 @@ def download(release, kind, dest="."):
             try:
                 with OPEN(req, timeout=300) as r:
                     length = r.headers.get("Content-Length")
+                    remote = [r.headers.get(k) for k in ("ETag", "Last-Modified", "Content-Length")]
                     if r.status != 200 or not (length or "").isdigit():
                         raise CivicError(f"{url}: HTTP {r.status}, Content-Length {length!r}")
                     got = 0
@@ -847,7 +977,7 @@ def download(release, kind, dest="."):
         read_tsv(tmp, kind)
         side_fd, side_tmp = tempfile.mkstemp(dir=dest, prefix=".civic-", suffix=".json")
         with os.fdopen(side_fd, "w", encoding="utf-8") as s:
-            json.dump({"url": url, "bytes": size, "sha256": sha}, s)
+            json.dump({"url": url, "bytes": size, "sha256": sha, "remote": remote}, s)
         os.replace(tmp, final)
         os.replace(side_tmp, final + ".sha256.json")
         return final
@@ -881,9 +1011,13 @@ mp = civic.profile_id("BRAF V600E")
 check(mp == 12, "exact-name lookup picks profile 12 out of the substring matches")
 p = civic.profile(12)
 v = p["variants"][0]
-check(p["name"] == "BRAF V600E" and v["alleleRegistryId"] == "CA123643" and "13961" in v["clinvarIds"]
-      and v["coordinates"]["referenceBuild"] == "GRCH37" and v["coordinates"]["start"] == 140453136,
-      "profile 12: V600E, CA123643, ClinVar 13961, GRCh37 chr7:140453136")
+c = v["coordinates"]
+check(p["name"] == "BRAF V600E" and [(x["id"], x["name"]) for x in p["variants"]] == [(12, "V600E")]
+      and v["feature"]["name"] == "BRAF" and v["alleleRegistryId"] == "CA123643"
+      and sorted(v["clinvarIds"]) == ["13961", "376069"]
+      and (c["referenceBuild"], c["chromosome"], c["start"], c["stop"], c["referenceBases"], c["variantBases"])
+          == ("GRCH37", "7", 140453136, 140453136, "A", "T"),
+      "profile 12 is exactly BRAF V600E: one variant, CA123643, ClinVar 13961/376069, GRCh37 chr7:140453136 A>T")
 raises(civic.NotFound, lambda: civic.profile(999999999), "an unknown profile id is NotFound")
 raises(civic.NotFound, lambda: civic.gene("NOTAGENE1"), "an unknown gene symbol is NotFound")
 
@@ -893,6 +1027,13 @@ ids_acc, ids_both = {r["eid"] for r in acc}, {r["eid"] for r in both}
 check({r["status"] for r in acc} == {"ACCEPTED"}, f"default status is ACCEPTED only ({len(acc)} items)")
 check(ids_acc < ids_both and {r["status"] for r in both} == {"ACCEPTED", "SUBMITTED"},
       f"NON_REJECTED adds submitted items ({len(both)} in all)")
+check({r["eid"] for r in both if r["status"] == "ACCEPTED"} == ids_acc,
+      "the accepted items in the wider query are exactly the ACCEPTED query's items")
+pred_a = civic.evidence(molecularProfileId=12, evidenceType="PREDICTIVE", evidenceLevel="A",
+                        evidenceDirection="SUPPORTS", significance="SENSITIVITYRESPONSE")
+check(pred_a and {r["eid"] for r in pred_a} == {r["eid"] for r in acc if (r["type"], r["level"], r["direction"],
+      r["significance"]) == ("PREDICTIVE", "A", "SUPPORTS", "SENSITIVITYRESPONSE")},
+      f"server-side filters return the same {len(pred_a)} items as filtering locally")
 check(len(both) > civic.PAGE and len(ids_both) == len(both), "paging past 100 returns distinct ids")
 e = next((r for r in acc if r["eid"] == 1409), None)
 check(e is not None and (e["level"], e["type"], e["direction"], e["significance"], e["origin"], e["doid"],
@@ -905,6 +1046,10 @@ rows = civic.read_tsv(path, "acceptedEvidenceTsv")
 check(len(rows) == 5030 and {r["evidence_status"] for r in rows} == {"accepted"},
       "01-Dec-2026 accepted evidence: 5,030 rows, all accepted")
 check(sum(r["molecular_profile_id"] == "12" for r in rows) == 97, "profile 12 has 97 rows in that release")
+apath = civic.download("01-Dec-2026", "acceptedAssertionTsv")
+arows = civic.read_tsv(apath, "acceptedAssertionTsv")
+check(len(arows) == 190 and civic._sha256(apath) == civic.PINS[("01-Dec-2026", "acceptedAssertionTsv")][1],
+      "01-Dec-2026 accepted assertions: 190 rows, pinned SHA-256")
 r1409 = [r for r in rows if r["evidence_id"] == "1409"]
 check(len(r1409) == 1 and r1409[0]["evidence_level"] == "A" and r1409[0]["significance"] == "Sensitivity/Response",
       "EID1409 is in the release file with the same level and significance")
@@ -914,24 +1059,38 @@ path2 = civic.download("01-Dec-2026", "acceptedEvidenceTsv")
 check(path2 == path and civic._sha256(path) == civic.PINS[("01-Dec-2026", "acceptedEvidenceTsv")][1],
       "a corrupted cached copy is detected and downloaded again")
 
+# same-size substitution served for the pinned file: parses, right length, wrong hash
+real_bytes = open(path, "rb").read()
+i = real_bytes.index(b"Phase 3 randomized")
+swapped = real_bytes[:i] + b"Phase 4" + real_bytes[i + 7:]
+check(len(swapped) == len(real_bytes) and swapped != real_bytes, "(a same-size substitute was built)")
+
 # ---- strict TSV parsing ----
 hdr = civic.KINDS["acceptedEvidenceTsv"].split()
-def row(eid):
-    r = ["x"] * len(hdr); r[hdr.index("evidence_id")] = str(eid); return "\t".join(r)
+def row(eid, status="accepted", mp="12"):
+    r = ["x"] * len(hdr)
+    r[hdr.index("evidence_id")], r[hdr.index("evidence_status")], r[hdr.index("molecular_profile_id")] = str(eid), status, mp
+    return "\t".join(r)
 bad_hdr = ["evidence_ident" if h == "evidence_statement" else h for h in hdr]   # same width, one name wrong
 short_row = row(1).rsplit("\t", 1)[0]                                            # drops is_flagged only
 for name, text, what in (("h.tsv", "\t".join(bad_hdr) + "\n" + row(1) + "\n", "a TSV with another header raises"),
                          ("w.tsv", "\t".join(hdr) + "\n" + short_row + "\n", "a row of the wrong width raises"),
-                         ("d.tsv", "\t".join(hdr) + "\n" + row(1) + "\n" + row(1) + "\n", "a repeated evidence id raises")):
+                         ("d.tsv", "\t".join(hdr) + "\n" + row(1) + "\n" + row(1) + "\n", "a repeated evidence id raises"),
+                         ("z.tsv", "\t".join(hdr) + "\n" + row(1) + "\n" + row("01") + "\n", "a zero-padded evidence id raises"),
+                         ("s.tsv", "\t".join(hdr) + "\n" + row(1, status="submitted") + "\n",
+                          "a submitted row in an accepted-evidence file raises"),
+                         ("m.tsv", "\t".join(hdr) + "\n" + row(1, mp="") + "\n",
+                          "a blank molecular_profile_id raises")):
     with open(name, "w", encoding="utf-8") as f:
         f.write(text)
     raises(civic.CivicError, lambda: civic.read_tsv(name, "acceptedEvidenceTsv"), what)
 
 # ---- stubbed replies: each must raise ----
 class Reply:
-    def __init__(self, body, status=200, ctype="application/json", length=None):
+    def __init__(self, body, status=200, ctype="application/json", length=None, etag=None):
         self.body, self.status = body, status
-        self.headers = {"Content-Type": ctype, "Content-Length": str(len(body) if length is None else length)}
+        self.headers = {"Content-Type": ctype, "Content-Length": str(len(body) if length is None else length),
+                        "ETag": etag, "Last-Modified": None}
         self._io = io.BytesIO(body)
     def read(self, n=-1): return self._io.read(n)
     def __enter__(self): return self
@@ -980,11 +1139,68 @@ try:
     raises(civic.CivicError, lambda: civic.download("nightly", "acceptedEvidenceTsv", dest="short"),
            "a download shorter than Content-Length raises")
     check(os.listdir("short") == [], "and leaves nothing behind")
+    stub(Reply(json.dumps({"data": {"dataReleases": [rel]}}).encode()), Reply(swapped, ctype="text/plain"))
+    os.mkdir("swap")
+    raises(civic.CivicError, lambda: civic.download("01-Dec-2026", "acceptedEvidenceTsv", dest="swap"),
+           "a same-size substitute for the pinned file fails its SHA-256")
     stub(Reply(json.dumps({"data": {"dataReleases": [rel]}}).encode()), Reply(good, ctype="text/plain"))
     os.mkdir("badpin")
     raises(civic.CivicError, lambda: civic.download("01-Dec-2026", "acceptedEvidenceTsv", dest="badpin"),
            "bytes that do not match the pinned SHA-256 raise")
     check(os.listdir("badpin") == [], "and leave nothing behind")
+
+    # malformed paging and lookups must raise CivicError, never return [] or NotFound
+    def conn(total, nodes, info):
+        return Reply(json.dumps({"data": {"evidenceItems": {"totalCount": total, "nodes": nodes, "pageInfo": info}}}).encode())
+    stub(conn(0, [], {}))
+    raises(civic.CivicError, lambda: civic.evidence(molecularProfileId=12), "a page with no hasNextPage raises")
+    stub(conn(0, [], {"hasNextPage": "true", "endCursor": "c"}))
+    raises(civic.CivicError, lambda: civic.evidence(molecularProfileId=12), "a string hasNextPage raises")
+    stub(page([1], 1, True))
+    raises(civic.CivicError, lambda: civic.evidence(molecularProfileId=12), "more pages claimed after totalCount is reached raises")
+    for lookup, what in ((lambda: civic.gene("BRAF"), "gene"), (lambda: civic.profile(12), "profile")):
+        stub(Reply(b'{"data": {}}'))
+        try:
+            lookup()
+            check(False, f"a {what} reply with no field raises CivicError (no error)")
+        except civic.NotFound:
+            check(False, f"a {what} reply with no field raises CivicError (got NotFound)")
+        except civic.CivicError:
+            check(True, f"a {what} reply with no field raises CivicError, not NotFound")
+    stub(Reply(json.dumps({"data": {"molecularProfiles": {"totalCount": 1, "nodes": [{"id": 12}],
+               "pageInfo": {"hasNextPage": False, "endCursor": None}}}}).encode()))
+    try:
+        civic.profile_id("BRAF V600E")
+        check(False, "a search hit without a name raises CivicError (no error)")
+    except civic.NotFound:
+        check(False, "a search hit without a name raises CivicError (got NotFound)")
+    except civic.CivicError:
+        check(True, "a search hit without a name raises CivicError, not NotFound")
+    stub(Reply(json.dumps({"data": {"molecularProfile": {"id": 12, "name": "BRAF V600E", "variants": [{"id": 12}]}}}).encode()))
+    raises(civic.CivicError, lambda: civic.profile(12), "a profile variant without a name raises")
+    stub(page([1], 1, False))
+    raises(civic.CivicError, lambda: civic.evidence(molecularProfileId=12, evidenceType="DIAGNOSTIC"),
+           "an item that does not match a requested filter raises")
+
+    # nightly freshness: the cache is reused only while the server's validators are unchanged
+    newer = ("\t".join(hdr) + "\n" + row(8) + "\n").encode()
+    ls = lambda: Reply(json.dumps({"data": {"dataReleases": [nightly]}}).encode())
+    os.mkdir("fresh")
+    stub(ls(), Reply(good, ctype="text/plain", etag='"a"'))
+    f1 = civic.download("nightly", "acceptedEvidenceTsv", dest="fresh")
+    stub(ls(), Reply(b"", ctype="text/plain", length=len(good), etag='"a"'))
+    civic.download("nightly", "acceptedEvidenceTsv", dest="fresh")
+    stub(ls(), Reply(b"", ctype="text/plain", length=len(newer), etag='"b"'), Reply(newer, ctype="text/plain", etag='"b"'))
+    f3 = civic.download("nightly", "acceptedEvidenceTsv", dest="fresh")
+    check([r["evidence_id"] for r in civic.read_tsv(f3, "acceptedEvidenceTsv")] == ["8"],
+          "a changed nightly ETag triggers a fresh download")
+    def head_fails(req, timeout=None):
+        if req.get_method() == "HEAD":
+            raise OSError("no route")
+        return ls()
+    civic.OPEN = head_fails
+    raises(civic.CivicError, lambda: civic.download("nightly", "acceptedEvidenceTsv", dest="fresh"),
+           "a failed HEAD on a cached nightly file raises instead of serving it")
 finally:
     civic.OPEN = real
 
@@ -993,7 +1209,7 @@ raise SystemExit(1 if fails else 0)
 PY
 ```
 
-**Expect.** Thirty `ok` lines, then `all checks passed`, and exit status 0. On
+**Expect.** Forty-eight `ok` lines, then `all checks passed`, and exit status 0. On
 2026-12-14 the live counts printed were `97 items` accepted and `227 in all`. Those two
 numbers will grow as curation continues; every other line is an invariant.
 
