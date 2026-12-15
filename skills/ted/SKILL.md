@@ -46,8 +46,11 @@ What TED adds next to the registry's neighbours:
 ## Terms of use
 
 TED's Zenodo record 13908086 is licensed **CC BY 4.0** (`license: cc-by-4.0` in the record,
-checked 2026-12-15); the API at `ted.cathdb.info` serves the same data with no key. Reuse
-needs credit (cite Lau et al., *Science* 2024, PMID 39480926), a link to the licence, and a
+checked 2026-12-15). The API at `ted.cathdb.info` needs no key, but its site is a JavaScript
+application whose pages state no licence to a plain fetch, and some API records differ from the
+release (see below). So the CC BY 4.0 licence is **stated for the Zenodo release and assumed for
+the API**: use the API for lookups, and take anything you redistribute from the release files.
+Reuse needs credit (cite Lau et al., *Science* 2024, PMID 39480926), a link to the licence, and a
 note of any changes. AlphaFold DB models themselves are CC BY 4.0 from EMBL-EBI.
 
 ## The data model
@@ -64,6 +67,7 @@ note of any changes. AlphaFold DB models themselves are CC BY 4.0 from EMBL-EBI.
 | `packing_density`, `norm_rg` | globularity: TED calls a domain globular when packing density ≥ 10.333 and normalised Rg < 0.356 |
 | `md5_domain` | md5 of the domain's residues (its segments joined), which the helper uses to check positions |
 | `taxon_id` | NCBI taxon id (the API's `proteome_id`; the release files write `proteome-tax_id-<taxon>-<shard>_v4`) |
+| `tax_common_name`, `tax_scientific_name`, `tax_lineage` | organism names and lineage; TED's `-` is returned as `None` |
 
 **Residue numbers.** TED numbers residues on the AlphaFold DB v4 **F1** model, and every v4 F1
 model covers its UniProt sequence from residue 1. So a TED position is a UniProt position **of
@@ -119,10 +123,13 @@ UA = "heurekaskills-ted/1.0 (+https://heurekaskills.com/ted/)"
 PAGE = 100                      # the API's default and the size this helper pages by
 MAX_REPLY = 16 * 1024 * 1024    # no API reply this skill reads is larger
 MAX_DOWNLOAD = 64 * 1024 * 1024 # refuse the multi-GB release files unless asked
-# Release files this skill reads, pinned to the md5 Zenodo listed on 2026-12-15.
+# Release files this skill reads: size and md5 as Zenodo listed them, and the sha256
+# measured on the downloaded bytes, all on 2026-12-15.
 PINNED = {
-    "novel_folds_set.domain_summary.tsv.gz": (716612, "0b916cd1b666d2334787c807c7c96d55"),
-    "high_symmetry_folds_set.domain_summary.tsv.gz": (531932, "126ef69099e20aaac597c452a820fd42"),
+    "novel_folds_set.domain_summary.tsv.gz": (716612, "0b916cd1b666d2334787c807c7c96d55",
+        "49653b77e56f8aeb96a994ca4a2136495dda1fccd47e1888c2d488991793c6c6"),
+    "high_symmetry_folds_set.domain_summary.tsv.gz": (531932, "126ef69099e20aaac597c452a820fd42",
+        "bb8ac3d16d94ea38047e1666401749900a1a71110d58350731083fd79c4ced22"),
 }
 ACC_RE = re.compile(r"\A(?:[OPQ][0-9][A-Z0-9]{3}[0-9]|[A-NR-Z][0-9](?:[A-Z][A-Z0-9]{2}[0-9]){1,2})\Z")
 MD5_RE = re.compile(r"\A[0-9a-f]{32}\Z")
@@ -223,6 +230,8 @@ def _paged(path, acc):
         status, ctype, body = _get(url)
         d = _json(status, ctype, body, url)
         if status == 404:
+            if out or skip:
+                raise TedError(f"{acc}: HTTP 404 after {len(out)} records were returned")
             if d == {"detail": f"UniProt accession '{acc}' not found in AlphaFold DB"}:
                 raise NotFound(f"{acc}: TED says it is not in AlphaFold DB")
             raise TedError(f"HTTP 404 from {url}: {d!r}")
@@ -231,6 +240,8 @@ def _paged(path, acc):
         if not isinstance(d, dict) or set(d) != {"data", "count"} or not isinstance(d["data"], list) \
                 or type(d["count"]) is not int or d["count"] != len(d["data"]):
             raise TedError(f"unexpected reply shape from {url}")
+        if len(d["data"]) > PAGE:
+            raise TedError(f"{url}: {len(d['data'])} rows for limit {PAGE}")
         out.extend(d["data"])
         if len(d["data"]) < PAGE:
             return out
@@ -268,6 +279,8 @@ def _cath(label, level, method, where):
     """CATH assignments as a list of (label, level, method); [] when TED gives '-'.
     The live API still serves some pre-fix labels like '2.60.40,2.60.40' with
     method 'foldseek,foldclass' (Zenodo version 5 removed these); both are kept."""
+    if not all(isinstance(x, str) for x in (label, level, method)):
+        raise TedError(f"{where}: CATH fields must be text, got {label!r} {level!r} {method!r}")
     if (label, level, method) == ("-", "-", "-"):
         return []
     labels, methods = label.split(","), method.split(",")
@@ -315,8 +328,16 @@ def _domain(r, acc, where):
         "packing_density": _num(r.get("packing_density"), f"{tid} packing_density", 0),
         "norm_rg": _num(r.get("norm_rg"), f"{tid} norm_rg", 0),
         **{f: r[f] for f in SS_FIELDS},
-        "taxon_id": r["proteome_id"], "tax_scientific_name": r.get("tax_scientific_name"),
+        "taxon_id": r["proteome_id"],
+        **{f: _text(r.get(f), f"{tid} {f}") for f in ("tax_common_name", "tax_scientific_name", "tax_lineage")},
     }
+
+
+def _text(v, where):
+    """A text field; TED writes '-' for a missing value, returned here as None."""
+    if not isinstance(v, str) or v == "":
+        raise TedError(f"{where}: expected text, got {v!r}")
+    return None if v == "-" else v
 
 
 def chain(acc):
@@ -336,9 +357,11 @@ def chain(acc):
         seen.add(r["method"])
         if not MD5_RE.match(str(r.get("md5_chain", ""))):
             raise TedError(f"{acc}: bad md5_chain {r.get('md5_chain')!r}")
-        md5s.add(r["md5_chain"])
+        md5s.add((r["md5_chain"], r.get("nres_chain")))
         nres = _int(r.get("nres_chain"), f"{acc} nres_chain", 1)
-        doms = [_segments(c, f"{acc} {r['method']}") for c in r["chopping"].split(",")] if r.get("chopping") else []
+        if not isinstance(r.get("chopping"), str):
+            raise TedError(f"{acc}: {r['method']} row has no chopping")
+        doms = [_segments(c, f"{acc} {r['method']}") for c in r["chopping"].split(",")] if r["chopping"] else []
         if _int(r.get("num_domains"), f"{acc} num_domains") != len(doms):
             raise TedError(f"{acc}: {r['method']} num_domains {r['num_domains']} but chopping has {len(doms)}")
         if any(b > nres for d in doms for _, b in d):
@@ -346,7 +369,7 @@ def chain(acc):
         out.append({"method": r["method"], "nres_chain": nres, "md5_chain": r["md5_chain"],
                     "domains": doms, "score": _num(r.get("score"), f"{acc} score")})
     if len(md5s) != 1:
-        raise TedError(f"{acc}: methods disagree on the chain sequence md5")
+        raise TedError(f"{acc}: methods disagree on the chain sequence md5 or length")
     return out
 
 
@@ -393,21 +416,25 @@ def uniprot_sequence(acc):
 def check_sequence(acc, doms=None):
     """Confirm TED's positions still fit today's UniProt sequence: the chain md5 TED
     recorded must equal md5(current sequence), and each domain's md5 must equal the md5
-    of its residues cut from that sequence. Raises SequenceChanged otherwise."""
+    of its residues cut from that sequence. Raises SequenceChanged otherwise. The returned
+    dict carries the verified `sequence`: slice that, not a second download."""
     acc = accession(acc)
     doms = domains(acc) if doms is None else doms
     seq = uniprot_sequence(acc)
-    ted_md5 = chain(acc)[0]["md5_chain"]
-    if hashlib.md5(seq.encode()).hexdigest() != ted_md5:
+    ch = chain(acc)[0]
+    ted_md5 = ch["md5_chain"]
+    if len(seq) != ch["nres_chain"] or hashlib.md5(seq.encode()).hexdigest() != ted_md5:
         raise SequenceChanged(f"{acc}: UniProt sequence (length {len(seq)}) is not the one TED's v4 model used; "
                               "don't map TED positions onto it")
     for d in doms:
         if d["uniprot_acc"] != acc:
             raise TedError(f"{d['ted_id']} is not a domain of {acc}")
+        if d["segments"][-1][1] > len(seq):
+            raise TedError(f"{d['ted_id']}: {d['chopping']} runs past residue {len(seq)}")
         part = "".join(seq[a - 1:b] for a, b in d["segments"])
         if hashlib.md5(part.encode()).hexdigest() != d["md5_domain"]:
             raise SequenceChanged(f"{d['ted_id']}: residues {d['chopping']} of today's sequence don't match TED's md5")
-    return {"accession": acc, "length": len(seq), "md5": ted_md5, "domains_checked": len(doms)}
+    return {"accession": acc, "length": len(seq), "md5": ted_md5, "domains_checked": len(doms), "sequence": seq}
 
 
 # ---- release files on Zenodo ----------------------------------------------------------
@@ -447,17 +474,18 @@ def download(name, dest_dir="ted_cache", allow_large=False):
     if name not in files:
         raise NotFound(f"{name} is not a file of Zenodo record {ZENODO_RECORD}")
     size, md5 = files[name]
-    if name in PINNED and PINNED[name] != (size, md5):
-        raise TedError(f"{name}: Zenodo now lists {size} bytes md5 {md5}, not the pinned {PINNED[name]}")
+    if name in PINNED and PINNED[name][:2] != (size, md5):
+        raise TedError(f"{name}: Zenodo now lists {size} bytes md5 {md5}, not the pinned {PINNED[name][:2]}")
+    pin_sha = PINNED[name][2] if name in PINNED else None
     if size > MAX_DOWNLOAD and not allow_large:
-        raise TedError(f"{name} is {size:,} bytes; pass allow_large=True to download it")
+        raise TedError(f"{name} is {size:,} bytes, over the {MAX_DOWNLOAD:,}-byte cap; pass allow_large=True to download it")
     os.makedirs(dest_dir, exist_ok=True)
     path = os.path.join(dest_dir, name)
     side = path + ".source.json"
     url = f"https://zenodo.org/records/{ZENODO_RECORD}/files/{urllib.parse.quote(name)}?download=1"
     if os.path.exists(path):
         n, m, s = _hash_file(path)
-        if (n, m) == (size, md5):
+        if (n, m) == (size, md5) and pin_sha in (None, s):
             _sidecar(side, url, name, n, m, s)
             return path
     for attempt in range(1, 4):         # Zenodo sometimes ends a transfer early with no error
@@ -483,6 +511,8 @@ def download(name, dest_dir="ted_cache", allow_large=False):
                 continue
             if (n, m) != (size, md5):
                 raise TedError(f"{name}: got {n} bytes md5 {m}, expected {size} bytes md5 {md5}")
+            if pin_sha is not None and s != pin_sha:
+                raise TedError(f"{name}: sha256 {s} is not the pinned {pin_sha}")
             _sidecar(side, url, name, n, m, s)
             os.replace(tmp, path)
             return path
@@ -499,15 +529,24 @@ def _sidecar(side, url, name, n, m, s):
     os.replace(tmp, side)
 
 
-def read_summary(path):
+def read_summary(path, allow_large=False):
     """Rows of a header-less TED domain-summary file (21 tab-separated columns), checked
-    against its sidecar md5 from the same bytes that are parsed. '-' becomes None."""
-    with open(path + ".source.json") as fh:
-        meta = json.load(fh)
+    against its sidecar (size, md5, sha256) from the same bytes that are parsed. '-' becomes
+    None. The file is read into memory, so files over MAX_DOWNLOAD need allow_large=True."""
+    try:
+        with open(path + ".source.json") as fh:
+            meta = json.load(fh)
+    except (OSError, ValueError) as e:
+        raise TedError(f"{path}: no readable sidecar ({e}); download it with download()") from None
+    cap = None if allow_large else MAX_DOWNLOAD
     with open(path, "rb") as fh:
-        raw = fh.read(MAX_DOWNLOAD + 1)
-    if len(raw) > MAX_DOWNLOAD or len(raw) != meta.get("size") or hashlib.md5(raw).hexdigest() != meta.get("md5"):
+        raw = fh.read() if cap is None else fh.read(cap + 1)
+    if cap is not None and len(raw) > cap:
+        raise TedError(f"{path} is over the {cap:,}-byte cap; pass allow_large=True")
+    if len(raw) != meta.get("size") or hashlib.sha256(raw).hexdigest() != meta.get("sha256"):
         raise TedError(f"{path} doesn't match its sidecar; download it again")
+    if os.path.basename(path) in PINNED and hashlib.sha256(raw).hexdigest() != PINNED[os.path.basename(path)][2]:
+        raise TedError(f"{path} is not the pinned file")
     try:
         text = gzip.decompress(raw).decode("utf-8")
     except (OSError, EOFError, UnicodeDecodeError) as e:
@@ -533,10 +572,7 @@ def read_summary(path):
         except ValueError as e:
             raise TedError(f"{path}:{i}: {e}") from None
         r["proteome_id"] = int(pm.group(1))
-        d = _domain(r, None, f"{path}:{i}")
-        d["tax_common_name"] = None if r["tax_common_name"] == "-" else r["tax_common_name"]
-        d["tax_lineage"] = r["tax_lineage"]
-        rows.append(d)
+        rows.append(_domain(r, None, f"{path}:{i}"))
     if not rows:
         raise TedError(f"{path}: no rows")
     return rows
@@ -585,8 +621,9 @@ ordered and non-overlapping, and the CATH fields must line up. A record that fai
 import ted
 
 doms = ted.domains("P04637")
-print(ted.check_sequence("P04637", doms))
-seq = ted.uniprot_sequence("P04637")
+chk = ted.check_sequence("P04637", doms)
+print({k: v for k, v in chk.items() if k != "sequence"})
+seq = chk["sequence"]            # the sequence that was verified; don't fetch it again
 for d in doms:
     part = "".join(seq[a - 1:b] for a, b in d["segments"])
     print(d["ted_id"], d["chopping"], part[:12] + "..." + part[-12:], len(part), "residues")
@@ -646,7 +683,8 @@ rows = ted.read_summary(path)
 print(len(rows), "putative novel-fold domains; first:", rows[0]["ted_id"], rows[0]["chopping"])
 print("consensus:", dict(collections.Counter(r["consensus_level"] for r in rows)))
 print("with a CATH label:", sum(1 for r in rows if r["cath"]))
-life = collections.Counter(r["tax_lineage"].split(",")[1] if r["tax_lineage"].startswith("cellular_organisms,") else "other or none"
+life = collections.Counter(r["tax_lineage"].split(",")[1]
+                           if (r["tax_lineage"] or "").startswith("cellular_organisms,") else "other or none"
                            for r in rows)
 print("by domain of life:", life.most_common())
 print(open(path + ".source.json").read())
@@ -668,8 +706,8 @@ by domain of life: [('Bacteria', 4982), ('Eukaryota', 1838), ('Archaea', 377), (
 ```
 
 The file is sorted by novelty, so the first row is TED's most novel fold. None has a CATH
-label, as expected for folds CATH doesn't hold. The lineage column is `-` for 24 rows and
-`unclassified_entries,…` for 206, so the block counts those apart. For the multi-GB files, the same `download()`
+label, as expected for folds CATH doesn't hold. The lineage column is `-` (returned as
+`None`) for 24 rows and `unclassified_entries,…` for 206, so the block counts those apart. For the multi-GB files, the same `download()`
 call with `allow_large=True` fetches and verifies them, and `read_summary()` reads the
 domain-summary format; it loads the whole file, so for the 19.9 GB table stream it with
 `gzip.open` and split each line on tabs instead, keeping the same column order.
@@ -677,9 +715,12 @@ domain-summary format; it loads the whole file, so for the 19.9 GB table stream 
 ## Joining to other skills
 
 - **To the model:** `af_model` is the AlphaFold DB model id (`AF-P00533-F1-model_v4`); the
-  [`alphafold`](../alphafold/SKILL.md) skill fetches models by UniProt accession. Its current
-  files are version 6, so check that the sequence is unchanged (`check_sequence()`) before
-  cutting a domain out by `segments`.
+  [`alphafold`](../alphafold/SKILL.md) skill fetches models by UniProt accession, and its
+  current files are version 6. Before cutting a domain out by `segments`, run
+  `check_sequence()`, then check the model you downloaded: its sequence (AlphaFold DB's
+  `sequenceChecksum`, or the md5 of its `uniprotSequence`) must equal the verified md5, and it
+  must cover `uniprotStart` 1 to `uniprotEnd` equal to the verified length. Only then are the
+  model's residue numbers TED's positions.
 - **To sequence families:** [`interpro`](../interpro/SKILL.md) positions are UniProt positions
   on the current sequence; compare them with TED's only after `check_sequence()` passes.
 - **To the protein:** join on the UniProt accession, never the gene name;
@@ -719,10 +760,13 @@ UA = "heurekaskills-ted/1.0 (+https://heurekaskills.com/ted/)"
 PAGE = 100                      # the API's default and the size this helper pages by
 MAX_REPLY = 16 * 1024 * 1024    # no API reply this skill reads is larger
 MAX_DOWNLOAD = 64 * 1024 * 1024 # refuse the multi-GB release files unless asked
-# Release files this skill reads, pinned to the md5 Zenodo listed on 2026-12-15.
+# Release files this skill reads: size and md5 as Zenodo listed them, and the sha256
+# measured on the downloaded bytes, all on 2026-12-15.
 PINNED = {
-    "novel_folds_set.domain_summary.tsv.gz": (716612, "0b916cd1b666d2334787c807c7c96d55"),
-    "high_symmetry_folds_set.domain_summary.tsv.gz": (531932, "126ef69099e20aaac597c452a820fd42"),
+    "novel_folds_set.domain_summary.tsv.gz": (716612, "0b916cd1b666d2334787c807c7c96d55",
+        "49653b77e56f8aeb96a994ca4a2136495dda1fccd47e1888c2d488991793c6c6"),
+    "high_symmetry_folds_set.domain_summary.tsv.gz": (531932, "126ef69099e20aaac597c452a820fd42",
+        "bb8ac3d16d94ea38047e1666401749900a1a71110d58350731083fd79c4ced22"),
 }
 ACC_RE = re.compile(r"\A(?:[OPQ][0-9][A-Z0-9]{3}[0-9]|[A-NR-Z][0-9](?:[A-Z][A-Z0-9]{2}[0-9]){1,2})\Z")
 MD5_RE = re.compile(r"\A[0-9a-f]{32}\Z")
@@ -823,6 +867,8 @@ def _paged(path, acc):
         status, ctype, body = _get(url)
         d = _json(status, ctype, body, url)
         if status == 404:
+            if out or skip:
+                raise TedError(f"{acc}: HTTP 404 after {len(out)} records were returned")
             if d == {"detail": f"UniProt accession '{acc}' not found in AlphaFold DB"}:
                 raise NotFound(f"{acc}: TED says it is not in AlphaFold DB")
             raise TedError(f"HTTP 404 from {url}: {d!r}")
@@ -831,6 +877,8 @@ def _paged(path, acc):
         if not isinstance(d, dict) or set(d) != {"data", "count"} or not isinstance(d["data"], list) \
                 or type(d["count"]) is not int or d["count"] != len(d["data"]):
             raise TedError(f"unexpected reply shape from {url}")
+        if len(d["data"]) > PAGE:
+            raise TedError(f"{url}: {len(d['data'])} rows for limit {PAGE}")
         out.extend(d["data"])
         if len(d["data"]) < PAGE:
             return out
@@ -868,6 +916,8 @@ def _cath(label, level, method, where):
     """CATH assignments as a list of (label, level, method); [] when TED gives '-'.
     The live API still serves some pre-fix labels like '2.60.40,2.60.40' with
     method 'foldseek,foldclass' (Zenodo version 5 removed these); both are kept."""
+    if not all(isinstance(x, str) for x in (label, level, method)):
+        raise TedError(f"{where}: CATH fields must be text, got {label!r} {level!r} {method!r}")
     if (label, level, method) == ("-", "-", "-"):
         return []
     labels, methods = label.split(","), method.split(",")
@@ -915,8 +965,16 @@ def _domain(r, acc, where):
         "packing_density": _num(r.get("packing_density"), f"{tid} packing_density", 0),
         "norm_rg": _num(r.get("norm_rg"), f"{tid} norm_rg", 0),
         **{f: r[f] for f in SS_FIELDS},
-        "taxon_id": r["proteome_id"], "tax_scientific_name": r.get("tax_scientific_name"),
+        "taxon_id": r["proteome_id"],
+        **{f: _text(r.get(f), f"{tid} {f}") for f in ("tax_common_name", "tax_scientific_name", "tax_lineage")},
     }
+
+
+def _text(v, where):
+    """A text field; TED writes '-' for a missing value, returned here as None."""
+    if not isinstance(v, str) or v == "":
+        raise TedError(f"{where}: expected text, got {v!r}")
+    return None if v == "-" else v
 
 
 def chain(acc):
@@ -936,9 +994,11 @@ def chain(acc):
         seen.add(r["method"])
         if not MD5_RE.match(str(r.get("md5_chain", ""))):
             raise TedError(f"{acc}: bad md5_chain {r.get('md5_chain')!r}")
-        md5s.add(r["md5_chain"])
+        md5s.add((r["md5_chain"], r.get("nres_chain")))
         nres = _int(r.get("nres_chain"), f"{acc} nres_chain", 1)
-        doms = [_segments(c, f"{acc} {r['method']}") for c in r["chopping"].split(",")] if r.get("chopping") else []
+        if not isinstance(r.get("chopping"), str):
+            raise TedError(f"{acc}: {r['method']} row has no chopping")
+        doms = [_segments(c, f"{acc} {r['method']}") for c in r["chopping"].split(",")] if r["chopping"] else []
         if _int(r.get("num_domains"), f"{acc} num_domains") != len(doms):
             raise TedError(f"{acc}: {r['method']} num_domains {r['num_domains']} but chopping has {len(doms)}")
         if any(b > nres for d in doms for _, b in d):
@@ -946,7 +1006,7 @@ def chain(acc):
         out.append({"method": r["method"], "nres_chain": nres, "md5_chain": r["md5_chain"],
                     "domains": doms, "score": _num(r.get("score"), f"{acc} score")})
     if len(md5s) != 1:
-        raise TedError(f"{acc}: methods disagree on the chain sequence md5")
+        raise TedError(f"{acc}: methods disagree on the chain sequence md5 or length")
     return out
 
 
@@ -993,21 +1053,25 @@ def uniprot_sequence(acc):
 def check_sequence(acc, doms=None):
     """Confirm TED's positions still fit today's UniProt sequence: the chain md5 TED
     recorded must equal md5(current sequence), and each domain's md5 must equal the md5
-    of its residues cut from that sequence. Raises SequenceChanged otherwise."""
+    of its residues cut from that sequence. Raises SequenceChanged otherwise. The returned
+    dict carries the verified `sequence`: slice that, not a second download."""
     acc = accession(acc)
     doms = domains(acc) if doms is None else doms
     seq = uniprot_sequence(acc)
-    ted_md5 = chain(acc)[0]["md5_chain"]
-    if hashlib.md5(seq.encode()).hexdigest() != ted_md5:
+    ch = chain(acc)[0]
+    ted_md5 = ch["md5_chain"]
+    if len(seq) != ch["nres_chain"] or hashlib.md5(seq.encode()).hexdigest() != ted_md5:
         raise SequenceChanged(f"{acc}: UniProt sequence (length {len(seq)}) is not the one TED's v4 model used; "
                               "don't map TED positions onto it")
     for d in doms:
         if d["uniprot_acc"] != acc:
             raise TedError(f"{d['ted_id']} is not a domain of {acc}")
+        if d["segments"][-1][1] > len(seq):
+            raise TedError(f"{d['ted_id']}: {d['chopping']} runs past residue {len(seq)}")
         part = "".join(seq[a - 1:b] for a, b in d["segments"])
         if hashlib.md5(part.encode()).hexdigest() != d["md5_domain"]:
             raise SequenceChanged(f"{d['ted_id']}: residues {d['chopping']} of today's sequence don't match TED's md5")
-    return {"accession": acc, "length": len(seq), "md5": ted_md5, "domains_checked": len(doms)}
+    return {"accession": acc, "length": len(seq), "md5": ted_md5, "domains_checked": len(doms), "sequence": seq}
 
 
 # ---- release files on Zenodo ----------------------------------------------------------
@@ -1047,17 +1111,18 @@ def download(name, dest_dir="ted_cache", allow_large=False):
     if name not in files:
         raise NotFound(f"{name} is not a file of Zenodo record {ZENODO_RECORD}")
     size, md5 = files[name]
-    if name in PINNED and PINNED[name] != (size, md5):
-        raise TedError(f"{name}: Zenodo now lists {size} bytes md5 {md5}, not the pinned {PINNED[name]}")
+    if name in PINNED and PINNED[name][:2] != (size, md5):
+        raise TedError(f"{name}: Zenodo now lists {size} bytes md5 {md5}, not the pinned {PINNED[name][:2]}")
+    pin_sha = PINNED[name][2] if name in PINNED else None
     if size > MAX_DOWNLOAD and not allow_large:
-        raise TedError(f"{name} is {size:,} bytes; pass allow_large=True to download it")
+        raise TedError(f"{name} is {size:,} bytes, over the {MAX_DOWNLOAD:,}-byte cap; pass allow_large=True to download it")
     os.makedirs(dest_dir, exist_ok=True)
     path = os.path.join(dest_dir, name)
     side = path + ".source.json"
     url = f"https://zenodo.org/records/{ZENODO_RECORD}/files/{urllib.parse.quote(name)}?download=1"
     if os.path.exists(path):
         n, m, s = _hash_file(path)
-        if (n, m) == (size, md5):
+        if (n, m) == (size, md5) and pin_sha in (None, s):
             _sidecar(side, url, name, n, m, s)
             return path
     for attempt in range(1, 4):         # Zenodo sometimes ends a transfer early with no error
@@ -1083,6 +1148,8 @@ def download(name, dest_dir="ted_cache", allow_large=False):
                 continue
             if (n, m) != (size, md5):
                 raise TedError(f"{name}: got {n} bytes md5 {m}, expected {size} bytes md5 {md5}")
+            if pin_sha is not None and s != pin_sha:
+                raise TedError(f"{name}: sha256 {s} is not the pinned {pin_sha}")
             _sidecar(side, url, name, n, m, s)
             os.replace(tmp, path)
             return path
@@ -1099,15 +1166,24 @@ def _sidecar(side, url, name, n, m, s):
     os.replace(tmp, side)
 
 
-def read_summary(path):
+def read_summary(path, allow_large=False):
     """Rows of a header-less TED domain-summary file (21 tab-separated columns), checked
-    against its sidecar md5 from the same bytes that are parsed. '-' becomes None."""
-    with open(path + ".source.json") as fh:
-        meta = json.load(fh)
+    against its sidecar (size, md5, sha256) from the same bytes that are parsed. '-' becomes
+    None. The file is read into memory, so files over MAX_DOWNLOAD need allow_large=True."""
+    try:
+        with open(path + ".source.json") as fh:
+            meta = json.load(fh)
+    except (OSError, ValueError) as e:
+        raise TedError(f"{path}: no readable sidecar ({e}); download it with download()") from None
+    cap = None if allow_large else MAX_DOWNLOAD
     with open(path, "rb") as fh:
-        raw = fh.read(MAX_DOWNLOAD + 1)
-    if len(raw) > MAX_DOWNLOAD or len(raw) != meta.get("size") or hashlib.md5(raw).hexdigest() != meta.get("md5"):
+        raw = fh.read() if cap is None else fh.read(cap + 1)
+    if cap is not None and len(raw) > cap:
+        raise TedError(f"{path} is over the {cap:,}-byte cap; pass allow_large=True")
+    if len(raw) != meta.get("size") or hashlib.sha256(raw).hexdigest() != meta.get("sha256"):
         raise TedError(f"{path} doesn't match its sidecar; download it again")
+    if os.path.basename(path) in PINNED and hashlib.sha256(raw).hexdigest() != PINNED[os.path.basename(path)][2]:
+        raise TedError(f"{path} is not the pinned file")
     try:
         text = gzip.decompress(raw).decode("utf-8")
     except (OSError, EOFError, UnicodeDecodeError) as e:
@@ -1133,10 +1209,7 @@ def read_summary(path):
         except ValueError as e:
             raise TedError(f"{path}:{i}: {e}") from None
         r["proteome_id"] = int(pm.group(1))
-        d = _domain(r, None, f"{path}:{i}")
-        d["tax_common_name"] = None if r["tax_common_name"] == "-" else r["tax_common_name"]
-        d["tax_lineage"] = r["tax_lineage"]
-        rows.append(d)
+        rows.append(_domain(r, None, f"{path}:{i}"))
     if not rows:
         raise TedError(f"{path}: no rows")
     return rows
@@ -1186,7 +1259,8 @@ if not STUB_ONLY:
     ted.PAGE = 100
     ok([x["ted_id"] for x in egfr2] == [x["ted_id"] for x in egfr], "paging two at a time collects the same three domains")
     chk = ted.check_sequence("P00533", egfr)
-    ok(chk == {"accession": "P00533", "length": 1210, "md5": "99d03b567dbcdd7fb0dd21fb40d5d283", "domains_checked": 3},
+    ok({k: v for k, v in chk.items() if k != "sequence"} == {"accession": "P00533", "length": 1210, "md5": "99d03b567dbcdd7fb0dd21fb40d5d283", "domains_checked": 3}
+       and len(chk["sequence"]) == 1210,
        "EGFR's UniProt sequence still matches TED's chain md5 and all three domain md5s")
     ch = ted.chain("P00533")
     ok(sorted((c["method"], len(c["domains"])) for c in ch) == [("chainsaw", 3), ("merizo", 5), ("unidoc-ndr", 9)],
@@ -1203,7 +1277,7 @@ if not STUB_ONLY:
 
     path = ted.download("novel_folds_set.domain_summary.tsv.gz", "cache")
     meta = json.load(open(path + ".source.json"))
-    ok((meta["size"], meta["md5"]) == ted.PINNED["novel_folds_set.domain_summary.tsv.gz"], "novel-folds file matches the pinned size and md5")
+    ok((meta["size"], meta["md5"], meta["sha256"]) == ted.PINNED["novel_folds_set.domain_summary.tsv.gz"], "novel-folds file matches the pinned size, md5 and sha256")
     rows = ted.read_summary(path)
     ok(len(rows) == 7427 and rows[0]["ted_id"] == "AF-A0A7M3WA57-F1-model_v4_TED05" and rows[0]["chopping"] == "479-622",
        "novel-folds table has 7,427 rows, first AF-A0A7M3WA57-F1-model_v4_TED05 (479-622)")
@@ -1286,6 +1360,9 @@ bad = {
     "misaligned legacy CATH fields": rec(cath_label="2.60.40,2.60.40", cath_assignment_level="T", cath_assignment_method="foldseek"),
     "a non-integer proteome id": rec(proteome_id="9606"),
     "interactions that isn't a list": rec(interactions=None),
+    "a null cath_label": rec(cath_label=None),
+    "a missing chopping": {k: v for k, v in rec().items() if k != "chopping"},
+    "an empty scientific name": rec(tax_scientific_name=""),
 }
 for what, r in bad.items():
     summary_with(page(r))
@@ -1301,6 +1378,12 @@ ok([d["domain_number"] for d in ted.domains("P12345")] == [1, 2, 3] and len(call
    "a full first page is followed by the next page, which ends the walk when short")
 serve({"uniprot/summary/P12345": [(200, J, page(*two)), (200, J, page(two[1]))]})
 raises(ted.TedError, lambda: ted.domains("P12345"), "a domain repeated across pages is refused", "repeated")
+calls = serve({"uniprot/summary/P12345": [(200, J, page(*two)), (200, J, page())]})
+ok([d["domain_number"] for d in ted.domains("P12345")] == [1, 2] and len(calls) == 2, "a full final page followed by an empty page ends the walk with both rows")
+serve({"uniprot/summary/P12345": [(200, J, page(*two, rec(ted_id="AF-P12345-F1-model_v4_TED03"))), (200, J, page())]})
+raises(ted.TedError, lambda: ted.domains("P12345"), "a page with more rows than the limit is refused", "for limit")
+serve({"uniprot/summary/P12345": [(200, J, page(*two)), (404, J, json.dumps({"detail": "UniProt accession 'P12345' not found in AlphaFold DB"}).encode())]})
+raises(ted.TedError, lambda: ted.domains("P12345"), "a 404 after records were returned is an error, not NotFound", "after")
 ted.PAGE = 100
 
 serve({"uniprot/summary/P12345": (200, J, page()), "uniprot/chainparse/P12345": (200, J, page())})
@@ -1313,6 +1396,10 @@ serve({"uniprot/chainparse/P12345": (200, J, page(crow, dict(crow, method="meriz
 raises(ted.TedError, lambda: ted.chain("P12345"), "methods disagreeing on the chain md5 are refused", "disagree")
 serve({"uniprot/chainparse/P12345": (200, J, page(dict(crow, num_domains=1, chopping="10-60")))})
 raises(ted.TedError, lambda: ted.chain("P12345"), "a method domain past the chain end is refused")
+serve({"uniprot/chainparse/P12345": (200, J, page(dict(crow, method="merizo", nres_chain=60), crow))})
+raises(ted.TedError, lambda: ted.chain("P12345"), "methods disagreeing on the chain length are refused", "length")
+serve({"uniprot/summary/P12345": (200, J, page()), "uniprot/chainparse/P12345": (200, J, page({k: v for k, v in crow.items() if k != "chopping"}))})
+raises(ted.TedError, lambda: ted.domains("P12345"), "a chain row with no chopping is refused, not read as no domains", "no chopping")
 serve({"uniprot/chainparse/P12345": (200, J, page(dict(crow, af_id="AF-Q99999-F1-model_v4")))})
 raises(ted.TedError, lambda: ted.chain("P12345"), "a chain row for another model is refused")
 
@@ -1332,6 +1419,24 @@ raises(ted.SequenceChanged, lambda: ted.check_sequence("P12345"), "a change outs
 serve({"uniprot/summary/P12345": (200, J, page(rec())), "uniprot/chainparse/P12345": (200, J, page(good_chain)),
        "uniprotkb/P12345.fasta": (200, "text/plain;format=fasta", fasta)})
 raises(ted.SequenceChanged, lambda: ted.check_sequence("P12345"), "a domain md5 that doesn't match its residues raises SequenceChanged")
+long_dom = rec(chopping="10-20_40-60", nres_domain=32, num_segments=2,
+               md5_domain=hashlib.md5((seq[9:20] + seq[39:60]).encode()).hexdigest())
+serve({"uniprot/summary/P12345": (200, J, page(long_dom)), "uniprot/chainparse/P12345": (200, J, page(good_chain)),
+       "uniprotkb/P12345.fasta": (200, "text/plain;format=fasta", fasta)})
+raises(ted.TedError, lambda: ted.check_sequence("P12345"), "a domain running past the sequence end is refused, not clipped", "runs past")
+serve({"uniprot/summary/P12345": (200, J, page(dom)), "uniprot/chainparse/P12345": (200, J, page(dict(good_chain, nres_chain=49))),
+       "uniprotkb/P12345.fasta": (200, "text/plain;format=fasta", fasta)})
+raises(ted.SequenceChanged, lambda: ted.check_sequence("P12345"), "a sequence whose length differs from TED's chain length fails")
+serve({"uniprot/summary/P12345": (200, J, page(dom)), "uniprot/chainparse/P12345": (200, J, page(good_chain)),
+       "uniprotkb/P12345.fasta": [(200, "text/plain;format=fasta", fasta),
+                                  (200, "text/plain;format=fasta", fasta.replace(b"ACDEF", b"ACDEY"))]})
+ok(ted.check_sequence("P12345")["sequence"] == seq, "check_sequence returns the sequence it verified, not a second fetch")
+serve({"api/records/13908086": (200, J, json.dumps({"id": 13908086, "metadata": {"license": {"id": "cc-by-nc-4.0"}},
+                                                     "files": [{"key": "a.gz", "size": 1, "checksum": "md5:" + "0" * 32}]}).encode())})
+raises(ted.TedError, lambda: ted.release_files(), "a Zenodo record whose licence isn't CC BY 4.0 is refused", "licence")
+serve({"api/records/13908086": (200, J, json.dumps({"id": 99, "metadata": {"license": {"id": "cc-by-4.0"}},
+                                                     "files": [{"key": "a.gz", "size": 1, "checksum": "md5:" + "0" * 32}]}).encode())})
+raises(ted.TedError, lambda: ted.release_files(), "a reply for another Zenodo record is refused")
 serve({"uniprotkb/P12345.fasta": (200, "text/plain;format=fasta", fasta.replace(b"P12345", b"Q99999"))})
 raises(ted.TedError, lambda: ted.uniprot_sequence("P12345"), "a FASTA for another accession is refused")
 ted._get = real_get
@@ -1358,7 +1463,7 @@ ted.urllib.request.urlopen = real_urlopen
 # ---- downloads and the release files ---------------------------------------------------
 os.makedirs("dl", exist_ok=True)
 NAME = "novel_folds_set.domain_summary.tsv.gz"
-size, md5 = ted.PINNED[NAME]
+size, md5, _ = ted.PINNED[NAME]
 real_release = ted.release_files
 ted.release_files = lambda: {NAME: (size + 1, md5)}
 def no_network(*a, **k):
@@ -1392,6 +1497,10 @@ with open(os.path.join("dl", TINY), "wb") as fh:
 ted.urllib.request.urlopen = lambda req, timeout=None: Resp(tiny)
 p = ted.download(TINY, "dl")
 ok(open(p, "rb").read() == tiny, "a corrupt cached copy (same size) is downloaded again")
+ted.PINNED[TINY] = (len(tiny), hashlib.md5(tiny).hexdigest(), "0" * 64)
+os.remove(os.path.join("dl", TINY))
+raises(ted.TedError, lambda: ted.download(TINY, "dl"), "a download whose sha256 isn't the pinned one is refused", "sha256")
+del ted.PINNED[TINY]
 ted.release_files = lambda: {TINY: (ted.MAX_DOWNLOAD + 1, "0" * 32)}
 raises(ted.TedError, lambda: ted.download(TINY, "dl2"), "a file over the size limit is refused without allow_large", "allow_large")
 ted.urllib.request.urlopen = real_urlopen
@@ -1406,7 +1515,12 @@ def summary_file(lines, name="s.tsv.gz"):
 
 row = "\t".join(["AF-P12345-F1-model_v4_TED01", "0" * 32, "high", "10-20", "11", "1", "90.0", "1", "1", "0", "1", "0",
                  "proteome-tax_id-9606-0_v4", "-", "-", "-", "11.0", "0.3", "Human", "Homo_sapiens", "x"])
-ok(ted.read_summary(summary_file([row]))[0]["taxon_id"] == 9606, "a well-formed summary row parses")
+r0 = ted.read_summary(summary_file([row]))[0]
+ok(r0["taxon_id"] == 9606 and r0["packing_density"] == 11.0 and r0["norm_rg"] == 0.3 and r0["plddt"] == 90.0,
+   "a well-formed summary row parses, with packing density and normalised Rg in their own fields")
+dash = "\t".join(row.split("\t")[:18] + ["-", "-", "-"])
+r1 = ted.read_summary(summary_file([dash]))[0]
+ok((r1["tax_common_name"], r1["tax_scientific_name"], r1["tax_lineage"]) == (None, None, None), "'-' in the taxonomy columns becomes None")
 raises(ted.TedError, lambda: ted.read_summary(summary_file([row, row.rsplit("\t", 1)[0]])), "a 20-column row is refused", "columns")
 raises(ted.TedError, lambda: ted.read_summary(summary_file([row.replace("proteome-tax_id-9606-0_v4", "9606")])), "a bad proteome id is refused")
 raises(ted.TedError, lambda: ted.read_summary(summary_file([row, "", row])), "a blank line inside the file is refused", "blank")
@@ -1414,7 +1528,16 @@ raises(ted.TedError, lambda: ted.read_summary(summary_file([row.replace("\t11.0\
 p = summary_file([row])
 raw = open(p, "rb").read()
 open(p, "wb").write(raw[:-1] + bytes([raw[-1] ^ 1]))
-raises(ted.TedError, lambda: ted.read_summary(p), "a same-size file that no longer matches its sidecar md5 is refused", "sidecar")
+raises(ted.TedError, lambda: ted.read_summary(p), "a same-size file that no longer matches its sidecar is refused", "sidecar")
+p = summary_file([row])
+meta = json.load(open(p + ".source.json")); meta["sha256"] = "0" * 64
+json.dump(meta, open(p + ".source.json", "w"))
+raises(ted.TedError, lambda: ted.read_summary(p), "a sidecar sha256 that doesn't match the bytes is refused", "sidecar")
+p = summary_file([row])
+ted.MAX_DOWNLOAD, cap = 10, ted.MAX_DOWNLOAD
+raises(ted.TedError, lambda: ted.read_summary(p), "a file over the cap says so", "cap")
+ok(len(ted.read_summary(p, allow_large=True)) == 1, "allow_large lifts the cap for parsing too")
+ted.MAX_DOWNLOAD = cap
 
 if failures:
     print(f"{len(failures)} check(s) failed")
@@ -1427,7 +1550,7 @@ PYEOF
 python3 checks.py
 ```
 
-Each check in the helper was removed in turn (47 mutations, run 2026-12-15 against the stubbed
+Each check in the helper was removed in turn (62 mutations, run 2026-12-15 against the stubbed
 part of this block), and the block failed for every one.
 
 ## Sources
