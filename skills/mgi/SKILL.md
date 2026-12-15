@@ -46,9 +46,10 @@ What MGI's own reports add next to the registry's neighbours:
 MGI's licensing page, checked 2026-12-15
 (https://www.informatics.jax.org/mgihome/other/copyright.shtml): "MGI data and annotations are licensed
 under a Creative Commons Attribution 4.0 International License (CC-BY). Images accessible from the website
-are the copyrighted work of the attributed author or publisher unless otherwise noted." The same page
-licenses the MP ontology under CC BY 4.0. The four reports used here are data and annotations; this skill
-never touches images, which MGI may display but not redistribute. When you share results, credit MGI
+are the copyrighted work of the attributed author or publisher unless otherwise noted. MGI database
+resources have permission to display these images, but not to redistribute them." The same page licenses
+the MP ontology under CC BY 4.0. The four reports used here are data and annotations, and this skill reads
+no images. When you share results, credit MGI
 (Baldarelli et al. 2024, *Genetics*, PMID 38531069) and the build date, link the licence, and say what you
 changed.
 
@@ -57,17 +58,26 @@ changed.
 MGI has no numbered releases. Every report is regenerated weekly in place, and the old copy is gone.
 So the skill cannot pin a checksum. What it does instead:
 
-- **Download whole, parse whole, then keep.** Each report must arrive with HTTP 200, a `Content-Length`
-  that matches the bytes received, and a `Last-Modified` date. A transfer cut off part-way (MGI's server
-  did this on 2026-12-15) is downloaded again from the start, up to three times, never resumed. Every row is parsed and checked (column
-  count, id formats, the documented header where there is one) before the file is moved into place,
-  and a report with fewer rows than a complete one has is refused.
-- **Record what you got.** A `.json` sidecar beside each file records the URL, size, sha256, row count,
-  `Last-Modified` and `ETag`. A cached copy is used only while its bytes still match the sidecar, and
-  the bytes that were checked are the bytes that are parsed.
-- **One build at a time.** `tables()` refuses to combine reports whose `Last-Modified` dates fall on
-  different days. A download that straddles MGI's weekly rebuild mixes two builds; fetch again with
-  `refresh=True`.
+- **Download whole, parse whole, then keep.** Each report must arrive with HTTP 200, a `Content-Length`,
+  and a `Last-Modified` that parses as an HTTP date. The body is read to the end of the stream and must
+  be exactly `Content-Length` bytes; for the gzipped marker report the gzip stream must also be complete.
+  A transfer that fails those checks (MGI's server cut one off on 2026-12-15) is downloaded again from the
+  start, up to three times, never resumed. Then every row is parsed and checked (column count, id
+  formats, the documented header where there is one), and a report with fewer rows than a complete one
+  has is refused, before anything is written.
+- **Swap a pair, never half of one.** The bytes are stored under a name that starts with their sha256,
+  and a `.json` sidecar (URL, file, size, sha256, row count, `Last-Modified`, `ETag`) points to them. A
+  refresh writes the new file first and switches by replacing the sidecar in one step, so an interrupted
+  refresh leaves the previous good pair in place. A cached copy is used only while its bytes match the
+  sidecar, and the bytes that were checked are the bytes that are parsed.
+- **One build at a time.** MGI writes all reports of a build within minutes (48 seconds apart on
+  2026-12-14). `fetch_all()` and `tables()` refuse reports whose `Last-Modified` times are more than an
+  hour apart, even on the same day; `fetch_all()` first downloads all four again once, in case a fetch
+  straddled the weekly rebuild. `tables()` is cached by the four sidecars' checksums, so a refresh is
+  picked up in the same process.
+- **What this cannot catch.** A server that declares a shorter `Content-Length` for a cut file and ends
+  the file on a line break passes the length check. The row floors and MGI's per-row formats are the
+  remaining defence; they catch a large loss, not a few missing rows.
 
 Quote the build date (`tables()[5]`) next to any count. Counts below are from the 2026-12-14 build.
 
@@ -85,12 +95,15 @@ symbols across marker types: 285 symbols belong to more than one current marker.
 id. `from_symbol()` exists for symbols quoted in papers, and it reads only MGI's own records:
 
 - a current marker with exactly that symbol (case-sensitive);
-- MGI's **withdrawn-symbol** rows (77,771 rows for 77,495 symbols), each naming the current MGI id that replaced the
-  symbol. `Gpr30` resolves to `Gper1` this way;
-- if those records name more than one current marker, it raises `Ambiguous` (94 withdrawn symbols name two
-  or more current markers);
-- a symbol withdrawn with no replacement (184 of them) raises `Withdrawn`;
-- anything else raises `Unresolved`, never an empty result.
+- MGI's **withdrawn-symbol** rows (77,771 rows for 77,495 symbols), each naming the MGI id that replaced
+  the symbol. `Gpr30` resolves to `Gper1` this way;
+- if these records name more than one MGI id in total, it raises `Ambiguous` and lists them all, including
+  a replacement id that is not in the report. That is 576 symbols in the 2026-12-14 build; 200 of them are
+  a current symbol that is also a withdrawn symbol pointing elsewhere;
+- one replacement id that is not a current marker in the report raises `Unresolved`, naming it;
+- a symbol withdrawn with no replacement (182 of them) raises `Withdrawn`;
+- anything else raises `Unresolved`, never an empty result. A withdrawn row that names a replacement
+  symbol without its id is refused as malformed.
 
 **The marker report is not the whole of MGI.** 16,853 MGI ids that withdrawn rows point to are not
 current markers in the report. Most are markers withdrawn outright, but at least one (`MGI:4830884`,
@@ -106,20 +119,23 @@ gene id where MGI has one. It is MGI's allele catalogue, not only alleles that h
 
 **Phenotypes belong to genotypes.** A row of `MGI_GenePheno.rpt` names a genotype (`MGI:2166359`), its
 allelic composition (`Rb1<tm1Tyj>/Rb1<tm1Tyj>`), the allele ids, the genetic background
-(`involves: 129S2/SvPas`), the MP term, the PubMed ids, and the marker(s). Read it as "mice of this
+(`involves: 129S2/SvPas`), the MP term, the PubMed ids, and the marker(s). `phenotypes()` adds
+`alleles_of_marker`, the allele ids in the genotype that the allele report assigns to the queried marker.
+Read it as "mice of this
 genotype, on this background, showed this phenotype", never as "the gene causes it":
 
 - the same allele can give different phenotypes on different backgrounds, and a heterozygote
   (`Rb1<tm1Brd>/Rb1<+>`) is a different genotype from the homozygote;
 - MGI's documentation scopes this report to genotypes of **gene** markers, **excluding conditional
-  mutations**. Conditional (Cre-dependent) genotypes and most multi-gene genotypes are in
-  `MGI_PhenoGenoMP.rpt`, which has no allele ids and is not read here. In the 2026-12-14 build, 2 rows
-  of the report name two markers; `markers` keeps both, so a joint genotype is never credited to one gene;
+  mutations**. MGI's report of all genotypes, `MGI_PhenoGenoMP.rpt`, has no allele ids and is not read
+  here. In the 2026-12-14 build, 2 rows of this report name two markers (an *Atm*;*Rad50* genotype,
+  `MGI:5614077`): `markers` keeps both, and each gene is credited only its own allele;
 - 66,652 rows (23%) carry no PubMed id. 51,598 of those are on IMPC, KOMP or EUCOMM alleles, whose
   phenotypes come from direct data submissions rather than papers. An empty `pmids` is MGI's value, not
   a parsing gap;
-- an empty result from `phenotypes()` means MGI has curated no phenotype for a non-conditional genotype
-  of that gene. It is a statement about curation, not evidence that mutants are normal.
+- an empty result from `phenotypes()` means this report has no row for the gene. MGI may still hold
+  phenotypes for conditional or other genotypes in reports not read here, and none of this is evidence
+  that mutants are normal.
 
 ## Set up the helper
 
@@ -129,7 +145,7 @@ Standard library only. It downloads the four reports (about 87 MB; 20 to 60 seco
 ```bash
 cat > mgi.py <<'PYEOF'
 """MGI weekly reports: downloaded whole, parsed completely, checked as one build, joined on MGI ids."""
-import email.utils, gzip, hashlib, http.client, io, json, os, re, tempfile, urllib.error, urllib.request
+import datetime, email.utils, gzip, hashlib, http.client, io, json, os, re, tempfile, urllib.error, urllib.request
 
 BASE = "https://www.informatics.jax.org/downloads/reports/"
 UA = {"User-Agent": "heurekaskills-mgi/1.0"}
@@ -193,7 +209,8 @@ def _check_row(name, f):
     if name == "markers":
         if f[7] == "O":
             return bool(MGI.fullmatch(f[0])) and f[6] != "" and f[12] == f[13] == ""
-        return f[7] == "W" and f[0] == "NULL" and f[6] != "" and (f[12] == "" or MGI.fullmatch(f[12]))
+        return (f[7] == "W" and f[0] == "NULL" and f[6] != ""
+                and (MGI.fullmatch(f[12]) if f[13] else f[12] == ""))
     if name == "alleles":
         return bool(MGI.fullmatch(f[0]) and MGI.fullmatch(f[6])) and f[1] != ""
     if name == "phenotypes":
@@ -231,73 +248,149 @@ def _sidecar(path):
         return None
 
 
+def _modified(value):
+    """The Last-Modified header as an aware datetime, or MGIError if it is not an HTTP date."""
+    try:
+        when = email.utils.parsedate_to_datetime(value)
+    except (TypeError, ValueError, IndexError) as e:
+        raise MGIError(f"Last-Modified {value!r} is not an HTTP date") from e
+    if when is None or when.tzinfo is None:
+        raise MGIError(f"Last-Modified {value!r} is not an HTTP date")
+    return when
+
+
+def _cached(name, dest):
+    """(bytes, sidecar) of the cached copy if its bytes match its sidecar, else None."""
+    meta = _sidecar(os.path.join(dest, REPORTS[name][0]))
+    if not meta or not isinstance(meta.get("file"), str):
+        return None
+    try:
+        with open(os.path.join(dest, os.path.basename(meta["file"])), "rb") as f:
+            raw = f.read()
+    except OSError:
+        return None
+    return (raw, meta) if hashlib.sha256(raw).hexdigest() == meta.get("sha256") else None
+
+
+def _download(url, name):
+    """Bytes of one complete transfer: read to EOF, length equal to Content-Length, gzip intact."""
+    with urllib.request.urlopen(urllib.request.Request(url, headers=UA), timeout=300) as r:
+        length, modified = r.headers.get("Content-Length"), r.headers.get("Last-Modified")
+        if r.status != 200 or not (length or "").isdigit():
+            raise MGIError(f"{url}: HTTP {r.status}, Content-Length {length!r}, Last-Modified {modified!r}")
+        _modified(modified)
+        chunks, got, cap = [], 0, int(length) + (1 << 20)
+        while got <= cap:                              # read to EOF, bounded, never stopping at the header
+            block = r.read(1 << 20)
+            if not block:
+                break
+            chunks.append(block); got += len(block)
+        raw, etag = b"".join(chunks), r.headers.get("ETag")
+    if len(raw) != int(length):
+        raise _Short(f"{url}: {len(raw)} bytes received, Content-Length {length}")
+    if name == "markers":
+        try:
+            gzip.decompress(raw)
+        except (OSError, EOFError) as e:
+            raise _Short(f"{url}: the gzip stream is incomplete: {e}") from e
+    return raw, modified, etag
+
+
+class _Short(MGIError):
+    """A transfer that ended early; retried."""
+
+
 def fetch(name, dest=DEST, refresh=False):
-    """Local path of a verified copy of the report. A cached copy is used only if its bytes match its sidecar."""
-    url, path = BASE + REPORTS[name][0], os.path.join(dest, REPORTS[name][0])
+    """Local path of a verified copy of the report. A cached copy is used only if its bytes match its sidecar.
+
+    New bytes are written under their own content-addressed name, then the sidecar is swapped in one
+    os.replace, so an interrupted refresh leaves the previous good pair in place."""
+    url, side = BASE + REPORTS[name][0], os.path.join(dest, REPORTS[name][0])
     os.makedirs(dest, exist_ok=True)
-    meta = _sidecar(path)
-    if not refresh and meta and os.path.exists(path):
-        with open(path, "rb") as f:
-            if hashlib.sha256(f.read()).hexdigest() == meta.get("sha256"):
-                return path
+    cached = None if refresh else _cached(name, dest)
+    if cached:
+        return os.path.join(dest, os.path.basename(cached[1]["file"]))
     for attempt in range(1, ATTEMPTS + 1):            # a cut-off transfer is retried whole, never resumed
         try:
-            with urllib.request.urlopen(urllib.request.Request(url, headers=UA), timeout=300) as r:
-                length, modified = r.headers.get("Content-Length"), r.headers.get("Last-Modified")
-                if r.status != 200 or not (length or "").isdigit() or not modified:
-                    raise MGIError(f"{url}: HTTP {r.status}, Content-Length {length!r}, Last-Modified {modified!r}")
-                raw = r.read(int(length) + 1)
-                etag = r.headers.get("ETag")
-        except (urllib.error.URLError, http.client.HTTPException, OSError) as e:
-            if attempt == ATTEMPTS:
-                raise MGIError(f"{url}: {e}") from e
-            continue
-        if len(raw) == int(length):
+            raw, modified, etag = _download(url, name)
             break
-        if attempt == ATTEMPTS:
-            raise MGIError(f"{url}: {len(raw)} bytes received, Content-Length {length}")
+        except (_Short, urllib.error.URLError, http.client.HTTPException, OSError) as e:
+            if attempt == ATTEMPTS:
+                if isinstance(e, MGIError):
+                    raise
+                raise MGIError(f"{url}: {e}") from e
     rows = parse(name, raw)                            # the whole report must parse before it is kept
-    meta = {"url": url, "bytes": len(raw), "sha256": hashlib.sha256(raw).hexdigest(),
+    sha = hashlib.sha256(raw).hexdigest()
+    meta = {"url": url, "file": f"{sha[:16]}-{REPORTS[name][0]}", "bytes": len(raw), "sha256": sha,
             "last_modified": modified, "etag": etag, "rows": len(rows)}
-    fd, tmp = tempfile.mkstemp(dir=dest, suffix=".part")
+    old = _sidecar(side)
+    tmps = []
     try:
+        fd, tmp = tempfile.mkstemp(dir=dest, suffix=".part"); tmps.append(tmp)
         with os.fdopen(fd, "wb") as out:
             out.write(raw)
-        fd2, tmp2 = tempfile.mkstemp(dir=dest, suffix=".json.part")
-        with os.fdopen(fd2, "w") as out:
+        os.replace(tmp, os.path.join(dest, meta["file"]))
+        fd, tmp = tempfile.mkstemp(dir=dest, suffix=".json.part"); tmps.append(tmp)
+        with os.fdopen(fd, "w") as out:
             json.dump(meta, out, indent=1)
-        os.replace(tmp2, path + ".json")
-        os.replace(tmp, path)
+        os.replace(tmp, side + ".json")                # the single step that switches to the new copy
     finally:
-        for t in (tmp, locals().get("tmp2")):
-            if t and os.path.exists(t):
+        for t in tmps:
+            if os.path.exists(t):
                 os.remove(t)
-    return path
+    if old and isinstance(old.get("file"), str) and old["file"] != meta["file"]:
+        try:
+            os.remove(os.path.join(dest, os.path.basename(old["file"])))
+        except OSError:
+            pass
+    return os.path.join(dest, meta["file"])
+
+
+def check_build(metas):
+    """The build date of a set of sidecars, or MGIError if they are not one weekly build.
+
+    MGI writes all reports of a build within minutes (48 seconds apart on 2026-12-14), so reports more
+    than an hour apart are from different builds, even on the same day."""
+    times = [_modified(m["last_modified"]) for m in metas]
+    if max(times) - min(times) > datetime.timedelta(hours=1):
+        raise MGIError("the reports come from different builds ("
+                       + ", ".join(sorted({t.isoformat() for t in times})) + "); fetch all four with refresh=True")
+    return min(times).date().isoformat()
+
+
+def fetch_all(dest=DEST, refresh=False):
+    """Fetch all four reports and check they are one build; if not, fetch all four again once."""
+    for again in (refresh, True):
+        paths = {n: fetch(n, dest, again) for n in REPORTS}
+        metas = [_sidecar(os.path.join(dest, REPORTS[n][0])) for n in REPORTS]
+        try:
+            return paths, check_build(metas)
+        except MGIError:
+            if again:
+                raise
 
 
 def load(name, dest=DEST):
     """(rows, sidecar) of a report, from bytes read once and checked against the sidecar."""
-    path = fetch(name, dest)
-    with open(path, "rb") as f:
-        raw = f.read()
-    meta = _sidecar(path)
-    if not meta or hashlib.sha256(raw).hexdigest() != meta.get("sha256"):
+    fetch(name, dest)
+    cached = _cached(name, dest)
+    if not cached:
         raise MGIError(f"{name}: the cached file does not match its sidecar")
-    return parse(name, raw), meta
+    return parse(name, cached[0]), cached[1]
 
 
 _tables = {}
 
 
 def tables(dest=DEST):
-    """Markers, withdrawn records, alleles, phenotype rows and MP names, all from one weekly build."""
-    if dest in _tables:
-        return _tables[dest]
+    """Markers, withdrawn records, alleles, phenotype rows, MP names and the build date, all one build.
+
+    The cache is keyed by the four sidecars' checksums, so a refresh is seen on the next call."""
+    key = tuple((_sidecar(os.path.join(dest, REPORTS[n][0])) or {}).get("sha256") for n in REPORTS)
+    if None not in key and _tables.get(dest, (None,))[0] == key:
+        return _tables[dest][1]
     loaded = {n: load(n, dest) for n in REPORTS}
-    days = {email.utils.parsedate_to_datetime(m["last_modified"]).date() for _, m in loaded.values()}
-    if len(days) != 1:
-        raise MGIError(f"the reports come from different builds ({sorted(map(str, days))}); "
-                       "fetch them again with refresh=True")
+    build = check_build([m for _, m in loaded.values()])
     markers, wsym = {}, {}
     for f in loaded["markers"][0]:
         if f[7] == "O":
@@ -313,13 +406,18 @@ def tables(dest=DEST):
         alleles[f[0]] = {"mgi": f[0], "symbol": f[1], "name": f[2], "type": f[3],
                          "attributes": f[4].split("|") if f[4] else [], "marker": f[6],
                          "marker_ensembl": f[9]}
-    mp = {f[0]: f[1] for f in loaded["mp"][0]}
+    mp = {}
+    for f in loaded["mp"][0]:
+        if f[0] in mp:
+            raise MGIError(f"mp: {f[0]} is listed twice")
+        mp[f[0]] = f[1]
     for f in loaded["phenotypes"][0]:
         if f[4] not in mp or any(m not in markers for m in f[6].split("|")):
             raise MGIError(f"phenotypes: {f[7]} names an unknown MP term or a marker that is not current")
-    build = next(iter(days)).isoformat()
-    _tables[dest] = (markers, wsym, alleles, loaded["phenotypes"][0], mp, build)
-    return _tables[dest]
+    out = (markers, wsym, alleles, loaded["phenotypes"][0], mp, build)
+    key = tuple(m["sha256"] for _, m in loaded.values())
+    _tables[dest] = (key, out)
+    return out
 
 
 def marker(mgi_id, dest=DEST):
@@ -337,21 +435,20 @@ def marker(mgi_id, dest=DEST):
 
 
 def from_symbol(symbol, dest=DEST):
-    """The one current marker MGI's report ties to an exact symbol, current or withdrawn."""
+    """The one marker MGI's records tie to an exact symbol: a current marker with that symbol, or the
+    replacement named by a withdrawn-symbol row. Two or more candidates raise Ambiguous, listing all."""
     markers, wsym = tables(dest)[:2]
-    current = {m for m, r in markers.items() if r["symbol"] == symbol}
-    targets = wsym.get(symbol, set())
-    current |= {t for t in targets if t in markers}
-    if len(current) > 1:
-        raise Ambiguous(symbol, tuple(sorted(current)))
-    if current:
-        m = current.pop()
+    named = {m for m, r in markers.items() if r["symbol"] == symbol} | (wsym.get(symbol, set()) - {""})
+    if len(named) > 1:
+        raise Ambiguous(symbol, tuple(sorted(named)))
+    if named:
+        m = named.pop()
+        if m not in markers:
+            raise Unresolved(f"{symbol!r}: withdrawn in MGI; its replacement {m} is not a current marker in "
+                             "the report; check it at informatics.jax.org")
         return dict(markers[m], requested=symbol, via_withdrawn=markers[m]["symbol"] != symbol)
-    if targets == {""}:
+    if symbol in wsym:
         raise Withdrawn(f"{symbol!r}: withdrawn in MGI with no replacement marker")
-    if targets:
-        raise Unresolved(f"{symbol!r}: withdrawn in MGI; its replacement {', '.join(sorted(targets - {''}))} "
-                         "is not a current marker in the report; check it at informatics.jax.org")
     raise Unresolved(f"{symbol!r}: not a current or withdrawn marker symbol in MGI (symbols are case-sensitive)")
 
 
@@ -362,13 +459,17 @@ def alleles(mgi_id, dest=DEST):
 
 
 def phenotypes(mgi_id, dest=DEST):
-    """Genotype-level MP annotations for genotypes involving the marker (no conditional mutations)."""
+    """Genotype-level MP annotations in MGI_GenePheno for genotypes involving the marker. `alleles_of_marker`
+    lists the genotype's allele ids that belong to this marker (by the allele report); the rest belong to
+    other markers, or are absent from the allele report."""
     m = marker(mgi_id, dest)["mgi"]
-    _, _, _, rows, mp, _ = tables(dest)
+    _, _, al, rows, mp, _ = tables(dest)
     out = []
     for comp, symbols, ids, background, term, pmids, mks, geno in rows:
         if m in mks.split("|"):
+            mine = [a for a in ids.split("|") if a in al and al[a]["marker"] == m]
             out.append({"genotype": geno, "allelic_composition": comp, "allele_ids": ids.split("|"),
+                        "alleles_of_marker": mine,
                         "allele_symbols": symbols.split("|"), "background": background,
                         "markers": mks.split("|"), "mp": term, "mp_name": mp[term],
                         "pmids": pmids.split("|") if pmids else []})
@@ -379,26 +480,28 @@ PYEOF
 ## Get the files
 
 ```python
-import json
+import json, os
 import mgi
 
-for name in mgi.REPORTS:
-    path = mgi.fetch(name)
-    meta = json.load(open(path + ".json"))
+paths, build = mgi.fetch_all()                       # refuses a mix of weekly builds
+print("build", build)
+for name, path in paths.items():
+    meta = json.load(open(os.path.join(mgi.DEST, mgi.REPORTS[name][0] + ".json")))
     print(f"{name:10} {meta['bytes']:>9} bytes {meta['rows']:>7} rows  {meta['last_modified']}  {path}")
 ```
 
 Output, 2026-12-15:
 
 ```text
-markers     13780267 bytes  734680 rows  Mon, 14 Dec 2026 13:01:26 GMT  mgi_reports/MRK_List1.rpt.gz
-alleles     32407423 bytes  142261 rows  Mon, 14 Dec 2026 13:01:14 GMT  mgi_reports/MGI_PhenotypicAllele.rpt
-phenotypes  38111064 bytes  286424 rows  Mon, 14 Dec 2026 13:00:46 GMT  mgi_reports/MGI_GenePheno.rpt
-mp           2970095 bytes   15430 rows  Mon, 14 Dec 2026 13:01:34 GMT  mgi_reports/VOC_MammalianPhenotype.rpt
+build 2026-12-14
+markers     13780267 bytes  734680 rows  Mon, 14 Dec 2026 13:01:26 GMT  mgi_reports/2b4979cee1c390c9-MRK_List1.rpt.gz
+alleles     32407423 bytes  142261 rows  Mon, 14 Dec 2026 13:01:14 GMT  mgi_reports/dc4ad834c68f3b7a-MGI_PhenotypicAllele.rpt
+phenotypes  38111064 bytes  286424 rows  Mon, 14 Dec 2026 13:00:46 GMT  mgi_reports/0d7e6a8ec173b705-MGI_GenePheno.rpt
+mp           2970095 bytes   15430 rows  Mon, 14 Dec 2026 13:01:34 GMT  mgi_reports/09bde0608df79c63-VOC_MammalianPhenotype.rpt
 ```
 
-`fetch(name, refresh=True)` downloads again even when the cache is intact; use it after MGI's weekly
-rebuild, and refresh all four together. The sidecar's `sha256` and `last_modified` are the only record of
+`fetch_all(refresh=True)` downloads all four again even when the cache is intact; use it after MGI's
+weekly rebuild. The file names start with the first 16 hex digits of each file's sha256. The sidecar's `sha256` and `last_modified` are the only record of
 which build you read, so keep them with anything you publish.
 
 ## Resolve a symbol or an MGI id
@@ -448,7 +551,7 @@ for r in rows:
 print(f"{g['symbol']} {g['mgi']}: {len(al)} alleles in the phenotypic-allele report; "
       f"{len(rows)} MP annotations on {len(genotypes)} genotypes")
 print("allele types:", dict(Counter(a["type"] for a in al).most_common(4)))
-print("genotypes by number of Rb1 alleles named:", dict(Counter(len(v[0]["allele_ids"]) for v in genotypes.values())))
+print("genotypes by number of Rb1 alleles:", dict(Counter(len(v[0]["alleles_of_marker"]) for v in genotypes.values())))
 for geno, rs in sorted(genotypes.items(), key=lambda kv: -len(kv[1]))[:3]:
     r = rs[0]
     pmids = sorted({p for x in rs for p in x["pmids"]})
@@ -462,7 +565,7 @@ Output, 2026-12-14 build:
 ```text
 Rb1 MGI:97874: 45 alleles in the phenotypic-allele report; 198 MP annotations on 30 genotypes
 allele types: {'Targeted': 31, 'Endonuclease-mediated': 11, 'Chemically induced (ENU)': 3}
-genotypes by number of Rb1 alleles named: {1: 28, 2: 2}
+genotypes by number of Rb1 alleles: {1: 28, 2: 2}
 MGI:2166359  Rb1<tm1Tyj>/Rb1<tm1Tyj>  [involves: 129S2/SvPas]  22 terms, PMIDs 12529408, 16449662
     MP:0000600 liver hypoplasia
     MP:0001716 abnormal placenta labyrinth morphology
@@ -475,9 +578,10 @@ MGI:3574046  Rb1<tm1Mlh>/Rb1<tm1Mlh>  [either: 129P2/OlaHsd-Rb1<tm1Mlh> or (invo
 ```
 
 Three independent Rb1 knockouts, on three backgrounds, each with its own set of terms. Report a phenotype
-as a genotype's, with its background, and count papers as distinct PubMed ids per genotype. The two
-genotypes naming two Rb1 alleles are compound heterozygotes (for example `tm1/tm2`); a genotype naming
-`Rb1<+>` is a heterozygote over wild type. Rows count annotations, not mice or experiments: one paper
+as a genotype's, with its background, and count papers as distinct PubMed ids per genotype. The count of
+Rb1 alleles comes from `alleles_of_marker`, so an allele of another gene in the same genotype is never
+counted as Rb1's. The two genotypes with two Rb1 alleles are compound heterozygotes (two different
+mutant alleles); a genotype naming `Rb1<+>` is a heterozygote over wild type, and `<+>` has no allele id. Rows count annotations, not mice or experiments: one paper
 usually contributes several terms.
 
 ## Joining to other skills
@@ -502,13 +606,15 @@ MGI rebuilds weekly, so counts are checked as floors and the exact checks are on
 - genotype `MGI:2166359`, `Rb1<tm1Tyj>` homozygous on `involves: 129S2/SvPas`, carries MP:0000600
   *liver hypoplasia* from PMID 12529408;
 - the withdrawn symbol `0610005A07Rik` resolves to *Gstm7* (`MGI:1915562`), `H2afb1` is ambiguous,
-  and `100038965` was withdrawn with no replacement.
+  and `100038965` was withdrawn with no replacement;
+- the joint *Atm*;*Rad50* genotype `MGI:5614077` keeps both markers and credits each gene only its own allele;
+- *Rb1* has at least 150 phenotype rows on at least 25 genotypes.
 
 ```bash
 d=$(mktemp -d) || exit 1; cd "$d" || exit 1
 cat > mgi.py <<'PYEOF'
 """MGI weekly reports: downloaded whole, parsed completely, checked as one build, joined on MGI ids."""
-import email.utils, gzip, hashlib, http.client, io, json, os, re, tempfile, urllib.error, urllib.request
+import datetime, email.utils, gzip, hashlib, http.client, io, json, os, re, tempfile, urllib.error, urllib.request
 
 BASE = "https://www.informatics.jax.org/downloads/reports/"
 UA = {"User-Agent": "heurekaskills-mgi/1.0"}
@@ -572,7 +678,8 @@ def _check_row(name, f):
     if name == "markers":
         if f[7] == "O":
             return bool(MGI.fullmatch(f[0])) and f[6] != "" and f[12] == f[13] == ""
-        return f[7] == "W" and f[0] == "NULL" and f[6] != "" and (f[12] == "" or MGI.fullmatch(f[12]))
+        return (f[7] == "W" and f[0] == "NULL" and f[6] != ""
+                and (MGI.fullmatch(f[12]) if f[13] else f[12] == ""))
     if name == "alleles":
         return bool(MGI.fullmatch(f[0]) and MGI.fullmatch(f[6])) and f[1] != ""
     if name == "phenotypes":
@@ -610,73 +717,149 @@ def _sidecar(path):
         return None
 
 
+def _modified(value):
+    """The Last-Modified header as an aware datetime, or MGIError if it is not an HTTP date."""
+    try:
+        when = email.utils.parsedate_to_datetime(value)
+    except (TypeError, ValueError, IndexError) as e:
+        raise MGIError(f"Last-Modified {value!r} is not an HTTP date") from e
+    if when is None or when.tzinfo is None:
+        raise MGIError(f"Last-Modified {value!r} is not an HTTP date")
+    return when
+
+
+def _cached(name, dest):
+    """(bytes, sidecar) of the cached copy if its bytes match its sidecar, else None."""
+    meta = _sidecar(os.path.join(dest, REPORTS[name][0]))
+    if not meta or not isinstance(meta.get("file"), str):
+        return None
+    try:
+        with open(os.path.join(dest, os.path.basename(meta["file"])), "rb") as f:
+            raw = f.read()
+    except OSError:
+        return None
+    return (raw, meta) if hashlib.sha256(raw).hexdigest() == meta.get("sha256") else None
+
+
+def _download(url, name):
+    """Bytes of one complete transfer: read to EOF, length equal to Content-Length, gzip intact."""
+    with urllib.request.urlopen(urllib.request.Request(url, headers=UA), timeout=300) as r:
+        length, modified = r.headers.get("Content-Length"), r.headers.get("Last-Modified")
+        if r.status != 200 or not (length or "").isdigit():
+            raise MGIError(f"{url}: HTTP {r.status}, Content-Length {length!r}, Last-Modified {modified!r}")
+        _modified(modified)
+        chunks, got, cap = [], 0, int(length) + (1 << 20)
+        while got <= cap:                              # read to EOF, bounded, never stopping at the header
+            block = r.read(1 << 20)
+            if not block:
+                break
+            chunks.append(block); got += len(block)
+        raw, etag = b"".join(chunks), r.headers.get("ETag")
+    if len(raw) != int(length):
+        raise _Short(f"{url}: {len(raw)} bytes received, Content-Length {length}")
+    if name == "markers":
+        try:
+            gzip.decompress(raw)
+        except (OSError, EOFError) as e:
+            raise _Short(f"{url}: the gzip stream is incomplete: {e}") from e
+    return raw, modified, etag
+
+
+class _Short(MGIError):
+    """A transfer that ended early; retried."""
+
+
 def fetch(name, dest=DEST, refresh=False):
-    """Local path of a verified copy of the report. A cached copy is used only if its bytes match its sidecar."""
-    url, path = BASE + REPORTS[name][0], os.path.join(dest, REPORTS[name][0])
+    """Local path of a verified copy of the report. A cached copy is used only if its bytes match its sidecar.
+
+    New bytes are written under their own content-addressed name, then the sidecar is swapped in one
+    os.replace, so an interrupted refresh leaves the previous good pair in place."""
+    url, side = BASE + REPORTS[name][0], os.path.join(dest, REPORTS[name][0])
     os.makedirs(dest, exist_ok=True)
-    meta = _sidecar(path)
-    if not refresh and meta and os.path.exists(path):
-        with open(path, "rb") as f:
-            if hashlib.sha256(f.read()).hexdigest() == meta.get("sha256"):
-                return path
+    cached = None if refresh else _cached(name, dest)
+    if cached:
+        return os.path.join(dest, os.path.basename(cached[1]["file"]))
     for attempt in range(1, ATTEMPTS + 1):            # a cut-off transfer is retried whole, never resumed
         try:
-            with urllib.request.urlopen(urllib.request.Request(url, headers=UA), timeout=300) as r:
-                length, modified = r.headers.get("Content-Length"), r.headers.get("Last-Modified")
-                if r.status != 200 or not (length or "").isdigit() or not modified:
-                    raise MGIError(f"{url}: HTTP {r.status}, Content-Length {length!r}, Last-Modified {modified!r}")
-                raw = r.read(int(length) + 1)
-                etag = r.headers.get("ETag")
-        except (urllib.error.URLError, http.client.HTTPException, OSError) as e:
-            if attempt == ATTEMPTS:
-                raise MGIError(f"{url}: {e}") from e
-            continue
-        if len(raw) == int(length):
+            raw, modified, etag = _download(url, name)
             break
-        if attempt == ATTEMPTS:
-            raise MGIError(f"{url}: {len(raw)} bytes received, Content-Length {length}")
+        except (_Short, urllib.error.URLError, http.client.HTTPException, OSError) as e:
+            if attempt == ATTEMPTS:
+                if isinstance(e, MGIError):
+                    raise
+                raise MGIError(f"{url}: {e}") from e
     rows = parse(name, raw)                            # the whole report must parse before it is kept
-    meta = {"url": url, "bytes": len(raw), "sha256": hashlib.sha256(raw).hexdigest(),
+    sha = hashlib.sha256(raw).hexdigest()
+    meta = {"url": url, "file": f"{sha[:16]}-{REPORTS[name][0]}", "bytes": len(raw), "sha256": sha,
             "last_modified": modified, "etag": etag, "rows": len(rows)}
-    fd, tmp = tempfile.mkstemp(dir=dest, suffix=".part")
+    old = _sidecar(side)
+    tmps = []
     try:
+        fd, tmp = tempfile.mkstemp(dir=dest, suffix=".part"); tmps.append(tmp)
         with os.fdopen(fd, "wb") as out:
             out.write(raw)
-        fd2, tmp2 = tempfile.mkstemp(dir=dest, suffix=".json.part")
-        with os.fdopen(fd2, "w") as out:
+        os.replace(tmp, os.path.join(dest, meta["file"]))
+        fd, tmp = tempfile.mkstemp(dir=dest, suffix=".json.part"); tmps.append(tmp)
+        with os.fdopen(fd, "w") as out:
             json.dump(meta, out, indent=1)
-        os.replace(tmp2, path + ".json")
-        os.replace(tmp, path)
+        os.replace(tmp, side + ".json")                # the single step that switches to the new copy
     finally:
-        for t in (tmp, locals().get("tmp2")):
-            if t and os.path.exists(t):
+        for t in tmps:
+            if os.path.exists(t):
                 os.remove(t)
-    return path
+    if old and isinstance(old.get("file"), str) and old["file"] != meta["file"]:
+        try:
+            os.remove(os.path.join(dest, os.path.basename(old["file"])))
+        except OSError:
+            pass
+    return os.path.join(dest, meta["file"])
+
+
+def check_build(metas):
+    """The build date of a set of sidecars, or MGIError if they are not one weekly build.
+
+    MGI writes all reports of a build within minutes (48 seconds apart on 2026-12-14), so reports more
+    than an hour apart are from different builds, even on the same day."""
+    times = [_modified(m["last_modified"]) for m in metas]
+    if max(times) - min(times) > datetime.timedelta(hours=1):
+        raise MGIError("the reports come from different builds ("
+                       + ", ".join(sorted({t.isoformat() for t in times})) + "); fetch all four with refresh=True")
+    return min(times).date().isoformat()
+
+
+def fetch_all(dest=DEST, refresh=False):
+    """Fetch all four reports and check they are one build; if not, fetch all four again once."""
+    for again in (refresh, True):
+        paths = {n: fetch(n, dest, again) for n in REPORTS}
+        metas = [_sidecar(os.path.join(dest, REPORTS[n][0])) for n in REPORTS]
+        try:
+            return paths, check_build(metas)
+        except MGIError:
+            if again:
+                raise
 
 
 def load(name, dest=DEST):
     """(rows, sidecar) of a report, from bytes read once and checked against the sidecar."""
-    path = fetch(name, dest)
-    with open(path, "rb") as f:
-        raw = f.read()
-    meta = _sidecar(path)
-    if not meta or hashlib.sha256(raw).hexdigest() != meta.get("sha256"):
+    fetch(name, dest)
+    cached = _cached(name, dest)
+    if not cached:
         raise MGIError(f"{name}: the cached file does not match its sidecar")
-    return parse(name, raw), meta
+    return parse(name, cached[0]), cached[1]
 
 
 _tables = {}
 
 
 def tables(dest=DEST):
-    """Markers, withdrawn records, alleles, phenotype rows and MP names, all from one weekly build."""
-    if dest in _tables:
-        return _tables[dest]
+    """Markers, withdrawn records, alleles, phenotype rows, MP names and the build date, all one build.
+
+    The cache is keyed by the four sidecars' checksums, so a refresh is seen on the next call."""
+    key = tuple((_sidecar(os.path.join(dest, REPORTS[n][0])) or {}).get("sha256") for n in REPORTS)
+    if None not in key and _tables.get(dest, (None,))[0] == key:
+        return _tables[dest][1]
     loaded = {n: load(n, dest) for n in REPORTS}
-    days = {email.utils.parsedate_to_datetime(m["last_modified"]).date() for _, m in loaded.values()}
-    if len(days) != 1:
-        raise MGIError(f"the reports come from different builds ({sorted(map(str, days))}); "
-                       "fetch them again with refresh=True")
+    build = check_build([m for _, m in loaded.values()])
     markers, wsym = {}, {}
     for f in loaded["markers"][0]:
         if f[7] == "O":
@@ -692,13 +875,18 @@ def tables(dest=DEST):
         alleles[f[0]] = {"mgi": f[0], "symbol": f[1], "name": f[2], "type": f[3],
                          "attributes": f[4].split("|") if f[4] else [], "marker": f[6],
                          "marker_ensembl": f[9]}
-    mp = {f[0]: f[1] for f in loaded["mp"][0]}
+    mp = {}
+    for f in loaded["mp"][0]:
+        if f[0] in mp:
+            raise MGIError(f"mp: {f[0]} is listed twice")
+        mp[f[0]] = f[1]
     for f in loaded["phenotypes"][0]:
         if f[4] not in mp or any(m not in markers for m in f[6].split("|")):
             raise MGIError(f"phenotypes: {f[7]} names an unknown MP term or a marker that is not current")
-    build = next(iter(days)).isoformat()
-    _tables[dest] = (markers, wsym, alleles, loaded["phenotypes"][0], mp, build)
-    return _tables[dest]
+    out = (markers, wsym, alleles, loaded["phenotypes"][0], mp, build)
+    key = tuple(m["sha256"] for _, m in loaded.values())
+    _tables[dest] = (key, out)
+    return out
 
 
 def marker(mgi_id, dest=DEST):
@@ -716,21 +904,20 @@ def marker(mgi_id, dest=DEST):
 
 
 def from_symbol(symbol, dest=DEST):
-    """The one current marker MGI's report ties to an exact symbol, current or withdrawn."""
+    """The one marker MGI's records tie to an exact symbol: a current marker with that symbol, or the
+    replacement named by a withdrawn-symbol row. Two or more candidates raise Ambiguous, listing all."""
     markers, wsym = tables(dest)[:2]
-    current = {m for m, r in markers.items() if r["symbol"] == symbol}
-    targets = wsym.get(symbol, set())
-    current |= {t for t in targets if t in markers}
-    if len(current) > 1:
-        raise Ambiguous(symbol, tuple(sorted(current)))
-    if current:
-        m = current.pop()
+    named = {m for m, r in markers.items() if r["symbol"] == symbol} | (wsym.get(symbol, set()) - {""})
+    if len(named) > 1:
+        raise Ambiguous(symbol, tuple(sorted(named)))
+    if named:
+        m = named.pop()
+        if m not in markers:
+            raise Unresolved(f"{symbol!r}: withdrawn in MGI; its replacement {m} is not a current marker in "
+                             "the report; check it at informatics.jax.org")
         return dict(markers[m], requested=symbol, via_withdrawn=markers[m]["symbol"] != symbol)
-    if targets == {""}:
+    if symbol in wsym:
         raise Withdrawn(f"{symbol!r}: withdrawn in MGI with no replacement marker")
-    if targets:
-        raise Unresolved(f"{symbol!r}: withdrawn in MGI; its replacement {', '.join(sorted(targets - {''}))} "
-                         "is not a current marker in the report; check it at informatics.jax.org")
     raise Unresolved(f"{symbol!r}: not a current or withdrawn marker symbol in MGI (symbols are case-sensitive)")
 
 
@@ -741,13 +928,17 @@ def alleles(mgi_id, dest=DEST):
 
 
 def phenotypes(mgi_id, dest=DEST):
-    """Genotype-level MP annotations for genotypes involving the marker (no conditional mutations)."""
+    """Genotype-level MP annotations in MGI_GenePheno for genotypes involving the marker. `alleles_of_marker`
+    lists the genotype's allele ids that belong to this marker (by the allele report); the rest belong to
+    other markers, or are absent from the allele report."""
     m = marker(mgi_id, dest)["mgi"]
-    _, _, _, rows, mp, _ = tables(dest)
+    _, _, al, rows, mp, _ = tables(dest)
     out = []
     for comp, symbols, ids, background, term, pmids, mks, geno in rows:
         if m in mks.split("|"):
+            mine = [a for a in ids.split("|") if a in al and al[a]["marker"] == m]
             out.append({"genotype": geno, "allelic_composition": comp, "allele_ids": ids.split("|"),
+                        "alleles_of_marker": mine,
                         "allele_symbols": symbols.split("|"), "background": background,
                         "markers": mks.split("|"), "mp": term, "mp_name": mp[term],
                         "pmids": pmids.split("|") if pmids else []})
@@ -785,7 +976,8 @@ ok(mgi.from_symbol("Rb1")["mgi"] == "MGI:97874", "the current symbol Rb1 maps to
 g = mgi.from_symbol("0610005A07Rik")
 ok((g["mgi"], g["symbol"], g["via_withdrawn"]) == ("MGI:1915562", "Gstm7", True),
    "withdrawn symbol 0610005A07Rik maps to Gstm7 through MGI's own withdrawn record")
-raises(mgi.Ambiguous, lambda: mgi.from_symbol("H2afb1"), "a withdrawn symbol MGI splits across two markers")
+e = raises(mgi.Ambiguous, lambda: mgi.from_symbol("H2afb1"), "a withdrawn symbol MGI splits across two markers")
+ok(e.current == ("MGI:1915481", "MGI:3642445"), "the ambiguity names both markers")
 raises(mgi.Withdrawn, lambda: mgi.from_symbol("100038965"), "a symbol withdrawn with no replacement")
 raises(mgi.Unresolved, lambda: mgi.from_symbol("rb1"), "symbols are case-sensitive")
 raises(mgi.Unresolved, lambda: mgi.marker("MGI:1857242"), "an allele id is not a marker id")
@@ -796,12 +988,18 @@ ok(al["MGI:1857242"]["symbol"] == "Rb1<tm1Tyj>" and al["MGI:1857242"]["marker"] 
 ok(all(a["marker"] == "MGI:97874" for a in al.values()) and len(al) < 1000,
    f"all {len(al)} alleles returned for Rb1 belong to Rb1")
 rows = mgi.phenotypes("MGI:97874")
+ok(len(rows) >= 150 and len({r["genotype"] for r in rows}) >= 25,
+   f"Rb1 has {len(rows)} phenotype rows on {len({r['genotype'] for r in rows})} genotypes (floors 150 and 25)")
 hit = [r for r in rows if r["genotype"] == "MGI:2166359" and r["mp"] == "MP:0000600"]
 ok(len(hit) == 1 and hit[0]["allelic_composition"] == "Rb1<tm1Tyj>/Rb1<tm1Tyj>"
    and hit[0]["background"] == "involves: 129S2/SvPas" and hit[0]["pmids"] == ["12529408"]
-   and hit[0]["mp_name"] == "liver hypoplasia",
+   and hit[0]["mp_name"] == "liver hypoplasia" and hit[0]["alleles_of_marker"] == ["MGI:1857242"],
    "genotype MGI:2166359, Rb1<tm1Tyj> homozygous on 129S2/SvPas, has liver hypoplasia (PMID 12529408)")
 ok(all("MGI:97874" in r["markers"] for r in rows), "every phenotype row returned names Rb1 among its markers")
+for gene, own in (("MGI:107202", "MGI:1857132"), ("MGI:109292", "MGI:5614069")):
+    joint = [r for r in mgi.phenotypes(gene) if r["genotype"] == "MGI:5614077"]
+    ok(joint and all(r["markers"] == ["MGI:107202", "MGI:109292"] and r["alleles_of_marker"] == [own] for r in joint),
+       f"joint Atm;Rad50 genotype MGI:5614077 keeps both markers and credits {gene} only its own allele {own}")
 
 # --- stubbed failures: each guard must fire ---
 def mk(name, body):
@@ -826,6 +1024,8 @@ raises(mgi.MGIError, lambda: mgi.parse("alleles", (arow + arow[:40]).encode()), 
 raises(mgi.MGIError, lambda: mgi.parse("markers", mk("markers", H.replace("Status", "State") + "\n" + mrow)), "a changed header", "header")
 raises(mgi.MGIError, lambda: mgi.parse("markers", mk("markers", H + "\n" + mrow.replace("MGI:97874", "97874"))), "a marker row without an MGI id", "malformed")
 raises(mgi.MGIError, lambda: mgi.parse("markers", mk("markers", H + "\n" + wrow.replace("MGI:97874", "X1"))), "a withdrawn row with a bad target", "malformed")
+raises(mgi.MGIError, lambda: mgi.parse("markers", mk("markers", H + "\n" + wrow.replace("MGI:97874", ""))),
+       "a withdrawn row naming a replacement symbol but no replacement id", "malformed")
 raises(mgi.MGIError, lambda: mgi.parse("alleles", (arow.replace("\tMGI:97874", "\t") ).encode()), "an allele without its marker id", "malformed")
 raises(mgi.MGIError, lambda: mgi.parse("phenotypes", prow.replace("MP:0000600", "MP:600").encode()), "a phenotype row with a bad MP id", "malformed")
 raises(mgi.MGIError, lambda: mgi.parse("phenotypes", prow.replace("12529408", "PMID:1").encode()), "a phenotype row with a bad PubMed id", "malformed")
@@ -841,7 +1041,8 @@ class Resp(io.BytesIO):
     def __exit__(self, *a): self.close()
 real_urlopen = urllib.request.urlopen
 calls = []
-def serve(body, status=200, length=True, modified="Mon, 14 Dec 2026 13:01:14 GMT"):
+LM = "Mon, 14 Dec 2026 13:01:14 GMT"
+def serve(body, status=200, length=True, modified=LM):
     h = {"ETag": '"x"'}
     if length:
         h["Content-Length"] = str(len(body)) if length is True else length
@@ -851,23 +1052,31 @@ def serve(body, status=200, length=True, modified="Mon, 14 Dec 2026 13:01:14 GMT
         calls.append(req.full_url)
         return Resp(body, h, status)
     urllib.request.urlopen = fake
-dest = tempfile.mkdtemp(dir=".")
-set_floor(1)
-good = (arow * 3).encode()
 class Seq:
     def __init__(self, bodies): self.bodies = list(bodies)
     def __call__(self, req, timeout=None):
         calls.append(req.full_url); body, n = self.bodies.pop(0)
-        return Resp(body, {"Content-Length": str(n), "Last-Modified": "Mon, 14 Dec 2026 13:01:14 GMT"})
+        return Resp(body, {"Content-Length": str(n), "Last-Modified": LM})
+dest = tempfile.mkdtemp(dir=".")
+set_floor(1)
+good = (arow * 3).encode()
 calls.clear(); urllib.request.urlopen = Seq([(good[:10], len(good)), (good, len(good))])
 d2 = tempfile.mkdtemp(dir=".")
 ok(open(mgi.fetch("alleles", d2), "rb").read() == good and len(calls) == 2, "a cut-off transfer is retried whole and then kept")
 calls.clear(); urllib.request.urlopen = Seq([(good[:10], len(good))] * 3)
 raises(mgi.MGIError, lambda: mgi.fetch("alleles", tempfile.mkdtemp(dir=".")), "a transfer cut off three times is refused", "bytes received")
 ok(len(calls) == 3, "it gives up after three attempts")
+calls.clear(); urllib.request.urlopen = Seq([(good + good, len(good))] * 3)
+raises(mgi.MGIError, lambda: mgi.fetch("alleles", tempfile.mkdtemp(dir=".")), "a body longer than its Content-Length is refused",
+       "bytes received")
+gz = mk("markers", H + "\n" + mrow)
+calls.clear(); urllib.request.urlopen = Seq([(gz[:-8], len(gz) - 8), (gz, len(gz))])
+ok(os.path.exists(mgi.fetch("markers", tempfile.mkdtemp(dir="."))) and len(calls) == 2,
+   "a gzip cut short with a matching Content-Length is retried")
 for args, what, text in [((good, 206), "a 206 reply", "HTTP 206"),
                          ((good, 200, False), "a reply without Content-Length", "Content-Length"),
                          ((good, 200, True, None), "a reply without Last-Modified", "Last-Modified"),
+                         ((good, 200, True, "garbage"), "a Last-Modified that is not an HTTP date", "HTTP date"),
                          ((good, 200, str(len(good) + 5)), "a body shorter than its Content-Length", "bytes received"),
                          ((good.replace(b"MGI:1857242", b"XX", 1), 200), "a body that does not parse", "malformed")]:
     serve(*args)
@@ -875,49 +1084,101 @@ for args, what, text in [((good, 206), "a 206 reply", "HTTP 206"),
 ok(os.listdir(dest) == [], "a refused download leaves nothing behind")
 serve(good)
 p = mgi.fetch("alleles", dest)
-meta = json.load(open(p + ".json"))
-ok(meta["rows"] == 3 and meta["bytes"] == len(good) and meta["last_modified"].startswith("Mon, 14 Dec 2026"),
-   "a kept download has a sidecar with its size, rows, sha256 and Last-Modified")
+side = os.path.join(dest, "MGI_PhenotypicAllele.rpt.json")
+meta = json.load(open(side))
+ok(meta["rows"] == 3 and meta["bytes"] == len(good) and meta["last_modified"] == LM and os.path.basename(p) == meta["file"],
+   "a kept download has a sidecar with its file, size, rows, sha256 and Last-Modified")
 calls.clear(); mgi.fetch("alleles", dest)
 ok(calls == [], "a verified cached copy is reused without a download")
 open(p, "r+b").write(b"X")
-mgi.fetch("alleles", dest)
+p = mgi.fetch("alleles", dest)
 ok(open(p, "rb").read() == good and len(calls) == 1, "a cached copy that no longer matches its sidecar is fetched again")
+newer = (arow * 4).encode()
+serve(newer)
+real_replace = os.replace
+def fail_on_sidecar(src, dst):
+    if dst.endswith(".json"):
+        raise OSError("interrupted")
+    return real_replace(src, dst)
+os.replace = fail_on_sidecar
+raises(OSError, lambda: mgi.fetch("alleles", dest, refresh=True), "a refresh interrupted before the sidecar swap")
+os.replace = real_replace
+calls.clear()
+ok(open(mgi.fetch("alleles", dest), "rb").read() == good and calls == [], "the previous good copy is still served")
+p2 = mgi.fetch("alleles", dest, refresh=True)
+ok(open(p2, "rb").read() == newer and not os.path.exists(p), "a completed refresh switches to the new copy and removes the old")
 urllib.request.urlopen = real_urlopen
 real_fetch = mgi.fetch
-mgi.fetch = lambda name, dest=mgi.DEST, refresh=False: p
-open(p, "wb").write((arow * 4).encode())
-raises(mgi.MGIError, lambda: mgi.load("alleles"), "bytes changed after verification are refused on read", "sidecar")
+mgi.fetch = lambda name, dest=mgi.DEST, refresh=False: p2
+open(p2, "wb").write(good)
+raises(mgi.MGIError, lambda: mgi.load("alleles", dest), "bytes changed after verification are refused on read", "sidecar")
 mgi.fetch = real_fetch
 
 real_load = mgi.load
-def fake_tables(days, mrows=None, prows=None, arows=None):
+loads = []
+def fake_tables(times=None, mrows=None, prows=None, arows=None, mprows=None, call=None, d="stub", sha="a"):
+    times = times or {}
     data = {"markers": mrows or [mrow.rstrip("\n").split("\t")], "alleles": arows or [arow.rstrip("\n").split("\t")],
-            "phenotypes": prows or [prow.rstrip("\n").split("\t")], "mp": [["MP:0000600", "liver hypoplasia", "d"]]}
-    mgi.load = lambda n, d=mgi.DEST: (data[n], {"last_modified": days.get(n, "Mon, 14 Dec 2026 13:01:14 GMT")})
-    mgi._tables.clear()
+            "phenotypes": prows or [prow.rstrip("\n").split("\t")],
+            "mp": mprows or [["MP:0000600", "liver hypoplasia", "d"]]}
+    def fake_load(n, dd=mgi.DEST):
+        loads.append(n)
+        return data[n], {"last_modified": times.get(n, LM), "sha256": sha}
+    mgi.load = fake_load
     try:
-        return mgi.tables("stub")
+        return (call or (lambda: mgi.tables(d)))()
     finally:
-        mgi.load = real_load; mgi._tables.clear()
-ok(fake_tables({})[5] == "2026-12-14", "four reports from one build load together")
-raises(mgi.MGIError, lambda: fake_tables({"mp": "Mon, 21 Dec 2026 13:01:34 GMT"}), "reports from two different builds", "different builds")
-raises(mgi.MGIError, lambda: fake_tables({}, mrows=[mrow.rstrip("\n").split("\t")] * 2), "a marker listed twice", "twice")
-raises(mgi.MGIError, lambda: fake_tables({}, arows=[arow.rstrip("\n").split("\t")] * 2), "an allele listed twice", "twice")
-raises(mgi.MGIError, lambda: fake_tables({}, prows=[prow.replace("MP:0000600", "MP:0099999").rstrip("\n").split("\t")]),
+        mgi.load = real_load
+ok(fake_tables()[5] == "2026-12-14", "four reports from one build load together")
+raises(mgi.MGIError, lambda: fake_tables({"mp": "Mon, 21 Dec 2026 13:01:34 GMT"}), "reports from two weekly builds", "different builds")
+raises(mgi.MGIError, lambda: fake_tables({"mp": "Mon, 14 Dec 2026 19:30:00 GMT"}), "two builds on the same day", "different builds")
+raises(mgi.MGIError, lambda: fake_tables(mrows=[mrow.rstrip("\n").split("\t")] * 2), "a marker listed twice", "twice")
+raises(mgi.MGIError, lambda: fake_tables(arows=[arow.rstrip("\n").split("\t")] * 2), "an allele listed twice", "twice")
+raises(mgi.MGIError, lambda: fake_tables(mprows=[["MP:0000600", "liver hypoplasia", "d"], ["MP:0000600", "small liver", "d"]]),
+       "one MP id with two labels", "twice")
+raises(mgi.MGIError, lambda: fake_tables(prows=[prow.replace("MP:0000600", "MP:0099999").rstrip("\n").split("\t")]),
        "a phenotype naming an MP term not in the vocabulary", "unknown MP")
-raises(mgi.MGIError, lambda: fake_tables({}, prows=[prow.replace("\tMGI:97874\t", "\tMGI:1\t").rstrip("\n").split("\t")]),
+raises(mgi.MGIError, lambda: fake_tables(prows=[prow.replace("\tMGI:97874\t", "\tMGI:1\t").rstrip("\n").split("\t")]),
        "a phenotype naming a marker that is not current", "not current")
+two = [mrow.rstrip("\n").split("\t"), wrow.replace("Old1", "Rb1").replace("MGI:97874", "MGI:4830884").rstrip("\n").split("\t")]
+e = raises(mgi.Ambiguous, lambda: fake_tables(mrows=two, call=lambda: mgi.from_symbol("Rb1", "stub")),
+           "a symbol both current and named as a withdrawn symbol's replacement")
+ok(e.current == ("MGI:4830884", "MGI:97874"), "the ambiguity lists the in-report marker and the withdrawn record's replacement")
+cache = tempfile.mkdtemp(dir=".")
+for n in mgi.REPORTS:
+    json.dump({"sha256": "a"}, open(os.path.join(cache, mgi.REPORTS[n][0] + ".json"), "w"))
+mgi._tables.clear(); loads.clear()
+fake_tables(d=cache); fake_tables(d=cache)
+ok(len(loads) == 4, "tables() is cached while the sidecars are unchanged")
+json.dump({"sha256": "b"}, open(os.path.join(cache, "VOC_MammalianPhenotype.rpt.json"), "w"))
+fake_tables(d=cache, sha="b")
+ok(len(loads) == 8, "a refreshed sidecar makes tables() load the new build in the same process")
+mgi._tables.clear()
+fa = tempfile.mkdtemp(dir=".")
+seen = []
+def fake_fetch(name, d=mgi.DEST, refresh=False):
+    seen.append(refresh)
+    stamp = LM if refresh or name != "mp" else "Mon, 21 Dec 2026 13:01:34 GMT"
+    json.dump({"last_modified": stamp}, open(os.path.join(fa, mgi.REPORTS[name][0] + ".json"), "w"))
+    return name
+mgi.fetch = fake_fetch
+ok(mgi.fetch_all(fa)[1] == "2026-12-14" and seen == [False] * 4 + [True] * 4,
+   "Get the files sees a mixed build and fetches all four again")
+seen.clear()
+mgi.fetch = lambda name, d=mgi.DEST, refresh=False: (seen.append(refresh), json.dump(
+    {"last_modified": "Mon, 21 Dec 2026 13:01:34 GMT" if name == "mp" else LM},
+    open(os.path.join(fa, mgi.REPORTS[name][0] + ".json"), "w")))
+raises(mgi.MGIError, lambda: mgi.fetch_all(fa), "a mix that persists after fetching again is refused", "different builds")
+mgi.fetch = real_fetch
 set_floor(None)
 print("all checks passed")
 PYEOF
 python3 -I tryit.py
 ```
 
-Expect 46 `ok` lines ending in `all checks passed`. On 2026-12-15 the run took 30 to 90 seconds, most of
-it downloading. Each of 28 single-check mutations of the helper makes it fail; one of them (dropping the
-withdrawn-symbol mapping) fails by raising `Unresolved` mid-run rather than at an assertion, which still
-fails the run.
+Expect 65 `ok` lines ending in `all checks passed`. On 2026-12-15 the run took 30 to 90 seconds, most of
+it downloading. Each of 34 single-check mutations of the helper makes it fail. Seven of them fail by raising mid-run
+rather than at an assertion, which still fails the run.
 
 ## Sources
 
