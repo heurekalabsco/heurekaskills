@@ -6,14 +6,14 @@ license: CC-BY-4.0
 author: Heureka Labs
 version: 1.0.0
 tags: [public-data, lipids, lipidomics, metabolites, enzymes]
-covers: [swisslipids, slm id, lipid hierarchy, lipid class, lipid species, molecular subspecies, structural subspecies, isomeric subspecies, sum composition, lipid structure, lipid nomenclature, rhea, uniprot, lipid enzymes, lipid metabolism, lipid maps, lm_id, chebi, hmdb, metanetx, inchikey, identifier mapping, lipidomics annotation, sib, expasy]
+covers: [swisslipids, slm id, lipid hierarchy, lipid class, lipid species, molecular subspecies, structural subspecies, isomeric subspecies, sum composition, lipid structure, lipid nomenclature, rhea, uniprot, lipid enzymes, lipid metabolism, lipid maps, lm_id, chebi, metanetx, inchikey, identifier mapping, lipidomics annotation, sib, expasy]
 papers: [PMID:25943471]
 access: [open]
 datasets: ["https://www.swisslipids.org/api/file.php?cas=download_files&file=enzymes.tsv", "https://www.swisslipids.org/api/file.php?cas=download_files&file=lipids.tsv", https://ftp.expasy.org/databases/rhea/tsv/rhea-directions.tsv]
 allowed-tools: Read, Write, Edit, Bash
 verified:
   date: 2026-12-15
-  against: SwissLipids REST API and bulk files built 2026-12-15 (no numbered release; pinned by sha256) / Rhea release 143 / Python 3.14.6 standard library / macOS
+  against: SwissLipids REST API and bulk files built 2026-12-15 (no numbered release and no published digest; rebuilt daily, so fingerprinted by sha256 in a sidecar at download) / Rhea release 143 / Python 3.14.6 standard library / macOS
   executed: 5
   unverified: 1
   unverified_reason: The lipids.tsv block downloads 77 MB that the server reset or cut short on all three attempts on 2026-12-15 (no Range support). Re-run from a host with a faster route to swisslipids.org.
@@ -50,9 +50,13 @@ How it differs from its neighbours in this registry:
 ## Terms of use
 
 The dataset metadata embedded in https://www.swisslipids.org declares the licence as
-Attribution 4.0 International (CC BY 4.0): reuse, commercial use included, with attribution.
-Cite: Aimo L, et al. The SwissLipids knowledgebase for lipid biology. Bioinformatics
-2015;31:2860–2866 (PMID 25943471). No key or account is needed.
+Attribution 4.0 International (CC BY 4.0): reuse, commercial use included. When you share
+SwissLipids data or anything derived from it, CC BY 4.0 requires three things: credit
+SwissLipids (cite Aimo L, et al. The SwissLipids knowledgebase for lipid biology. Bioinformatics
+2015;31:2860–2866, PMID 25943471), name the licence with a link to
+https://creativecommons.org/licenses/by/4.0/, and say whether you changed the data (filtered,
+remapped or reformatted it, as the `RHEA:` and `CHEBI:` prefixes here do). No key or account
+is needed.
 
 ## The data model
 
@@ -69,8 +73,9 @@ That chain was walked live on 2026-12-15. Classes nest (the class above is itsel
 class Glycerophosphocholines), and the root is `SLM:000389145`, a Category named Lipid.
 
 Each entry has a list of **parents**. A parent with `parent_type` `has_class` points to the
-lipid's class; the parent with no type is the next level up in the hierarchy. Walk the
-untyped parent to climb one level at a time. Other ids the API returns: `SLCR:` reactions (each
+lipid's class; the parent with no type is the next level up in the hierarchy. `lineage()`
+climbs through the untyped parent only, refuses an entry with more than one, and fails unless
+the walk ends at the root `SLM:000389145`. Other ids the API returns: `SLCR:` reactions (each
 with its Rhea id) and `SLP:` proteins (each with a UniProt accession and taxon).
 
 Behaviours of the API that matter for code:
@@ -93,6 +98,9 @@ Behaviours of the API that matter for code:
   observed on 2026-12-14, not documented.
 - **The `Rhea` cross-reference holds a ChEBI id** (`CHEBI:73001`): the compound's identity in
   Rhea, not a reaction. Reactions are under `reactions`.
+- **Identifier formats.** The helper writes Rhea ids as `RHEA:<n>` and ChEBI ids as
+  `CHEBI:<n>`, the forms the `uniprot` and `chebi-rhea` skills use; SwissLipids itself sends a
+  bare number for both. The bulk files keep SwissLipids' bare numbers.
 - **InChIKeys carry an `InChIKey=` prefix**, and class-level entries have an empty InChIKey and
   an `R` in the formula. Strip the prefix before joining on InChIKey.
 
@@ -112,6 +120,9 @@ API = "https://www.swisslipids.org/api/index.php"
 FILES = "https://www.swisslipids.org/api/file.php?cas=download_files&file="
 UA = {"User-Agent": "heurekaskills-swisslipids/1.0 (python urllib)"}
 SLM = re.compile(r"SLM:\d{9}")
+TARGET_ID = {"SwissLipids": SLM, "LipidMaps": re.compile(r"LM[A-Z]{2}[0-9A-Z]{4,}")}
+ROOT = "SLM:000389145"                                         # the Category 'Lipid'
+RHEA_DIRECTIONS = "https://ftp.expasy.org/databases/rhea/tsv/rhea-directions.tsv"
 LEVELS = {"Category", "Class", "Species", "Molecular subspecies", "Structural subspecies", "Isomeric subspecies"}
 UNKNOWN_ENTITY = {"status": 500, "message": "ERROR: entity is unknown", "title": "ERROR"}
 # header rows of the two files this helper reads, as published on 2026-12-15
@@ -166,9 +177,9 @@ def get_json(path, tries=3):
             break
         except urllib.error.HTTPError as e:
             if e.code == 500:
-                try:
-                    err = json.loads(e.read(4096).decode("utf-8"))
-                except (ValueError, OSError, http.client.HTTPException):
+                try:                                       # a short or oversized body is never NotFound
+                    err = json.loads(_read_exact(e, url, 4096).decode("utf-8"))
+                except (RequestFailed, ValueError, OSError, http.client.HTTPException):
                     err = None
                 if err == UNKNOWN_ENTITY:
                     raise NotFound(url) from None
@@ -212,17 +223,24 @@ def entity(slm_id):
     xrefs = {}
     for ref in x:
         _need(isinstance(ref, dict) and isinstance(ref.get("source"), str) and isinstance(ref.get("id"), str), "xref", slm_id)
-        xrefs.setdefault(ref["source"], []).append(ref["id"])
+        rid = ref["id"]
+        if ref["source"] == "ChEBI" and rid.isdigit():             # the form chebi-rhea and uniprot use
+            rid = "CHEBI:" + rid
+        xrefs.setdefault(ref["source"], []).append(rid)
     parents = []
     for pid, p in c["parents"].items():
         _need(isinstance(p, dict) and p.get("entity_id") == pid, "parent", slm_id)
         parents.append({"id": pid, "name": p.get("entity_name"), "parent_type": p.get("parent_type")})
+    if isinstance(rx, list):                                   # [] when empty; a list form must hold dicts
+        _need(all(isinstance(r, dict) and isinstance(r.get("reaction"), dict) for r in rx), "reaction list", slm_id)
+        rx = {r["reaction"].get("entity_id"): r for r in rx}
     reactions = []
-    for rid, r in (rx.items() if isinstance(rx, dict) else []):
+    for rid, r in rx.items():
         _need(isinstance(r, dict) and isinstance(r.get("reaction"), dict), "reaction", rid)
         _need(r["reaction"].get("entity_id") == rid and isinstance(r.get("enzymes", []), list), "reaction id", rid)
         rhea = r["reaction"].get("rhea") or {}
-        reactions.append({"id": rid, "rhea_id": rhea.get("rhea_id"), "rhea_is_class": rhea.get("is_rhea_class"),
+        _need(rhea.get("rhea_id") is None or str(rhea["rhea_id"]).isdigit(), "rhea_id", rid)
+        reactions.append({"id": rid, "rhea_id": f"RHEA:{rhea['rhea_id']}" if rhea.get("rhea_id") else None, "rhea_is_class": rhea.get("is_rhea_class"),
                           "direction": rhea.get("rhea_direction"),
                           "enzymes": sorted({(e.get("enzyme_uniprotkb_id"), e.get("tax_id")) for e in r.get("enzymes", [])},
                                             key=str)})
@@ -233,10 +251,30 @@ def entity(slm_id):
             "formula": (d.get("chemical_data") or {}).get("formula")}
 
 
+def lineage(slm_id):
+    """Climb the hierarchy through the untyped parent only (has_class and any other typed link are not
+    the hierarchy). Each step must have exactly one untyped parent; the walk must end at the root."""
+    chain, cur = [], slm_id
+    while True:
+        e = entity(cur)
+        if any(x["id"] == cur for x in chain):
+            raise RequestFailed(f"hierarchy loops at {cur}")
+        chain.append(e)
+        up = [p["id"] for p in e["parents"] if p["parent_type"] is None]
+        if not up:
+            break
+        _need(len(up) == 1, f"{len(up)} untyped parents", cur)
+        cur = up[0]
+    _need(chain[-1]["id"] == ROOT, f"walk ended at {chain[-1]['id']}, not the root {ROOT}", slm_id)
+    return chain
+
+
 def map_ids(ids, source="LipidMaps", target="SwissLipids"):
     """Map ids through SwissLipids' mapping service. Returns {id: (status, [target ids])}, where status is
-    'mapped', 'no-mapping' (id known, nothing linked) or 'unknown-id' (SwissLipids returned no name for it:
-    observed 2026-12-14 as a missing name or the literal name '404')."""
+    'mapped' (a target id of the requested namespace came back), 'no-mapping' (id known, nothing linked) or
+    'unknown-id' (no target and no name: observed 2026-12-14 as a missing name or the literal name '404')."""
+    if target not in TARGET_ID:
+        raise ValueError(f"target must be one of {sorted(TARGET_ID)}")
     ids = list(dict.fromkeys(ids))
     out = {}
     for i in range(0, len(ids), 50):
@@ -250,9 +288,9 @@ def map_ids(ids, source="LipidMaps", target="SwissLipids"):
             fid = row["from"].get("id")
             _need(fid in chunk and fid not in got, f"from.id {fid!r}", chunk)
             name, tos = row["from"].get("name"), [t.get("id") for t in row["to"]]
-            _need(all(isinstance(t, str) and t for t in tos), "to.id", fid)
+            _need(all(isinstance(t, str) and TARGET_ID[target].fullmatch(t) for t in tos), f"{target} target id", fid)
             known = isinstance(name, str) and name not in ("", "404")
-            got[fid] = ("mapped", tos) if tos and known else ("no-mapping", []) if known else ("unknown-id", [])
+            got[fid] = ("mapped", tos) if tos else ("no-mapping", []) if known else ("unknown-id", [])
         _need(set(got) == set(chunk), f"missing {sorted(set(chunk) - set(got))}", chunk)
         out.update(got)
     return out
@@ -290,6 +328,35 @@ def _verify_gz(path, name):
     return rows, built
 
 
+def _install(tmp, path, name, source):
+    """Verify tmp in full, then move it to path and write its sidecar. Used by download() and adopt()."""
+    rows, built = _verify_gz(tmp, name)
+    meta = {"file": name, "url": source, "size": os.path.getsize(tmp), "sha256": _sha256(tmp), "rows": rows,
+            "built": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(built)) if built else "unknown",
+            "fetched": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
+    os.replace(tmp, path)
+    with open(path + ".json.tmp", "w") as f:
+        json.dump(meta, f, indent=1)
+    os.replace(path + ".json.tmp", path + ".json")
+    return meta
+
+
+def adopt(name, src, dest="."):
+    """Install a copy you fetched yourself (e.g. in a browser) through the same verification as download():
+    it is copied to a temp file, verified in full, then moved to dest/<name>.gz with a sidecar."""
+    if name not in COLUMNS:
+        raise ValueError(f"unsupported file {name!r}; known: {sorted(COLUMNS)}")
+    fd, tmp = tempfile.mkstemp(dir=dest, prefix=name + ".", suffix=".part")
+    try:
+        with os.fdopen(fd, "wb") as out, open(src, "rb") as f:
+            while chunk := f.read(2**20):
+                out.write(chunk)
+        return _install(tmp, os.path.join(dest, name + ".gz"), name, "local copy: " + os.path.abspath(src))
+    finally:
+        if os.path.exists(tmp):
+            os.remove(tmp)
+
+
 def download(name, dest="."):
     """Fetch a bulk file (served gzipped) to dest/<name>.gz, verify it, then os.replace into place.
     A sidecar <name>.gz.json records size, sha256, rows, the gzip build time and the URL.
@@ -319,15 +386,7 @@ def download(name, dest="."):
                 out.write(chunk)
         if got != int(size):
             raise RequestFailed(f"truncated download ({got} of {size} bytes) from {url}")
-        rows, built = _verify_gz(tmp, name)
-        meta = {"file": name, "url": url, "size": got, "sha256": _sha256(tmp), "rows": rows,
-                "built": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(built)),
-                "fetched": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
-        os.replace(tmp, path)
-        with open(side + ".tmp", "w") as f:
-            json.dump(meta, f, indent=1)
-        os.replace(side + ".tmp", side)
-        return meta
+        return _install(tmp, path, name, url)
     except (urllib.error.URLError, socket.timeout, TimeoutError, http.client.HTTPException, OSError) as e:
         raise RequestFailed(f"{type(e).__name__}: {e} for {url}") from None
     finally:
@@ -341,8 +400,51 @@ def rows(path, name):
         head = f.readline().rstrip("\r\n").split("\t")
         if head != COLUMNS[name]:
             raise RequestFailed(f"{path}: header differs from the published columns")
-        for line in f:
-            yield dict(zip(head, line.rstrip("\r\n").split("\t")))
+        for n, line in enumerate(f, 2):
+            cells = line.rstrip("\r\n").split("\t")
+            if len(cells) != len(head):
+                raise RequestFailed(f"{path}: row {n} has {len(cells)} columns, not {len(head)}")
+            yield dict(zip(head, cells))
+
+
+def rhea_directions(dest="."):
+    """Rhea's id table (master, LR, RL, BI), fetched whole and checked: header, four digit ids per row.
+    Returns (map from every id to 'RHEA:<master>', meta with size, sha256, Last-Modified and URL)."""
+    try:
+        with _open(RHEA_DIRECTIONS) as r:
+            if r.status != 200:
+                raise RequestFailed(f"HTTP {r.status} for {RHEA_DIRECTIONS}")
+            body, modified = _read_exact(r, RHEA_DIRECTIONS, 64 * 2**20), r.headers.get("Last-Modified")
+    except (urllib.error.URLError, socket.timeout, TimeoutError, http.client.HTTPException, OSError) as e:
+        raise RequestFailed(f"{type(e).__name__}: {e} for {RHEA_DIRECTIONS}") from None
+    lines = body.decode("utf-8").splitlines()
+    if not lines or lines[0].split("\t") != ["RHEA_ID_MASTER", "RHEA_ID_LR", "RHEA_ID_RL", "RHEA_ID_BI"]:
+        raise RequestFailed("rhea-directions.tsv: header differs")
+    master = {}
+    for n, line in enumerate(lines[1:], 2):
+        ids = line.split("\t")
+        if len(ids) != 4 or not all(i.isdigit() for i in ids):
+            raise RequestFailed(f"rhea-directions.tsv: row {n} malformed")
+        for i in ids:
+            master[i] = "RHEA:" + ids[0]
+    meta = {"url": RHEA_DIRECTIONS, "size": len(body), "sha256": hashlib.sha256(body).hexdigest(),
+            "last_modified": modified, "rows": len(lines) - 1}
+    return master, meta
+
+
+def to_master(rhea_ids, master):
+    """Map Rhea ids ('15178' or 'RHEA:15178') to 'RHEA:<master>'. Any id the table lacks raises:
+    a partial answer would drop reactions silently."""
+    out, missing = {}, []
+    for rid in rhea_ids:
+        bare = str(rid).removeprefix("RHEA:")
+        if bare in master:
+            out[rid] = master[bare]
+        else:
+            missing.append(rid)
+    if missing:
+        raise RequestFailed(f"{len(missing)} Rhea id(s) not in the directions table, e.g. {missing[:5]}")
+    return out
 PYEOF
 ```
 
@@ -354,14 +456,8 @@ import swisslipids as sl
 e = sl.entity("SLM:000000651")
 print(e["level"], "|", e["name"])
 print("cross-references:", e["xrefs"])
-cur = e["id"]
-while True:
-    x = sl.entity(cur)
+for x in sl.lineage(e["id"]):       # untyped parents only, ending at the root SLM:000389145
     print(f"{x['level']:22} {x['id']}  {x['name']}")
-    up = [p["id"] for p in x["parents"] if p["parent_type"] != "has_class"]
-    if not up:
-        break
-    cur = up[0]
 ```
 
 ## Map to and from LIPID MAPS
@@ -389,25 +485,22 @@ taxon) that catalyse it. For every enzyme–reaction pair at once, use `enzymes.
 
 **The Rhea ids in SwissLipids are directional.** Against Rhea release 143, all 5,714 rows of
 `enzymes.tsv` built 2026-12-15 carry a directional id: 5,385 left-to-right and 329
-right-to-left (2,572 and 156 distinct ids), none a master id. UniProt's catalytic activity and most Rhea joins use the master
-id, so map through `rhea-directions.tsv` (the `chebi-rhea` skill pins it) before joining:
+right-to-left (2,572 and 156 distinct ids), none a master id. UniProt's catalytic activity and
+the `chebi-rhea` skill use the master id written `RHEA:<n>`, so convert with Rhea's
+`rhea-directions.tsv` before joining. `to_master()` raises if any id is missing from the table,
+so a stale table cannot drop reactions silently; record the table's sha256 and Last-Modified
+date (`rhea_directions()` returns both) with the result.
 
 ```python
-import collections, csv, urllib.request
 import swisslipids as sl
 
 sl.download("enzymes.tsv")
-with urllib.request.urlopen("https://ftp.expasy.org/databases/rhea/tsv/rhea-directions.tsv", timeout=120) as r:
-    lines = r.read().decode("utf-8").splitlines()
-if lines[0].split("\t") != ["RHEA_ID_MASTER", "RHEA_ID_LR", "RHEA_ID_RL", "RHEA_ID_BI"]:
-    raise SystemExit("rhea-directions.tsv header changed")
-master, kind = {}, {}
-for row in csv.reader(lines[1:], delimiter="\t"):
-    for k, rid in zip(("master", "LR", "RL", "BI"), row):
-        master[rid], kind[rid] = row[0], k
+master, rmeta = sl.rhea_directions()
+print(rmeta)
 rows = list(sl.rows("enzymes.tsv.gz", "enzymes.tsv"))
-print(collections.Counter(kind.get(row["Rhea ID"], "not in this Rhea release") for row in rows))
-nte1 = sorted({master[row["Rhea ID"]] for row in rows if row["UniProtKB AC(s)"] == "Q04958"})
+to_m = sl.to_master({row["Rhea ID"] for row in rows}, master)
+print(len(to_m), "Rhea ids, all resolved")
+nte1 = sorted({to_m[row["Rhea ID"]] for row in rows if row["UniProtKB AC(s)"] == "Q04958"})
 print("yeast NTE1 (Q04958), Rhea master ids:", nte1)
 ```
 
@@ -434,8 +527,9 @@ attempts ended early: one stopped at 18 MB, one at 53 MB when curl's 15-minute l
 reached, and the block below was reset by the server after 20 minutes. `download()` refused each
 short file and left nothing behind, so the block below is declared unverified. Run it from a
 host with a faster route to Switzerland, or fetch the file from the downloads page in a browser
-and place it as `lipids.tsv.gz` (with no sidecar, `download()` fetches it again; to use your own
-copy, read it with `sl.rows()` directly). The column names it checks were read from the
+and install it with `sl.adopt("lipids.tsv", "path/to/lipids.tsv.gz")`, which runs the same full
+verification as `download()` and writes the same sidecar. `rows()` also refuses any row whose
+width differs from the header. The column names it checks were read from the
 `downloadData` listing and from the first 18 MB of the file, which parsed with 29 columns per row.
 
 ```python
@@ -457,22 +551,25 @@ for level, n in levels.most_common():
 
 Join on identifiers, never names. Use the Rhea master id (after mapping, above) to join to
 `chebi-rhea` and to `uniprot`'s catalytic activity; the UniProt accession to `uniprot`; the
-`MetaNetX` id to `metanetx`; the `LipidMaps` id to `lipid-maps`; ChEBI and HMDB ids to
-`chebi-rhea` and `hmdb`. To match a measured feature, choose the level the data supports
+`MetaNetX` id to `metanetx`; the `LipidMaps` id to `lipid-maps`; the `CHEBI:<n>` id to
+`chebi-rhea`. To match a measured feature, choose the level the data supports
 first: an MS1 feature is a species, so join it to species-level SLM ids, not to the structures
 beneath them.
 
 ## Try it
 
-**Data:** the live SwissLipids API and `enzymes.tsv` (CC BY 4.0): the lipid `SLM:000000651`
-(PC 16:0/18:1(9Z)) and its hierarchy, the class `SLM:000000352` and its reaction with yeast NTE1,
-an unknown id, and mappings to and from LIPID MAPS. **Run:** the block writes the helper and a
-test in a fresh directory. **Expect:** the identifiers, levels, cross-references and the
-NTE1 reaction are curated facts that hold across builds; the row count and build time are
-observed values that change daily. The second half feeds the helper stubbed failures (an HTML
-page, an empty body, a BOM, a truncated body, another entity's record, a 500 that is not the
-not-found reply, mapping rows for the wrong ids, short and truncated downloads) and checks that
-each is refused rather than read as an answer.
+**Data:** the live SwissLipids API, `enzymes.tsv` (CC BY 4.0) and Rhea's `rhea-directions.tsv`:
+the lipid `SLM:000000651` (PC 16:0/18:1(9Z)) and its hierarchy up to the root `SLM:000389145`, the
+class `SLM:000000352` and its reaction with yeast NTE1, an unknown id, and mappings to and from
+LIPID MAPS. **Run:** the block writes the helper and a test in a fresh directory. **Expect:** the
+identifiers, levels, cross-references, the NTE1 reaction and its master ids (`RHEA:15177`,
+`RHEA:32907`) are curated facts that hold across builds; row counts and build dates are observed
+values that change. The second half feeds the helper stubbed failures (an HTML page, an empty
+body, a BOM, truncated bodies including a truncated not-found reply, another entity's record, a
+500 that is not the not-found reply, malformed reaction lists, a typed parent listed first,
+mapping rows for the wrong ids or namespace, a partial Rhea table, short and truncated
+downloads, a hand-fetched file with short rows) and checks that each is refused rather than read
+as an answer.
 
 ```bash
 d=$(mktemp -d) || exit 1; cd "$d" || exit 1
@@ -484,6 +581,9 @@ API = "https://www.swisslipids.org/api/index.php"
 FILES = "https://www.swisslipids.org/api/file.php?cas=download_files&file="
 UA = {"User-Agent": "heurekaskills-swisslipids/1.0 (python urllib)"}
 SLM = re.compile(r"SLM:\d{9}")
+TARGET_ID = {"SwissLipids": SLM, "LipidMaps": re.compile(r"LM[A-Z]{2}[0-9A-Z]{4,}")}
+ROOT = "SLM:000389145"                                         # the Category 'Lipid'
+RHEA_DIRECTIONS = "https://ftp.expasy.org/databases/rhea/tsv/rhea-directions.tsv"
 LEVELS = {"Category", "Class", "Species", "Molecular subspecies", "Structural subspecies", "Isomeric subspecies"}
 UNKNOWN_ENTITY = {"status": 500, "message": "ERROR: entity is unknown", "title": "ERROR"}
 # header rows of the two files this helper reads, as published on 2026-12-15
@@ -538,9 +638,9 @@ def get_json(path, tries=3):
             break
         except urllib.error.HTTPError as e:
             if e.code == 500:
-                try:
-                    err = json.loads(e.read(4096).decode("utf-8"))
-                except (ValueError, OSError, http.client.HTTPException):
+                try:                                       # a short or oversized body is never NotFound
+                    err = json.loads(_read_exact(e, url, 4096).decode("utf-8"))
+                except (RequestFailed, ValueError, OSError, http.client.HTTPException):
                     err = None
                 if err == UNKNOWN_ENTITY:
                     raise NotFound(url) from None
@@ -584,17 +684,24 @@ def entity(slm_id):
     xrefs = {}
     for ref in x:
         _need(isinstance(ref, dict) and isinstance(ref.get("source"), str) and isinstance(ref.get("id"), str), "xref", slm_id)
-        xrefs.setdefault(ref["source"], []).append(ref["id"])
+        rid = ref["id"]
+        if ref["source"] == "ChEBI" and rid.isdigit():             # the form chebi-rhea and uniprot use
+            rid = "CHEBI:" + rid
+        xrefs.setdefault(ref["source"], []).append(rid)
     parents = []
     for pid, p in c["parents"].items():
         _need(isinstance(p, dict) and p.get("entity_id") == pid, "parent", slm_id)
         parents.append({"id": pid, "name": p.get("entity_name"), "parent_type": p.get("parent_type")})
+    if isinstance(rx, list):                                   # [] when empty; a list form must hold dicts
+        _need(all(isinstance(r, dict) and isinstance(r.get("reaction"), dict) for r in rx), "reaction list", slm_id)
+        rx = {r["reaction"].get("entity_id"): r for r in rx}
     reactions = []
-    for rid, r in (rx.items() if isinstance(rx, dict) else []):
+    for rid, r in rx.items():
         _need(isinstance(r, dict) and isinstance(r.get("reaction"), dict), "reaction", rid)
         _need(r["reaction"].get("entity_id") == rid and isinstance(r.get("enzymes", []), list), "reaction id", rid)
         rhea = r["reaction"].get("rhea") or {}
-        reactions.append({"id": rid, "rhea_id": rhea.get("rhea_id"), "rhea_is_class": rhea.get("is_rhea_class"),
+        _need(rhea.get("rhea_id") is None or str(rhea["rhea_id"]).isdigit(), "rhea_id", rid)
+        reactions.append({"id": rid, "rhea_id": f"RHEA:{rhea['rhea_id']}" if rhea.get("rhea_id") else None, "rhea_is_class": rhea.get("is_rhea_class"),
                           "direction": rhea.get("rhea_direction"),
                           "enzymes": sorted({(e.get("enzyme_uniprotkb_id"), e.get("tax_id")) for e in r.get("enzymes", [])},
                                             key=str)})
@@ -605,10 +712,30 @@ def entity(slm_id):
             "formula": (d.get("chemical_data") or {}).get("formula")}
 
 
+def lineage(slm_id):
+    """Climb the hierarchy through the untyped parent only (has_class and any other typed link are not
+    the hierarchy). Each step must have exactly one untyped parent; the walk must end at the root."""
+    chain, cur = [], slm_id
+    while True:
+        e = entity(cur)
+        if any(x["id"] == cur for x in chain):
+            raise RequestFailed(f"hierarchy loops at {cur}")
+        chain.append(e)
+        up = [p["id"] for p in e["parents"] if p["parent_type"] is None]
+        if not up:
+            break
+        _need(len(up) == 1, f"{len(up)} untyped parents", cur)
+        cur = up[0]
+    _need(chain[-1]["id"] == ROOT, f"walk ended at {chain[-1]['id']}, not the root {ROOT}", slm_id)
+    return chain
+
+
 def map_ids(ids, source="LipidMaps", target="SwissLipids"):
     """Map ids through SwissLipids' mapping service. Returns {id: (status, [target ids])}, where status is
-    'mapped', 'no-mapping' (id known, nothing linked) or 'unknown-id' (SwissLipids returned no name for it:
-    observed 2026-12-14 as a missing name or the literal name '404')."""
+    'mapped' (a target id of the requested namespace came back), 'no-mapping' (id known, nothing linked) or
+    'unknown-id' (no target and no name: observed 2026-12-14 as a missing name or the literal name '404')."""
+    if target not in TARGET_ID:
+        raise ValueError(f"target must be one of {sorted(TARGET_ID)}")
     ids = list(dict.fromkeys(ids))
     out = {}
     for i in range(0, len(ids), 50):
@@ -622,9 +749,9 @@ def map_ids(ids, source="LipidMaps", target="SwissLipids"):
             fid = row["from"].get("id")
             _need(fid in chunk and fid not in got, f"from.id {fid!r}", chunk)
             name, tos = row["from"].get("name"), [t.get("id") for t in row["to"]]
-            _need(all(isinstance(t, str) and t for t in tos), "to.id", fid)
+            _need(all(isinstance(t, str) and TARGET_ID[target].fullmatch(t) for t in tos), f"{target} target id", fid)
             known = isinstance(name, str) and name not in ("", "404")
-            got[fid] = ("mapped", tos) if tos and known else ("no-mapping", []) if known else ("unknown-id", [])
+            got[fid] = ("mapped", tos) if tos else ("no-mapping", []) if known else ("unknown-id", [])
         _need(set(got) == set(chunk), f"missing {sorted(set(chunk) - set(got))}", chunk)
         out.update(got)
     return out
@@ -662,6 +789,35 @@ def _verify_gz(path, name):
     return rows, built
 
 
+def _install(tmp, path, name, source):
+    """Verify tmp in full, then move it to path and write its sidecar. Used by download() and adopt()."""
+    rows, built = _verify_gz(tmp, name)
+    meta = {"file": name, "url": source, "size": os.path.getsize(tmp), "sha256": _sha256(tmp), "rows": rows,
+            "built": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(built)) if built else "unknown",
+            "fetched": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
+    os.replace(tmp, path)
+    with open(path + ".json.tmp", "w") as f:
+        json.dump(meta, f, indent=1)
+    os.replace(path + ".json.tmp", path + ".json")
+    return meta
+
+
+def adopt(name, src, dest="."):
+    """Install a copy you fetched yourself (e.g. in a browser) through the same verification as download():
+    it is copied to a temp file, verified in full, then moved to dest/<name>.gz with a sidecar."""
+    if name not in COLUMNS:
+        raise ValueError(f"unsupported file {name!r}; known: {sorted(COLUMNS)}")
+    fd, tmp = tempfile.mkstemp(dir=dest, prefix=name + ".", suffix=".part")
+    try:
+        with os.fdopen(fd, "wb") as out, open(src, "rb") as f:
+            while chunk := f.read(2**20):
+                out.write(chunk)
+        return _install(tmp, os.path.join(dest, name + ".gz"), name, "local copy: " + os.path.abspath(src))
+    finally:
+        if os.path.exists(tmp):
+            os.remove(tmp)
+
+
 def download(name, dest="."):
     """Fetch a bulk file (served gzipped) to dest/<name>.gz, verify it, then os.replace into place.
     A sidecar <name>.gz.json records size, sha256, rows, the gzip build time and the URL.
@@ -691,15 +847,7 @@ def download(name, dest="."):
                 out.write(chunk)
         if got != int(size):
             raise RequestFailed(f"truncated download ({got} of {size} bytes) from {url}")
-        rows, built = _verify_gz(tmp, name)
-        meta = {"file": name, "url": url, "size": got, "sha256": _sha256(tmp), "rows": rows,
-                "built": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(built)),
-                "fetched": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
-        os.replace(tmp, path)
-        with open(side + ".tmp", "w") as f:
-            json.dump(meta, f, indent=1)
-        os.replace(side + ".tmp", side)
-        return meta
+        return _install(tmp, path, name, url)
     except (urllib.error.URLError, socket.timeout, TimeoutError, http.client.HTTPException, OSError) as e:
         raise RequestFailed(f"{type(e).__name__}: {e} for {url}") from None
     finally:
@@ -713,11 +861,54 @@ def rows(path, name):
         head = f.readline().rstrip("\r\n").split("\t")
         if head != COLUMNS[name]:
             raise RequestFailed(f"{path}: header differs from the published columns")
-        for line in f:
-            yield dict(zip(head, line.rstrip("\r\n").split("\t")))
+        for n, line in enumerate(f, 2):
+            cells = line.rstrip("\r\n").split("\t")
+            if len(cells) != len(head):
+                raise RequestFailed(f"{path}: row {n} has {len(cells)} columns, not {len(head)}")
+            yield dict(zip(head, cells))
+
+
+def rhea_directions(dest="."):
+    """Rhea's id table (master, LR, RL, BI), fetched whole and checked: header, four digit ids per row.
+    Returns (map from every id to 'RHEA:<master>', meta with size, sha256, Last-Modified and URL)."""
+    try:
+        with _open(RHEA_DIRECTIONS) as r:
+            if r.status != 200:
+                raise RequestFailed(f"HTTP {r.status} for {RHEA_DIRECTIONS}")
+            body, modified = _read_exact(r, RHEA_DIRECTIONS, 64 * 2**20), r.headers.get("Last-Modified")
+    except (urllib.error.URLError, socket.timeout, TimeoutError, http.client.HTTPException, OSError) as e:
+        raise RequestFailed(f"{type(e).__name__}: {e} for {RHEA_DIRECTIONS}") from None
+    lines = body.decode("utf-8").splitlines()
+    if not lines or lines[0].split("\t") != ["RHEA_ID_MASTER", "RHEA_ID_LR", "RHEA_ID_RL", "RHEA_ID_BI"]:
+        raise RequestFailed("rhea-directions.tsv: header differs")
+    master = {}
+    for n, line in enumerate(lines[1:], 2):
+        ids = line.split("\t")
+        if len(ids) != 4 or not all(i.isdigit() for i in ids):
+            raise RequestFailed(f"rhea-directions.tsv: row {n} malformed")
+        for i in ids:
+            master[i] = "RHEA:" + ids[0]
+    meta = {"url": RHEA_DIRECTIONS, "size": len(body), "sha256": hashlib.sha256(body).hexdigest(),
+            "last_modified": modified, "rows": len(lines) - 1}
+    return master, meta
+
+
+def to_master(rhea_ids, master):
+    """Map Rhea ids ('15178' or 'RHEA:15178') to 'RHEA:<master>'. Any id the table lacks raises:
+    a partial answer would drop reactions silently."""
+    out, missing = {}, []
+    for rid in rhea_ids:
+        bare = str(rid).removeprefix("RHEA:")
+        if bare in master:
+            out[rid] = master[bare]
+        else:
+            missing.append(rid)
+    if missing:
+        raise RequestFailed(f"{len(missing)} Rhea id(s) not in the directions table, e.g. {missing[:5]}")
+    return out
 PYEOF
 cat > test_swisslipids.py <<'PYEOF'
-import io, json, os, sys, urllib.error
+import io, json, os, sys, urllib.error, urllib.parse
 sys.path.insert(0, os.getcwd())
 import swisslipids as sl
 
@@ -726,23 +917,24 @@ def check(cond, what):
         sys.exit(f"FAIL: {what}")
     print("ok:", what)
 
+def fails(fn, exc, what):
+    try:
+        fn()
+    except exc:
+        return check(True, what)
+    check(False, what)
+
 # 1. a fully resolved lipid: identity, level, cross-references
 e = sl.entity("SLM:000000651")
 check(e["id"] == "SLM:000000651" and e["level"] == "Isomeric subspecies", "SLM:000000651 is an isomeric subspecies")
-check(e["xrefs"].get("LipidMaps") == ["LMGP01010005"] and e["xrefs"].get("ChEBI") == ["73001"]
+check(e["xrefs"].get("LipidMaps") == ["LMGP01010005"] and e["xrefs"].get("ChEBI") == ["CHEBI:73001"]
       and e["xrefs"].get("MetaNetX") == ["MNXM7970"] and e["xrefs"].get("HMDB") == ["HMDB07972"], "its LIPID MAPS, ChEBI, MetaNetX and HMDB ids")
 check(e["inchikey"] == "InChIKey=WTJKGGKOPKCXLL-VYOBOKEXSA-N", "its InChIKey, with SwissLipids' 'InChIKey=' prefix")
 
-# 2. the hierarchy, walked upward through the non-class parent
-chain, cur = [], "SLM:000000651"
-while True:
-    x = sl.entity(cur)
-    chain.append((x["level"], x["name"]))
-    up = [p["id"] for p in x["parents"] if p["parent_type"] != "has_class"]
-    if not up:
-        break
-    cur = up[0]
-check([lv for lv, _ in chain] == ["Isomeric subspecies", "Structural subspecies", "Molecular subspecies", "Species",
+# 2. the hierarchy, walked upward through the untyped parent only
+chain = [(x["level"], x["name"], x["id"]) for x in sl.lineage("SLM:000000651")]
+check(chain[-1][2] == "SLM:000389145", "the walk ends at the documented root SLM:000389145")
+check([lv for lv, _, _ in chain] == ["Isomeric subspecies", "Structural subspecies", "Molecular subspecies", "Species",
                                   "Class", "Class", "Category", "Category"], "levels from structure up to the root")
 check(chain[3][1] == "Phosphatidylcholine (34:1)", "the species is PC 34:1")
 
@@ -750,7 +942,7 @@ check(chain[3][1] == "Phosphatidylcholine (34:1)", "the species is PC 34:1")
 c = sl.entity("SLM:000000352")
 check(c["level"] == "Class" and c["n_children"] > 20, "1-acyl-sn-glycero-3-phosphocholine is a class with >20 children")
 r = {x["id"]: x for x in c["reactions"]}
-check(r.get("SLCR:000000111", {}).get("rhea_id") == "15178", "SLCR:000000111 carries Rhea 15178")
+check(r.get("SLCR:000000111", {}).get("rhea_id") == "RHEA:15178", "SLCR:000000111 carries RHEA:15178")
 check(("Q04958", "559292") in r["SLCR:000000111"]["enzymes"], "catalysed by yeast NTE1 (Q04958)")
 
 # 4. not found is only the exact unknown-entity reply
@@ -777,8 +969,17 @@ check(sl._sha256("enzymes.tsv.gz") == again["sha256"], "a corrupt cache is fetch
 nte = {row["Rhea ID"] for row in sl.rows("enzymes.tsv.gz", "enzymes.tsv") if row["UniProtKB AC(s)"] == "Q04958"}
 check({"15178", "32908"} <= nte, "NTE1 rows carry Rhea 15178 and 32908")
 
+# 6b. directional Rhea ids to master ids, all or nothing
+master, rmeta = sl.rhea_directions()
+check(len(rmeta["sha256"]) == 64 and rmeta["rows"] > 10000, f"rhea-directions.tsv: {rmeta['rows']} rows, Last-Modified {rmeta['last_modified']}")
+check(sl.to_master(["15178", "RHEA:15178"], master) == {"15178": "RHEA:15177", "RHEA:15178": "RHEA:15177"}, "15178 (right-to-left) maps to master RHEA:15177")
+every = sl.to_master({row["Rhea ID"] for row in sl.rows("enzymes.tsv.gz", "enzymes.tsv")}, master)
+check({every["15178"], every["32908"]} == {"RHEA:15177", "RHEA:32907"}, f"all {len(every)} enzyme Rhea ids resolve; NTE1's masters are RHEA:15177 and RHEA:32907")
+fails(lambda: sl.to_master(["15178", "32908"], {"15178": "RHEA:15177"}), sl.RequestFailed, "a partial directions table raises, never a partial answer")
+
 # 7. failures never read as answers (stubbed responses built from a real record)
 record = sl.get_json("entity/SLM:000000651")
+one = next(iter(sl.get_json("entity/SLM:000000352")["reactions"].values()))
 class Resp(io.BytesIO):
     def __init__(self, body, status=200, length=True):
         super().__init__(body); self.status = status
@@ -790,12 +991,6 @@ real_open, real_sleep = sl._open, sl.time.sleep
 sl.time.sleep = lambda s: None
 def stub(make):
     sl._open = lambda url: make(url)
-
-def fails(fn, exc, what):
-    try:
-        fn(); check(False, what)
-    except exc:
-        check(True, what)
 
 good = json.dumps(record).encode()
 other = json.dumps(dict(record, entity_id="SLM:000000652")).encode()
@@ -813,11 +1008,33 @@ def err500(msg):
     def make(u):
         raise urllib.error.HTTPError(u, 500, "x", {}, io.BytesIO(json.dumps(msg).encode()))
     return make
+def short500(u):
+    body = json.dumps({"status": 500, "message": "ERROR: entity is unknown", "title": "ERROR"}).encode()
+    raise urllib.error.HTTPError(u, 500, "x", {"Content-Length": str(len(body) + 100)}, io.BytesIO(body))
+stub(short500)
+fails(lambda: sl.entity("SLM:000000651"), sl.RequestFailed, "a truncated not-found body is a failure, not NotFound")
+stub(lambda u: Resp(json.dumps(dict(record, reactions=["SLCR:000000001"])).encode()))
+fails(lambda: sl.entity("SLM:000000651"), sl.RequestFailed, "a reaction list of non-objects is a failure")
+stub(lambda u: Resp(json.dumps(dict(record, reactions=[one])).encode()))
+check(len(sl.entity("SLM:000000651")["reactions"]) == 1, "a reaction delivered as a list is kept")
+def node(i, parents):
+    p = {k: dict(record["classification"]["parents"]["SLM:000000261"], entity_id=k, parent_type=t) for k, t in parents}
+    return json.dumps(dict(record, entity_id=i, classification=dict(record["classification"], parents=p or []))).encode()
+tree = {"SLM:000000651": node("SLM:000000651", [("SLM:000000999", "has_part"), ("SLM:000389145", None)]),
+        "SLM:000000999": node("SLM:000000999", []), "SLM:000389145": node("SLM:000389145", [])}
+stub(lambda u: Resp(tree[urllib.parse.unquote(u.rsplit("/", 1)[1])]))
+check([x["id"] for x in sl.lineage("SLM:000000651")] == ["SLM:000000651", "SLM:000389145"], "a typed link listed first is not followed")
+tree["SLM:000000651"] = node("SLM:000000651", [("SLM:000000999", None)])
+fails(lambda: sl.lineage("SLM:000000651"), sl.RequestFailed, "a walk that ends anywhere but the root fails")
 stub(err500({"status": 500, "message": "ERROR: database unavailable", "title": "ERROR"}))
 fails(lambda: sl.entity("SLM:000000651"), sl.RequestFailed, "a different 500 is a failure, not NotFound")
 row = {"from": {"id": "LMGP01010005", "name": "x"}, "to": [{"id": "SLM:000000651"}]}
 stub(lambda u: Resp(json.dumps([row, dict(row, to=[{"id": "SLM:000000001"}])]).encode()))
 fails(lambda: sl.map_ids(["LMGP01010005"]), sl.RequestFailed, "a repeated mapping row is a failure")
+stub(lambda u: Resp(json.dumps([{"from": {"id": "LMGP01010005", "name": "x"}, "to": [{"id": "CHEBI:73001"}]}]).encode()))
+fails(lambda: sl.map_ids(["LMGP01010005"]), sl.RequestFailed, "a target outside the requested namespace is a failure")
+stub(lambda u: Resp(json.dumps([{"from": {"id": "LMGP01010005"}, "to": [{"id": "SLM:000000651"}]}]).encode()))
+check(sl.map_ids(["LMGP01010005"]) == {"LMGP01010005": ("mapped", ["SLM:000000651"])}, "an SLM link with no source name is kept")
 stub(lambda u: Resp(b"[]"))
 fails(lambda: sl.map_ids(["LMGP01010005"]), sl.RequestFailed, "a mapping with the id missing is a failure")
 
@@ -830,13 +1047,26 @@ fails(lambda: sl.download("enzymes.tsv", "bad"), sl.RequestFailed, "a truncated 
 stub(lambda u: Resp(full, length=False))
 fails(lambda: sl.download("enzymes.tsv", "bad"), sl.RequestFailed, "a download with no Content-Length is refused")
 check(os.listdir("bad") == [], "nothing is left behind after a refused download")
+
+# 8. a copy fetched by hand goes through the same verification
+import gzip as gz
+text = gz.decompress(full).decode("utf-8").splitlines(True)
+with open("narrow.gz", "wb") as f:
+    f.write(gz.compress((text[0] + "\t".join(text[1].split("\t")[:6]) + "\n").encode(), mtime=0))
+fails(lambda: sl.adopt("enzymes.tsv", "narrow.gz", "bad"), sl.RequestFailed, "a hand-fetched file with short rows is refused")
+fails(lambda: list(sl.rows("narrow.gz", "enzymes.tsv")), sl.RequestFailed, "rows() refuses a short row too")
+check(os.listdir("bad") == [], "nothing is installed from a refused copy")
+with open("notime.gz", "wb") as f:
+    f.write(gz.compress("".join(text).encode(), mtime=0))
+m2 = sl.adopt("enzymes.tsv", "notime.gz", "bad")
+check(m2["built"] == "unknown" and m2["rows"] == meta["rows"], "a gzip with no timestamp is adopted with build time 'unknown'")
 sl._open, sl.time.sleep = real_open, real_sleep
 print("all checks passed")
 PYEOF
 python3 -I test_swisslipids.py
 ```
 
-Expected: one `ok:` line per check, then `all checks passed`. It takes about 30 seconds.
+Expected: one `ok:` line per check, then `all checks passed`. It takes about a minute.
 
 ## Sources
 
