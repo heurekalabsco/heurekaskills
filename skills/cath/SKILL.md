@@ -1,6 +1,6 @@
 ---
 name: cath
-description: Look up CATH protein structural domains (CC BY 4.0, no key) from the sha256-pinned v4.4.0 release — domain boundaries on PDB chains in author numbering with insertion codes, the Class.Architecture.Topology.Homologous-superfamily code and names, superfamily members, and FunFams from the CATH API — with domain ids read from CATH's own files, never derived
+description: Look up CATH protein structural domains (CC BY 4.0, no key) — domain ids and Class.Architecture.Topology.Homologous-superfamily codes from the sha256-pinned v4.4.0 files, superfamily members and names, and from the CATH v4.4.0 API each classified domain's author-numbered boundaries with insertion codes, its residue list, and FunFams
 category: data
 license: CC-BY-4.0
 author: Heureka Labs
@@ -9,7 +9,7 @@ tags: [public-data, protein-structure, protein-domains]
 covers: [cath, cathdb, structural domain, protein domain, domain boundaries, domain chopping, domain classification, structure classification, class, architecture, topology, fold, homologous superfamily, superfamily, funfam, functional family, s35 cluster, pdb chain, author numbering, insertion code, discontinuous domain, multidomain protein, immunoglobulin, protein evolution, protein structure, gene3d]
 papers: [PMID:39565206, PMID:43016063]
 access: [open]
-datasets: [https://download.cathdb.info/cath/releases/all-releases/v4_4_0/cath-classification-data/cath-names-v4_4_0.txt, https://download.cathdb.info/cath/releases/all-releases/v4_4_0/cath-classification-data/cath-domain-list-v4_4_0.txt, https://download.cathdb.info/cath/releases/all-releases/v4_4_0/cath-classification-data/cath-domain-boundaries-v4_4_0.txt, https://download.cathdb.info/cath/releases/all-releases/v4_4_0/cath-classification-data/cath-domain-boundaries-seqreschopping-v4_4_0.txt, https://download.cathdb.info/cath/releases/all-releases/v4_4_0/cath-classification-data/cath-unclassified-list-v4_4_0.txt, https://www.cathdb.info/version/v4_4_0/api/rest/domain_summary/1igtB01, https://www.cathdb.info/version/v4_4_0/api/rest/superfamily/1.10.8.10, https://www.cathdb.info/version/v4_4_0/api/rest/superfamily/1.10.8.10/funfam, https://www.cathdb.info/version/v4_4_0/api/rest/superfamily/1.10.8.10/funfam/1]
+datasets: [https://download.cathdb.info/cath/releases/all-releases/v4_4_0/cath-classification-data/cath-names-v4_4_0.txt, https://download.cathdb.info/cath/releases/all-releases/v4_4_0/cath-classification-data/cath-domain-list-v4_4_0.txt, https://download.cathdb.info/cath/releases/all-releases/v4_4_0/cath-classification-data/cath-unclassified-list-v4_4_0.txt, https://www.cathdb.info/version/v4_4_0/api/rest/domain_summary/1igtB01, https://www.cathdb.info/version/v4_4_0/api/rest/domain_summary/1bd7A01, https://www.cathdb.info/version/v4_4_0/api/rest/domain_summary/1bd7A02, https://www.cathdb.info/version/v4_4_0/api/rest/domain_summary/1a7lA02, https://www.cathdb.info/version/v4_4_0/api/rest/superfamily/1.10.8.10, https://www.cathdb.info/version/v4_4_0/api/rest/superfamily/1.10.8.10/funfam, https://www.cathdb.info/version/v4_4_0/api/rest/superfamily/1.10.8.10/funfam/1, https://www.cathdb.info/version/v4_4_0/api/rest/superfamily/2.60.40.10/funfam/1129]
 allowed-tools: Read, Write, Edit, Bash
 verified:
   date: 2026-12-15
@@ -22,11 +22,11 @@ verified:
 
 CATH splits experimentally determined protein structures into domains and classifies each domain
 in a four-level hierarchy: **C**lass, **A**rchitecture, **T**opology and **H**omologous
-superfamily. This skill reads five files of release **v4.4.0**, pinned by size and sha256, and
-the CATH REST API for the same release. It answers three questions: which domains CATH assigns
-to a PDB chain and exactly where they start and end, which superfamily each belongs to, and which
-functional families (FunFams) a superfamily holds. The data is **CC BY 4.0**, commercial use
-included. No account or key.
+superfamily. This skill reads three files of release **v4.4.0**, pinned by size and sha256, and
+the CATH REST API for the same release. It answers four questions: which domains CATH lists for a
+PDB chain, which superfamily each belongs to, exactly which author-numbered residues a classified
+domain covers, and which functional families (FunFams) a superfamily holds. The data is **CC BY
+4.0**, commercial use included. No account or key.
 
 What CATH adds next to the registry's neighbours:
 
@@ -37,7 +37,7 @@ What CATH adds next to the registry's neighbours:
   residue numbers, which `rcsb-pdb` explains next to the archive's label numbering.
 - **`alphafold`** gives predicted structures. Domains on AlphaFold models come from TED (The
   Encyclopedia of Domains), a related Orengo-lab resource, not from these files.
-- **`uniprot`** is where a CATH domain's protein is described. CATH files carry no UniProt
+- **`uniprot`** is where a CATH domain's protein is described. CATH carries no UniProt
   positions; mapping author residues to UniProt goes through SIFTS (see *Joining to other
   skills*).
 
@@ -45,9 +45,10 @@ What CATH adds next to the registry's neighbours:
 
 CATH's data page, checked 2026-12-15: "CATH: Protein Structure Classification Database by I.
 Sillitoe, N. Dawson, T. Lewis, D. Lee, J. Lees, C. Orengo is licensed under a Creative Commons
-Attribution 4.0 International License." Reuse needs credit (cite Waman et al. 2025, *Nucleic
-Acids Research*, PMID 39565206, and name release v4.4.0), a link to the licence, and a note of
-any changes you made.
+Attribution 4.0 International License." Using the data for your own analysis needs nothing
+more. When you share the data or material adapted from it, CC BY 4.0 asks you to credit CATH
+(cite Waman et al. 2025, *Nucleic Acids Research*, PMID 39565206, and name release v4.4.0), link
+to the licence, and say whether you changed it.
 
 ## The data model
 
@@ -56,57 +57,73 @@ architecture 2.60 (Sandwich), topology 2.60.40 (Immunoglobulin-like), homologous
 2.60.40.10 (Immunoglobulins). Classes 1 to 4 are mainly alpha, mainly beta, alpha beta and few
 secondary structures; class 6 is "Special" (non-globular). Below H, the domain list also clusters
 domains at 35, 60, 95 and 100% sequence identity. In v4.4.0, 3,009 of the 6,631 superfamilies
-have no name; the helper returns `''` for those.
+have no name; the helper returns `''` for those. The API's own cluster numbers differ from the
+file's (for `1igtB01` the API's full code is `2.60.40.10.111.2.18.1.1`, the file's S35 cluster
+is 12), so the helper takes cluster numbers from the file only.
 
 **Domain ids** are seven characters: PDB id, author chain id, then a two-digit domain number,
 for example `1igtB03`. `00` usually means the whole chain is one domain, **but not always**:
-`3u7yG` is a single domain named `3u7yG01`, because it is two segments. So the helper never
-builds a domain id from a rule. It reads the ids from CATH's seqres chopping file, which names
-them.
+`3u7yG` is a single domain named `3u7yG01`. Never build a domain id from a rule; the helper
+lists the ids the domain and unclassified lists contain.
+
+**Boundaries come from the API, one domain at a time.** No v4.4.0 file names each domain
+together with its author-numbered segments:
+
+- the release's boundaries file lists each chain's domains without their ids, and not in
+  residue order (`1bd7A` lists author 88–172 before 1–82);
+- its seqres chopping file names the domains but gives CATH's own residue index, not author
+  numbers;
+- the domain description file under `latest-release/` names domains with author ranges, but
+  covers only 73,282 of the 601,328 classified domains.
+
+Pairing the first two by order is an assumption this skill does not make. `domain_boundaries`
+reads the API's `pdb_segments` for one domain instead. The API has records for classified
+domains only, so for an unclassified domain there are no per-domain author boundaries.
 
 **Boundaries are in PDB author numbering, with insertion codes.** A domain is one or more
-segments, and a domain can be discontinuous: `1cnsA01` is author residues 1–87 plus 146–243,
-with `1cnsA02` in between. Stretches between domains that belong to neither are listed as
-fragments (`1igtB` 237–249, 13 residues).
+segments, and a domain can be discontinuous: `1a7lA02` is author 112–259 plus 333–383I.
 
 **A numeric range is not a residue count.** `1igtB01` is author 1–114, but it holds **119**
 residues, because the antibody numbering inserts 52A, 82A to 82C and 100H to 100K. To list a
 domain's residues, use CATH's own residue list (`domain_residues`), never `range(start, end)`.
-
-**Seqres numbering** is CATH's own residue index along the chain, given beside the author
-numbering. It is not the author numbering, and this skill does not equate it with mmCIF
-`label_seq_id`.
+That list also includes residues in the sequence that have no coordinates; these come back
+with author number `None` (`1a7lA02` lists 205 residues, 6 of them without coordinates).
 
 **Chains.** CATH chain names hold **one character**, case-sensitive (`a` and `A` are different
 chains). A structure whose author chain ids are longer, as in large ribosomes, cannot appear in
 these files. A chain character `0` means the PDB entry had no chain id.
 
-**Classified, unclassified, unlisted.** Of the 740,292 domains chopped in v4.4.0, 601,328 are
-classified, 138,912 are in the unclassified list (still being processed; the list holds 139,030
-ids in all), and 52 are in neither list. The unclassified list gives every entry the code `6.1.1.1`. That is a placeholder, not a
-superfamily: class 6 exists ("Special"), but node 6.1 does not. The helper reports these as
-`status: unclassified` with `cath: None`.
+**Classified and unclassified.** v4.4.0 classifies 601,328 domains and lists 139,030 more as
+unclassified (still being processed). The unclassified list gives every entry the code
+`6.1.1.1`. That is a placeholder, not a superfamily: class 6 exists ("Special"), but node 6.1
+does not. The helper reports these as `status: unclassified` with `cath: None`.
 
 **Resolution.** The domain list writes 999.000 for NMR structures and 1000.000 for obsolete PDB
-entries. The helper turns both into `resolution: None` with a note.
+entries. The helper turns both into `resolution: None` with a note, and refuses any other value
+that is not a positive finite number.
 
 **FunFams** are functional families inside a superfamily. Their ids have the form
-`1.10.8.10/FF/000001`. The v4.4.0 API serves FunFams whose seed alignments record **CATH v4.3**
-(`#=GF DR CATH: v4.3`), so they were built on the previous release. `funfam_built_on` reports
-that for any FunFam. The FunFam list endpoint answers an unknown superfamily with success and an
-empty list, so the helper confirms the superfamily first.
+`1.10.8.10/FF/000001`. The two FunFams this skill checks, served by the v4.4.0 API, record
+**CATH v4.3** in their seed alignments (`#=GF DR CATH: v4.3`). `funfam_built_on` reads that tag
+for whichever FunFam you ask about, and refuses an alignment with no tag or more than one. The
+FunFam list endpoint answers an unknown superfamily with success and an empty list, so the
+helper confirms the superfamily first.
 
-**Pinning.** CATH publishes no checksums. The sizes and sha256 values below were measured on
-2026-12-15. Numbered releases do not change once published; CATH also publishes rolling daily
-snapshots, which this skill does not use.
+**Pinning and the API.** CATH publishes no checksums. The sizes and sha256 values below were
+measured on 2026-12-15. Numbered releases do not change once published; CATH also publishes
+rolling daily snapshots, which this skill does not use. The API is versioned in its path
+(`/version/v4_4_0/`), and during testing it answered HTTP 429 when called quickly; the helper
+retries with backoff and then stops with an error.
 
 | Trap | What the helper does |
 |---|---|
-| Domain `00` is not always the whole-chain domain (`3u7yG01`) | reads ids from the seqres chopping file, pairs them with author segments in order, and refuses a chain where domain or segment counts disagree (all 493,969 v4.4.0 chains agree) |
+| Domain `00` is not always the whole-chain domain (`3u7yG01`) | lists ids from CATH's lists, never builds them |
+| No release file names a domain together with its author boundaries | `domain_boundaries` reads one domain's `pdb_segments` from the API |
 | Author ranges skip and insert residues | `domain_residues` returns CATH's own list, with insertion codes |
 | `6.1.1.1` in the unclassified list | `status: unclassified`, `cath: None` |
 | The unclassified list's columns run together past 99,999 (`1100000`) | reads only the id and the code |
-| The FunFam list is empty, not an error, for an unknown superfamily | confirms the superfamily first; `NotFound` only for CATH's exact not-found reply naming that id |
+| The FunFam list is empty, not an error, for an unknown superfamily | confirms the superfamily first |
+| A failed lookup that looks like "not found" | `NotFound` only for CATH's exact not-found reply naming that id |
 | One names row has `???????` as its representative | representative `None` |
 
 ## Set up the helper
@@ -121,9 +138,8 @@ Standard library only. `fetch` downloads a pinned file into `cath_v4_4_0/`:
    a verified replacement exists.
 
 `fetch` returns the verified bytes, and the parsers read those same bytes. Each parser checks the
-file's `CATH VERSION: v4.4.0` header (the seqres chopping file has none; its pin is what ties it
-to the release), a minimum row count, and the shape of every row. API replies must be JSON with
-`success: true`; duplicate keys and `NaN` are refused.
+file's `CATH VERSION: v4.4.0` header, a minimum row count, and the shape of every row. API replies
+must be JSON with `success: true`; duplicate keys and `NaN` are refused.
 
 ```bash
 cat > cath_helper.py <<'PYEOF'
@@ -131,25 +147,22 @@ cat > cath_helper.py <<'PYEOF'
 
 Standard library only. Data: CATH, CC BY 4.0 (Sillitoe et al.). See the skill page.
 """
-import hashlib, http.client, json, os, re, tempfile, time, urllib.error, urllib.request
+import hashlib, http.client, json, math, os, re, tempfile, time, urllib.error, urllib.request
 
 RELEASE = "v4_4_0"
 FILES = f"https://download.cathdb.info/cath/releases/all-releases/{RELEASE}/cath-classification-data/"
 API = f"https://www.cathdb.info/version/{RELEASE}/api/rest/"
 UA = "heurekaskills-cath/1.0"
 
-# name: (bytes, sha256) measured on 2026-12-15; CATH publishes no checksums.
+# name: (url, bytes, sha256, minimum rows) measured on 2026-12-15; CATH publishes no checksums.
 PINS = {
-    "cath-names-v4_4_0.txt": (402564, "9a7b68548a4b755ceda673cfcaba3f19733e1d571f6fafca34e54f62675cdd3a"),
-    "cath-domain-list-v4_4_0.txt": (44606235, "2f87544bb8844ff37ad1d9348dfe0a23a7c9e4837e0d207733935148e088cc81"),
-    "cath-domain-boundaries-v4_4_0.txt": (30638723, "0505e9dca6bd364fe7be9e8ed37df345a9e36e3eebf7a31c44dda155d1ca34da"),
-    "cath-domain-boundaries-seqreschopping-v4_4_0.txt": (11777229, "4201cfe0252a5d6db144f781e30b90a6c0ba7ad6ec860b64b80ec8b41ef80851"),
-    "cath-unclassified-list-v4_4_0.txt": (10307584, "ebf77aa25c76c3ae2bed3114437ea73f8cae53de62b374547947ebc8022df2f3"),
+    "cath-names-v4_4_0.txt": (FILES + "cath-names-v4_4_0.txt", 402564,
+        "9a7b68548a4b755ceda673cfcaba3f19733e1d571f6fafca34e54f62675cdd3a", 6000),
+    "cath-domain-list-v4_4_0.txt": (FILES + "cath-domain-list-v4_4_0.txt", 44606235,
+        "2f87544bb8844ff37ad1d9348dfe0a23a7c9e4837e0d207733935148e088cc81", 600000),
+    "cath-unclassified-list-v4_4_0.txt": (FILES + "cath-unclassified-list-v4_4_0.txt", 10307584,
+        "ebf77aa25c76c3ae2bed3114437ea73f8cae53de62b374547947ebc8022df2f3", 130000),
 }
-MIN_ROWS = {"cath-names-v4_4_0.txt": 6000, "cath-domain-list-v4_4_0.txt": 600000,
-            "cath-domain-boundaries-v4_4_0.txt": 450000,
-            "cath-domain-boundaries-seqreschopping-v4_4_0.txt": 700000,
-            "cath-unclassified-list-v4_4_0.txt": 130000}
 
 
 class CathError(Exception):
@@ -163,7 +176,7 @@ class NotFound(CathError):
 def _get(url, limit):
     """GET with retries; return (status, content_type, headers, body). Body never exceeds limit."""
     last = None
-    for attempt in range(3):
+    for attempt in range(5):
         try:
             req = urllib.request.Request(url, headers={"User-Agent": UA, "Accept": "application/json"})
             try:
@@ -186,17 +199,18 @@ def _get(url, limit):
                 body = b"".join(chunks)
                 if declared is not None and int(declared) != len(body):
                     raise http.client.IncompleteRead(body, int(declared) - len(body))
-                if status >= 500:
-                    raise CathError(f"{url}: HTTP {status}")
+                if status == 429 or status >= 500:
+                    wait = resp.headers.get("Retry-After")
+                    raise CathError(f"{url}: HTTP {status}" + (f" (Retry-After {wait})" if wait else ""))
                 return status, ctype, resp.headers, body
         except (http.client.HTTPException, OSError, CathError) as e:
             last = e
-            time.sleep(2 * (attempt + 1))
-    raise CathError(f"{url}: failed after 3 attempts: {last}")
+            time.sleep(min(60, 5 * 2 ** attempt))
+    raise CathError(f"{url}: failed after 5 attempts: {last}")
 
 
 def _verified_bytes(path, name):
-    size, sha = PINS[name]
+    _, size, sha, _ = PINS[name]
     with open(path, "rb") as fh:
         data = fh.read(size + 1)
     if len(data) != size or hashlib.sha256(data).hexdigest() != sha:
@@ -213,11 +227,10 @@ def fetch(name, cache_dir="cath_v4_4_0"):
     """
     if name not in PINS:
         raise CathError(f"{name} is not a pinned {RELEASE} file")
-    size, sha = PINS[name]
+    url, size, sha, _ = PINS[name]
     os.makedirs(cache_dir, exist_ok=True)
     path = os.path.join(cache_dir, name)
     meta = path + ".meta.json"
-    url = FILES + name
     data = _verified_bytes(path, name) if os.path.exists(path) else None
     last_modified = None
     if data is None:
@@ -254,20 +267,25 @@ def _lines(data, name):
         text = data.decode("utf-8")
     except UnicodeDecodeError as e:
         raise CathError(f"{name}: not UTF-8: {e}") from None
-    # The seqres chopping file has no header; its sha256 pin is what ties it to the release.
-    if name != "cath-domain-boundaries-seqreschopping-v4_4_0.txt" and \
-            f"# CATH VERSION: {RELEASE.replace('_', '.')}" not in text[:2000]:
+    if f"# CATH VERSION: {RELEASE.replace('_', '.')}" not in text[:2000]:
         raise CathError(f"{name}: header does not name CATH {RELEASE}")
     rows = [ln for ln in text.splitlines() if ln and not ln.startswith("#")]
-    if len(rows) < MIN_ROWS[name]:
+    if len(rows) < PINS[name][3]:
         raise CathError(f"{name}: only {len(rows)} rows")
     return rows
 
 
 NODE = re.compile(r"^[1-9]\d*(\.\d+){0,3}$")
+SUPERFAMILY = re.compile(r"^[1-9]\d*\.\d+\.\d+\.\d+$")
 DOMAIN = re.compile(r"^[0-9][a-z0-9]{3}[A-Za-z0-9]\d{2}$")
-CHAIN = re.compile(r"^[0-9][a-z0-9]{3}[A-Za-z0-9]$")
-RESNUM = re.compile(r"^-?\d+$")
+PDBRES = re.compile(r"^(-?\d+)([A-Za-z]?)$")
+
+
+def _res(tok, where):
+    m = PDBRES.match(tok)
+    if not m:
+        raise CathError(f"{where}: bad PDB residue identifier {tok!r}")
+    return int(m.group(1)), m.group(2) or None
 
 
 def parse_names(data):
@@ -287,82 +305,26 @@ def parse_names(data):
 
 
 def parse_domain_list(data):
-    """Domain id -> classification. 'cath' is the C.A.T.H superfamily code."""
+    """Domain id -> classification. 'cath' is the C.A.T.H superfamily code.
+
+    Resolution 999.000 means NMR and 1000.000 an obsolete PDB entry; both become None with a note.
+    Any other value must be a finite positive number of Angstroms.
+    """
     out = {}
     for ln in _lines(data, "cath-domain-list-v4_4_0.txt"):
         t = ln.split()
-        if len(t) != 12 or not DOMAIN.match(t[0]) or not all(x.isdigit() for x in t[1:11]):
+        if len(t) != 12 or not DOMAIN.match(t[0]) or not all(x.isdigit() for x in t[1:11]) \
+                or not re.match(r"^\d+\.\d+$", t[11]):
             raise CathError(f"domain list: malformed row {ln!r}")
+        res = float(t[11])
+        if not math.isfinite(res) or res <= 0:
+            raise CathError(f"domain list: resolution {t[11]!r} in {ln!r}")
         if t[0] in out:
             raise CathError(f"domain list: {t[0]} listed twice")
-        res = float(t[11])
         out[t[0]] = {"cath": ".".join(t[1:5]), "s35": int(t[5]), "s60": int(t[6]), "s95": int(t[7]),
                      "s100": int(t[8]), "s100_count": int(t[9]), "length": int(t[10]),
                      "resolution": None if res in (999.0, 1000.0) else res,
                      "resolution_note": {999.0: "NMR", 1000.0: "obsolete PDB entry"}.get(res)}
-    return out
-
-
-def _segment(tok, chain_char, ln):
-    c1, s, i1, c2, e, i2 = tok
-    if c1 != chain_char or c2 != chain_char or not RESNUM.match(s) or not RESNUM.match(e):
-        raise CathError(f"boundaries: malformed segment {tok} in {ln!r}")
-    for ic in (i1, i2):
-        if not (ic == "-" or re.match(r"^[A-Za-z]$", ic)):
-            raise CathError(f"boundaries: bad insertion code {ic!r} in {ln!r}")
-    return {"start": int(s), "start_icode": None if i1 == "-" else i1,
-            "end": int(e), "end_icode": None if i2 == "-" else i2}
-
-
-def parse_boundaries(data):
-    """Chain name (5 chars) -> {'domains': [[segment, ...], ...], 'fragments': [segment, ...]}.
-
-    Segments are in PDB author numbering with insertion codes, exactly as CATH gives them.
-    """
-    out = {}
-    for ln in _lines(data, "cath-domain-boundaries-v4_4_0.txt"):
-        t = ln.split()
-        if len(t) < 3 or not CHAIN.match(t[0]) or not re.match(r"^D\d\d$", t[1]) or not re.match(r"^F\d\d$", t[2]):
-            raise CathError(f"boundaries: malformed row {ln!r}")
-        name, nd, nf, i = t[0], int(t[1][1:]), int(t[2][1:]), 3
-        cc = name[4]
-        domains, frags = [], []
-        try:
-            for _ in range(nd):
-                ns = int(t[i]); i += 1
-                if ns < 1:
-                    raise CathError(f"boundaries: domain with {ns} segments in {ln!r}")
-                domains.append([_segment(t[i + 6 * k:i + 6 * k + 6], cc, ln) for k in range(ns)])
-                i += 6 * ns
-            for _ in range(nf):
-                seg = _segment(t[i:i + 6], cc, ln)
-                if not re.match(r"^\(\d+\)$", t[i + 6]):
-                    raise CathError(f"boundaries: bad fragment length in {ln!r}")
-                seg["residues"] = int(t[i + 6][1:-1])
-                frags.append(seg); i += 7
-        except (IndexError, ValueError) as e:
-            raise CathError(f"boundaries: malformed row {ln!r}: {e}") from None
-        if i != len(t) or nd < 1:
-            raise CathError(f"boundaries: row does not match its D/F counts: {ln!r}")
-        if name in out:
-            raise CathError(f"boundaries: chain {name} listed twice")
-        out[name] = {"domains": domains, "fragments": frags}
-    return out
-
-
-def parse_seqres_chopping(data):
-    """Chain name -> sorted [(domain id, [(start, end), ...]), ...] in CATH seqres numbering."""
-    out = {}
-    for ln in _lines(data, "cath-domain-boundaries-seqreschopping-v4_4_0.txt"):
-        t = ln.split("\t")
-        if len(t) != 2 or not DOMAIN.match(t[0]) or not re.match(r"^\d+-\d+(,\d+-\d+)*$", t[1]):
-            raise CathError(f"seqres chopping: malformed row {ln!r}")
-        ranges = [tuple(int(x) for x in r.split("-")) for r in t[1].split(",")]
-        out.setdefault(t[0][:5], []).append((t[0], ranges))
-    for ch, ids in out.items():
-        ids.sort()
-        if len({d for d, _ in ids}) != len(ids):
-            raise CathError(f"seqres chopping: a domain of {ch} is listed twice")
     return out
 
 
@@ -381,37 +343,30 @@ def parse_unclassified(data):
     return out
 
 
-def pair(name, chains, seqres):
-    """(boundaries record, [(domain id, author segments, seqres ranges), ...]) for one chain.
-
-    Domain ids come from the seqres chopping file, which names them; the author-numbered
-    segments come from the boundaries file, in the same order. They are paired only when the
-    domain count and every domain's segment count agree (true for all 493,969 v4.4.0 chains).
-    """
-    if name not in chains:
-        raise NotFound(f"{name} is not in the CATH {RELEASE} boundaries file")
-    rec, ids = chains[name], seqres.get(name, [])
-    if len(ids) != len(rec["domains"]) or any(len(r) != len(s) for (_, r), s in zip(ids, rec["domains"])):
-        raise CathError(f"{name}: boundaries and seqres chopping files disagree; cannot pair domains")
-    return rec, [(did, segs, sr) for (did, sr), segs in zip(ids, rec["domains"])]
+def check_consistency(domains, unclassified):
+    """An id in both lists is an error, never one or the other."""
+    both = unclassified & set(domains)
+    if both:
+        raise CathError(f"{len(both)} ids are both classified and unclassified, e.g. {sorted(both)[:3]}")
 
 
 class Cath:
-    """The five pinned v4.4.0 files, each verified against its pin, then parsed once."""
+    """The three pinned v4.4.0 files, each verified against its pin, then parsed once."""
 
     def __init__(self, cache_dir="cath_v4_4_0"):
         self.names = parse_names(fetch("cath-names-v4_4_0.txt", cache_dir))
         self.domains = parse_domain_list(fetch("cath-domain-list-v4_4_0.txt", cache_dir))
-        self.chains = parse_boundaries(fetch("cath-domain-boundaries-v4_4_0.txt", cache_dir))
-        self.seqres = parse_seqres_chopping(fetch("cath-domain-boundaries-seqreschopping-v4_4_0.txt", cache_dir))
         self.unclassified = parse_unclassified(fetch("cath-unclassified-list-v4_4_0.txt", cache_dir))
+        check_consistency(self.domains, self.unclassified)
+        self.by_chain = {}
+        for did in list(self.domains) + list(self.unclassified):
+            self.by_chain.setdefault(did[:5], []).append(did)
 
     def lineage(self, code):
         """(node, name) for the C, A, T and H levels of a superfamily code such as '2.60.40.10'."""
-        parts = code.split(".")
-        if len(parts) != 4 or not NODE.match(code):
+        if not SUPERFAMILY.match(code):
             raise CathError(f"{code!r} is not a C.A.T.H code")
-        out = []
+        parts, out = code.split("."), []
         for k in range(1, 5):
             node = ".".join(parts[:k])
             if node not in self.names:
@@ -420,30 +375,33 @@ class Cath:
         return out
 
     def chain(self, pdb_id, chain_id):
-        """Domains CATH v4.4.0 assigns to one PDB chain (author chain id, case-sensitive)."""
+        """Domain ids and classification CATH v4.4.0 lists for one PDB chain (author chain id).
+
+        No v4.4.0 file names each domain together with its author-numbered boundaries, so this
+        returns ids and classification only; take a classified domain's boundaries from
+        domain_boundaries(). The API has no record for unclassified domains.
+        """
         if not re.match(r"^[0-9][A-Za-z0-9]{3}$", pdb_id):
             raise CathError(f"{pdb_id!r} is not a 4-character PDB id")
         if not re.match(r"^[A-Za-z0-9]$", chain_id):
             raise CathError(f"chain {chain_id!r}: CATH chain names hold one character, so a "
                             "multi-character author chain cannot be in these files")
         name = pdb_id.lower() + chain_id
-        rec, paired = pair(name, self.chains, self.seqres)
+        if name not in self.by_chain:
+            raise NotFound(f"{name} has no domain in the CATH {RELEASE} domain or unclassified lists")
         out = []
-        for did, segs, sranges in paired:
-            d = {"domain_id": did, "segments": segs, "seqres_ranges": sranges}
+        for did in sorted(self.by_chain[name]):
             if did in self.domains:
-                d.update(self.domains[did], status="classified",
+                d = dict(self.domains[did], domain_id=did, status="classified",
                          superfamily_name=self.names.get(self.domains[did]["cath"], (None, None))[1])
-            elif did in self.unclassified:
-                d.update(status="unclassified", cath=None)
-            else:  # chopped, but in neither list; v4.4.0 has a handful of these
-                d.update(status="unlisted", cath=None)
+            else:
+                d = {"domain_id": did, "status": "unclassified", "cath": None}
             out.append(d)
-        return {"chain": name, "domains": out, "fragments": rec["fragments"]}
+        return {"chain": name, "domains": out}
 
     def members(self, code):
         """Classified domain ids in one superfamily, sorted."""
-        if not NODE.match(code) or code.count(".") != 3:
+        if not SUPERFAMILY.match(code):
             raise CathError(f"{code!r} is not a C.A.T.H code")
         if code not in self.names:
             raise NotFound(f"{code} is not a CATH {RELEASE} superfamily")
@@ -472,39 +430,68 @@ def api(path, want_id):
         raise CathError(f"{path}: not JSON: {e}") from None
     if not isinstance(obj, dict) or "success" not in obj:
         raise CathError(f"{path}: unexpected reply shape")
-    if status == 400 and obj["success"] is False:
-        msgs = obj.get("messages")
+    if status == 400 and obj["success"] is False and set(obj) == {"success", "messages"}:
+        msgs = obj["messages"]
         if (isinstance(msgs, list) and len(msgs) == 1 and isinstance(msgs[0], str)
-                and msgs[0].startswith(f"No object found for id '{want_id}' ")):
+                and re.fullmatch(rf"No object found for id '{re.escape(want_id)}' at /\S+\.pm line \d+\.", msgs[0])):
             raise NotFound(f"CATH {RELEASE} has no record {want_id}")
     if status != 200 or obj["success"] is not True or "data" not in obj:
         raise CathError(f"{path}: HTTP {status}: {str(obj)[:300]}")
     return obj["data"]
 
 
-PDBRES = re.compile(r"^(-?\d+)([A-Za-z]?)$")
-
-
-def domain_residues(domain_id):
-    """CATH's own residue list for a domain: (author number, insertion code or None, seqres, aa)."""
+def _summary(domain_id):
     if not DOMAIN.match(domain_id):
         raise CathError(f"{domain_id!r} is not a CATH domain id")
     d = api(f"domain_summary/{domain_id}", domain_id)
     if not isinstance(d, dict) or d.get("domain_id") != domain_id:
         raise CathError(f"domain_summary returned {d.get('domain_id') if isinstance(d, dict) else d!r}, not {domain_id}")
+    if not isinstance(d.get("superfamily_id"), str) or not SUPERFAMILY.match(d["superfamily_id"]):
+        raise CathError(f"{domain_id}: summary has no valid superfamily_id")
+    return d
+
+
+def domain_boundaries(domain_id):
+    """Author-numbered segments of a classified domain, from the API's own pdb_segments."""
+    d = _summary(domain_id)
+    segs = d.get("pdb_segments")
+    if not isinstance(segs, list) or not segs:
+        raise CathError(f"{domain_id}: no pdb_segments")
+    out = []
+    for s in segs:
+        if not isinstance(s, dict) or s.get("pdb_code") != domain_id[:4] or s.get("chain_code") != domain_id[4]:
+            raise CathError(f"{domain_id}: segment {s!r} is on another entry or chain")
+        (a, ai), (b, bi) = _res(str(s.get("start")), domain_id), _res(str(s.get("stop")), domain_id)
+        out.append({"start": a, "start_icode": ai, "end": b, "end_icode": bi})
+    return {"domain_id": domain_id, "superfamily_id": d["superfamily_id"], "segments": out}
+
+
+def domain_residues(domain_id):
+    """CATH's residue list for a classified domain: (author number, insertion code, seqres, aa).
+
+    Residues with no coordinates come back with author number and insertion code None; the
+    residues that have them must number exactly atom_length.
+    """
+    d = _summary(domain_id)
     res = d.get("residues")
-    if not isinstance(res, list) or not res or len(res) != d.get("atom_length"):
-        raise CathError(f"{domain_id}: residue list does not match atom_length")
+    if not isinstance(res, list) or not res or not isinstance(d.get("atom_length"), int):
+        raise CathError(f"{domain_id}: no residue list")
     out = []
     for r in res:
-        m = PDBRES.match(str(r.get("pdbres", "")))
-        if not m or not isinstance(r.get("seqres"), int) or not isinstance(r.get("aa"), str):
+        if not isinstance(r, dict) or not isinstance(r.get("seqres"), int) or not isinstance(r.get("aa"), str):
             raise CathError(f"{domain_id}: malformed residue {r!r}")
-        out.append((int(m.group(1)), m.group(2) or None, r["seqres"], r["aa"]))
-    if len({(n, i) for n, i, _, _ in out}) != len(out) or any(b[2] <= a[2] for a, b in zip(out, out[1:])):
+        if r.get("pdbres") is None:
+            out.append((None, None, r["seqres"], r["aa"]))
+        else:
+            n, i = _res(str(r["pdbres"]), domain_id)
+            out.append((n, i, r["seqres"], r["aa"]))
+    observed = [(n, i) for n, i, _, _ in out if n is not None]
+    if len(observed) != d["atom_length"]:
+        raise CathError(f"{domain_id}: {len(observed)} residues with coordinates, atom_length {d['atom_length']}")
+    if len(set(observed)) != len(observed) or any(b[2] <= a[2] for a, b in zip(out, out[1:])):
         raise CathError(f"{domain_id}: residues repeat or are out of order")
-    return {"domain_id": domain_id, "superfamily_id": d.get("superfamily_id"),
-            "cath_id": d.get("cath_id"), "funfam_number": d.get("funfam_number"), "residues": out}
+    return {"domain_id": domain_id, "superfamily_id": d["superfamily_id"],
+            "funfam_number": d.get("funfam_number"), "residues": out}
 
 
 def funfams(superfamily_id):
@@ -513,7 +500,7 @@ def funfams(superfamily_id):
     The FunFam endpoint answers an unknown superfamily with success and an empty list, so the
     superfamily is confirmed first; only then does [] mean 'no FunFams'.
     """
-    if not NODE.match(superfamily_id) or superfamily_id.count(".") != 3:
+    if not SUPERFAMILY.match(superfamily_id):
         raise CathError(f"{superfamily_id!r} is not a C.A.T.H code")
     sf = api(f"superfamily/{superfamily_id}", superfamily_id)
     if not isinstance(sf, dict) or sf.get("cath_id") != superfamily_id:
@@ -536,24 +523,26 @@ def funfams(superfamily_id):
 
 
 def funfam_built_on(superfamily_id, number):
-    """The FunFam's own accession and the CATH version its seed alignment records."""
+    """A FunFam's accession and the CATH version its seed alignment records (exactly one tag)."""
     d = api(f"superfamily/{superfamily_id}/funfam/{number}", superfamily_id)
     aln = d.get("seed_alignment") if isinstance(d, dict) else None
     if not isinstance(aln, str) or not aln.startswith("# STOCKHOLM 1.0"):
         raise CathError(f"{superfamily_id} FunFam {number}: no Stockholm seed alignment")
-    ac = re.search(r"^#=GF AC (\S+)$", aln, re.M)
-    ver = re.search(r"^#=GF DR CATH: (\S+)$", aln, re.M)
+    acs = re.findall(r"^#=GF AC (\S+)$", aln, re.M)
+    vers = re.findall(r"^#=GF DR CATH: (\S+)$", aln, re.M)
     want = f"{superfamily_id}/FF/{int(number):06d}"
-    if not ac or ac.group(1) != want:
-        raise CathError(f"FunFam accession {ac.group(1) if ac else None!r} is not {want}")
-    return {"funfam_id": want, "built_on_cath": ver.group(1) if ver else None}
+    if acs != [want]:
+        raise CathError(f"FunFam accession {acs} is not [{want!r}]")
+    if len(vers) != 1:
+        raise CathError(f"{want}: expected one '#=GF DR CATH:' version tag, found {vers}")
+    return {"funfam_id": want, "built_on_cath": vers[0]}
 PYEOF
 ```
 
 ## Get the files
 
-The five files total about 98 MB. On 2026-12-15 the server delivered about 230 KB/s, so the
-first run took about 7 minutes; later runs verify and read the cache in about 9 seconds.
+The three files total about 55 MB. On 2026-12-15 the server delivered about 230 KB/s, so the
+first run took about 5 minutes; later runs verify and read the cache in a few seconds.
 
 ```python
 import json, os
@@ -562,27 +551,25 @@ import cath_helper as c
 cath = c.Cath()
 for name in c.PINS:
     meta = json.load(open(os.path.join("cath_v4_4_0", name + ".meta.json")))
-    print(f"{name:50} {meta['size']:>9} bytes  sha256 {meta['sha256'][:16]}")
+    print(f"{name:36} {meta['size']:>9} bytes  sha256 {meta['sha256'][:16]}")
 print(f"{len(cath.names)} named nodes, {len(cath.domains)} classified domains, "
-      f"{len(cath.unclassified)} unclassified, {len(cath.chains)} chopped chains")
+      f"{len(cath.unclassified)} unclassified, {len(cath.by_chain)} chains")
 ```
 
 Output, 2026-12-15:
 
 ```text
-cath-names-v4_4_0.txt                                 402564 bytes  sha256 9a7b68548a4b755c
-cath-domain-list-v4_4_0.txt                         44606235 bytes  sha256 2f87544bb8844ff3
-cath-domain-boundaries-v4_4_0.txt                   30638723 bytes  sha256 0505e9dca6bd364f
-cath-domain-boundaries-seqreschopping-v4_4_0.txt    11777229 bytes  sha256 4201cfe0252a5d6d
-cath-unclassified-list-v4_4_0.txt                   10307584 bytes  sha256 ebf77aa25c76c3ae
-8151 named nodes, 601328 classified domains, 139030 unclassified, 493969 chopped chains
+cath-names-v4_4_0.txt                   402564 bytes  sha256 9a7b68548a4b755c
+cath-domain-list-v4_4_0.txt           44606235 bytes  sha256 2f87544bb8844ff3
+cath-unclassified-list-v4_4_0.txt     10307584 bytes  sha256 ebf77aa25c76c3ae
+8151 named nodes, 601328 classified domains, 139030 unclassified, 494021 chains
 ```
 
 ## Domains on a PDB chain
 
-Pass the PDB id and the **author** chain id. Each domain comes back with its id, status, C.A.T.H
-code, superfamily name and author-numbered segments, plus any fragments the chain has outside
-its domains.
+Pass the PDB id and the **author** chain id. Each domain comes back with its id, status and, if
+classified, its C.A.T.H code and superfamily name. Then ask the API for each classified domain's
+author-numbered boundaries.
 
 ```python
 import cath_helper as c
@@ -592,14 +579,17 @@ cath = c.Cath()
 def span(s):
     return f"{s['start']}{s['start_icode'] or ''}-{s['end']}{s['end_icode'] or ''}"
 
-for pdb_id, chain_id in [("1cns", "A"), ("1igt", "B"), ("1a7l", "A"), ("3u7y", "G"), ("1b7t", "A")]:
-    r = cath.chain(pdb_id, chain_id)
-    for d in r["domains"]:
+for pdb_id, chain_id in [("1bd7", "A"), ("1a7l", "A"), ("1b7t", "A")]:
+    for d in cath.chain(pdb_id, chain_id)["domains"]:
+        if d["status"] == "classified":
+            b = c.domain_boundaries(d["domain_id"])
+            if b["superfamily_id"] != d["cath"]:
+                raise c.CathError(f"{d['domain_id']}: API and file disagree on the superfamily")
+            where = "author " + ", ".join(span(s) for s in b["segments"])
+        else:
+            where = "no per-domain boundaries for unclassified domains"
         name = d.get("superfamily_name") or ("(no name)" if d["cath"] else "")
-        print(f"{d['domain_id']}  {d['status']:12} {d['cath'] or '-':12} {name[:28]:28} "
-              f"author {', '.join(span(s) for s in d['segments'])}")
-    if r["fragments"]:
-        print(f"{r['chain']}   fragments outside domains: {', '.join(span(s) for s in r['fragments'])}")
+        print(f"{d['domain_id']}  {d['status']:12} {d['cath'] or '-':12} {name[:28]:28} {where}")
 
 print(cath.lineage("2.60.40.10"))
 for bad in [("9zzz", "A"), ("4v6x", "Ad")]:
@@ -612,37 +602,28 @@ for bad in [("9zzz", "A"), ("4v6x", "Ad")]:
 Output, 2026-12-15:
 
 ```text
-1cnsA01  classified   1.10.530.10  (no name)                    author 1-87, 146-243
-1cnsA02  classified   3.30.20.10   Endochitinase, domain 2      author 88-145
-1igtB01  classified   2.60.40.10   Immunoglobulins              author 1-114
-1igtB02  classified   2.60.40.10   Immunoglobulins              author 115-236
-1igtB03  classified   2.60.40.10   Immunoglobulins              author 250-360
-1igtB04  classified   2.60.40.10   Immunoglobulins              author 361-474
-1igtB   fragments outside domains: 237-249
+1bd7A01  classified   2.60.20.10   Crystallins                  author 88-172
+1bd7A02  classified   2.60.20.10   Crystallins                  author 1-82
 1a7lA01  classified   3.40.190.10  Periplasmic binding protein- author 5-111, 260-331
 1a7lA02  classified   3.40.190.10  Periplasmic binding protein- author 112-259, 333-383I
-1a7lA   fragments outside domains: 4-4, 332-332
-3u7yG01  classified   2.170.40.20  Human immunodeficiency virus author 44-124, 198-492
-1b7tA01  unclassified -                                         author 5-16, 79-212, 663-695
+1b7tA01  unclassified -                                         no per-domain boundaries for unclassified domains
 1b7tA02  classified   2.30.30.360  Myosin S1 fragment, N-termin author 27-78
-1b7tA03  unclassified -                                         author 213-461, 601-624
+1b7tA03  unclassified -                                         no per-domain boundaries for unclassified domains
 1b7tA04  classified   1.20.58.530  (no name)                    author 462-600, 643-662
-1b7tA05  unclassified -                                         author 704-774
-1b7tA   fragments outside domains: 775-835
+1b7tA05  unclassified -                                         no per-domain boundaries for unclassified domains
 [('2', 'Mainly Beta'), ('2.60', 'Sandwich'), ('2.60.40', 'Immunoglobulin-like'), ('2.60.40.10', 'Immunoglobulins')]
-NotFound 9zzzA is not in the CATH v4_4_0 boundaries file
+NotFound 9zzzA has no domain in the CATH v4_4_0 domain or unclassified lists
 CathError chain 'Ad': CATH chain names hold one character, so a multi-character author chain cannot be in these files
 ```
 
-`1a7lA02` ends at author residue 383I: an insertion code on a domain boundary. `1b7tA` has two
-classified domains between three unclassified ones; domain numbers do not follow classification
-status.
+`1bd7A01` is author 88–172 and `1bd7A02` is 1–82: domain numbers do not follow residue order.
+`1a7lA02` is discontinuous and ends at author residue 383I, an insertion code on a domain
+boundary. `1b7tA` has two classified domains among three unclassified ones.
 
 ## Residues of a domain
 
 CATH's per-domain residue list, from the API, is the only safe way to say which residues a
 domain contains. Each residue comes back as (author number, insertion code, seqres, amino acid).
-Check the API's superfamily against the pinned file, since the API serves the same release.
 
 ```python
 import cath_helper as c
@@ -653,6 +634,8 @@ res = r["residues"]
 print(r["domain_id"], r["superfamily_id"], "file says", cath.domains["1igtB01"]["cath"])
 print(len(res), "residues; first", res[0], "last", res[-1])
 print("inserted residues:", " ".join(f"{n}{i}" for n, i, _, _ in res if i))
+r = c.domain_residues("1a7lA02")
+print("1a7lA02:", len(r["residues"]), "residues,", sum(1 for x in r["residues"] if x[0] is None), "without coordinates")
 ```
 
 Output, 2026-12-15:
@@ -661,6 +644,7 @@ Output, 2026-12-15:
 1igtB01 2.60.40.10 file says 2.60.40.10
 119 residues; first (1, None, 1, 'E') last (114, None, 119, 'A')
 inserted residues: 52A 82A 82B 82C 100H 100I 100J 100K
+1a7lA02: 205 residues, 6 without coordinates
 ```
 
 ## Superfamilies and FunFams
@@ -696,9 +680,9 @@ NotFound: CATH v4_4_0 has no record 9.99.99.99
   (`auth_asym_id`), and compare residues as (author number, insertion code) pairs
   (`auth_seq_id`, `pdbx_PDB_ins_code`). Never join a CATH chain to a label chain id: in `1TUP`,
   author chain A is label chain C.
-- **To UniProt (`uniprot`).** CATH files carry no UniProt positions. SIFTS, from PDBe, maps
-  author residues to UniProt residue by residue. Map each residue of `domain_residues` through
-  it; do not shift a whole range by an offset, because insertions and gaps break the offset.
+- **To UniProt (`uniprot`).** CATH carries no UniProt positions. SIFTS, from PDBe, maps author
+  residues to UniProt residue by residue. Map each residue of `domain_residues` through it; do not
+  shift a whole range by an offset, because insertions and gaps break the offset.
 - **To AlphaFold models (`alphafold`).** These files cover experimental structures only. Domains
   on predicted models come from TED, which classifies them against CATH.
 - **Across releases.** Superfamily assignments change between CATH releases. Never mix files or
@@ -706,21 +690,20 @@ NotFound: CATH v4_4_0 has no record 9.99.99.99
 
 ## Try it
 
-Self-contained: it makes its own directory, writes the helper, downloads three of the pinned
-files (about 43 MB), and checks durable facts
-of release v4.4.0 against them and against the API. It then feeds each guard a stubbed bad
-reply, download or row, so a broken guard fails here.
+Self-contained: it makes its own directory, writes the helper, downloads the three pinned files
+(about 55 MB), and checks durable facts of release v4.4.0 against them and against the API. It
+then feeds each guard a stubbed bad reply, download or row, so a broken guard fails here.
 
 Invariants for release v4.4.0:
 
 - 8,151 named nodes; `2.60.40.10` is Immunoglobulins; class 6 is "Special" and node 6.1 does not
   exist;
-- 493,969 chopped chains, every one of which pairs with its named domain ids;
-- `1igtB` has domains 01 to 04 and a 13-residue fragment at author 237–249;
-- `1cnsA01` is author 1–87 plus 146–243; `1a7lA02` ends at 383I; `3u7yG`'s single domain is
-  named `01`;
-- `1igtB01` holds 119 residues, including 52A and 82C;
-- FunFam `1.10.8.10/FF/000001` records CATH v4.3.
+- 601,328 classified domains, and the `1igtB01` row parses to its exact values; 139,030
+  unclassified ids;
+- `1b7tA` lists five domains, `02` and `04` classified;
+- `1bd7A01` is author 88–172 and `1bd7A02` is 1–82; `1a7lA02` ends at 383I;
+- `1igtB01` holds 119 residues from E1 to A114, including 52A and 82C;
+- the two FunFams checked record CATH v4.3.
 
 Observed and allowed to move: the number of FunFams in 1.10.8.10 (371 on 2026-12-15; the check
 asks for at least 300).
@@ -732,25 +715,22 @@ cat > cath_helper.py <<'PYEOF'
 
 Standard library only. Data: CATH, CC BY 4.0 (Sillitoe et al.). See the skill page.
 """
-import hashlib, http.client, json, os, re, tempfile, time, urllib.error, urllib.request
+import hashlib, http.client, json, math, os, re, tempfile, time, urllib.error, urllib.request
 
 RELEASE = "v4_4_0"
 FILES = f"https://download.cathdb.info/cath/releases/all-releases/{RELEASE}/cath-classification-data/"
 API = f"https://www.cathdb.info/version/{RELEASE}/api/rest/"
 UA = "heurekaskills-cath/1.0"
 
-# name: (bytes, sha256) measured on 2026-12-15; CATH publishes no checksums.
+# name: (url, bytes, sha256, minimum rows) measured on 2026-12-15; CATH publishes no checksums.
 PINS = {
-    "cath-names-v4_4_0.txt": (402564, "9a7b68548a4b755ceda673cfcaba3f19733e1d571f6fafca34e54f62675cdd3a"),
-    "cath-domain-list-v4_4_0.txt": (44606235, "2f87544bb8844ff37ad1d9348dfe0a23a7c9e4837e0d207733935148e088cc81"),
-    "cath-domain-boundaries-v4_4_0.txt": (30638723, "0505e9dca6bd364fe7be9e8ed37df345a9e36e3eebf7a31c44dda155d1ca34da"),
-    "cath-domain-boundaries-seqreschopping-v4_4_0.txt": (11777229, "4201cfe0252a5d6db144f781e30b90a6c0ba7ad6ec860b64b80ec8b41ef80851"),
-    "cath-unclassified-list-v4_4_0.txt": (10307584, "ebf77aa25c76c3ae2bed3114437ea73f8cae53de62b374547947ebc8022df2f3"),
+    "cath-names-v4_4_0.txt": (FILES + "cath-names-v4_4_0.txt", 402564,
+        "9a7b68548a4b755ceda673cfcaba3f19733e1d571f6fafca34e54f62675cdd3a", 6000),
+    "cath-domain-list-v4_4_0.txt": (FILES + "cath-domain-list-v4_4_0.txt", 44606235,
+        "2f87544bb8844ff37ad1d9348dfe0a23a7c9e4837e0d207733935148e088cc81", 600000),
+    "cath-unclassified-list-v4_4_0.txt": (FILES + "cath-unclassified-list-v4_4_0.txt", 10307584,
+        "ebf77aa25c76c3ae2bed3114437ea73f8cae53de62b374547947ebc8022df2f3", 130000),
 }
-MIN_ROWS = {"cath-names-v4_4_0.txt": 6000, "cath-domain-list-v4_4_0.txt": 600000,
-            "cath-domain-boundaries-v4_4_0.txt": 450000,
-            "cath-domain-boundaries-seqreschopping-v4_4_0.txt": 700000,
-            "cath-unclassified-list-v4_4_0.txt": 130000}
 
 
 class CathError(Exception):
@@ -764,7 +744,7 @@ class NotFound(CathError):
 def _get(url, limit):
     """GET with retries; return (status, content_type, headers, body). Body never exceeds limit."""
     last = None
-    for attempt in range(3):
+    for attempt in range(5):
         try:
             req = urllib.request.Request(url, headers={"User-Agent": UA, "Accept": "application/json"})
             try:
@@ -787,17 +767,18 @@ def _get(url, limit):
                 body = b"".join(chunks)
                 if declared is not None and int(declared) != len(body):
                     raise http.client.IncompleteRead(body, int(declared) - len(body))
-                if status >= 500:
-                    raise CathError(f"{url}: HTTP {status}")
+                if status == 429 or status >= 500:
+                    wait = resp.headers.get("Retry-After")
+                    raise CathError(f"{url}: HTTP {status}" + (f" (Retry-After {wait})" if wait else ""))
                 return status, ctype, resp.headers, body
         except (http.client.HTTPException, OSError, CathError) as e:
             last = e
-            time.sleep(2 * (attempt + 1))
-    raise CathError(f"{url}: failed after 3 attempts: {last}")
+            time.sleep(min(60, 5 * 2 ** attempt))
+    raise CathError(f"{url}: failed after 5 attempts: {last}")
 
 
 def _verified_bytes(path, name):
-    size, sha = PINS[name]
+    _, size, sha, _ = PINS[name]
     with open(path, "rb") as fh:
         data = fh.read(size + 1)
     if len(data) != size or hashlib.sha256(data).hexdigest() != sha:
@@ -814,11 +795,10 @@ def fetch(name, cache_dir="cath_v4_4_0"):
     """
     if name not in PINS:
         raise CathError(f"{name} is not a pinned {RELEASE} file")
-    size, sha = PINS[name]
+    url, size, sha, _ = PINS[name]
     os.makedirs(cache_dir, exist_ok=True)
     path = os.path.join(cache_dir, name)
     meta = path + ".meta.json"
-    url = FILES + name
     data = _verified_bytes(path, name) if os.path.exists(path) else None
     last_modified = None
     if data is None:
@@ -855,20 +835,25 @@ def _lines(data, name):
         text = data.decode("utf-8")
     except UnicodeDecodeError as e:
         raise CathError(f"{name}: not UTF-8: {e}") from None
-    # The seqres chopping file has no header; its sha256 pin is what ties it to the release.
-    if name != "cath-domain-boundaries-seqreschopping-v4_4_0.txt" and \
-            f"# CATH VERSION: {RELEASE.replace('_', '.')}" not in text[:2000]:
+    if f"# CATH VERSION: {RELEASE.replace('_', '.')}" not in text[:2000]:
         raise CathError(f"{name}: header does not name CATH {RELEASE}")
     rows = [ln for ln in text.splitlines() if ln and not ln.startswith("#")]
-    if len(rows) < MIN_ROWS[name]:
+    if len(rows) < PINS[name][3]:
         raise CathError(f"{name}: only {len(rows)} rows")
     return rows
 
 
 NODE = re.compile(r"^[1-9]\d*(\.\d+){0,3}$")
+SUPERFAMILY = re.compile(r"^[1-9]\d*\.\d+\.\d+\.\d+$")
 DOMAIN = re.compile(r"^[0-9][a-z0-9]{3}[A-Za-z0-9]\d{2}$")
-CHAIN = re.compile(r"^[0-9][a-z0-9]{3}[A-Za-z0-9]$")
-RESNUM = re.compile(r"^-?\d+$")
+PDBRES = re.compile(r"^(-?\d+)([A-Za-z]?)$")
+
+
+def _res(tok, where):
+    m = PDBRES.match(tok)
+    if not m:
+        raise CathError(f"{where}: bad PDB residue identifier {tok!r}")
+    return int(m.group(1)), m.group(2) or None
 
 
 def parse_names(data):
@@ -888,82 +873,26 @@ def parse_names(data):
 
 
 def parse_domain_list(data):
-    """Domain id -> classification. 'cath' is the C.A.T.H superfamily code."""
+    """Domain id -> classification. 'cath' is the C.A.T.H superfamily code.
+
+    Resolution 999.000 means NMR and 1000.000 an obsolete PDB entry; both become None with a note.
+    Any other value must be a finite positive number of Angstroms.
+    """
     out = {}
     for ln in _lines(data, "cath-domain-list-v4_4_0.txt"):
         t = ln.split()
-        if len(t) != 12 or not DOMAIN.match(t[0]) or not all(x.isdigit() for x in t[1:11]):
+        if len(t) != 12 or not DOMAIN.match(t[0]) or not all(x.isdigit() for x in t[1:11]) \
+                or not re.match(r"^\d+\.\d+$", t[11]):
             raise CathError(f"domain list: malformed row {ln!r}")
+        res = float(t[11])
+        if not math.isfinite(res) or res <= 0:
+            raise CathError(f"domain list: resolution {t[11]!r} in {ln!r}")
         if t[0] in out:
             raise CathError(f"domain list: {t[0]} listed twice")
-        res = float(t[11])
         out[t[0]] = {"cath": ".".join(t[1:5]), "s35": int(t[5]), "s60": int(t[6]), "s95": int(t[7]),
                      "s100": int(t[8]), "s100_count": int(t[9]), "length": int(t[10]),
                      "resolution": None if res in (999.0, 1000.0) else res,
                      "resolution_note": {999.0: "NMR", 1000.0: "obsolete PDB entry"}.get(res)}
-    return out
-
-
-def _segment(tok, chain_char, ln):
-    c1, s, i1, c2, e, i2 = tok
-    if c1 != chain_char or c2 != chain_char or not RESNUM.match(s) or not RESNUM.match(e):
-        raise CathError(f"boundaries: malformed segment {tok} in {ln!r}")
-    for ic in (i1, i2):
-        if not (ic == "-" or re.match(r"^[A-Za-z]$", ic)):
-            raise CathError(f"boundaries: bad insertion code {ic!r} in {ln!r}")
-    return {"start": int(s), "start_icode": None if i1 == "-" else i1,
-            "end": int(e), "end_icode": None if i2 == "-" else i2}
-
-
-def parse_boundaries(data):
-    """Chain name (5 chars) -> {'domains': [[segment, ...], ...], 'fragments': [segment, ...]}.
-
-    Segments are in PDB author numbering with insertion codes, exactly as CATH gives them.
-    """
-    out = {}
-    for ln in _lines(data, "cath-domain-boundaries-v4_4_0.txt"):
-        t = ln.split()
-        if len(t) < 3 or not CHAIN.match(t[0]) or not re.match(r"^D\d\d$", t[1]) or not re.match(r"^F\d\d$", t[2]):
-            raise CathError(f"boundaries: malformed row {ln!r}")
-        name, nd, nf, i = t[0], int(t[1][1:]), int(t[2][1:]), 3
-        cc = name[4]
-        domains, frags = [], []
-        try:
-            for _ in range(nd):
-                ns = int(t[i]); i += 1
-                if ns < 1:
-                    raise CathError(f"boundaries: domain with {ns} segments in {ln!r}")
-                domains.append([_segment(t[i + 6 * k:i + 6 * k + 6], cc, ln) for k in range(ns)])
-                i += 6 * ns
-            for _ in range(nf):
-                seg = _segment(t[i:i + 6], cc, ln)
-                if not re.match(r"^\(\d+\)$", t[i + 6]):
-                    raise CathError(f"boundaries: bad fragment length in {ln!r}")
-                seg["residues"] = int(t[i + 6][1:-1])
-                frags.append(seg); i += 7
-        except (IndexError, ValueError) as e:
-            raise CathError(f"boundaries: malformed row {ln!r}: {e}") from None
-        if i != len(t) or nd < 1:
-            raise CathError(f"boundaries: row does not match its D/F counts: {ln!r}")
-        if name in out:
-            raise CathError(f"boundaries: chain {name} listed twice")
-        out[name] = {"domains": domains, "fragments": frags}
-    return out
-
-
-def parse_seqres_chopping(data):
-    """Chain name -> sorted [(domain id, [(start, end), ...]), ...] in CATH seqres numbering."""
-    out = {}
-    for ln in _lines(data, "cath-domain-boundaries-seqreschopping-v4_4_0.txt"):
-        t = ln.split("\t")
-        if len(t) != 2 or not DOMAIN.match(t[0]) or not re.match(r"^\d+-\d+(,\d+-\d+)*$", t[1]):
-            raise CathError(f"seqres chopping: malformed row {ln!r}")
-        ranges = [tuple(int(x) for x in r.split("-")) for r in t[1].split(",")]
-        out.setdefault(t[0][:5], []).append((t[0], ranges))
-    for ch, ids in out.items():
-        ids.sort()
-        if len({d for d, _ in ids}) != len(ids):
-            raise CathError(f"seqres chopping: a domain of {ch} is listed twice")
     return out
 
 
@@ -982,37 +911,30 @@ def parse_unclassified(data):
     return out
 
 
-def pair(name, chains, seqres):
-    """(boundaries record, [(domain id, author segments, seqres ranges), ...]) for one chain.
-
-    Domain ids come from the seqres chopping file, which names them; the author-numbered
-    segments come from the boundaries file, in the same order. They are paired only when the
-    domain count and every domain's segment count agree (true for all 493,969 v4.4.0 chains).
-    """
-    if name not in chains:
-        raise NotFound(f"{name} is not in the CATH {RELEASE} boundaries file")
-    rec, ids = chains[name], seqres.get(name, [])
-    if len(ids) != len(rec["domains"]) or any(len(r) != len(s) for (_, r), s in zip(ids, rec["domains"])):
-        raise CathError(f"{name}: boundaries and seqres chopping files disagree; cannot pair domains")
-    return rec, [(did, segs, sr) for (did, sr), segs in zip(ids, rec["domains"])]
+def check_consistency(domains, unclassified):
+    """An id in both lists is an error, never one or the other."""
+    both = unclassified & set(domains)
+    if both:
+        raise CathError(f"{len(both)} ids are both classified and unclassified, e.g. {sorted(both)[:3]}")
 
 
 class Cath:
-    """The five pinned v4.4.0 files, each verified against its pin, then parsed once."""
+    """The three pinned v4.4.0 files, each verified against its pin, then parsed once."""
 
     def __init__(self, cache_dir="cath_v4_4_0"):
         self.names = parse_names(fetch("cath-names-v4_4_0.txt", cache_dir))
         self.domains = parse_domain_list(fetch("cath-domain-list-v4_4_0.txt", cache_dir))
-        self.chains = parse_boundaries(fetch("cath-domain-boundaries-v4_4_0.txt", cache_dir))
-        self.seqres = parse_seqres_chopping(fetch("cath-domain-boundaries-seqreschopping-v4_4_0.txt", cache_dir))
         self.unclassified = parse_unclassified(fetch("cath-unclassified-list-v4_4_0.txt", cache_dir))
+        check_consistency(self.domains, self.unclassified)
+        self.by_chain = {}
+        for did in list(self.domains) + list(self.unclassified):
+            self.by_chain.setdefault(did[:5], []).append(did)
 
     def lineage(self, code):
         """(node, name) for the C, A, T and H levels of a superfamily code such as '2.60.40.10'."""
-        parts = code.split(".")
-        if len(parts) != 4 or not NODE.match(code):
+        if not SUPERFAMILY.match(code):
             raise CathError(f"{code!r} is not a C.A.T.H code")
-        out = []
+        parts, out = code.split("."), []
         for k in range(1, 5):
             node = ".".join(parts[:k])
             if node not in self.names:
@@ -1021,30 +943,33 @@ class Cath:
         return out
 
     def chain(self, pdb_id, chain_id):
-        """Domains CATH v4.4.0 assigns to one PDB chain (author chain id, case-sensitive)."""
+        """Domain ids and classification CATH v4.4.0 lists for one PDB chain (author chain id).
+
+        No v4.4.0 file names each domain together with its author-numbered boundaries, so this
+        returns ids and classification only; take a classified domain's boundaries from
+        domain_boundaries(). The API has no record for unclassified domains.
+        """
         if not re.match(r"^[0-9][A-Za-z0-9]{3}$", pdb_id):
             raise CathError(f"{pdb_id!r} is not a 4-character PDB id")
         if not re.match(r"^[A-Za-z0-9]$", chain_id):
             raise CathError(f"chain {chain_id!r}: CATH chain names hold one character, so a "
                             "multi-character author chain cannot be in these files")
         name = pdb_id.lower() + chain_id
-        rec, paired = pair(name, self.chains, self.seqres)
+        if name not in self.by_chain:
+            raise NotFound(f"{name} has no domain in the CATH {RELEASE} domain or unclassified lists")
         out = []
-        for did, segs, sranges in paired:
-            d = {"domain_id": did, "segments": segs, "seqres_ranges": sranges}
+        for did in sorted(self.by_chain[name]):
             if did in self.domains:
-                d.update(self.domains[did], status="classified",
+                d = dict(self.domains[did], domain_id=did, status="classified",
                          superfamily_name=self.names.get(self.domains[did]["cath"], (None, None))[1])
-            elif did in self.unclassified:
-                d.update(status="unclassified", cath=None)
-            else:  # chopped, but in neither list; v4.4.0 has a handful of these
-                d.update(status="unlisted", cath=None)
+            else:
+                d = {"domain_id": did, "status": "unclassified", "cath": None}
             out.append(d)
-        return {"chain": name, "domains": out, "fragments": rec["fragments"]}
+        return {"chain": name, "domains": out}
 
     def members(self, code):
         """Classified domain ids in one superfamily, sorted."""
-        if not NODE.match(code) or code.count(".") != 3:
+        if not SUPERFAMILY.match(code):
             raise CathError(f"{code!r} is not a C.A.T.H code")
         if code not in self.names:
             raise NotFound(f"{code} is not a CATH {RELEASE} superfamily")
@@ -1073,39 +998,68 @@ def api(path, want_id):
         raise CathError(f"{path}: not JSON: {e}") from None
     if not isinstance(obj, dict) or "success" not in obj:
         raise CathError(f"{path}: unexpected reply shape")
-    if status == 400 and obj["success"] is False:
-        msgs = obj.get("messages")
+    if status == 400 and obj["success"] is False and set(obj) == {"success", "messages"}:
+        msgs = obj["messages"]
         if (isinstance(msgs, list) and len(msgs) == 1 and isinstance(msgs[0], str)
-                and msgs[0].startswith(f"No object found for id '{want_id}' ")):
+                and re.fullmatch(rf"No object found for id '{re.escape(want_id)}' at /\S+\.pm line \d+\.", msgs[0])):
             raise NotFound(f"CATH {RELEASE} has no record {want_id}")
     if status != 200 or obj["success"] is not True or "data" not in obj:
         raise CathError(f"{path}: HTTP {status}: {str(obj)[:300]}")
     return obj["data"]
 
 
-PDBRES = re.compile(r"^(-?\d+)([A-Za-z]?)$")
-
-
-def domain_residues(domain_id):
-    """CATH's own residue list for a domain: (author number, insertion code or None, seqres, aa)."""
+def _summary(domain_id):
     if not DOMAIN.match(domain_id):
         raise CathError(f"{domain_id!r} is not a CATH domain id")
     d = api(f"domain_summary/{domain_id}", domain_id)
     if not isinstance(d, dict) or d.get("domain_id") != domain_id:
         raise CathError(f"domain_summary returned {d.get('domain_id') if isinstance(d, dict) else d!r}, not {domain_id}")
+    if not isinstance(d.get("superfamily_id"), str) or not SUPERFAMILY.match(d["superfamily_id"]):
+        raise CathError(f"{domain_id}: summary has no valid superfamily_id")
+    return d
+
+
+def domain_boundaries(domain_id):
+    """Author-numbered segments of a classified domain, from the API's own pdb_segments."""
+    d = _summary(domain_id)
+    segs = d.get("pdb_segments")
+    if not isinstance(segs, list) or not segs:
+        raise CathError(f"{domain_id}: no pdb_segments")
+    out = []
+    for s in segs:
+        if not isinstance(s, dict) or s.get("pdb_code") != domain_id[:4] or s.get("chain_code") != domain_id[4]:
+            raise CathError(f"{domain_id}: segment {s!r} is on another entry or chain")
+        (a, ai), (b, bi) = _res(str(s.get("start")), domain_id), _res(str(s.get("stop")), domain_id)
+        out.append({"start": a, "start_icode": ai, "end": b, "end_icode": bi})
+    return {"domain_id": domain_id, "superfamily_id": d["superfamily_id"], "segments": out}
+
+
+def domain_residues(domain_id):
+    """CATH's residue list for a classified domain: (author number, insertion code, seqres, aa).
+
+    Residues with no coordinates come back with author number and insertion code None; the
+    residues that have them must number exactly atom_length.
+    """
+    d = _summary(domain_id)
     res = d.get("residues")
-    if not isinstance(res, list) or not res or len(res) != d.get("atom_length"):
-        raise CathError(f"{domain_id}: residue list does not match atom_length")
+    if not isinstance(res, list) or not res or not isinstance(d.get("atom_length"), int):
+        raise CathError(f"{domain_id}: no residue list")
     out = []
     for r in res:
-        m = PDBRES.match(str(r.get("pdbres", "")))
-        if not m or not isinstance(r.get("seqres"), int) or not isinstance(r.get("aa"), str):
+        if not isinstance(r, dict) or not isinstance(r.get("seqres"), int) or not isinstance(r.get("aa"), str):
             raise CathError(f"{domain_id}: malformed residue {r!r}")
-        out.append((int(m.group(1)), m.group(2) or None, r["seqres"], r["aa"]))
-    if len({(n, i) for n, i, _, _ in out}) != len(out) or any(b[2] <= a[2] for a, b in zip(out, out[1:])):
+        if r.get("pdbres") is None:
+            out.append((None, None, r["seqres"], r["aa"]))
+        else:
+            n, i = _res(str(r["pdbres"]), domain_id)
+            out.append((n, i, r["seqres"], r["aa"]))
+    observed = [(n, i) for n, i, _, _ in out if n is not None]
+    if len(observed) != d["atom_length"]:
+        raise CathError(f"{domain_id}: {len(observed)} residues with coordinates, atom_length {d['atom_length']}")
+    if len(set(observed)) != len(observed) or any(b[2] <= a[2] for a, b in zip(out, out[1:])):
         raise CathError(f"{domain_id}: residues repeat or are out of order")
-    return {"domain_id": domain_id, "superfamily_id": d.get("superfamily_id"),
-            "cath_id": d.get("cath_id"), "funfam_number": d.get("funfam_number"), "residues": out}
+    return {"domain_id": domain_id, "superfamily_id": d["superfamily_id"],
+            "funfam_number": d.get("funfam_number"), "residues": out}
 
 
 def funfams(superfamily_id):
@@ -1114,7 +1068,7 @@ def funfams(superfamily_id):
     The FunFam endpoint answers an unknown superfamily with success and an empty list, so the
     superfamily is confirmed first; only then does [] mean 'no FunFams'.
     """
-    if not NODE.match(superfamily_id) or superfamily_id.count(".") != 3:
+    if not SUPERFAMILY.match(superfamily_id):
         raise CathError(f"{superfamily_id!r} is not a C.A.T.H code")
     sf = api(f"superfamily/{superfamily_id}", superfamily_id)
     if not isinstance(sf, dict) or sf.get("cath_id") != superfamily_id:
@@ -1137,22 +1091,24 @@ def funfams(superfamily_id):
 
 
 def funfam_built_on(superfamily_id, number):
-    """The FunFam's own accession and the CATH version its seed alignment records."""
+    """A FunFam's accession and the CATH version its seed alignment records (exactly one tag)."""
     d = api(f"superfamily/{superfamily_id}/funfam/{number}", superfamily_id)
     aln = d.get("seed_alignment") if isinstance(d, dict) else None
     if not isinstance(aln, str) or not aln.startswith("# STOCKHOLM 1.0"):
         raise CathError(f"{superfamily_id} FunFam {number}: no Stockholm seed alignment")
-    ac = re.search(r"^#=GF AC (\S+)$", aln, re.M)
-    ver = re.search(r"^#=GF DR CATH: (\S+)$", aln, re.M)
+    acs = re.findall(r"^#=GF AC (\S+)$", aln, re.M)
+    vers = re.findall(r"^#=GF DR CATH: (\S+)$", aln, re.M)
     want = f"{superfamily_id}/FF/{int(number):06d}"
-    if not ac or ac.group(1) != want:
-        raise CathError(f"FunFam accession {ac.group(1) if ac else None!r} is not {want}")
-    return {"funfam_id": want, "built_on_cath": ver.group(1) if ver else None}
+    if acs != [want]:
+        raise CathError(f"FunFam accession {acs} is not [{want!r}]")
+    if len(vers) != 1:
+        raise CathError(f"{want}: expected one '#=GF DR CATH:' version tag, found {vers}")
+    return {"funfam_id": want, "built_on_cath": vers[0]}
 PYEOF
 cat > tryit.py <<'PYEOF'
 import os, sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import json, os, urllib.request
+import json, urllib.request
 import cath_helper as c
 
 def ok(cond, what):
@@ -1172,141 +1128,168 @@ def raises(kind, fn, what):
         raise SystemExit(f"FAIL: {what}: raised {type(e).__name__}: {e}")
     raise SystemExit(f"FAIL: {what}: nothing raised")
 
-# ---- live: three pinned files (about 43 MB) ----
-names = c.parse_names(c.fetch("cath-names-v4_4_0.txt"))
-ok(len(names) == 8151 and names["2.60.40.10"] == ("4unuA00", "Immunoglobulins"), "names file: 8151 nodes, 2.60.40.10 is Immunoglobulins")
-ok(names["6"][1] == "Special" and "6.1" not in names, "class 6 is 'Special'; 6.1 (the unclassified placeholder) is not a node")
+# ---- live: the three pinned files (about 55 MB) ----
+cath = c.Cath()
+ok(len(cath.names) == 8151 and cath.names["2.60.40.10"] == ("4unuA00", "Immunoglobulins"), "names: 8151 nodes, 2.60.40.10 is Immunoglobulins")
+ok(cath.names["6"][1] == "Special" and "6.1" not in cath.names, "class 6 is 'Special'; 6.1 (the unclassified placeholder) is not a node")
+ok(cath.lineage("2.60.40.10") == [("2", "Mainly Beta"), ("2.60", "Sandwich"), ("2.60.40", "Immunoglobulin-like"), ("2.60.40.10", "Immunoglobulins")],
+   "lineage of 2.60.40.10")
+ok(len(cath.domains) == 601328 and cath.domains["1igtB01"] == {"cath": "2.60.40.10", "s35": 12, "s60": 8, "s95": 28, "s100": 1,
+   "s100_count": 1, "length": 119, "resolution": 2.8, "resolution_note": None}, "domain list: 601,328 domains; the 1igtB01 row parses exactly")
+ok(cath.domains["1go5A00"]["resolution"] is None and cath.domains["1go5A00"]["resolution_note"] == "NMR", "999.000 is read as NMR, not a resolution")
+ok(len(cath.unclassified) == 139030 and "1b7tA01" in cath.unclassified and "7kfrA00" in cath.unclassified,
+   "unclassified list: 139,030 ids, including 7kfrA00 whose columns run together")
+ok([(d["domain_id"], d["status"], d["cath"]) for d in cath.chain("1b7t", "A")["domains"]] ==
+   [("1b7tA01", "unclassified", None), ("1b7tA02", "classified", "2.30.30.360"), ("1b7tA03", "unclassified", None),
+    ("1b7tA04", "classified", "1.20.58.530"), ("1b7tA05", "unclassified", None)], "1b7tA: five domains, two classified")
+raises(c.NotFound, lambda: cath.chain("9zzz", "A"), "a chain in neither list is NotFound")
+raises(c.CathError, lambda: cath.chain("4v6x", "Ad"), "a two-character chain id is refused")
 meta = json.load(open("cath_v4_4_0/cath-names-v4_4_0.txt.meta.json"))
-ok(meta["sha256"] == c.PINS["cath-names-v4_4_0.txt"][1] and meta["release"] == "v4_4_0", "sidecar records the pinned sha256 and release")
-chains = c.parse_boundaries(c.fetch("cath-domain-boundaries-v4_4_0.txt"))
-seqres = c.parse_seqres_chopping(c.fetch("cath-domain-boundaries-seqreschopping-v4_4_0.txt"))
-ok(len(chains) == 493969, "493,969 chopped chains")
-for name in chains:
-    c.pair(name, chains, seqres)
-ok(True, "every chain's author segments pair with its named domain ids")
-_, igt = c.pair("1igtB", chains, seqres)
-ok([d for d, _, _ in igt] == ["1igtB01", "1igtB02", "1igtB03", "1igtB04"], "1igtB has domains 01-04")
-ok(chains["1igtB"]["fragments"] == [{"start": 237, "start_icode": None, "end": 249, "end_icode": None, "residues": 13}],
-   "1igtB: author 237-249 is an excluded 13-residue fragment")
-_, cns = c.pair("1cnsA", chains, seqres)
-ok([(s["start"], s["end"]) for s in cns[0][1]] == [(1, 87), (146, 243)], "1cnsA01 is discontinuous: author 1-87 and 146-243")
-_, a7l = c.pair("1a7lA", chains, seqres)
-ok(a7l[1][1][1] == {"start": 333, "start_icode": None, "end": 383, "end_icode": "I"}, "1a7lA02 ends at author 383I")
-_, u7y = c.pair("3u7yG", chains, seqres)
-ok([d for d, _, _ in u7y] == ["3u7yG01"], "3u7yG: one domain named 01, not 00 (ids are read, never derived)")
-raises(c.NotFound, lambda: c.pair("9zzzA", chains, seqres), "a chain not in the release is NotFound")
+ok(meta["sha256"] == c.PINS["cath-names-v4_4_0.txt"][2] and meta["release"] == "v4_4_0", "sidecar records the pinned sha256 and release")
 
 # ---- live: the REST API ----
+seg = lambda d: [(s["start"], s["start_icode"], s["end"], s["end_icode"]) for s in c.domain_boundaries(d)["segments"]]
+ok(seg("1bd7A01") == [(88, None, 172, None)] and seg("1bd7A02") == [(1, None, 82, None)],
+   "1bd7A01 is author 88-172 and 1bd7A02 is 1-82: domain order is not residue order")
+ok(seg("1a7lA02") == [(112, None, 259, None), (333, None, 383, "I")], "1a7lA02 ends at author 383I")
+raises(c.NotFound, lambda: c.domain_boundaries("1b7tA01"), "the API has no record for an unclassified domain")
 r = c.domain_residues("1igtB01")
-ok(len(r["residues"]) == 119 and r["superfamily_id"] == "2.60.40.10", "1igtB01: author 1-114 holds 119 residues, superfamily 2.60.40.10")
+ok(len(r["residues"]) == 119 and r["residues"][0] == (1, None, 1, "E") and r["residues"][-1] == (114, None, 119, "A")
+   and r["superfamily_id"] == "2.60.40.10", "1igtB01: author 1-114, 119 residues, first E1 and last A114")
 ok((52, "A", 53, "N") in r["residues"] and (82, "C", 86, "L") in r["residues"], "1igtB01 includes inserted residues 52A and 82C")
+r = c.domain_residues("1a7lA02")
+ok(len(r["residues"]) == 205 and sum(1 for x in r["residues"] if x[0] is None) == 6, "1a7lA02: 205 residues, 6 without coordinates")
 raises(c.NotFound, lambda: c.domain_residues("9zzzA01"), "an unknown domain is NotFound")
 ff = c.funfams("1.10.8.10")
 ok(len(ff) >= 300 and ff[0]["funfam_id"] == "1.10.8.10/FF/000001", "1.10.8.10 lists FunFams starting at 1.10.8.10/FF/000001")
-ok(c.funfam_built_on("1.10.8.10", 1) == {"funfam_id": "1.10.8.10/FF/000001", "built_on_cath": "v4.3"},
-   "the FunFam's seed alignment says it was built on CATH v4.3")
+ok(c.funfam_built_on("1.10.8.10", 1)["built_on_cath"] == "v4.3" and c.funfam_built_on("2.60.40.10", 1129)["built_on_cath"] == "v4.3",
+   "the two FunFams checked record CATH v4.3 in their seed alignments")
 raises(c.NotFound, lambda: c.funfams("9.99.99.99"), "an unknown superfamily is NotFound, not an empty FunFam list")
 
 # ---- stubbed failures ----
 real_get = c._get
 def stub(status, body, ctype="application/json"):
     c._get = lambda url, limit: (status, ctype, {}, body if isinstance(body, bytes) else json.dumps(body).encode())
+def summary(**kw):
+    base = {"domain_id": "1abcA01", "superfamily_id": "1.10.8.10", "atom_length": 1,
+            "residues": [{"pdbres": "1", "seqres": 1, "aa": "A"}],
+            "pdb_segments": [{"pdb_code": "1abc", "chain_code": "A", "start": "1", "stop": "9"}]}
+    base.update(kw)
+    stub(200, {"success": True, "data": base})
 try:
     stub(200, {"success": True, "data": {"cath_id": "1.10.8.10"}}, "text/html")
     raises(c.CathError, lambda: c.api("superfamily/1.10.8.10", "1.10.8.10"), "JSON served as text/html is refused")
     stub(404, b"<html>Page not found</html>", "text/html")
     raises(c.CathError, lambda: c.api("domain_summary/1abcA01", "1abcA01"), "an HTML 404 is an error, not NotFound")
-    stub(400, {"success": False, "messages": ["No object found for id '2abcA01' at x line 1."]})
+    stub(400, {"success": False, "messages": ["No object found for id '2abcA01' at /x/y.pm line 1."]})
     raises(c.CathError, lambda: c.api("domain_summary/1abcA01", "1abcA01"), "a not-found reply naming another id is an error")
+    stub(400, {"success": False, "messages": ["No object found for id '1abcA01' because the backend timed out"]})
+    raises(c.CathError, lambda: c.api("domain_summary/1abcA01", "1abcA01"), "a not-found prefix with another message is an error")
     stub(200, {"success": False, "data": []})
     raises(c.CathError, lambda: c.api("superfamily/1.10.8.10", "1.10.8.10"), "success false is an error")
     stub(200, b'{"success": true, "success": true, "data": {}}')
     raises(c.CathError, lambda: c.api("superfamily/1.10.8.10", "1.10.8.10"), "duplicate JSON keys are an error")
     stub(200, b'{"success": true, "data": {"x": NaN}}')
     raises(c.CathError, lambda: c.api("superfamily/1.10.8.10", "1.10.8.10"), "NaN in JSON is an error")
-    stub(200, {"success": True, "data": {"domain_id": "1abcA02", "atom_length": 1, "residues": [{"pdbres": "1", "seqres": 1, "aa": "A"}]}})
+    summary(domain_id="1abcA02")
     raises(c.CathError, lambda: c.domain_residues("1abcA01"), "a summary for another domain is an error")
-    stub(200, {"success": True, "data": {"domain_id": "1abcA01", "atom_length": 2,
-          "residues": [{"pdbres": "2", "seqres": 2, "aa": "A"}, {"pdbres": "1", "seqres": 1, "aa": "A"}]}})
+    summary(superfamily_id=None)
+    raises(c.CathError, lambda: c.domain_residues("1abcA01"), "a summary without a superfamily is an error")
+    summary(pdb_segments=[{"pdb_code": "1abc", "chain_code": "B", "start": "1", "stop": "9"}])
+    raises(c.CathError, lambda: c.domain_boundaries("1abcA01"), "a boundary segment on another chain is an error")
+    summary(pdb_segments=[{"pdb_code": "1abc", "chain_code": "A", "start": "1", "stop": "9?"}])
+    raises(c.CathError, lambda: c.domain_boundaries("1abcA01"), "a malformed boundary residue is an error")
+    summary(atom_length=2, residues=[{"pdbres": "2", "seqres": 2, "aa": "A"}, {"pdbres": "1", "seqres": 1, "aa": "A"}])
     raises(c.CathError, lambda: c.domain_residues("1abcA01"), "residues out of order are an error")
-    stub(200, {"success": True, "data": {"domain_id": "1abcA01", "atom_length": 1, "residues": [{"pdbres": "1?", "seqres": 1, "aa": "A"}]}})
+    summary(atom_length=2, residues=[{"pdbres": "1", "seqres": 1, "aa": "A"}, {"pdbres": "1", "seqres": 2, "aa": "A"}])
+    raises(c.CathError, lambda: c.domain_residues("1abcA01"), "a repeated residue is an error")
+    summary(residues=[{"pdbres": "1?", "seqres": 1, "aa": "A"}])
     raises(c.CathError, lambda: c.domain_residues("1abcA01"), "a malformed residue number is an error")
-    stub(200, {"success": True, "data": {"domain_id": "1abcA01", "atom_length": 3, "residues": [{"pdbres": "1", "seqres": 1, "aa": "A"}]}})
-    raises(c.CathError, lambda: c.domain_residues("1abcA01"), "a residue list shorter than atom_length is an error")
-    seq = iter([(200, {"success": True, "data": {"cath_id": "1.10.8.10"}}),
-                (200, {"success": True, "data": [{"superfamily_id": "1.10.8.20", "funfam_number": "1", "num_members_in_funfam": "5"}]})])
-    def two(url, limit):
-        status, body = next(seq)
-        return status, "application/json", {}, json.dumps(body).encode()
-    c._get = two
+    summary(atom_length=3)
+    raises(c.CathError, lambda: c.domain_residues("1abcA01"), "fewer residues with coordinates than atom_length is an error")
+    seq = []
+    def queue(*replies):
+        seq[:] = list(replies)
+        c._get = lambda url, limit: (lambda st, b: (st, "application/json", {}, json.dumps(b).encode()))(*seq.pop(0))
+    queue((200, {"success": True, "data": {"cath_id": "1.10.8.10"}}),
+          (200, {"success": True, "data": [{"superfamily_id": "1.10.8.20", "funfam_number": "1", "num_members_in_funfam": "5"}]}))
     raises(c.CathError, lambda: c.funfams("1.10.8.10"), "a FunFam row for another superfamily is an error")
     row = {"superfamily_id": "1.10.8.10", "funfam_number": "1", "num_members_in_funfam": "5"}
-    seq = iter([(200, {"success": True, "data": {"cath_id": "1.10.8.10"}}), (200, {"success": True, "data": [row, row]})])
-    c._get = two
+    queue((200, {"success": True, "data": {"cath_id": "1.10.8.10"}}), (200, {"success": True, "data": [row, row]}))
     raises(c.CathError, lambda: c.funfams("1.10.8.10"), "a FunFam listed twice is an error")
-    seq = iter([(200, {"success": True, "data": {"cath_id": "1.10.8.10"}}), (200, {"success": True, "data": ["x"]})])
-    c._get = two
+    queue((200, {"success": True, "data": {"cath_id": "1.10.8.10"}}), (200, {"success": True, "data": ["x"]}))
     raises(c.CathError, lambda: c.funfams("1.10.8.10"), "a FunFam row that is not a record is an error")
-    seq = iter([(200, {"success": True, "data": {"cath_id": "1.10.8.11"}})])
-    c._get = two
+    queue((200, {"success": True, "data": {"cath_id": "1.10.8.11"}}))
     raises(c.CathError, lambda: c.funfams("1.10.8.10"), "a superfamily record for another id is an error")
-    stub(200, {"success": True, "data": {"seed_alignment": "# STOCKHOLM 1.0\n#=GF AC 1.10.8.10/FF/000002\n"}})
+    aln = "# STOCKHOLM 1.0\n#=GF AC 1.10.8.10/FF/000001\n"
+    stub(200, {"success": True, "data": {"seed_alignment": aln.replace("000001", "000002") + "#=GF DR CATH: v4.3\n"}})
     raises(c.CathError, lambda: c.funfam_built_on("1.10.8.10", 1), "a seed alignment for another FunFam is an error")
-    # a damaged cached file is replaced by a verified download
+    stub(200, {"success": True, "data": {"seed_alignment": aln}})
+    raises(c.CathError, lambda: c.funfam_built_on("1.10.8.10", 1), "a seed alignment with no CATH version is an error")
+    stub(200, {"success": True, "data": {"seed_alignment": aln + "#=GF DR CATH: v4.3\n#=GF DR CATH: v4.4\n"}})
+    raises(c.CathError, lambda: c.funfam_built_on("1.10.8.10", 1), "a seed alignment with two CATH versions is an error")
+    # downloads: a damaged cache is replaced; bytes that fail the pin never replace a good file
     good = open("cath_v4_4_0/cath-names-v4_4_0.txt", "rb").read()
     open("cath_v4_4_0/cath-names-v4_4_0.txt", "wb").write(good[:-1] + b"!")
     stub(200, good, "text/plain")
     ok(c.fetch("cath-names-v4_4_0.txt") == good and open("cath_v4_4_0/cath-names-v4_4_0.txt", "rb").read() == good,
        "a damaged cached file is downloaded again and replaced")
-    # pinned download: bytes that fail the pin never replace a good cached file
-    good = open("cath_v4_4_0/cath-names-v4_4_0.txt", "rb").read()
-    c.PINS["cath-names-v4_4_0.txt"] = (len(good), "0" * 64)
-    stub(200, good, "text/plain")
+    url, size, _, rows = c.PINS["cath-names-v4_4_0.txt"]
+    c.PINS["cath-names-v4_4_0.txt"] = (url, size, "0" * 64, rows)
     raises(c.CathError, lambda: c.fetch("cath-names-v4_4_0.txt"), "a download that fails its sha256 pin is refused")
     ok(open("cath_v4_4_0/cath-names-v4_4_0.txt", "rb").read() == good, "the cached file is untouched after a refused download")
 finally:
     c._get = real_get
 
-# a short body (fewer bytes than Content-Length) is retried, then refused
-class Short:
-    status = 200
-    headers = {"Content-Type": "text/plain", "Content-Length": "10"}
-    def __init__(self): self.left = [b"abc"]
+# transport: a short body and a lasting HTTP 429 are retried, then refused
+class Reply:
+    def __init__(self, status, body, length):
+        self.status, self.left = status, [body]
+        self.headers = {"Content-Type": "text/plain", "Content-Length": str(length)}
     def read(self, n): return self.left.pop() if self.left else b""
     def __enter__(self): return self
     def __exit__(self, *a): return False
 real_open, real_sleep = urllib.request.urlopen, c.time.sleep
-urllib.request.urlopen, c.time.sleep = (lambda req, timeout: Short()), (lambda s: None)
+c.time.sleep = lambda s: None
 try:
+    urllib.request.urlopen = lambda req, timeout: Reply(200, b"abc", 10)
     raises(c.CathError, lambda: c._get("https://example.invalid/x", 100), "a short body is refused after retries")
+    urllib.request.urlopen = lambda req, timeout: Reply(429, b"slow down", 9)
+    raises(c.CathError, lambda: c._get("https://example.invalid/x", 100), "a lasting HTTP 429 is refused after retries")
 finally:
     urllib.request.urlopen, c.time.sleep = real_open, real_sleep
 
 # parsers
 HDR = "# CATH VERSION: v4.4.0\n"
-c.MIN_ROWS = dict.fromkeys(c.MIN_ROWS, 1)
-raises(c.CathError, lambda: c.parse_boundaries(b"# CATH VERSION: v4.3.0\n1abcA D01 F00  1  A    1 - A   10 -\n"), "a file from another release is refused")
-raises(c.CathError, lambda: c.parse_boundaries((HDR + "1abcA D02 F00  1  A    1 - A   10 -\n").encode()), "a row whose D count does not match its segments is refused")
-raises(c.CathError, lambda: c.parse_boundaries((HDR + "1abcA D01 F00  1  B    1 - B   10 -\n").encode()), "a segment on another chain is refused")
-raises(c.CathError, lambda: c.parse_boundaries((HDR + "1abcA D01 F00  1  A    1 * A   10 -\n").encode()), "a bad insertion code is refused")
-raises(c.CathError, lambda: c.parse_boundaries((HDR + "1abcA D01 F01  1  A    1 - A   10 -  A   11 - A   12 - x2y\n").encode()), "a fragment without its (length) is refused")
-raises(c.CathError, lambda: c.parse_boundaries((HDR + "1abcA D01 F00  1  A    1 - A   10 -  extra\n").encode()), "a row with tokens beyond its D/F counts is refused")
-raises(c.CathError, lambda: c.parse_boundaries((HDR + "1abcA D01 F00  1  A    1 - A   10 -\n1abcA D01 F00  1  A    1 - A   10 -\n").encode()), "a chain listed twice is refused")
-raises(c.CathError, lambda: c.parse_seqres_chopping(b"1abcA01\t1-10,5\n"), "a malformed seqres range is refused")
+for name in c.PINS:
+    url, size, sha, _ = c.PINS[name]
+    c.PINS[name] = (url, size, sha, 1)
+raises(c.CathError, lambda: c.parse_names(b"# CATH VERSION: v4.3.0\n1    1oaiA00    :Mainly Alpha\n"), "a file from another release is refused")
 raises(c.CathError, lambda: c.parse_names((HDR + "1    1oaiA00    :Mainly Alpha\n1    1oaiA00    :Again\n").encode()), "a node listed twice is refused")
-raises(c.CathError, lambda: c.parse_domain_list((HDR + "1oaiA00     1    10     8    10     1     1     1     1     1    59 1.000 9\n").encode()), "a domain-list row with 13 columns is refused")
-raises(c.CathError, lambda: c.parse_unclassified((HDR + "1apyA00     1    10     8    10     1     1     1     1     1   161 2.000\n").encode()), "an unclassified row without the 6.1.1.1 placeholder is refused")
-ch = c.parse_boundaries((HDR + "1abcA D02 F00  1  A    1 - A   10 -  2  A   11 - A   20 -  A   30 - A   40 -\n").encode())
-sr = c.parse_seqres_chopping(b"1abcA01\t1-10\n1abcA02\t11-20\n")
-raises(c.CathError, lambda: c.pair("1abcA", ch, sr), "boundaries and seqres files that disagree are refused")
-c.MIN_ROWS = dict.fromkeys(c.MIN_ROWS, 2)
+raises(c.CathError, lambda: c.parse_names((HDR + "1    1oai    :Mainly Alpha\n").encode()), "a malformed representative is refused")
+row = "1igtB01     2    60    40    10    12     8    28     1     1   119 "
+ok(c.parse_domain_list((HDR + row + "2.800\n").encode())["1igtB01"]["resolution"] == 2.8, "a domain-list row parses")
+raises(c.CathError, lambda: c.parse_domain_list((HDR + row + "2.800 9\n").encode()), "a domain-list row with 13 columns is refused")
+raises(c.CathError, lambda: c.parse_domain_list((HDR + row + "0.000\n").encode()), "a zero resolution is refused")
+raises(c.CathError, lambda: c.parse_domain_list((HDR + row + "nan\n").encode()), "a NaN resolution is refused")
+raises(c.CathError, lambda: c.parse_domain_list((HDR + row + "2.8A\n").encode()), "a non-numeric resolution is refused")
+raises(c.CathError, lambda: c.parse_domain_list((HDR + row + "9" * 400 + ".000\n").encode()), "a resolution too large to be finite is refused")
+raises(c.CathError, lambda: c.parse_domain_list((HDR + row + "2.800\n" + row + "2.800\n").encode()), "a domain listed twice is refused")
+ok(c.parse_unclassified((HDR + "7kfrA00     6     1     1     1     1     1     1     1100000   521 1.560\n").encode()) == {"7kfrA00"},
+   "an unclassified row with run-together columns parses")
+raises(c.CathError, lambda: c.parse_unclassified((HDR + "1apyA00     1    10     8    10     1     1     1     1     1   161 2.000\n").encode()),
+       "an unclassified row without the 6.1.1.1 placeholder is refused")
+raises(c.CathError, lambda: c.check_consistency({"1abcA01": {"cath": "1.10.8.10"}}, {"1abcA01"}), "an id in both lists is refused")
+name = "cath-names-v4_4_0.txt"
+url, size, sha, _ = c.PINS[name]
+c.PINS[name] = (url, size, sha, 2)
 raises(c.CathError, lambda: c.parse_names((HDR + "1    1oaiA00    :Mainly Alpha\n").encode()), "a file with too few rows is refused")
 print("all checks passed")
 PYEOF
 python3 -I tryit.py
 ```
 
-Expect 49 `ok` lines ending in `all checks passed`. On 2026-12-15 the run took about 4 minutes, most of it downloading. I broke each of the helper's 29 guards one at a time, and Try it fails for every one at the check written for that guard.
+Expect 61 `ok` lines ending in `all checks passed`. On 2026-12-15 the run took about 5 minutes, most of it downloading. I broke each of the helper's 35 guards one at a time, and Try it fails for every one at the check written for that guard.
 
 ## Sources
 
