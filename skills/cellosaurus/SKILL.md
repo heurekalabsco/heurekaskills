@@ -79,7 +79,10 @@ carries no such obligation.
   404 up in the search index and the release's deleted-accession list, so you get the
   current line, `Deleted` with the reason, or `NotFound`, never a bare "missing". Evidence
   that contradicts itself (search lists the accession as current, or the line that holds
-  it 404s, or the deleted list has a malformed row) raises `CellosaurusError` instead.
+  it 404s, or the deleted list has a malformed row) raises `CellosaurusError` instead. The
+  deleted list has no end marker, so it must arrive with a Content-Length, end on a full
+  line and hold at least 30 rows (release 57.0 has 40); the release is checked again after
+  it is read.
 - **Search has no total.** The search reply doesn't say how many records match, and a page
   can hold fewer rows than asked for. So the helper pages in accession order from the number
   of records received until a page comes back empty, refuses a repeat, and stops with
@@ -109,7 +112,8 @@ FTP = "https://ftp.expasy.org/databases/cellosaurus"
 UA = "heurekaskills-cellosaurus/1.0 (+https://heurekaskills.com)"
 AC_RE = re.compile(r"CVCL_[A-Z0-9]{4}")
 MAX_BODY = 32 * 1024 * 1024
-ROWS = 1000                      # search page; a full page means "maybe truncated"
+DELETED_FLOOR = 30              # release 57.0 lists 40 deleted accessions
+ROWS = 1000                      # rows asked for per search page
 PROBLEMATIC = "Problematic cell line"
 # Cellosaurus tells same-named lines apart with a bracketed qualifier:
 # "10C9 [Human lymphoma]". The base name is the part before it.
@@ -131,8 +135,11 @@ class ReleaseChanged(CellosaurusError): pass
 _sleep = time.sleep
 
 
-def _fetch(url, tries=4):
-    """GET url; return (status, content_type, body). Short or oversized bodies raise."""
+def _fetch(url, tries=4, need_length=False):
+    """GET url; return (status, content_type, body). Short or oversized bodies raise.
+
+    need_length: refuse a reply without Content-Length, for files with no end marker.
+    """
     last = None
     for i in range(tries):
         req = urllib.request.Request(url, headers={"User-Agent": UA, "Accept": "application/json"})
@@ -148,6 +155,8 @@ def _fetch(url, tries=4):
                 body = r.read(MAX_BODY + 1)
             if len(body) > MAX_BODY:
                 raise CellosaurusError(f"{url}: reply larger than {MAX_BODY} bytes")
+            if clen is None and need_length and status == 200:
+                raise CellosaurusError(f"{url}: no Content-Length, so a cut-off file can't be detected")
             if clen is not None:
                 if not clen.isdigit():
                     raise CellosaurusError(f"{url}: bad Content-Length {clen!r}")
@@ -208,10 +217,12 @@ def release():
 
 def deleted_acs(version):
     """{CVCL: reason} from the deleted-ACs file, which must be for `version`."""
-    status, ctype, body = _fetch(f"{FTP}/cellosaurus_deleted_ACs.txt")
+    status, ctype, body = _fetch(f"{FTP}/cellosaurus_deleted_ACs.txt", need_length=True)
     if status != 200 or not ctype.startswith("text/"):
         raise CellosaurusError(f"deleted ACs: HTTP {status} {ctype}")
     text = body.decode("utf-8")
+    if not text.endswith("\n"):
+        raise CellosaurusError("deleted-ACs file is cut off mid-line")
     m = re.search(r"^ Version: (\S+)$", text, re.M)
     if not m or m.group(1) != version:
         raise ReleaseChanged(f"deleted-ACs file is for release {m and m.group(1)}, API is {version}")
@@ -227,8 +238,8 @@ def deleted_acs(version):
         if not m or m.group(1) in out:
             raise CellosaurusError(f"deleted-ACs file: malformed or repeated row {line!r}")
         out[m.group(1)] = m.group(2)
-    if len(out) < 10:
-        raise CellosaurusError("deleted-ACs file has implausibly few entries")
+    if len(out) < DELETED_FLOOR:
+        raise CellosaurusError(f"deleted-ACs file has {len(out)} rows; release 57.0 had 40")
     return out
 
 
@@ -356,6 +367,8 @@ def cell_line(ac, rel=None):
                 raise CellosaurusError(f"{holders[0]} does not list {ac} as secondary")
             return dict(out, requested=ac, via_secondary=True)
         gone = deleted_acs(rel["version"])
+        if release() != rel:       # the search and the list must be from the same release
+            raise ReleaseChanged(f"{ac}: Cellosaurus moved past {rel['version']} during the lookup; run again")
         if ac in gone:
             raise Deleted(f"{ac} was deleted: {gone[ac]}")
         raise NotFound(f"{ac} is not in Cellosaurus {rel['version']}")
@@ -477,10 +490,13 @@ def one(name):
         raise Ambiguous(f"{name!r} names {len(r['exact'])} cell lines: "
                         + ", ".join(f"{m['ac']} ({m['name']})" for m in r["exact"]), r["exact"])
     if not r["exact"]:
-        hint = ", ".join(f"{m['ac']} ({m['name']}; {m['matched_as']} {m['matched_name']!r})"
+        hint = "; ".join(f"{m['ac']} ({m['name']}; {m['matched_as']} {m['matched_name']!r})"
+                         + "".join(f" PROBLEMATIC: {p}" for p in m["problematic"])
                          for m in r["case_only"])
-        raise NotFound(f"no cell line is called exactly {name!r} in {r['release']}"
-                       + (f"; differs only in case: {hint}" if hint else ""))
+        e = NotFound(f"no cell line is called exactly {name!r} in {r['release']}"
+                     + (f"; differs only in case: {hint}" if hint else ""))
+        e.candidates = r["case_only"]
+        raise e
     return dict(r["exact"][0], release=r["release"])
 
 
@@ -607,7 +623,8 @@ CVCL_6659  11-18 (asked for CVCL_A596, a secondary accession)
 lines) or `NotFound` (none; the message lists lines that differ only in case).
 `resolve(name)` returns every exact match, each with `matched_as`: `identifier`,
 `identifier_base` (the name before a bracketed qualifier) or `synonym`, plus near misses
-in `case_only` with the stored spelling in `matched_name`. Both name the release. The
+in `case_only` with the stored spelling in `matched_name`. A `NotFound` from `one()` lists
+those near misses with their warnings in full, and carries them as `e.candidates`. Both name the release. The
 example prints every warning in full, for ambiguous candidates too.
 
 ```bash
@@ -708,12 +725,14 @@ exactly four lines; `hela` is `NotFound` with a hint naming the stored spelling;
 shipped pin is release 57.0's size and SHA-256. HTML, odd or contradictory 404s, wrong or
 duplicate records, duplicate JSON keys, short bodies, a malformed Content-Length, empty
 warnings, a malformed comment list, unknown or empty STR data, over-full, repeated or
-endless pages, a release change during a lookup, a malformed or mismatched deleted list,
+endless pages, a release change during a lookup (including after the deleted-list
+fetch), a deleted list that is malformed, from another release, cut off or sent without a
+length,
 and a download that doesn't match its pin all raise; a server that caps its pages still
-yields every record.
+yields every record; a case-only hint carries the hinted line's warnings in full.
 
-**Pass condition:** it prints `all 53 checks passed`. Removing any one of the helper's
-42 checks makes it fail.
+**Pass condition:** it prints `all 58 checks passed`. Removing any one of the helper's
+47 checks makes it fail.
 
 ```bash
 d=$(mktemp -d) || exit 1; cd "$d" || exit 1
@@ -730,7 +749,8 @@ FTP = "https://ftp.expasy.org/databases/cellosaurus"
 UA = "heurekaskills-cellosaurus/1.0 (+https://heurekaskills.com)"
 AC_RE = re.compile(r"CVCL_[A-Z0-9]{4}")
 MAX_BODY = 32 * 1024 * 1024
-ROWS = 1000                      # search page; a full page means "maybe truncated"
+DELETED_FLOOR = 30              # release 57.0 lists 40 deleted accessions
+ROWS = 1000                      # rows asked for per search page
 PROBLEMATIC = "Problematic cell line"
 # Cellosaurus tells same-named lines apart with a bracketed qualifier:
 # "10C9 [Human lymphoma]". The base name is the part before it.
@@ -752,8 +772,11 @@ class ReleaseChanged(CellosaurusError): pass
 _sleep = time.sleep
 
 
-def _fetch(url, tries=4):
-    """GET url; return (status, content_type, body). Short or oversized bodies raise."""
+def _fetch(url, tries=4, need_length=False):
+    """GET url; return (status, content_type, body). Short or oversized bodies raise.
+
+    need_length: refuse a reply without Content-Length, for files with no end marker.
+    """
     last = None
     for i in range(tries):
         req = urllib.request.Request(url, headers={"User-Agent": UA, "Accept": "application/json"})
@@ -769,6 +792,8 @@ def _fetch(url, tries=4):
                 body = r.read(MAX_BODY + 1)
             if len(body) > MAX_BODY:
                 raise CellosaurusError(f"{url}: reply larger than {MAX_BODY} bytes")
+            if clen is None and need_length and status == 200:
+                raise CellosaurusError(f"{url}: no Content-Length, so a cut-off file can't be detected")
             if clen is not None:
                 if not clen.isdigit():
                     raise CellosaurusError(f"{url}: bad Content-Length {clen!r}")
@@ -829,10 +854,12 @@ def release():
 
 def deleted_acs(version):
     """{CVCL: reason} from the deleted-ACs file, which must be for `version`."""
-    status, ctype, body = _fetch(f"{FTP}/cellosaurus_deleted_ACs.txt")
+    status, ctype, body = _fetch(f"{FTP}/cellosaurus_deleted_ACs.txt", need_length=True)
     if status != 200 or not ctype.startswith("text/"):
         raise CellosaurusError(f"deleted ACs: HTTP {status} {ctype}")
     text = body.decode("utf-8")
+    if not text.endswith("\n"):
+        raise CellosaurusError("deleted-ACs file is cut off mid-line")
     m = re.search(r"^ Version: (\S+)$", text, re.M)
     if not m or m.group(1) != version:
         raise ReleaseChanged(f"deleted-ACs file is for release {m and m.group(1)}, API is {version}")
@@ -848,8 +875,8 @@ def deleted_acs(version):
         if not m or m.group(1) in out:
             raise CellosaurusError(f"deleted-ACs file: malformed or repeated row {line!r}")
         out[m.group(1)] = m.group(2)
-    if len(out) < 10:
-        raise CellosaurusError("deleted-ACs file has implausibly few entries")
+    if len(out) < DELETED_FLOOR:
+        raise CellosaurusError(f"deleted-ACs file has {len(out)} rows; release 57.0 had 40")
     return out
 
 
@@ -977,6 +1004,8 @@ def cell_line(ac, rel=None):
                 raise CellosaurusError(f"{holders[0]} does not list {ac} as secondary")
             return dict(out, requested=ac, via_secondary=True)
         gone = deleted_acs(rel["version"])
+        if release() != rel:       # the search and the list must be from the same release
+            raise ReleaseChanged(f"{ac}: Cellosaurus moved past {rel['version']} during the lookup; run again")
         if ac in gone:
             raise Deleted(f"{ac} was deleted: {gone[ac]}")
         raise NotFound(f"{ac} is not in Cellosaurus {rel['version']}")
@@ -1098,10 +1127,13 @@ def one(name):
         raise Ambiguous(f"{name!r} names {len(r['exact'])} cell lines: "
                         + ", ".join(f"{m['ac']} ({m['name']})" for m in r["exact"]), r["exact"])
     if not r["exact"]:
-        hint = ", ".join(f"{m['ac']} ({m['name']}; {m['matched_as']} {m['matched_name']!r})"
+        hint = "; ".join(f"{m['ac']} ({m['name']}; {m['matched_as']} {m['matched_name']!r})"
+                         + "".join(f" PROBLEMATIC: {p}" for p in m["problematic"])
                          for m in r["case_only"])
-        raise NotFound(f"no cell line is called exactly {name!r} in {r['release']}"
-                       + (f"; differs only in case: {hint}" if hint else ""))
+        e = NotFound(f"no cell line is called exactly {name!r} in {r['release']}"
+                     + (f"; differs only in case: {hint}" if hint else ""))
+        e.candidates = r["case_only"]
+        raise e
     return dict(r["exact"][0], release=r["release"])
 
 
@@ -1251,10 +1283,11 @@ class R:
 real_urlopen = urllib.request.urlopen
 c._sleep = lambda s: None
 def stub(fn, rel_reply=None):
+    rels = iter(rel_reply) if isinstance(rel_reply, list) else None
     def urlopen(req, timeout=None):
         u = req.full_url if hasattr(req, "full_url") else req
         if "release-info" in u and rel_reply is not False:
-            return R(200, rel_reply or REL)
+            return R(200, next(rels) if rels else (rel_reply or REL))
         return fn(u)
     urllib.request.urlopen = urlopen
 REL = json.dumps({"Cellosaurus": {"header": {"release": {"nb-cell-lines": "169026", "nb-publications": "1",
@@ -1296,7 +1329,7 @@ raises(c.CellosaurusError, lambda: c.cell_line("CVCL_0030", rel57), "two identif
 NF = '{"code": 404, "message": "Item not found, ac: CVCL_ZZZZ"}'
 EMPTY = '{"Cellosaurus": {"cell-line-list": []}}'
 DEL = (" Version: 57.0\n\n" + "-" * 76 + "\n\nCVCL_0048  Was never publicly available\n"
-       + "".join(f"CVCL_00{i:02d}  gone\n" for i in range(10, 22)))
+       + "".join(f"CVCL_0{i:03d}  gone\n" for i in range(100, 135)))
 def route(u):
     if "/cell-line/" in u: return R(404, NF)
     if "/search/" in u: return R(200, EMPTY)
@@ -1308,6 +1341,14 @@ stub(lambda u: route(u) if "deleted" not in u else R(200, DEL.replace("57.0", "5
 raises(c.ReleaseChanged, lambda: c.cell_line("CVCL_ZZZZ", rel57), "a deleted-ACs file from another release is refused")
 stub(lambda u: route(u) if "deleted" not in u else R(200, DEL.replace("CVCL_0048  Was", "CVCL_0048 Was"), "text/plain"))
 raises(c.CellosaurusError, lambda: c.cell_line("CVCL_ZZZZ", rel57), "a malformed row in the deleted list is refused", "malformed")
+stub(lambda u: route(u) if "deleted" not in u else R(200, DEL, "text/plain", clen=""))
+raises(c.CellosaurusError, lambda: c.cell_line("CVCL_ZZZZ", rel57), "a deleted list without Content-Length is refused", "no Content-Length")
+stub(lambda u: route(u) if "deleted" not in u else R(200, DEL[:-6], "text/plain"))
+raises(c.CellosaurusError, lambda: c.cell_line("CVCL_ZZZZ", rel57), "a deleted list cut mid-line is refused", "cut off")
+stub(lambda u: route(u) if "deleted" not in u else R(200, DEL.split("CVCL_0110")[0], "text/plain"))
+raises(c.CellosaurusError, lambda: c.cell_line("CVCL_ZZZZ", rel57), "a deleted list cut between rows is refused", "rows")
+stub(route, rel_reply=[REL, REL2])
+raises(c.ReleaseChanged, lambda: c.cell_line("CVCL_ZZZZ", rel57), "a release change after the deleted-list fetch is refused")
 SELF = json.dumps({"Cellosaurus": {"cell-line-list": [{"accession-list": [{"type": "primary", "value": "CVCL_ZZZZ"}]}]}})
 srch = iter([SELF, EMPTY])
 stub(lambda u: route(u) if "/search/" not in u else R(200, next(srch)))
@@ -1334,10 +1375,18 @@ stub(lambda u: R(200, rec(extra={"str-list": {"source-list": [{"xref": {"databas
                                                                "marker-data-list": [{"marker-alleles": "7"}]}]}})))
 raises(c.CellosaurusError, lambda: c.cell_line("CVCL_0030", rel57), "a blank STR source accession is refused", "empty")
 ALIAS = json.dumps({"Cellosaurus": {"cell-line-list": [{"accession-list": [{"type": "primary", "value": "CVCL_0007"}],
-    "name-list": [{"type": "identifier", "value": "Canon"}, {"type": "synonym", "value": "ALIAS"}]}]}})
+    "name-list": [{"type": "identifier", "value": "Canon"}, {"type": "synonym", "value": "ALIAS"}],
+    "comment-list": [{"category": "Problematic cell line", "value": "Misidentified. Is in fact X."}]}]}})
 seq0 = iter([ALIAS, '{"Cellosaurus": {"cell-line-list": []}}'])
 stub(lambda u: R(200, next(seq0)))
 raises(c.NotFound, lambda: c.one("alias"), "a case-only hint names the stored synonym", "synonym 'ALIAS'")
+seq1 = iter([ALIAS, '{"Cellosaurus": {"cell-line-list": []}}'])
+stub(lambda u: R(200, next(seq1)))
+try:
+    c.one("alias"); sys.exit("FAIL: alias should be NotFound")
+except c.NotFound as e:
+    ok("PROBLEMATIC: Misidentified. Is in fact X." in str(e) and e.candidates[0]["problematic"] == ["Misidentified. Is in fact X."],
+       "a case-only hint carries the hinted line's warnings in full")
 stub(lambda u: R(200, rec(), clen="abc"))
 raises(c.CellosaurusError, lambda: c.cell_line("CVCL_0030", rel57), "a malformed Content-Length is refused", "bad Content-Length")
 TWO = json.dumps({"Cellosaurus": {"cell-line-list": [
