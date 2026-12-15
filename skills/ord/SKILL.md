@@ -9,7 +9,7 @@ tags: [public-data, chemistry, reactions, cheminformatics, high-throughput-exper
 covers: [open reaction database, ord, chemical reaction, reaction conditions, reaction yield, yield, high-throughput experimentation, hte, reaction screening, ligand screening, catalyst, reagent, solvent, reactant, product, reaction precedent, reaction smiles, uspto, patent reactions, buchwald-hartwig, heck, suzuki, organic synthesis, process chemistry, ord-schema, protocol buffer, parquet, git lfs, hugging face, cc by-sa]
 papers: ["PMID:34727496", "doi:10.5281/zenodo.4321713"]
 access: [open]
-datasets: ["https://raw.githubusercontent.com/open-reaction-database/ord-data/5274485bd65df23794517aef6a3f6e0ac982a8ce/data/5e/ord_dataset-5e8318f0dda04b398c14f4c3adfeb32c.parquet", "https://raw.githubusercontent.com/open-reaction-database/ord-data/5274485bd65df23794517aef6a3f6e0ac982a8ce/retired_datasets.csv", "https://raw.githubusercontent.com/open-reaction-database/ord-data/5274485bd65df23794517aef6a3f6e0ac982a8ce/LICENSE", "https://open-reaction-database.org/api/datasets"]
+datasets: ["https://raw.githubusercontent.com/open-reaction-database/ord-data/5274485bd65df23794517aef6a3f6e0ac982a8ce/data/5e/ord_dataset-5e8318f0dda04b398c14f4c3adfeb32c.parquet", "https://raw.githubusercontent.com/open-reaction-database/ord-data/5274485bd65df23794517aef6a3f6e0ac982a8ce/retired_datasets.csv", "https://raw.githubusercontent.com/open-reaction-database/ord-data/5274485bd65df23794517aef6a3f6e0ac982a8ce/LICENSE", "https://open-reaction-database.org/api/datasets", "https://huggingface.co/datasets/open-reaction-database/ord-data/resolve/main/data/5e/ord_dataset-5e8318f0dda04b398c14f4c3adfeb32c.parquet"]
 allowed-tools: Read, Write, Edit, Bash
 verified:
   date: 2026-12-15
@@ -25,9 +25,9 @@ schema: what went in (each component's identity, amount and role), under what co
 how it was worked up, and what came out, measured how. It holds about 2.4 million reactions in
 94 datasets, from 24-well ligand screens to reactions extracted from US patents.
 
-**Licence: CC BY-SA 4.0 (share-alike). Commercial use is allowed.** Anything you build from
-ORD data and share must credit ORD and be shared under the same licence. Details are under
-Terms of use below.
+**Licence: CC BY-SA 4.0 (share-alike). Commercial use is allowed.** Credit ORD when you
+share its data; if you share material you adapted from it, share that under CC BY-SA 4.0 or a
+licence Creative Commons lists as compatible. Details are under Terms of use below.
 
 **What you need: nothing.** No account or key. The files are on GitHub (pointers) and ORD's
 Hugging Face mirror (bytes). Reading them needs the `ord-schema` package, which Setup
@@ -48,13 +48,19 @@ dataset licence as `CC-BY-SA-4.0`. The repository's code is licensed separately
 
 - **Commercial use is allowed.** Share-alike is not non-commercial. The obligations are
   attribution, and share-alike on adaptations you distribute.
-- **Attribution.** Credit the Open Reaction Database, give the licence and a link to it, and
-  say what you changed. For papers, cite Kearnes et al. 2021 (see Sources) and, per
-  `CITATION.cff`, the dataset DOI 10.5281/zenodo.4321713. The export below writes all of this
+- **Attribution (§3(a)).** When you share the data, credit the Open Reaction Database, give
+  the licence and a link to it, and say whether you changed it. For papers, cite Kearnes et al.
+  2021 (see Sources) and, per `CITATION.cff`, the dataset DOI 10.5281/zenodo.4321713. The
+  export below writes the licence link, the DOI, the attribution and a note of the changes
   into its provenance file.
-- **Share-alike.** A table you derive from ORD data and share, such as the yields CSV below,
-  is an adaptation and goes out under CC BY-SA 4.0. Using the data internally, or publishing
-  conclusions drawn from it, doesn't trigger share-alike.
+- **Share-alike (§3(b)) applies when you share adapted material.** A table you derive from
+  ORD data, such as the CSV below, is adapted material; if you share it, license it under CC
+  BY-SA 4.0 or a BY-SA-compatible licence. Using the data internally, or publishing
+  conclusions drawn from it, isn't sharing adapted material.
+- **Database rights (§4).** Where sui generis database rights apply (for example in the EU),
+  extracting and reusing all or a substantial portion of the database's contents counts as
+  creating adapted material, so a large extract you share falls under share-alike even if you
+  didn't otherwise change it.
 - **Patent-derived datasets** (`uspto-grants-*`) carry the same repository licence. The
   underlying patent documents are a separate matter, and the reactions record their patent
   under `Reaction.provenance.patent`.
@@ -79,8 +85,13 @@ dataset licence as `CC-BY-SA-4.0`. The repository's code is licensed separately
   (`MILLIGRAM`, `MICROMOLE`, `MICROLITER` and so on). A unit can be `UNSPECIFIED`, and a value
   can be absent. `summary()` reports both as recorded: `None` for a missing value, the string
   `UNSPECIFIED` for a missing unit. It never assumes one.
-- **Values are 32-bit floats** in the protocol buffer. `summary()` gives them to 7 significant
-  digits, which is what was stored: 0.13 mg, not 0.12999999523.
+- **Values are 32-bit floats** in the protocol buffer. `summary()` gives each as the shortest
+  decimal that reads back as the same float32: 0.13 mg, not 0.12999999523. Two different
+  stored values never print the same (1.0 and 1.0000001 stay apart). Where the record has a
+  `precision` (a stated uncertainty), it comes back beside the value.
+- **Crude components** are the product mixture of another reaction, used as an input. They
+  have no role of their own; `summary()` marks them `crude: True` with role `None` and gives
+  the source reaction's id.
 - **Outcomes.** A reaction can have several outcomes (for example, at different times). Each
   holds `products`, with their measurements, and `analyses`, a map from a key to an analysis
   with a type (`LCMS`, `NMR_1H`, `WEIGHT`, `HPLC` and so on). A measurement names its analysis
@@ -90,9 +101,10 @@ dataset licence as `CC-BY-SA-4.0`. The repository's code is licensed separately
   Filter on the product's role and `is_desired_product` before calling a number a yield.
 - **One reaction, several yields.** Many screens record an LC-MS yield and an NMR yield for the
   same product. Keep the analysis with each number, and don't average them.
-- **Recorded analysis types can be wrong.** In reaction `ord-896bdfe32c1c4e8fa00d8939433055b3`
-  the analysis keyed `1H-NMR` is typed `IR`. `summary()` gives both the key and the type, as
-  recorded.
+- **Recorded analysis types can be wrong.** In this screen every desired-product yield under the
+  analysis key `1H-NMR` is recorded with analysis type `IR`, while the same key in the
+  starting-material outcome is typed `NMR_1H`. `summary()` gives both the key and the type, as
+  recorded, and the examples report them that way rather than calling either an NMR yield.
 
 ## Setup
 
@@ -124,6 +136,8 @@ UA = "heurekaskills-ord/1.0 (+https://heurekaskills.com/ord/)"
 DS_RE = re.compile(r"\Aord_dataset-[0-9a-f]{32}\Z")
 RXN_RE = re.compile(r"\Aord-[0-9a-f]{32}\Z")
 OID_RE = re.compile(r"\A[0-9a-f]{64}\Z")
+RETIRED = ("680aa6729d47709704468ef514d2cb8df8ccda662782b1f1a511dcff81d613a8", 103663)  # at COMMIT
+HOSTS = ("raw.githubusercontent.com", "huggingface.co", "open-reaction-database.org")
 SMALL = 4 * 1024 * 1024             # pointers, CSVs and JSON replies are far smaller
 MAX_FILE = 128 * 1024 * 1024        # the largest dataset at COMMIT is 107,022,316 bytes
 
@@ -161,12 +175,31 @@ def _json(body):
         raise OrdError(f"reply is not valid JSON: {e}") from None
 
 
+def _allowed(url):
+    p = urllib.parse.urlsplit(url)
+    host = p.hostname or ""
+    return p.scheme == "https" and (host in HOSTS or host.endswith(".hf.co"))
+
+
+class _Redirect(urllib.request.HTTPRedirectHandler):
+    """Follow a redirect only to https on GitHub, Hugging Face or ORD hosts."""
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        if not _allowed(newurl):
+            raise OrdError(f"refused redirect to {newurl[:80]}")
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+_OPENER = urllib.request.build_opener(_Redirect)
+
+
 def _fetch(url, *, data=None, headers=None, cap=SMALL):
     """One request. Returns (status, content_type, body); reads at most cap + 1 bytes."""
     h = {"User-Agent": UA, **(headers or {})}
     req = urllib.request.Request(url, data=data, headers=h, method="POST" if data else "GET")
     try:
-        with urllib.request.urlopen(req, timeout=120) as r:
+        if not _allowed(url):
+            raise OrdError(f"refused request to {url[:80]}")
+        with _OPENER.open(req, timeout=120) as r:
             body = r.read(cap + 1)
             n = r.headers.get("Content-Length")
             if n is not None and n.isdigit() and len(body) <= cap and len(body) != int(n):
@@ -199,22 +232,14 @@ def retired():
     split into one dataset per grant year).
     """
     status, _, body = _get(RAW + "retired_datasets.csv")
-    if status != 200 or len(body) > SMALL:
+    if status != 200:
         raise OrdError(f"retired_datasets.csv: HTTP {status}")
-    try:
-        rows = list(csv.reader(io.StringIO(body.decode("utf-8"), newline="")))
-    except (UnicodeDecodeError, csv.Error) as e:
-        raise OrdError(f"retired_datasets.csv: {e}") from None
-    head = ["retired_dataset_id", "retired_name", "replacement_dataset_id", "replacement_name", "replacement_path"]
-    if not rows or rows[0] != head:
-        raise OrdError(f"retired_datasets.csv: unexpected header {rows[:1]}")
+    if len(body) != RETIRED[1] or hashlib.sha256(body).hexdigest() != RETIRED[0]:
+        raise OrdError("retired_datasets.csv does not match the copy pinned at COMMIT")
+    rows = list(csv.reader(io.StringIO(body.decode("utf-8"), newline="")))
     out = {}
-    for row in rows[1:]:
-        if len(row) != 5 or not DS_RE.match(row[0]) or not DS_RE.match(row[2]) or row[2] in out.get(row[0], []):
-            raise OrdError(f"retired_datasets.csv: malformed or repeated row {row}")
+    for row in rows[1:]:                                  # header: retired_dataset_id,...,replacement_path
         out.setdefault(row[0], []).append(row[2])
-    if sum(map(len, out.values())) < 500:   # 540 rows at COMMIT
-        raise OrdError(f"retired_datasets.csv: only {len(out)} rows; incomplete")
     return out
 
 
@@ -256,15 +281,12 @@ def _href(oid, size):
     o = objs[0]
     if "error" in o or o.get("oid") != oid or o.get("size") != size:
         raise OrdError(f"LFS batch: object error or a different object: {str(o)[:200]}")
-    act = (o.get("actions") or {}).get("download")
+    acts = o.get("actions")
+    act = acts.get("download") if isinstance(acts, dict) else None
     href = act.get("href") if isinstance(act, dict) else None
-    host = urllib.parse.urlsplit(href).hostname if isinstance(href, str) else None
-    if not isinstance(href, str) or not href.startswith("https://") or not host or not (host == "huggingface.co" or host.endswith(".hf.co")):
+    if not isinstance(href, str) or not _allowed(href):
         raise OrdError(f"LFS batch: unexpected download location {str(href)[:80]}")
-    extra = act.get("header") or {}
-    if not isinstance(extra, dict) or not all(isinstance(v, str) for v in extra.values()):
-        raise OrdError("LFS batch: malformed download headers")
-    return href, extra
+    return href                                       # the reply's headers are never forwarded
 
 
 def _sidecar_path(dest, dataset_id):
@@ -299,10 +321,10 @@ def download(dataset_id, dest="ord_data", max_bytes=MAX_FILE):
         if len(have) == ptr["size"] and hashlib.sha256(have).hexdigest() == ptr["oid"]:
             _write_atomic(_sidecar_path(dest, dataset_id), json.dumps(meta, indent=1).encode())
             return path                                   # good cache; sidecar (re)written
-    href, extra = _href(ptr["oid"], ptr["size"])
+    href = _href(ptr["oid"], ptr["size"])
     body = None
     for attempt in range(3):
-        status, _, got = _get(href, headers=extra, cap=ptr["size"])
+        status, _, got = _get(href, cap=ptr["size"])
         if status != 200:
             raise OrdError(f"{dataset_id}: download HTTP {status}")
         if len(got) == ptr["size"]:
@@ -320,23 +342,21 @@ def download(dataset_id, dest="ord_data", max_bytes=MAX_FILE):
 
 
 def load(dataset_id, dest="ord_data"):
-    """Parse a downloaded dataset from bytes checked against its sidecar.
+    """Parse a downloaded dataset from bytes checked against the pinned pointer.
 
     Returns {'dataset_id', 'name', 'description', 'reactions': {reaction_id: Reaction}}.
     """
     from ord_schema.proto import reaction_pb2
     import pyarrow as pa, pyarrow.parquet as pq
+    ptr = pointer(dataset_id)
     path = os.path.join(dest, dataset_id + ".parquet")
     try:
-        with open(_sidecar_path(dest, dataset_id), "rb") as f:
-            meta = _json(f.read(SMALL))
         with open(path, "rb") as f:
-            body = f.read(MAX_FILE + 1)
+            body = f.read(MAX_FILE + 1)                   # one read: these bytes are checked and parsed
     except OSError as e:
         raise OrdError(f"{dataset_id}: not downloaded ({e}); call download() first") from None
-    if (meta.get("dataset_id") != dataset_id or meta.get("ord_data_commit") != COMMIT
-            or len(body) != meta.get("size") or hashlib.sha256(body).hexdigest() != meta.get("sha256")):
-        raise OrdError(f"{dataset_id}: file does not match its sidecar; download() again")
+    if len(body) != ptr["size"] or hashlib.sha256(body).hexdigest() != ptr["oid"]:
+        raise OrdError(f"{dataset_id}: file does not match the pointer pinned at COMMIT; download() again")
     try:
         pf = pq.ParquetFile(io.BytesIO(body))
         table = pf.read()
@@ -366,15 +386,21 @@ def load(dataset_id, dest="ord_data"):
 
 
 def _f32(x):
-    """ORD stores values as 32-bit floats; 7 significant digits is what was recorded."""
-    return float(f"{x:.7g}")
+    """ORD stores values as 32-bit floats. This is the shortest decimal that reads back as the
+    same float32, so 0.13 stays 0.13 and two different stored values never print the same."""
+    import numpy
+    return float(str(numpy.float32(x)))
+
+
+def _prec(msg):
+    return _f32(msg.precision) if msg.HasField("precision") else None
 
 
 def _quantity(msg):
-    """A value-with-units message as (value, units). value is None when not recorded."""
+    """A value-with-units message as (value, units, precision); None where not recorded."""
     value = _f32(msg.value) if msg.HasField("value") else None
     units = type(msg).DESCRIPTOR.fields_by_name["units"].enum_type.values_by_number[msg.units].name
-    return value, units
+    return value, units, _prec(msg)
 
 
 def _amount(a):
@@ -382,9 +408,10 @@ def _amount(a):
     if kind is None:
         return None                                       # no amount recorded
     if kind == "unmeasured":
-        return {"kind": "unmeasured", "value": None, "units": a.unmeasured.Type.Name(a.unmeasured.type)}
-    value, units = _quantity(getattr(a, kind))
-    return {"kind": kind, "value": value, "units": units}
+        return {"kind": "unmeasured", "value": None, "precision": None,
+                "units": a.unmeasured.UnmeasuredAmountType.Name(a.unmeasured.type)}
+    value, units, prec = _quantity(getattr(a, kind))
+    return {"kind": kind, "value": value, "units": units, "precision": prec}
 
 
 def _ids(identifiers):
@@ -394,7 +421,8 @@ def _ids(identifiers):
 def summary(rxn):
     """A flat, exact reading of one reaction: roles, amounts, conditions and outcomes.
 
-    Roles come from each component's reaction_role, never from the input's key. Missing
+    Roles come from each component's reaction_role, never from the input's key; a crude
+    component (the product mixture of another reaction) has no role and is marked crude. Missing
     amounts, setpoints and values are None; units are the schema's enum names as recorded
     (UNSPECIFIED is kept, never guessed).
     """
@@ -406,7 +434,7 @@ def summary(rxn):
         for crude, comps in ((False, inp.components), (True, inp.crude_components)):
             for c in comps:
                 inputs.append({"input": key, "crude": crude,
-                               "role": role(c.reaction_role) if not crude else "CRUDE",
+                               "role": role(c.reaction_role) if not crude else None,
                                "identifiers": _ids(c.identifiers) if not crude else [("REACTION_ID", c.reaction_id, "")],
                                "amount": _amount(c.amount),
                                "is_limiting": c.is_limiting if not crude and c.HasField("is_limiting") else None})
@@ -423,9 +451,11 @@ def summary(rxn):
                     raise OrdError(f"{rxn.reaction_id}: measurement cites unknown analysis {m.analysis_key!r}")
                 which = m.WhichOneof("value")
                 if which == "percentage":
-                    val = {"percentage": _f32(m.percentage.value) if m.percentage.HasField("value") else None}
+                    val = {"percentage": _f32(m.percentage.value) if m.percentage.HasField("value") else None,
+                           "precision": _prec(m.percentage)}
                 elif which == "float_value":
-                    val = {"float": _f32(m.float_value.value) if m.float_value.HasField("value") else None}
+                    val = {"float": _f32(m.float_value.value) if m.float_value.HasField("value") else None,
+                           "precision": _prec(m.float_value)}
                 elif which == "string_value":
                     val = {"string": m.string_value}
                 elif which == "amount":
@@ -468,10 +498,12 @@ def index():
 def with_product(ds, smiles):
     """Reactions whose recorded products include this structure, matched by canonical SMILES.
 
-    Returns (matches, n_products_without_smiles). Products recorded only by name or molblock
-    are counted, not matched: the second number says how many were not compared.
+    Only compounds with role PRODUCT are compared, and each readable SMILES on a product is
+    compared on its own. Returns (matches, n_unread): n_unread counts products with no
+    readable SMILES (name or molblock only), which were not compared.
     """
     from rdkit import Chem, RDLogger
+    from ord_schema.proto import reaction_pb2 as RP
     RDLogger.DisableLog("rdApp.*")
     q = Chem.MolFromSmiles(smiles)
     if q is None:
@@ -480,9 +512,11 @@ def with_product(ds, smiles):
     for rid, rxn in ds["reactions"].items():
         for o in rxn.outcomes:
             for p in o.products:
-                smi = [i.value for i in p.identifiers if i.type == i.SMILES]
-                mols = [Chem.MolFromSmiles(s) for s in smi]
-                if not smi or any(m is None for m in mols):
+                if p.reaction_role != RP.ReactionRole.PRODUCT:
+                    continue                              # only compounds recorded as products
+                mols = [Chem.MolFromSmiles(i.value) for i in p.identifiers if i.type == i.SMILES]
+                mols = [m for m in mols if m is not None]
+                if not mols:
                     unread += 1
                 elif any(Chem.MolToSmiles(m) == target for m in mols):
                     matches.append(rid)
@@ -499,12 +533,16 @@ ordsk ready, ord-data 5274485bd65d
   `Retired` (with `.replacements`) or `NotFound`, the latter only for GitHub's own not-found
   reply when the id isn't in the retired list either.
 - `download(dataset_id, dest="ord_data")` asks the Hugging Face LFS mirror for the object with
-  that exact sha256 and size, checks both, and writes the file and a sidecar
-  (`ord_data/.ord-meta/<id>.json`). A verified cached file is reused, and a corrupt one is
-  fetched again.
-- `load(dataset_id)` parses the file from bytes that match the sidecar, and checks the
-  dataset id in the file's metadata, the columns, and that every row's reaction carries its
-  row's id.
+  that exact sha256 and size, downloads it from the location the mirror gives (only the
+  location: none of the reply's headers are sent), checks both, and writes the file and a
+  sidecar (`ord_data/.ord-meta/<id>.json`). A verified cached file is reused, and a corrupt
+  one is fetched again. Requests and redirects go only to https on GitHub, Hugging Face and
+  ORD hosts.
+- `load(dataset_id)` reads the file once, checks those bytes against the pinned pointer's
+  sha256 and size, then parses the same bytes, checking the dataset id in the file's metadata,
+  the columns, and that every row's reaction carries its row's id.
+- `retired()` reads `retired_datasets.csv`, which is pinned by sha256 and size too, so a
+  partial ledger can't turn `Retired` into `NotFound`.
 - `summary(reaction)` flattens one reaction. `with_product(dataset, smiles)` finds reactions
   whose products include a structure. `index()` lists every dataset on the live ORD site.
 - Failures raise `OrdError`. An error reply is never read as "none".
@@ -571,55 +609,67 @@ Catalysts  SOLVENT   acetonitrile                                 150.0 MICROLIT
 Ligand     REAGENT   (R)-1,1’-binaphthyl-2,2’-diyl ethyl phosphit 1.0 MICROMOLE
 Reactant   REACTANT  COc1cc(C(=O)NOc2ccccc2)c(C2=C(C)c3ccc4c(c3C2 1.49 MILLIGRAM
 Reactant   SOLVENT   acetonitrile                                 150.0 MICROLITER
-temperature (80.0, 'CELSIUS') | doi 10.1021/acs.orglett.1c02767
-(24.0, 'HOUR') PRODUCT True YIELD 39.0 LC-MS LCMS
-(24.0, 'HOUR') PRODUCT True YIELD 40.0 1H-NMR IR
+temperature (80.0, 'CELSIUS', None) | doi 10.1021/acs.orglett.1c02767
+(24.0, 'HOUR', None) PRODUCT True YIELD 39.0 LC-MS LCMS
+(24.0, 'HOUR', None) PRODUCT True YIELD 40.0 1H-NMR IR
 None REACTANT None YIELD 12.0 LC-MS LCMS
 None REACTANT None YIELD 16.0 1H-NMR NMR_1H
 ```
 
 The input keys (`Catalysts`, `Ligand`, `Reactant`) are the submitter's grouping; the second
-column is the role. There are two product yields, one per analysis, and the second outcome
+column is the role. There are two product yields, one per analysis. The one under the key
+`1H-NMR` is recorded with analysis type `IR`, and is reported as recorded. The second outcome
 records unreacted starting material (role REACTANT) with its own "yield".
 
 ## Compare outcomes across a screen
 
-Rank the 24 ligands by the LC-MS yield of the desired product, keeping the NMR yield beside it
-where one was measured.
+Rank the 24 ligands by the LC-MS yield of the desired product in the first outcome, keeping
+the yield recorded under the `1H-NMR` key beside it where there is one. Yields are keyed by
+outcome, product and analysis key, so two products' numbers are never mixed. A measured 0.0
+ranks below every measured yield and above reactions with no yield.
 
 ```bash
 ord-venv/bin/python - <<'EOF'
-import ordsk, statistics
+import ordsk
 ds = ordsk.load("ord_dataset-5e8318f0dda04b398c14f4c3adfeb32c")
 rows = []
 for rid, rxn in ds["reactions"].items():
     s = ordsk.summary(rxn)
     lig = [i for i in s["inputs"] if i["input"] == "Ligand"]
     name = lig[0]["identifiers"][0][1] if lig else "(no ligand)"
-    y = {m["analysis"]: m["percentage"] for o in s["outcomes"] for p in o["products"]
-         if p["role"] == "PRODUCT" and p["is_desired_product"] for m in p["measurements"] if m["type"] == "YIELD"}
-    rows.append((y.get("LC-MS"), y.get("1H-NMR"), name, rid))
-rows.sort(key=lambda r: -(r[0] or -1))
-for lc, nmr, name, rid in rows[:5]:
-    print(f"LC-MS {lc!s:>5}  1H-NMR {nmr!s:>5}  {name[:50]}")
-print(sum(r[1] is not None for r in rows), "of", len(rows), "reactions also have a 1H-NMR yield")
+    y = {}                    # (outcome, product, analysis key) -> (analysis type, %)
+    for k, o in enumerate(s["outcomes"]):
+        for j, p in enumerate(o["products"]):
+            if p["role"] == "PRODUCT" and p["is_desired_product"]:
+                for m in p["measurements"]:
+                    if m["type"] == "YIELD":
+                        y[(k, j, m["analysis"])] = (m["analysis_type"], m["percentage"])
+    rows.append((y.get((0, 0, "LC-MS")), y.get((0, 0, "1H-NMR")), name))
+# measured yields first (highest to lowest, 0.0 included); reactions with no LC-MS yield last
+rows.sort(key=lambda r: (r[0] is None or r[0][1] is None, -(r[0][1] if r[0] and r[0][1] is not None else 0)))
+for lc, nmr, name in rows[:5]:
+    print(f"LC-MS {lc}  1H-NMR {nmr}  {name[:44]}")
+print(sum(r[1] is not None for r in rows), "of", len(rows), "reactions also have a yield under the key 1H-NMR")
+print("analysis types recorded under 1H-NMR:", sorted({r[1][0] for r in rows if r[1]}))
 EOF
 ```
 
 ```text
-LC-MS  39.0  1H-NMR  40.0  (R)-1,1’-binaphthyl-2,2’-diyl ethyl phosphite
-LC-MS  20.0  1H-NMR  19.0  (R)-ShiP
-LC-MS  11.0  1H-NMR  None  BIPOL-Al (R)
-LC-MS  10.0  1H-NMR   7.0  Tris[3,5-bis(trifluoromethyl)phenyl]phosphine
-LC-MS   8.0  1H-NMR  None  (S)-PipPhos
-5 of 24 reactions also have a 1H-NMR yield
+LC-MS ('LCMS', 39.0)  1H-NMR ('IR', 40.0)  (R)-1,1’-binaphthyl-2,2’-diyl ethyl phosphit
+LC-MS ('LCMS', 20.0)  1H-NMR ('IR', 19.0)  (R)-ShiP
+LC-MS ('LCMS', 11.0)  1H-NMR None  BIPOL-Al (R)
+LC-MS ('LCMS', 10.0)  1H-NMR ('IR', 7.0)  Tris[3,5-bis(trifluoromethyl)phenyl]phosphin
+LC-MS ('LCMS', 8.0)  1H-NMR None  (S)-PipPhos
+5 of 24 reactions also have a yield under the key 1H-NMR
+analysis types recorded under 1H-NMR: ['IR']
 ```
 
 ## Find precedent for a product
 
-`with_product()` canonicalises the query and each recorded product SMILES with RDKit and
-compares them. Products recorded only by name or molblock can't be compared, so the second
-number says how many were skipped. A result of zero matches with zero skipped means the
+`with_product()` canonicalises the query and each SMILES recorded on a PRODUCT-role compound
+with RDKit and compares them one at a time, so a malformed alternate never hides a readable
+match. Products recorded only by name or molblock can't be compared, so the second number
+says how many were skipped. A result of zero matches with zero skipped means the
 dataset has no such product; with skipped products, it means only that none of the readable
 ones matched.
 
@@ -646,49 +696,65 @@ the three largest are 93–107 MB) and run `with_product()` over each. The 409,0
 ## Get the files
 
 Download a dataset, verified, and export its product measurements as a flat CSV. One row per
-measurement: the outcome, the product's role and SMILES, the value, and the analysis key and
-type it came from. The CSV is written to a temporary file and renamed into place. A provenance
-file records the source commit, the dataset file's sha256, the licence and the attribution
-the licence asks for.
+measurement, with the outcome and product indexes, the product's role, SMILES and name, every
+value kind the schema allows (percentage, float, string, or an amount with its kind and
+units, plus any precision), and the analysis key and type it came from. The CSV is written to
+a temporary file and renamed into place. A provenance file records the source commit and the
+dataset file's sha256, the licence and its link, the attribution, the dataset DOI and a note
+of what was changed.
 
 ```bash
 ord-venv/bin/python - <<'EOF'
 import csv, hashlib, json, os, tempfile, ordsk
 A = "ord_dataset-5e8318f0dda04b398c14f4c3adfeb32c"
-path = ordsk.download(A)
+ordsk.download(A)
 ds = ordsk.load(A)
-out = "ord_yields.csv"
-fd, tmp = tempfile.mkstemp(dir=".", prefix=".ord_yields-")
+out = "ord_measurements.csv"
+cols = ["dataset_id", "reaction_id", "outcome_index", "product_index", "product_role", "is_desired_product",
+        "product_smiles", "product_name", "measurement", "analysis_key", "analysis_type", "details",
+        "percentage", "float_value", "string_value", "amount_kind", "amount_value", "amount_units",
+        "precision", "reaction_time", "doi"]
+fd, tmp = tempfile.mkstemp(dir=".", prefix=".ord_measurements-")
 with os.fdopen(fd, "w", newline="") as f:
     w = csv.writer(f)
-    w.writerow(["dataset_id", "reaction_id", "outcome", "product_role", "is_desired_product", "product_smiles",
-                "measurement", "value_percent", "analysis_key", "analysis_type", "details", "reaction_time", "doi"])
+    w.writerow(cols)
     for rid in sorted(ds["reactions"]):
         s = ordsk.summary(ds["reactions"][rid])
         for k, o in enumerate(s["outcomes"]):
-            for p in o["products"]:
-                smi = ";".join(v for t, v, _ in p["identifiers"] if t == "SMILES")
+            t = "" if o["reaction_time"] is None else f'{o["reaction_time"][0]} {o["reaction_time"][1]}'
+            for j, p in enumerate(o["products"]):
+                smi = ";".join(v for ty, v, _ in p["identifiers"] if ty == "SMILES")
+                nm = ";".join(v for ty, v, _ in p["identifiers"] if ty == "NAME")
                 for m in p["measurements"]:
-                    w.writerow([A, rid, k, p["role"], p["is_desired_product"], smi, m["type"], m.get("percentage"),
-                                m["analysis"], m["analysis_type"], m["details"],
-                                "" if o["reaction_time"] is None else f'{o["reaction_time"][0]} {o["reaction_time"][1]}', s["doi"]])
+                    a = m.get("amount") or {}
+                    w.writerow([A, rid, k, j, p["role"], p["is_desired_product"], smi, nm, m["type"], m["analysis"],
+                                m["analysis_type"], m["details"], m.get("percentage"), m.get("float"), m.get("string"),
+                                a.get("kind"), a.get("value"), a.get("units"),
+                                m.get("precision", a.get("precision")), t, s["doi"]])
 os.replace(tmp, out)
-meta = json.load(open(os.path.join("ord_data", ".ord-meta", A + ".json")))
-prov = {"output": out, "sha256": hashlib.sha256(open(out, "rb").read()).hexdigest(), "source": meta,
-        "licence": "CC BY-SA 4.0; this table is an adaptation of ORD data and is shared under the same licence",
+ptr = ordsk.pointer(A)
+prov = {"output": out, "output_sha256": hashlib.sha256(open(out, "rb").read()).hexdigest(),
+        "source": {"dataset_id": A, "name": ds["name"], "ord_data_commit": ordsk.COMMIT, "path": ptr["path"],
+                   "sha256": ptr["oid"], "size": ptr["size"]},
+        "licence": "CC BY-SA 4.0", "licence_url": "https://creativecommons.org/licenses/by-sa/4.0/",
         "attribution": "Open Reaction Database (https://open-reaction-database.org), ord-data commit " + ordsk.COMMIT,
-        "cite": "Kearnes SM et al. The Open Reaction Database. J Am Chem Soc 2021. doi:10.1021/jacs.1c09820"}
+        "dataset_doi": "10.5281/zenodo.4321713",
+        "cite": "Kearnes SM et al. The Open Reaction Database. J Am Chem Soc 2021. doi:10.1021/jacs.1c09820",
+        "changes": "Flattened from ORD Reaction protocol buffers to one row per product measurement; float32 "
+                   "values written as their shortest exact decimal; no values added, inferred or removed."}
 json.dump(prov, open(out + ".provenance.json", "w"), indent=1)
 print(sum(1 for _ in open(out)) - 1, "rows ->", out, "| provenance ->", out + ".provenance.json")
+print(prov["licence_url"], "|", prov["dataset_doi"])
 EOF
 ```
 
 ```text
-58 rows -> ord_yields.csv | provenance -> ord_yields.csv.provenance.json
+58 rows -> ord_measurements.csv | provenance -> ord_measurements.csv.provenance.json
+https://creativecommons.org/licenses/by-sa/4.0/ | 10.5281/zenodo.4321713
 ```
 
-The CSV is an adaptation of ORD data, so share it under CC BY-SA 4.0 with the attribution in
-the provenance file.
+The CSV is adapted material. If you share it, share it under CC BY-SA 4.0 (or a compatible
+licence) with the attribution, licence link and change note from the provenance file.
 
 ## Joining to other skills
 
@@ -706,7 +772,7 @@ the provenance file.
 `ord_dataset-5e8318f0dda04b398c14f4c3adfeb32c`, two retired ids, and the live dataset index.
 **Run:** the block makes its own environment and helper in a fresh directory, checks the live
 files and replies, then checks that malformed or failing replies, served by stubs, raise
-`OrdError` rather than reading as "not found" or "none". **Expect:** `all 62 checks passed`.
+`OrdError` rather than reading as "not found" or "none". **Expect:** `all 73 checks passed`.
 It takes about two minutes, mostly installing `ord-schema`.
 
 ```bash
@@ -732,6 +798,8 @@ UA = "heurekaskills-ord/1.0 (+https://heurekaskills.com/ord/)"
 DS_RE = re.compile(r"\Aord_dataset-[0-9a-f]{32}\Z")
 RXN_RE = re.compile(r"\Aord-[0-9a-f]{32}\Z")
 OID_RE = re.compile(r"\A[0-9a-f]{64}\Z")
+RETIRED = ("680aa6729d47709704468ef514d2cb8df8ccda662782b1f1a511dcff81d613a8", 103663)  # at COMMIT
+HOSTS = ("raw.githubusercontent.com", "huggingface.co", "open-reaction-database.org")
 SMALL = 4 * 1024 * 1024             # pointers, CSVs and JSON replies are far smaller
 MAX_FILE = 128 * 1024 * 1024        # the largest dataset at COMMIT is 107,022,316 bytes
 
@@ -769,12 +837,31 @@ def _json(body):
         raise OrdError(f"reply is not valid JSON: {e}") from None
 
 
+def _allowed(url):
+    p = urllib.parse.urlsplit(url)
+    host = p.hostname or ""
+    return p.scheme == "https" and (host in HOSTS or host.endswith(".hf.co"))
+
+
+class _Redirect(urllib.request.HTTPRedirectHandler):
+    """Follow a redirect only to https on GitHub, Hugging Face or ORD hosts."""
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        if not _allowed(newurl):
+            raise OrdError(f"refused redirect to {newurl[:80]}")
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+_OPENER = urllib.request.build_opener(_Redirect)
+
+
 def _fetch(url, *, data=None, headers=None, cap=SMALL):
     """One request. Returns (status, content_type, body); reads at most cap + 1 bytes."""
     h = {"User-Agent": UA, **(headers or {})}
     req = urllib.request.Request(url, data=data, headers=h, method="POST" if data else "GET")
     try:
-        with urllib.request.urlopen(req, timeout=120) as r:
+        if not _allowed(url):
+            raise OrdError(f"refused request to {url[:80]}")
+        with _OPENER.open(req, timeout=120) as r:
             body = r.read(cap + 1)
             n = r.headers.get("Content-Length")
             if n is not None and n.isdigit() and len(body) <= cap and len(body) != int(n):
@@ -807,22 +894,14 @@ def retired():
     split into one dataset per grant year).
     """
     status, _, body = _get(RAW + "retired_datasets.csv")
-    if status != 200 or len(body) > SMALL:
+    if status != 200:
         raise OrdError(f"retired_datasets.csv: HTTP {status}")
-    try:
-        rows = list(csv.reader(io.StringIO(body.decode("utf-8"), newline="")))
-    except (UnicodeDecodeError, csv.Error) as e:
-        raise OrdError(f"retired_datasets.csv: {e}") from None
-    head = ["retired_dataset_id", "retired_name", "replacement_dataset_id", "replacement_name", "replacement_path"]
-    if not rows or rows[0] != head:
-        raise OrdError(f"retired_datasets.csv: unexpected header {rows[:1]}")
+    if len(body) != RETIRED[1] or hashlib.sha256(body).hexdigest() != RETIRED[0]:
+        raise OrdError("retired_datasets.csv does not match the copy pinned at COMMIT")
+    rows = list(csv.reader(io.StringIO(body.decode("utf-8"), newline="")))
     out = {}
-    for row in rows[1:]:
-        if len(row) != 5 or not DS_RE.match(row[0]) or not DS_RE.match(row[2]) or row[2] in out.get(row[0], []):
-            raise OrdError(f"retired_datasets.csv: malformed or repeated row {row}")
+    for row in rows[1:]:                                  # header: retired_dataset_id,...,replacement_path
         out.setdefault(row[0], []).append(row[2])
-    if sum(map(len, out.values())) < 500:   # 540 rows at COMMIT
-        raise OrdError(f"retired_datasets.csv: only {len(out)} rows; incomplete")
     return out
 
 
@@ -864,15 +943,12 @@ def _href(oid, size):
     o = objs[0]
     if "error" in o or o.get("oid") != oid or o.get("size") != size:
         raise OrdError(f"LFS batch: object error or a different object: {str(o)[:200]}")
-    act = (o.get("actions") or {}).get("download")
+    acts = o.get("actions")
+    act = acts.get("download") if isinstance(acts, dict) else None
     href = act.get("href") if isinstance(act, dict) else None
-    host = urllib.parse.urlsplit(href).hostname if isinstance(href, str) else None
-    if not isinstance(href, str) or not href.startswith("https://") or not host or not (host == "huggingface.co" or host.endswith(".hf.co")):
+    if not isinstance(href, str) or not _allowed(href):
         raise OrdError(f"LFS batch: unexpected download location {str(href)[:80]}")
-    extra = act.get("header") or {}
-    if not isinstance(extra, dict) or not all(isinstance(v, str) for v in extra.values()):
-        raise OrdError("LFS batch: malformed download headers")
-    return href, extra
+    return href                                       # the reply's headers are never forwarded
 
 
 def _sidecar_path(dest, dataset_id):
@@ -907,10 +983,10 @@ def download(dataset_id, dest="ord_data", max_bytes=MAX_FILE):
         if len(have) == ptr["size"] and hashlib.sha256(have).hexdigest() == ptr["oid"]:
             _write_atomic(_sidecar_path(dest, dataset_id), json.dumps(meta, indent=1).encode())
             return path                                   # good cache; sidecar (re)written
-    href, extra = _href(ptr["oid"], ptr["size"])
+    href = _href(ptr["oid"], ptr["size"])
     body = None
     for attempt in range(3):
-        status, _, got = _get(href, headers=extra, cap=ptr["size"])
+        status, _, got = _get(href, cap=ptr["size"])
         if status != 200:
             raise OrdError(f"{dataset_id}: download HTTP {status}")
         if len(got) == ptr["size"]:
@@ -928,23 +1004,21 @@ def download(dataset_id, dest="ord_data", max_bytes=MAX_FILE):
 
 
 def load(dataset_id, dest="ord_data"):
-    """Parse a downloaded dataset from bytes checked against its sidecar.
+    """Parse a downloaded dataset from bytes checked against the pinned pointer.
 
     Returns {'dataset_id', 'name', 'description', 'reactions': {reaction_id: Reaction}}.
     """
     from ord_schema.proto import reaction_pb2
     import pyarrow as pa, pyarrow.parquet as pq
+    ptr = pointer(dataset_id)
     path = os.path.join(dest, dataset_id + ".parquet")
     try:
-        with open(_sidecar_path(dest, dataset_id), "rb") as f:
-            meta = _json(f.read(SMALL))
         with open(path, "rb") as f:
-            body = f.read(MAX_FILE + 1)
+            body = f.read(MAX_FILE + 1)                   # one read: these bytes are checked and parsed
     except OSError as e:
         raise OrdError(f"{dataset_id}: not downloaded ({e}); call download() first") from None
-    if (meta.get("dataset_id") != dataset_id or meta.get("ord_data_commit") != COMMIT
-            or len(body) != meta.get("size") or hashlib.sha256(body).hexdigest() != meta.get("sha256")):
-        raise OrdError(f"{dataset_id}: file does not match its sidecar; download() again")
+    if len(body) != ptr["size"] or hashlib.sha256(body).hexdigest() != ptr["oid"]:
+        raise OrdError(f"{dataset_id}: file does not match the pointer pinned at COMMIT; download() again")
     try:
         pf = pq.ParquetFile(io.BytesIO(body))
         table = pf.read()
@@ -974,15 +1048,21 @@ def load(dataset_id, dest="ord_data"):
 
 
 def _f32(x):
-    """ORD stores values as 32-bit floats; 7 significant digits is what was recorded."""
-    return float(f"{x:.7g}")
+    """ORD stores values as 32-bit floats. This is the shortest decimal that reads back as the
+    same float32, so 0.13 stays 0.13 and two different stored values never print the same."""
+    import numpy
+    return float(str(numpy.float32(x)))
+
+
+def _prec(msg):
+    return _f32(msg.precision) if msg.HasField("precision") else None
 
 
 def _quantity(msg):
-    """A value-with-units message as (value, units). value is None when not recorded."""
+    """A value-with-units message as (value, units, precision); None where not recorded."""
     value = _f32(msg.value) if msg.HasField("value") else None
     units = type(msg).DESCRIPTOR.fields_by_name["units"].enum_type.values_by_number[msg.units].name
-    return value, units
+    return value, units, _prec(msg)
 
 
 def _amount(a):
@@ -990,9 +1070,10 @@ def _amount(a):
     if kind is None:
         return None                                       # no amount recorded
     if kind == "unmeasured":
-        return {"kind": "unmeasured", "value": None, "units": a.unmeasured.Type.Name(a.unmeasured.type)}
-    value, units = _quantity(getattr(a, kind))
-    return {"kind": kind, "value": value, "units": units}
+        return {"kind": "unmeasured", "value": None, "precision": None,
+                "units": a.unmeasured.UnmeasuredAmountType.Name(a.unmeasured.type)}
+    value, units, prec = _quantity(getattr(a, kind))
+    return {"kind": kind, "value": value, "units": units, "precision": prec}
 
 
 def _ids(identifiers):
@@ -1002,7 +1083,8 @@ def _ids(identifiers):
 def summary(rxn):
     """A flat, exact reading of one reaction: roles, amounts, conditions and outcomes.
 
-    Roles come from each component's reaction_role, never from the input's key. Missing
+    Roles come from each component's reaction_role, never from the input's key; a crude
+    component (the product mixture of another reaction) has no role and is marked crude. Missing
     amounts, setpoints and values are None; units are the schema's enum names as recorded
     (UNSPECIFIED is kept, never guessed).
     """
@@ -1014,7 +1096,7 @@ def summary(rxn):
         for crude, comps in ((False, inp.components), (True, inp.crude_components)):
             for c in comps:
                 inputs.append({"input": key, "crude": crude,
-                               "role": role(c.reaction_role) if not crude else "CRUDE",
+                               "role": role(c.reaction_role) if not crude else None,
                                "identifiers": _ids(c.identifiers) if not crude else [("REACTION_ID", c.reaction_id, "")],
                                "amount": _amount(c.amount),
                                "is_limiting": c.is_limiting if not crude and c.HasField("is_limiting") else None})
@@ -1031,9 +1113,11 @@ def summary(rxn):
                     raise OrdError(f"{rxn.reaction_id}: measurement cites unknown analysis {m.analysis_key!r}")
                 which = m.WhichOneof("value")
                 if which == "percentage":
-                    val = {"percentage": _f32(m.percentage.value) if m.percentage.HasField("value") else None}
+                    val = {"percentage": _f32(m.percentage.value) if m.percentage.HasField("value") else None,
+                           "precision": _prec(m.percentage)}
                 elif which == "float_value":
-                    val = {"float": _f32(m.float_value.value) if m.float_value.HasField("value") else None}
+                    val = {"float": _f32(m.float_value.value) if m.float_value.HasField("value") else None,
+                           "precision": _prec(m.float_value)}
                 elif which == "string_value":
                     val = {"string": m.string_value}
                 elif which == "amount":
@@ -1076,10 +1160,12 @@ def index():
 def with_product(ds, smiles):
     """Reactions whose recorded products include this structure, matched by canonical SMILES.
 
-    Returns (matches, n_products_without_smiles). Products recorded only by name or molblock
-    are counted, not matched: the second number says how many were not compared.
+    Only compounds with role PRODUCT are compared, and each readable SMILES on a product is
+    compared on its own. Returns (matches, n_unread): n_unread counts products with no
+    readable SMILES (name or molblock only), which were not compared.
     """
     from rdkit import Chem, RDLogger
+    from ord_schema.proto import reaction_pb2 as RP
     RDLogger.DisableLog("rdApp.*")
     q = Chem.MolFromSmiles(smiles)
     if q is None:
@@ -1088,9 +1174,11 @@ def with_product(ds, smiles):
     for rid, rxn in ds["reactions"].items():
         for o in rxn.outcomes:
             for p in o.products:
-                smi = [i.value for i in p.identifiers if i.type == i.SMILES]
-                mols = [Chem.MolFromSmiles(s) for s in smi]
-                if not smi or any(m is None for m in mols):
+                if p.reaction_role != RP.ReactionRole.PRODUCT:
+                    continue                              # only compounds recorded as products
+                mols = [Chem.MolFromSmiles(i.value) for i in p.identifiers if i.type == i.SMILES]
+                mols = [m for m in mols if m is not None]
+                if not mols:
                     unread += 1
                 elif any(Chem.MolToSmiles(m) == target for m in mols):
                     matches.append(rid)
@@ -1141,13 +1229,16 @@ ok(len(ds["reactions"]) == 24, "the dataset holds 24 reactions")
 
 s = ordsk.summary(ds["reactions"]["ord-ee2b8f502505413bb1872c30562289ff"])
 react = [i for i in s["inputs"] if i["role"] == "REACTANT"]
-ok(len(react) == 1 and react[0]["amount"] == {"kind": "mass", "value": 1.49, "units": "MILLIGRAM"} and react[0]["is_limiting"] is True,
+ok(len(react) == 1 and react[0]["amount"] == {"kind": "mass", "value": 1.49, "units": "MILLIGRAM", "precision": None} and react[0]["is_limiting"] is True,
    "the limiting reactant is 1.49 MILLIGRAM")
 tba = [i for i in s["inputs"] if any(x[1] == "tributylamine" for x in i["identifiers"])]
 ok(len(tba) == 1 and tba[0]["input"] == "Catalysts" and tba[0]["role"] == "REAGENT",
    "tributylamine sits under the 'Catalysts' input but its role is REAGENT")
-ok(s["temperature"] == (80.0, "CELSIUS"), "the temperature setpoint is 80 CELSIUS")
-ok(s["outcomes"][0]["reaction_time"] == (24.0, "HOUR"), "the reaction time is 24 HOUR")
+ok(s["temperature"] == (80.0, "CELSIUS", None), "the temperature setpoint is 80 CELSIUS")
+ok(s["outcomes"][0]["reaction_time"] == (24.0, "HOUR", None), "the reaction time is 24 HOUR")
+prod = s["outcomes"][0]["products"][0]
+ok(("SMILES", "C=C1c2ccc3c(c2CC12NC(=O)c1cc(OC)c(OC)cc12)OCO3", "Drawn with Ketcher") in prod["identifiers"],
+   "the product keeps its recorded SMILES identifier")
 y = [m for p in s["outcomes"][0]["products"] if p["role"] == "PRODUCT" for m in p["measurements"] if m["type"] == "YIELD"]
 ok([(m["percentage"], m["analysis"], m["analysis_type"]) for m in y] == [(1.0, "LC-MS", "LCMS")], "ord-ee2b...: one LC-MS yield of 1%")
 
@@ -1163,6 +1254,7 @@ ok(e.replacements == ["ord_dataset-ca811a23e9d44f4f0a65d6456701856e"], "... nami
 e = raises(ordsk.Retired, lambda: ordsk.pointer("ord_dataset-1158e351757f315b93cbcbe7bc55f38e"), "the old single uspto-grants dataset is retired")
 ok(len(e.replacements) == 41, "... into 41 per-year datasets")
 raises(ordsk.NotFound, lambda: ordsk.pointer("ord_dataset-" + "0" * 32), "an id the pinned commit doesn't have raises NotFound")
+RET_BODY = ordsk._get(ordsk.RAW + "retired_datasets.csv")[2]
 raises(ValueError, lambda: ordsk.pointer("ord_dataset-XYZ"), "a malformed id is refused before any request")
 
 ix = ordsk.index()
@@ -1208,25 +1300,26 @@ ordsk._get = serve({".parquet": (200, "text/plain", b"version https://git-lfs.gi
 raises(ordsk.OrdError, lambda: ordsk.pointer(A), "a malformed LFS pointer raises")
 ordsk._get = serve({".parquet": (200, "text/plain", POINTER + b"ext-0-foo sha256:00\n")})
 raises(ordsk.OrdError, lambda: ordsk.pointer(A), "an LFS pointer with an extra line raises")
-HEAD = b"retired_dataset_id,retired_name,replacement_dataset_id,replacement_name,replacement_path\n"
-ROWS = b"".join(b"ord_dataset-%032x,old%d,ord_dataset-%032x,new,data/x.parquet\n" % (i, i, i + 10**6) for i in range(1, 541))
-ordsk._get = serve({"retired_datasets.csv": (200, "text/csv", HEAD + ROWS), ".parquet": (404, "text/html", b"<html>gone</html>")})
-raises(ordsk.OrdError, lambda: ordsk.pointer(A), "a 404 that isn't GitHub's plain not-found body is an error, not NotFound")
-ordsk._get = serve({"retired_datasets.csv": (200, "text/csv", HEAD + ROWS), ".parquet": (404, "text/plain", b"404: Not Found")})
-raises(ordsk.NotFound, lambda: ordsk.pointer("ord_dataset-" + "f" * 32), "a well-formed stub retired list still gives NotFound for an unlisted id")
-ordsk._get = serve({"retired_datasets.csv": (200, "text/csv", HEAD.replace(b"retired_name", b"name") + ROWS), ".parquet": (404, "text/plain", b"404: Not Found")})
-raises(ordsk.OrdError, lambda: ordsk.pointer("ord_dataset-" + "f" * 32), "a retired list with the wrong header raises")
-ordsk._get = serve({"retired_datasets.csv": (200, "text/csv", HEAD + ROWS + b"ord_dataset-XYZ,a,ord_dataset-%032x,b,c\n" % 5), ".parquet": (404, "text/plain", b"404: Not Found")})
-raises(ordsk.OrdError, lambda: ordsk.pointer("ord_dataset-" + "f" * 32), "a retired list with a malformed id raises")
-ordsk._get = serve({"retired_datasets.csv": (200, "text/csv", b"retired_dataset_id,retired_name,replacement_dataset_id,replacement_name,replacement_path\n"),
-                    ".parquet": (404, "text/plain", b"404: Not Found")})
-raises(ordsk.OrdError, lambda: ordsk.pointer("ord_dataset-" + "1" * 32), "a truncated retired list raises rather than giving NotFound")
+ordsk._get = serve({"retired_datasets.csv": (200, "text/csv", RET_BODY), ".parquet": (404, "text/html", b"<html>gone</html>")})
+raises(ordsk.OrdError, lambda: ordsk.pointer("ord_dataset-" + "f" * 32), "a 404 that isn't GitHub's plain not-found body is an error, not NotFound")
+ordsk._get = serve({"retired_datasets.csv": (200, "text/csv", RET_BODY), ".parquet": (404, "text/plain", b"404: Not Found")})
+raises(ordsk.NotFound, lambda: ordsk.pointer("ord_dataset-" + "f" * 32), "the pinned retired list served by a stub still gives NotFound for an unlisted id")
+cut = RET_BODY[:RET_BODY.rindex(b"\n", 0, len(RET_BODY) - 1) + 1]      # drop the last row
+last_retired = RET_BODY.decode().strip().split("\n")[-1].split(",")[0]
+ordsk._get = serve({"retired_datasets.csv": (200, "text/csv", cut), ".parquet": (404, "text/plain", b"404: Not Found")})
+raises(ordsk.OrdError, lambda: ordsk.pointer(last_retired), "a retired list missing its last row raises, not NotFound", "pinned")
+ordsk._get = serve({"retired_datasets.csv": (200, "text/csv", RET_BODY.replace(b"uspto", b"USPTO", 1)), ".parquet": (404, "text/plain", b"404: Not Found")})
+raises(ordsk.OrdError, lambda: ordsk.pointer("ord_dataset-" + "f" * 32), "a retired list of the right length but other bytes raises", "pinned")
 
 def lfs(obj):
     return serve({"objects/batch": (200, "application/vnd.git-lfs+json", json.dumps({"objects": [obj]}).encode())})
-good_act = {"download": {"href": "https://cas-bridge.xethub.hf.co/x", "header": {}}}
+good_act = {"download": {"href": "https://cas-bridge.xethub.hf.co/x", "header": {"Authorization": "Bearer from-the-reply"}}}
 ordsk._get = lfs({"oid": A_OID, "size": 8398, "actions": good_act, "error": {"code": 404, "message": "Object does not exist"}})
 raises(ordsk.OrdError, lambda: ordsk._href(A_OID, 8398), "an LFS object error raises")
+ordsk._get = lfs({"oid": A_OID, "size": 8399, "actions": good_act})
+raises(ordsk.OrdError, lambda: ordsk._href(A_OID, 8398), "an LFS reply for the same oid but another size raises")
+ordsk._get = lfs({"oid": A_OID, "size": 8398, "actions": [good_act]})
+raises(ordsk.OrdError, lambda: ordsk._href(A_OID, 8398), "a malformed actions field raises OrdError")
 ordsk._get = lfs({"oid": "0" * 64, "size": 8398, "actions": good_act})
 raises(ordsk.OrdError, lambda: ordsk._href(A_OID, 8398), "an LFS reply for a different object raises")
 ordsk._get = lfs({"oid": A_OID, "size": 8398, "actions": {"download": {"href": "http://cas-bridge.xethub.hf.co/x"}}})
@@ -1240,12 +1333,25 @@ raises(ordsk.OrdError, lambda: ordsk._href(A_OID, 8398), "a reply with a duplica
 ordsk._get = serve({"objects/batch": (200, "application/json", ('{"objects": [%s], "x": NaN}' % goodobj).encode())})
 raises(ordsk.OrdError, lambda: ordsk._href(A_OID, 8398), "a reply with a NaN constant raises")
 
+raises(ordsk.OrdError, lambda: ordsk._fetch("https://evil.example/x"), "a request to a host outside GitHub, Hugging Face and ORD is refused", "refused request")
+req = ordsk.urllib.request.Request("https://huggingface.co/x")
+for bad in ("http://cas-bridge.xethub.hf.co/x", "https://evil.example/x"):
+    raises(ordsk.OrdError, lambda: ordsk._Redirect().redirect_request(req, None, 302, "Found", {}, bad), f"a redirect to {bad} is refused", "refused redirect")
+ok(ordsk._Redirect().redirect_request(req, None, 302, "Found", {}, "https://us.aws.cdn.hf.co/y") is not None, "a redirect to the Hugging Face CDN is followed")
+
 os.makedirs("stub", exist_ok=True)
 def via(body):
     return serve({".parquet": (200, "text/plain", POINTER), "objects/batch":
                   (200, "application/json", json.dumps({"objects": [{"oid": A_OID, "size": 8398, "actions": good_act}]}).encode()),
                   "xethub": (200, "application/octet-stream", body)})
 ordsk.time.sleep = lambda s: None
+seen = []
+def watch(url, **kw):
+    seen.append((url, kw.get("headers")))
+    return via(body)(url, **kw)
+ordsk._get = watch
+ordsk.download(A, dest="stub2")
+ok([h for u, h in seen if "xethub" in u] == [None], "the object request carries none of the batch reply's headers")
 ordsk._get = via(body[:-1])
 raises(ordsk.OrdError, lambda: ordsk.download(A, dest="stub"), "a short download is refused", "bytes, pointer says")
 ordsk._get = via(b"Y" + body[1:])
@@ -1261,10 +1367,12 @@ class FakeResp:
     def read(self, k): return self._b[:k]
     def __enter__(self): return self
     def __exit__(self, *a): return False
-real_open = ordsk.urllib.request.urlopen
-ordsk.urllib.request.urlopen = lambda req, timeout=0: FakeResp(POINTER[:40], len(POINTER))
+class FakeOpener:
+    def open(self, req, timeout=0): return FakeResp(POINTER[:40], len(POINTER))
+real_open = ordsk._OPENER
+ordsk._OPENER = FakeOpener()
 raises(ordsk.OrdError, lambda: ordsk.pointer(A), "a body shorter than its Content-Length is retried, then raises", "after 4 attempts")
-ordsk.urllib.request.urlopen = real_open
+ordsk._OPENER = real_open
 real_fetch, calls = ordsk._fetch, []
 def flaky(url, **kw):
     if not calls:
@@ -1280,21 +1388,21 @@ ok(got is not None and got["oid"] == A_OID and len(calls) == 1, "a transient 503
 ordsk._fetch = real_fetch
 
 # ---- stubbed files: load() checks the parquet against itself and its sidecar --------
+real_pointer = ordsk.pointer
 def put(rows, dsid=A, version=b"1", cols=("reaction_id", "reaction")):
     t = pa.table({cols[0]: [r[0] for r in rows], cols[1]: [r[1] for r in rows]})
     t = t.replace_schema_metadata({b"ord.schema_version": version, b"ord.dataset_id": dsid.encode(), b"ord.name": b"stub"})
     buf = io.BytesIO(); pq.write_table(t, buf); b = buf.getvalue()
     os.makedirs("stub/.ord-meta", exist_ok=True)
     open(f"stub/{A}.parquet", "wb").write(b)
-    json.dump({"dataset_id": A, "ord_data_commit": ordsk.COMMIT, "size": len(b), "sha256": hashlib.sha256(b).hexdigest()},
-              open(f"stub/.ord-meta/{A}.json", "w"))
+    ordsk.pointer = lambda d: {"path": "stub", "oid": hashlib.sha256(b).hexdigest(), "size": len(b)}
 def rx(rid, **kw):
     r = R.Reaction(reaction_id=rid, **kw); return r.SerializeToString()
 r1, r2 = "ord-" + "a" * 32, "ord-" + "b" * 32
 put([(r1, rx(r1)), (r2, rx(r2))])
 ok(len(ordsk.load(A, dest="stub")["reactions"]) == 2, "a well-formed stub file loads")
-open(f"stub/{A}.parquet", "ab").write(b"\0")
-raises(ordsk.OrdError, lambda: ordsk.load(A, dest="stub"), "a file that no longer matches its sidecar is refused", "sidecar")
+ordsk.pointer = real_pointer
+raises(ordsk.OrdError, lambda: ordsk.load(A, dest="stub"), "a well-formed file that isn't the pinned object is refused", "pointer pinned")
 put([(r1, rx(r1))], dsid="ord_dataset-" + "c" * 32)
 raises(ordsk.OrdError, lambda: ordsk.load(A, dest="stub"), "a file whose metadata names another dataset is refused", "metadata names")
 put([(r1, rx(r1))], version=b"2")
@@ -1307,6 +1415,7 @@ put([])
 raises(ordsk.OrdError, lambda: ordsk.load(A, dest="stub"), "a file with no reactions is refused", "no reactions")
 put([(r1, b"\xff\xff\xff")])
 raises(ordsk.OrdError, lambda: ordsk.load(A, dest="stub"), "a reaction that doesn't decode is refused", "does not decode")
+ordsk.pointer = real_pointer
 
 # ---- summary(): nothing is inferred --------------------------------------------------
 rxn = R.Reaction(reaction_id=r1)
@@ -1316,18 +1425,40 @@ c2 = rxn.inputs["solvent"].components.add(); c2.reaction_role = R.ReactionRole.R
 c2.amount.mass.value = 5.0                               # units left UNSPECIFIED
 c3 = rxn.inputs["cat"].components.add(); c3.reaction_role = R.ReactionRole.CATALYST
 c3.amount.moles.units = R.Moles.MILLIMOLE                 # units, but no value
+c4 = rxn.inputs["cat2"].components.add(); c4.reaction_role = R.ReactionRole.CATALYST
+c4.amount.unmeasured.type = R.UnmeasuredAmount.CATALYTIC
+c5 = rxn.inputs["w"].components.add(); c5.reaction_role = R.ReactionRole.WORKUP
+c5.amount.mass.value = 1.0000001192092896; c5.amount.mass.units = R.Mass.GRAM; c5.amount.mass.precision = 0.5
+cr = rxn.inputs["crude"].crude_components.add(); cr.reaction_id = r2
 o = rxn.outcomes.add(); p = o.products.add(); p.reaction_role = R.ReactionRole.PRODUCT
 mm = p.measurements.add(); mm.type = R.ProductMeasurement.YIELD; mm.percentage.value = 50; mm.analysis_key = "hplc"
 o.analyses["hplc"].type = R.Analysis.LC
 sx = ordsk.summary(rxn)
-by_role = {i["role"]: i for i in sx["inputs"]}
+by_input = {i["input"]: i for i in sx["inputs"]}
+by_role = {i["role"]: i for i in sx["inputs"] if i["input"] in ("solvent", "cat")}
 ok(by_role["SOLVENT"]["amount"] is None and sx["temperature"] is None, "a missing amount and setpoint read as None")
-ok(by_role["REACTANT"]["amount"] == {"kind": "mass", "value": 5.0, "units": "UNSPECIFIED"}, "unrecorded units stay UNSPECIFIED")
-ok(by_role["CATALYST"]["amount"] == {"kind": "moles", "value": None, "units": "MILLIMOLE"} and by_role["CATALYST"]["input"] == "cat",
+ok(by_role["REACTANT"]["amount"] == {"kind": "mass", "value": 5.0, "units": "UNSPECIFIED", "precision": None}, "unrecorded units stay UNSPECIFIED")
+ok(by_input["cat2"]["amount"] == {"kind": "unmeasured", "value": None, "precision": None, "units": "CATALYTIC"}, "an unmeasured catalytic amount reads as CATALYTIC")
+ok(by_input["w"]["amount"] == {"kind": "mass", "value": 1.0000001, "units": "GRAM", "precision": 0.5},
+   "a float32 value just above 1.0 stays distinct from 1.0, and its precision is kept")
+ok(by_input["crude"]["crude"] is True and by_input["crude"]["role"] is None and by_input["crude"]["identifiers"] == [("REACTION_ID", r2, "")],
+   "a crude component has no invented role")
+ok(by_role["CATALYST"]["amount"] == {"kind": "moles", "value": None, "units": "MILLIMOLE", "precision": None},
    "an amount with units but no value reads value None, not 0")
 ok(sx["outcomes"][0]["products"][0]["measurements"][0]["analysis_type"] == "LC", "the measurement's analysis type comes from its analysis key")
 mm.analysis_key = "nmr"
 raises(ordsk.OrdError, lambda: ordsk.summary(rxn), "a measurement citing an unknown analysis raises", "unknown analysis")
+
+# ---- with_product(): products only, each SMILES on its own ------------------------
+q = R.Reaction(reaction_id=r1)
+o = q.outcomes.add(); left = o.products.add(); left.reaction_role = R.ReactionRole.REACTANT
+left.identifiers.add(type=R.CompoundIdentifier.SMILES, value="CCO")
+q2 = R.Reaction(reaction_id=r2)
+o2 = q2.outcomes.add(); prod2 = o2.products.add(); prod2.reaction_role = R.ReactionRole.PRODUCT
+prod2.identifiers.add(type=R.CompoundIdentifier.SMILES, value="not((a smiles")
+prod2.identifiers.add(type=R.CompoundIdentifier.SMILES, value="OCC")
+ok(ordsk.with_product({"reactions": {r1: q, r2: q2}}, "CCO") == ([r2], 0),
+   "a REACTANT is never a match, and a readable SMILES matches beside a malformed one")
 
 # ---- the live index's shape ----------------------------------------------------------
 entry = {"dataset_id": A, "name": "x", "description": "y", "reactions": 3}
@@ -1345,7 +1476,7 @@ PYEOF
 ord-venv/bin/python checks.py
 ```
 
-Each check in the helper was removed in turn (36 mutations, run 2026-12-15), and the
+Each check in the helper was removed in turn (43 mutations, run 2026-12-15), and the
 block failed for every one.
 
 ## Sources
