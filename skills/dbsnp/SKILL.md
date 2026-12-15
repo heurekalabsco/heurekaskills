@@ -83,7 +83,10 @@ patch counts, and a GRCh37 accession in a GRCh38 answer is refused.
 For a substitution or deletion, `position1` is the first deleted base. A **pure insertion**
 deletes nothing (`NC_000011.10:100::G` inserts G after base 100), so `position1` is the base
 after which the insertion goes (100) and `kind` is `insertion`. Its VCF form needs that base
-as padding: `POS=100 REF=<base 100> ALT=<base 100>G`; `to_vcf()` returns it.
+as padding: `POS=100 REF=<base 100> ALT=<base 100>G`; `to_vcf()` returns it. An insertion
+before the very first base (SPDI position 0) has no base before it: `kind` is
+`insertion_at_start`, `position1` is 1, and VCF writes it at `POS=1` with the first base
+as padding on the right (`REF=<base 1> ALT=<inserted><base 1>`).
 
 **3. Strand and allele order.** Chromosome placements are on the forward strand. *HBB*
 lies on the reverse strand, so the same change is T>A on the chromosome and `c.20A>T` on
@@ -309,8 +312,11 @@ def placement(record, assembly="GRCh38"):
 
     Returns {'assembly', 'seq_id', 'position0', 'position1', 'kind', 'ref', 'alts', 'spdis'}.
     position0 is SPDI's 0-based interbase start. position1 is 1-based: the first
-    deleted base for substitutions and deletions, and for a pure insertion
-    ('kind' == 'insertion') the base after which the new bases go.
+    deleted base for substitutions and deletions ('kind' == 'span'); for a pure
+    insertion ('insertion') the base after which the new bases go; and for an
+    insertion before the first base of the sequence ('insertion_at_start', SPDI
+    position 0) there is no preceding base, so position1 is 1, the base the
+    insertion precedes (VCF writes it at POS=1 with that base as right padding).
     """
     if assembly not in CHROMS:
         raise ValueError(f"assembly must be one of {sorted(CHROMS)}")
@@ -321,9 +327,12 @@ def placement(record, assembly="GRCh38"):
     if not isinstance(pls, list) or not pls:
         raise DbsnpError(f"rs{record.get('refsnp_id')}: live record with no placements")
     wanted = set(CHROMS[assembly].values())
-    hits = [pl for pl in pls if isinstance(pl, dict) and pl.get("seq_id") in wanted
-            and (pl.get("placement_annot") or {}).get("seq_type") == "refseq_chromosome"]
+    # The chromosome accession and version identify the placement; placement_annot is not needed.
+    hits = [pl for pl in pls if isinstance(pl, dict) and pl.get("seq_id") in wanted]
     if not hits:
+        if any(not isinstance(pl, dict) or not pl.get("seq_id") or not isinstance(pl.get("placement_annot"), dict)
+               for pl in pls):
+            raise DbsnpError(f"rs{record['refsnp_id']}: malformed placement, cannot tell whether it is on {assembly}")
         raise NotFound(f"rs{record['refsnp_id']} has no {assembly} chromosome placement")
     if len(hits) != 1:
         raise DbsnpError(f"rs{record['refsnp_id']}: {len(hits)} {assembly} chromosome placements")
@@ -340,9 +349,14 @@ def placement(record, assembly="GRCh38"):
     ref = spdis[0]["deleted_sequence"]
     alts = [s["inserted_sequence"] for s in spdis if s["inserted_sequence"] != ref]
     p0 = spdis[0]["position"]
-    insertion = ref == ""
+    if ref != "":
+        kind, p1 = "span", p0 + 1
+    elif p0 == 0:
+        kind, p1 = "insertion_at_start", 1
+    else:
+        kind, p1 = "insertion", p0
     return {"assembly": assembly, "seq_id": hits[0]["seq_id"], "position0": p0,
-            "position1": p0 if insertion else p0 + 1, "kind": "insertion" if insertion else "span",
+            "position1": p1, "kind": kind,
             "ref": ref, "alts": alts,
             "spdis": [spdi_str(s) for s in spdis if s["inserted_sequence"] != ref]}
 
@@ -831,8 +845,11 @@ def placement(record, assembly="GRCh38"):
 
     Returns {'assembly', 'seq_id', 'position0', 'position1', 'kind', 'ref', 'alts', 'spdis'}.
     position0 is SPDI's 0-based interbase start. position1 is 1-based: the first
-    deleted base for substitutions and deletions, and for a pure insertion
-    ('kind' == 'insertion') the base after which the new bases go.
+    deleted base for substitutions and deletions ('kind' == 'span'); for a pure
+    insertion ('insertion') the base after which the new bases go; and for an
+    insertion before the first base of the sequence ('insertion_at_start', SPDI
+    position 0) there is no preceding base, so position1 is 1, the base the
+    insertion precedes (VCF writes it at POS=1 with that base as right padding).
     """
     if assembly not in CHROMS:
         raise ValueError(f"assembly must be one of {sorted(CHROMS)}")
@@ -843,9 +860,12 @@ def placement(record, assembly="GRCh38"):
     if not isinstance(pls, list) or not pls:
         raise DbsnpError(f"rs{record.get('refsnp_id')}: live record with no placements")
     wanted = set(CHROMS[assembly].values())
-    hits = [pl for pl in pls if isinstance(pl, dict) and pl.get("seq_id") in wanted
-            and (pl.get("placement_annot") or {}).get("seq_type") == "refseq_chromosome"]
+    # The chromosome accession and version identify the placement; placement_annot is not needed.
+    hits = [pl for pl in pls if isinstance(pl, dict) and pl.get("seq_id") in wanted]
     if not hits:
+        if any(not isinstance(pl, dict) or not pl.get("seq_id") or not isinstance(pl.get("placement_annot"), dict)
+               for pl in pls):
+            raise DbsnpError(f"rs{record['refsnp_id']}: malformed placement, cannot tell whether it is on {assembly}")
         raise NotFound(f"rs{record['refsnp_id']} has no {assembly} chromosome placement")
     if len(hits) != 1:
         raise DbsnpError(f"rs{record['refsnp_id']}: {len(hits)} {assembly} chromosome placements")
@@ -862,9 +882,14 @@ def placement(record, assembly="GRCh38"):
     ref = spdis[0]["deleted_sequence"]
     alts = [s["inserted_sequence"] for s in spdis if s["inserted_sequence"] != ref]
     p0 = spdis[0]["position"]
-    insertion = ref == ""
+    if ref != "":
+        kind, p1 = "span", p0 + 1
+    elif p0 == 0:
+        kind, p1 = "insertion_at_start", 1
+    else:
+        kind, p1 = "insertion", p0
     return {"assembly": assembly, "seq_id": hits[0]["seq_id"], "position0": p0,
-            "position1": p0 if insertion else p0 + 1, "kind": "insertion" if insertion else "span",
+            "position1": p1, "kind": kind,
             "ref": ref, "alts": alts,
             "spdis": [spdi_str(s) for s in spdis if s["inserted_sequence"] != ref]}
 
@@ -1097,6 +1122,15 @@ ins = {"primary_snapshot_data": {"placements_with_allele": [{"seq_id": "NC_00001
                 {"allele": {"spdi": {"seq_id": "NC_000011.10", "position": 100, "deleted_sequence": "", "inserted_sequence": "G"}}}]}]}, "refsnp_id": "9"}
 pi = d.placement(ins, "GRCh38")
 check((pi["kind"], pi["position0"], pi["position1"], pi["alts"]) == ("insertion", 100, 100, ["G"]), "pure insertion: position1 is the base before the insertion")
+mt0 = {"primary_snapshot_data": {"placements_with_allele": [{"seq_id": "NC_012920.1",
+    "alleles": [{"allele": {"spdi": {"seq_id": "NC_012920.1", "position": 0, "deleted_sequence": "", "inserted_sequence": ""}}},
+                {"allele": {"spdi": {"seq_id": "NC_012920.1", "position": 0, "deleted_sequence": "", "inserted_sequence": "C"}}}]}]}, "refsnp_id": "8"}
+p0 = d.placement(mt0, "GRCh38")
+check((p0["kind"], p0["position0"], p0["position1"]) == ("insertion_at_start", 0, 1), "insertion before the first base: position1 is 1, never 0")
+noannot = pl(5227001); del noannot["primary_snapshot_data"]["placements_with_allele"][0]["placement_annot"]
+check(d.placement(noannot, "GRCh38")["seq_id"] == "NC_000011.10", "a GRCh38 accession counts even without placement_annot")
+bad = {"refsnp_id": "7", "primary_snapshot_data": {"placements_with_allele": [{"seq_id": "NW_999999.1", "alleles": []}]}}
+check(raises(d.DbsnpError, d.placement, bad, "GRCh38"), "no accession match and a malformed placement -> DbsnpError, not NotFound")
 check(raises(d.DbsnpError, d.placement, pl(5227005), "GRCh38"), "alleles on different spans refused")
 d._get = real
 
