@@ -102,7 +102,10 @@ _last = [0.0]
 
 
 class NotFound(Exception):
-    pass
+    """A 404 JSON fault ending in .NotFound; `code` says which service (PUGREST or PUGVIEW)."""
+    def __init__(self, message, code=""):
+        super().__init__(message)
+        self.code = code
 
 
 class Undetermined(Exception):
@@ -133,7 +136,7 @@ def request(path, data=None, params=None, tries=6):
                 continue
             if (code.endswith(".NotFound") and e.code == 404
                     and e.headers.get_content_type() == "application/json"):
-                raise NotFound(fault.get("Message", "not found"))   # PUGREST or PUGVIEW, as a 404 only
+                raise NotFound(fault.get("Message", "not found"), code)   # as a 404 only
             raise RuntimeError(f"{e.code} {code}: {fault.get('Message')} {fault.get('Details', '')}")
 
 
@@ -162,7 +165,7 @@ def _view(cid, heading):
     try:
         view = request(f"{PUG_VIEW}/data/compound/{cid}/JSON", params={"heading": heading})
     except NotFound as e:
-        if str(e) != "No data found":
+        if (e.code, str(e)) != ("PUGVIEW.NotFound", "No data found"):
             raise
         return None
     record = view.get("Record") if isinstance(view, dict) else None
@@ -276,7 +279,8 @@ components (`cids_type=component` gives 5329 and 5578) are neither one dominant.
 
 The replies it tells apart, as PubChem returned them that day: a record without the heading
 is HTTP 404, `application/json; charset=utf-8`, body `{"Fault": {"Code": "PUGVIEW.NotFound",
-"Message": "No data found"}}`, and only that reply means "no such section". A CID PubChem does
+"Message": "No data found"}}`, and only that reply, with that exact Code, means "no such
+section" (a `PUGREST.NotFound` fault or a fault with no Code raises). A CID PubChem does
 not have is the same with "No record found", which raises `NotFound`. A 500 or 503, a
 non-JSON 404, a 200 that is not a CID record for the requested number (`RecordType` must be
 `"CID"`), a count row without an integer `Number` of at least 1, or more than one Related
@@ -307,7 +311,7 @@ which records how each query resolved and which properties were missing. Unmatch
 queries stay in the table with an empty CID:
 
 ```bash
-printf 'query\tkind\nimatinib mesylate\tname\naspirin\tname\nglucose\tname\nO=C1CCC(N2C(=O)c3ccccc3C2=O)C(=O)N1\tsmiles\nKTUFNOKKBVMGRW-UHFFFAOYSA-N\tinchikey\nsodium chloride\tname\n2244\tcid\nnot-a-compound-xyz\tname\nCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCN(C)C(=O)c1ccccc1F\tsmiles\n' > compounds.tsv
+printf 'query\tkind\nimatinib mesylate\tname\naspirin\tname\nglucose\tname\nO=C1CCC(N2C(=O)c3ccccc3C2=O)C(=O)N1\tsmiles\nKTUFNOKKBVMGRW-UHFFFAOYSA-N\tinchikey\nsodium chloride\tname\n2244\tcid\n101695\tcid\nnot-a-compound-xyz\tname\nCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCN(C)C(=O)c1ccccc1F\tsmiles\n' > compounds.tsv
 cat > pubchem_table.py <<'PY'
 """Resolve a list of compounds to PubChem CIDs and their parents, and write a property table."""
 import csv
@@ -347,7 +351,9 @@ with open(f"{stem}.pubchem.csv", "w", newline="") as fh:
     w.writeheader()
     for r in rows:
         p = props.get(r["parent_cid"] or r["cid"], {})       # describe the parent, not the salt
-        w.writerow({**r, "is_parent": r["cid"] is not None and r["cid"] == r["parent_cid"],
+        is_parent = ("" if r["cid"] is None else "undetermined" if r["parent_cid"] is None
+                     else str(r["cid"] == r["parent_cid"]).lower())
+        w.writerow({**r, "is_parent": is_parent,
                     **{k: p.get(k, "") for k in PROPS}})
 prov = {"source": "PubChem PUG-REST", "retrieved": date.today().isoformat(),
         "properties_describe": "the parent compound when one was read, else the CID itself",
@@ -365,7 +371,7 @@ PY
 python3 pubchem_table.py compounds.tsv
 ```
 
-On 2026-12-15 (the same rows as on 2026-11-06 and 2026-12-12, except that sodium chloride's parent now reads `undetermined`):
+On 2026-12-15 (the same rows as on 2026-11-06 and 2026-12-12, except that sodium chloride's parent now reads `undetermined`, and CID 101695 is new):
 
 ```
 imatinib mesylate                  cid=123596 parent=5291 C29H31N7O KTUFNOKKBVMGRW-UHFFFAOYSA-N
@@ -375,15 +381,18 @@ O=C1CCC(N2C(=O)c3ccccc3C2=O)C(=O)N cid=5426 parent=5426 C13H10N2O4 UEJJHQNACJXSK
 KTUFNOKKBVMGRW-UHFFFAOYSA-N        cid=5291 parent=5291 C29H31N7O KTUFNOKKBVMGRW-UHFFFAOYSA-N
 sodium chloride                    cid=5234 parent=undetermined ClNa FAPWRFPIFSIZLT-UHFFFAOYSA-M
 2244                               cid=2244 parent=2244 C9H8O4 BSYNRYMUTXBXSQ-UHFFFAOYSA-N
+101695                             cid=101695 parent=undetermined C11H18O YJKGMUJSGUUUJU-UHFFFAOYSA-N
 not-a-compound-xyz                 cid=None parent=None
 CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC cid=None parent=None
 ```
 
-The resolution summary printed before these lines reads `one CID` for seven queries and
+The resolution summary printed before these lines reads `one CID` for eight queries and
 `no match` for the last two. Sodium chloride has no parent in `CID-Parent.gz` (PubChem
 assigns none for a simple inorganic salt), but its PubChem page can't show that, so its
-`parent_source` column says `undetermined` and its row describes the CID itself. Settle such
-rows from `CID-Parent.gz`. The provenance file lists
+`parent_source` column says `undetermined` and its row describes the CID itself. CID
+101695 reads the same way for the opposite reason: it is its own parent with no relatives.
+In the CSV, `is_parent` is `true`, `false`, `undetermined`, or empty for an unmatched query;
+an undetermined parent is never written as `false`. Settle such rows from `CID-Parent.gz`. The provenance file lists
 it, with the mesylate, under `properties_absent_for_cids` for `XLogP`. Resolution makes
 two or three requests per query at 4 per second, so 1,000 names take about twelve minutes.
 The property step is one request per 1,000 CIDs.
@@ -644,7 +653,8 @@ def get(path, data=None, **params):
 cids = lambda d: d["IdentifierList"]["CID"]
 
 def fault(e):
-    return json.loads(e.read() or b"{}").get("Fault", {}).get("Message")
+    f = json.loads(e.read() or b"{}").get("Fault", {})
+    return f.get("Code"), f.get("Message")
 
 class Undetermined(Exception):
     pass
@@ -654,9 +664,9 @@ def view(cid, heading, getter=get):
     try:
         v = getter(f"https://pubchem.ncbi.nlm.nih.gov/rest/pug_view/data/compound/{cid}/JSON", heading=heading)
     except urllib.error.HTTPError as e:
-        ctype, message = e.headers.get_content_type(), fault(e)
-        if (e.code, ctype, message) != (404, "application/json", "No data found"):
-            raise LookupError(f"{e.code} {ctype} {message}") from e
+        ctype, (code, message) = e.headers.get_content_type(), fault(e)
+        if (e.code, ctype, code, message) != (404, "application/json", "PUGVIEW.NotFound", "No data found"):
+            raise LookupError(f"{e.code} {ctype} {code} {message}") from e
         return None
     return checked(v, cid)
 
@@ -724,7 +734,7 @@ try:
     parent(999999999)
     raise SystemExit("an unknown CID read as an answer")
 except LookupError as e:
-    assert str(e) == "404 application/json No record found", e
+    assert str(e) == "404 application/json PUGVIEW.NotFound No record found", e
 
 #    Stubbed replies. Fetch level: only the exact documented 404 means "no such section".
 import email.message, io
@@ -740,6 +750,9 @@ assert view(7, "Parent Compound", raising(http_error(404, "application/json", no
 for code, ctype in ((500, "application/json"), (503, "application/json"), (404, "text/html")):
     assert refuses(lambda: view(7, "Parent Compound", raising(http_error(code, ctype, no_data)))), code
 assert refuses(lambda: view(7, "Parent Compound", lambda *a, **k: None))           # a 200 with JSON null
+for body in (b'{"Fault": {"Code": "PUGREST.NotFound", "Message": "No data found"}}',  # the other service
+             b'{"Fault": {"Message": "No data found"}}'):                             # no Code
+    assert refuses(lambda: view(7, "Parent Compound", raising(http_error(404, "application/json", body)))), body
 #    Record level: each malformed answer raises; none is read as "no parent".
 rec = lambda n, infos, kind="CID": {"Record": {"RecordType": kind, "RecordNumber": n, "Section": [
       {"TOCHeading": "Related Records", "Section": [{"TOCHeading": "Related Compounds", "Information": infos}]}]}}
@@ -817,7 +830,7 @@ similarity at 90 with MaxRecords=100 -> 100 CIDs (truncated); aspirin active in 
 - A name gives one CID; the mesylate's own CID (123596, not the free base) names the free
   base 5291 as its parent. Aspirin and aspirin-d4 are their own parents. Sodium chloride,
   co-trimoxazole and 101695 raise `Undetermined`. An unknown CID raises
-  `404 application/json No record found`.
+  `404 application/json PUGVIEW.NotFound No record found`.
 - Only the exact documented 404 reads as "no such section". Every other failed or malformed
   reply raises, and none is ever read as "no parent".
 - An unseen SMILES gives `[0]`.
