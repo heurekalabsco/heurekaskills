@@ -518,10 +518,11 @@ TMT channel of each run to its aliquot.
 ## Try it
 
 **Data:** PDC study PDC000127 (CPTAC CCRCC Discovery Study - Proteome, CC BY 4.0, no account needed),
-case C3L-00004, and that study's `.sample.txt` report. All were reachable on 2026-12-13. **Running this
-block means you accept the CPTAC data use agreement** (https://pdc.cancer.gov/pdc/data-use-agreement):
-it sets `PDC_ACCEPT_DUA=1` for its own checks as a documented test action, and first confirms the
-helper refuses without it. An agent should run it only after the person has read the agreement.
+case C3L-00004, and that study's `.sample.txt` report. All were reachable on 2026-12-13. **The block runs only
+if you have set `PDC_ACCEPT_DUA=1` yourself**, after reading the CPTAC data use agreement
+(https://pdc.cancer.gov/pdc/data-use-agreement). Without it the block stops before any query and
+names the agreement. The block never sets the variable, and an agent must not set it for you. With it
+set, the checks first confirm the helper refuses a data query while acceptance is withdrawn.
 
 **Dataset probes.** The URLs in `datasets:` are PDC's release-version query (which takes no
 `acceptDUA` argument) and the API documentation's JSON. Neither sends an acceptance, so the registry's nightly liveness check never
@@ -536,6 +537,11 @@ cases, contradictory pages, bad file records and an md5 mismatch must all raise,
 rejected download must leave no file behind. About a minute and a half, most of it the matrix.
 
 ```bash
+if [ "${PDC_ACCEPT_DUA:-}" != "1" ]; then
+  echo "Stopped: read the CPTAC data use agreement (https://pdc.cancer.gov/pdc/data-use-agreement)," >&2
+  echo "then set PDC_ACCEPT_DUA=1 yourself and run this block again." >&2
+  exit 2
+fi
 d=$(mktemp -d) || exit 1; cd "$d" || exit 1
 cat > pdc.py <<'PYEOF'
 """Small client for the NCI Proteomic Data Commons GraphQL API (https://pdc.cancer.gov/graphql).
@@ -1044,9 +1050,7 @@ ok("stubbed replies: errors, partial data, HTTP 5xx, foreign or extra records, b
    "an md5 mismatch all raise; values summarise one per case")
 print("all checks passed")
 PYEOF
-# Running Try it means you, the person, accept the CPTAC data use agreement:
-# https://pdc.cancer.gov/pdc/data-use-agreement
-PDC_ACCEPT_DUA=1 python3 checks.py
+python3 checks.py
 ```
 
 **Expect:**
