@@ -1,6 +1,6 @@
 ---
 name: hca-data-portal
-description: Find and download open-access single-cell projects from the Human Cell Atlas Data Portal (Azul API, pinned catalog dcp60) — project metadata, each project's own access tier and data-use code (open vs managed access), file listings, and sha256-verified downloads of individual open files
+description: Find and download open-access single-cell projects from the Human Cell Atlas Data Portal (Azul API, pinned catalog dcp60) — project metadata, each project's own access tier and data-use code (open vs managed access, which it describes but never downloads), file listings, and sha256-verified downloads of individual open files
 category: data
 license: CC-BY-4.0
 author: Heureka Labs
@@ -8,7 +8,7 @@ version: 1.0.0
 tags: [single-cell, atlas, transcriptomics, public-data, human]
 covers: [human cell atlas, hca, hca data portal, azul, data coordination platform, dcp, single-cell rna-seq, scrna-seq, snrna-seq, count matrix, feature table, h5ad, loom, data use restriction, nres, gru, duos, managed access, open access, project metadata, cell atlas, tissue atlas]
 papers: [PMID:29206104, PMID:35296864]
-access: [open]
+access: [open, controlled]
 datasets: [https://service.azul.data.humancellatlas.org/index/catalogs, "https://service.azul.data.humancellatlas.org/index/projects/fc2a0b4e-1e4a-447b-a097-47b398402f37?catalog=dcp60", "https://service.azul.data.humancellatlas.org/fetch/repository/files/e2221eb4-89a1-4b53-b930-f88d8bc2c8d4?catalog=dcp60&version=2025-01-30T10%3A26%3A05.666000Z"]
 allowed-tools: Read, Write, Edit, Bash
 verified:
@@ -92,9 +92,9 @@ if [ -e hca.py ]; then echo "hca.py exists; not overwriting"; else
 cat > hca.py <<'PYEOF'
 """Human Cell Atlas Data Portal (Azul API): projects, their access terms, files, verified downloads.
 
-Standard library only. The catalog is pinned: every call names it, and catalog() checks it is
-still served and public before anything else. A failed or malformed answer raises HCAError and
-never reads as "none".
+Standard library only. The catalog is pinned: every call names it, catalog() checks it is still
+served and public, and every follow-up URL (next page, staging step) must keep the same catalog
+and the same request. A failed or malformed answer raises HCAError and never reads as "none".
 """
 import gzip, hashlib, http.client, json, os, re, tempfile, time, urllib.error, urllib.parse, urllib.request
 
@@ -104,7 +104,9 @@ UA = {"User-Agent": "heurekaskills-hca-data-portal/1.0 (+https://heurekaskills.c
 UUID = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$")
 SHA256 = re.compile(r"^[0-9a-f]{64}$")
 PAGE = 50                       # Azul refuses size > 50
+MAX_WAIT = 600                  # refuse a staging Retry-After longer than this (seconds)
 OPEN, NOT_RECORDED, MANAGED, OTHER = "open", "open-restriction-not-recorded", "managed-access", "check-terms"
+_sleep = time.sleep             # replaced by Try it's stubs to observe the waits
 
 
 class HCAError(Exception):
@@ -112,27 +114,50 @@ class HCAError(Exception):
 
 
 class NotFound(HCAError):
-    """Azul's documented 404 NotFoundError for exactly the requested entity."""
+    """Azul's documented 404 NotFoundError naming exactly the requested project."""
 
 
-def _open(url, timeout=120):
+class _HttpsOnly(urllib.request.HTTPRedirectHandler):
+    """Follow redirects only to https URLs (a signed storage URL must not downgrade)."""
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        if not newurl.startswith("https://"):
+            raise HCAError(f"refusing redirect to non-https URL: {newurl[:80]}")
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+_opener = urllib.request.build_opener(_HttpsOnly)
+
+
+def _open(url, timeout=120, limit=None):
+    """GET url; return (status, headers, body). Reads at most limit+1 bytes when limit is set."""
     if not url.startswith("https://"):
         raise HCAError(f"refusing non-https URL: {url[:80]}")
     for attempt in range(4):
         req = urllib.request.Request(url, headers=UA)
         try:
-            with urllib.request.urlopen(req, timeout=timeout) as r:
-                return r.status, dict(r.headers), r.read()
+            with _opener.open(req, timeout=timeout) as r:
+                if limit is None:
+                    body = r.read()
+                else:
+                    chunks, got = [], 0
+                    while got <= limit:
+                        c = r.read(min(1 << 20, limit + 1 - got))
+                        if not c:
+                            break
+                        chunks.append(c)
+                        got += len(c)
+                    body = b"".join(chunks)
+                return r.status, dict(r.headers), body
         except urllib.error.HTTPError as e:
-            body = e.read()
+            body = e.read(1 << 16)
             if e.code in (429, 500, 502, 503, 504) and attempt < 3:
                 wait = e.headers.get("Retry-After", "")
-                time.sleep(min(int(wait), 60) if wait.isdigit() else 2 ** attempt)
+                _sleep(min(int(wait), 60) if wait.isdigit() else 2 ** attempt)
                 continue
             return e.code, dict(e.headers), body
         except (urllib.error.URLError, http.client.HTTPException, OSError) as e:
             if attempt < 3:
-                time.sleep(2 ** attempt)
+                _sleep(2 ** attempt)
                 continue
             raise HCAError(f"request failed: {url[:100]}: {e}") from e
     raise HCAError(f"gave up: {url[:100]}")
@@ -157,8 +182,23 @@ def _q(path, **params):
     return f"{AZUL}{path}?{urllib.parse.urlencode(params)}"
 
 
+def _same_request(url, path, keep):
+    """Check a follow-up URL is on Azul, at path, with catalog and every key in keep unchanged."""
+    if not isinstance(url, str) or not url.startswith(AZUL + "/"):
+        raise HCAError(f"follow-up URL is not on Azul: {str(url)[:100]}")
+    u = urllib.parse.urlsplit(url)
+    if u.path != path:
+        raise HCAError(f"follow-up URL changed path: {u.path} != {path}")
+    q = urllib.parse.parse_qs(u.query)
+    if q.get("catalog") != [CATALOG]:
+        raise HCAError(f"follow-up URL changed catalog: {q.get('catalog')}")
+    for k, v in keep.items():
+        if q.get(k) != [v]:
+            raise HCAError(f"follow-up URL changed {k}: {q.get(k)} != {v!r}")
+
+
 def catalog():
-    """Confirm the pinned catalog is still served and public; return its atlas name."""
+    """Confirm the pinned catalog is still served and public; return its name and the default."""
     status, d = _json(f"{AZUL}/index/catalogs")
     cats = d.get("catalogs")
     if status != 200 or not isinstance(cats, dict):
@@ -215,14 +255,15 @@ def terms(p):
 
 
 def project(project_id):
-    """One project by UUID. NotFound only for Azul's NotFoundError naming this UUID."""
+    """One project by UUID. NotFound only for Azul's NotFoundError naming this project."""
     if not isinstance(project_id, str) or not UUID.match(project_id):
         raise ValueError(f"not an RFC 4122 UUID: {project_id!r}")
     status, d = _json(_q(f"/index/projects/{project_id}"))
     if status == 404:
-        if d.get("Code") == "NotFoundError" and f"'{project_id}'" in str(d.get("Message", "")):
+        if d.get("Code") == "NotFoundError" and \
+                d.get("Message") == f"No 'projects' entity with UUID '{project_id}' was found":
             raise NotFound(project_id)
-        raise HCAError(f"HTTP 404 that is not the documented NotFoundError: {d}")
+        raise HCAError(f"HTTP 404 that is not the documented NotFoundError for this project: {d}")
     if status != 200:
         raise HCAError(f"HTTP {status}: {d}")
     p = _project_record(d)
@@ -231,10 +272,11 @@ def project(project_id):
     return p
 
 
-def _pages(path, filters, key, max_pages=None):
-    """Yield validated hits across pages; collected must equal the reported total."""
-    url = _q(path, size=PAGE, filters=json.dumps(filters, separators=(",", ":")))
-    total, seen, pages = None, set(), 0
+def _pages(path, filters, key):
+    """Validated hits across all pages; collected must equal the reported total."""
+    fjson = json.dumps(filters, separators=(",", ":"))
+    url = _q(path, size=PAGE, filters=fjson)
+    total, seen, out = None, set(), []
     while url:
         status, d = _json(url)
         if status != 200:
@@ -256,18 +298,16 @@ def _pages(path, filters, key, max_pages=None):
             if k in seen:
                 raise HCAError(f"repeated entry {k} across pages")
             seen.add(k)
-            yield h
-        pages += 1
+            out.append(h)
         nxt = pg.get("next")
-        if nxt is not None and (not isinstance(nxt, str) or not nxt.startswith(AZUL + "/")):
-            raise HCAError(f"bad pagination.next {nxt!r}")
-        if not hits and nxt:
-            raise HCAError("empty page that still points to a next page")
-        if max_pages and pages >= max_pages:
-            return
+        if nxt is not None:
+            _same_request(nxt, path, {"filters": fjson, "size": str(PAGE)})
+            if not hits:
+                raise HCAError("empty page that still points to a next page")
         url = nxt
     if len(seen) != total:
         raise HCAError(f"collected {len(seen)} of {total}")
+    return out
 
 
 def projects(filters=None):
@@ -284,6 +324,8 @@ def _file_record(hit, project_id):
             raise HCAError(f"file record lacks {k!r}")
     if not (isinstance(f["uuid"], str) and UUID.match(f["uuid"])):
         raise HCAError(f"bad file uuid {f['uuid']!r}")
+    if not isinstance(f["version"], str) or not f["version"]:
+        raise HCAError(f"bad version for {f['uuid']}")
     if not (isinstance(f["sha256"], str) and SHA256.match(f["sha256"])):
         raise HCAError(f"bad sha256 for {f['uuid']}")
     if type(f["size"]) is not int or f["size"] < 0:
@@ -296,13 +338,26 @@ def _file_record(hit, project_id):
     return f
 
 
-def files(project_id, filters=None, max_pages=None):
-    """Files of one project (plus optional extra Azul filters), each checked to belong to it."""
+def _file_key(h):
+    try:
+        f = h["files"][0]
+        return (f["uuid"], f["version"])
+    except (KeyError, IndexError, TypeError):
+        raise HCAError("a file hit without files[0].uuid and version")
+
+
+def files(project_id, filters=None):
+    """All files of one project (plus optional Azul filters), each checked to belong to it."""
     if not UUID.match(project_id):
         raise ValueError(f"not a UUID: {project_id!r}")
     flt = {"projectId": {"is": [project_id]}, **(filters or {})}
-    hits = _pages("/index/files", flt, key=lambda h: h.get("entryId"), max_pages=max_pages)
-    return [_file_record(h, project_id) for h in hits]
+    return [_file_record(h, project_id) for h in _pages("/index/files", flt, key=_file_key)]
+
+
+def local_name(f):
+    """Destination file name: unique per (uuid, version), ending in the original name."""
+    ver = re.sub(r"[^0-9A-Za-z.]", "-", f["version"])
+    return f"{f['uuid']}.{ver}.{f['name']}"
 
 
 def _sidecar(path):
@@ -324,10 +379,36 @@ def _cached_ok(path, f, src):
         return False
 
 
+def _locate(f):
+    """Ask Azul for a signed location for (uuid, version), waiting out 'still staging' answers."""
+    path = f"/fetch/repository/files/{f['uuid']}"
+    url = _q(path, version=f["version"])
+    for _ in range(10):
+        status, d = _json(url)
+        st = d.get("Status")
+        if status != 200 or st not in (301, 302) or not isinstance(d.get("Location"), str):
+            raise HCAError(f"fetch for {f['uuid']}: HTTP {status}: {d}")
+        if st == 302:
+            loc = d["Location"]
+            if not loc.startswith("https://"):
+                raise HCAError(f"non-https download location for {f['uuid']}")
+            return loc
+        wait = d.get("Retry-After")
+        if type(wait) is not int or wait < 0:
+            raise HCAError(f"staging answer for {f['uuid']} has no usable Retry-After: {wait!r}")
+        if wait > MAX_WAIT:
+            raise HCAError(f"staging asks to wait {wait}s (over {MAX_WAIT}s); retry later")
+        _same_request(d["Location"], path, {"version": f["version"]})
+        _sleep(wait)
+        url = d["Location"]
+    raise HCAError(f"{f['uuid']} was still being staged after 10 tries")
+
+
 def download(project_id, f, dest_dir, max_bytes=50_000_000):
     """Download one open file, verify size and sha256 against the index record, then rename.
 
-    Refuses managed-access projects and files the index does not mark accessible.
+    Refuses managed-access projects and files the index does not mark accessible. Reads at
+    most max_bytes. Saves to dest_dir/local_name(f), so files sharing a name never collide.
     """
     t = terms(project(project_id))
     if t["tier"] not in (OPEN, NOT_RECORDED) or f.get("accessible") is not True:
@@ -335,24 +416,19 @@ def download(project_id, f, dest_dir, max_bytes=50_000_000):
     if f["size"] > max_bytes:
         raise HCAError(f"{f['name']} is {f['size']} bytes, over max_bytes={max_bytes}")
     src = _q(f"/fetch/repository/files/{f['uuid']}", version=f["version"])
-    path = os.path.join(dest_dir, f["name"])
+    path = os.path.join(dest_dir, local_name(f))
     if os.path.exists(path) and _cached_ok(path, f, src):
         return path
-    location = None
-    for _ in range(10):                     # Azul answers 301 + Retry-After while it stages a file
-        status, d = _json(src)
-        if status != 200 or d.get("Status") not in (301, 302) or not isinstance(d.get("Location"), str):
-            raise HCAError(f"fetch for {f['uuid']}: HTTP {status}: {d}")
-        if d["Status"] == 302:
-            location = d["Location"]
-            break
-        time.sleep(min(int(d.get("Retry-After", 5)), 60))
-        src = d["Location"] if d["Location"].startswith(AZUL + "/") else src
-    if location is None:
-        raise HCAError(f"{f['uuid']} was still being staged after 10 tries")
-    status, _, body = _open(location, timeout=600)
-    if status != 200:
-        raise HCAError(f"download of {f['name']}: HTTP {status}")
+    body = None
+    for attempt in range(2):                # one fresh location if the signed URL expired
+        status, _, body = _open(_locate(f), timeout=600, limit=max_bytes)
+        if status == 403 and b"RequestExpired" in body and attempt == 0:
+            continue
+        if status != 200:
+            raise HCAError(f"download of {f['name']}: HTTP {status}")
+        break
+    if len(body) > max_bytes:
+        raise HCAError(f"{f['name']}: more than max_bytes={max_bytes} arrived")
     if len(body) != f["size"] or hashlib.sha256(body).hexdigest() != f["sha256"]:
         raise HCAError(f"{f['name']}: size or sha256 does not match the index record")
     temps = []
@@ -364,14 +440,15 @@ def download(project_id, f, dest_dir, max_bytes=50_000_000):
         fd2, tmpm = tempfile.mkstemp(dir=dest_dir, prefix=".hca-")
         temps.append(tmpm)
         with os.fdopen(fd2, "w") as out:
-            json.dump({"source": _q(f"/fetch/repository/files/{f['uuid']}", version=f["version"]),
-                       "sha256": f["sha256"], "size": f["size"], "catalog": CATALOG}, out)
+            json.dump({"source": src, "sha256": f["sha256"], "size": f["size"],
+                       "uuid": f["uuid"], "version": f["version"], "name": f["name"],
+                       "catalog": CATALOG}, out)
         os.replace(tmp, path)
         os.replace(tmpm, _sidecar(path))
     finally:
-        for t in temps:
-            if os.path.exists(t):
-                os.unlink(t)
+        for p in temps:
+            if os.path.exists(p):
+                os.unlink(p)
     return path
 
 
@@ -435,11 +512,16 @@ is refused with 400, which the helper raises.
 
 ## Get the files
 
-`files()` checks every hit belongs to the requested project. `download()` re-reads the
-project's terms, refuses anything not open, stages through `/fetch`, verifies the size and
-sha256 from the index, writes to a temporary file, and renames it (plus a sidecar recording the
-source, size and sha256) only after it verifies. A cached copy is reused only if it still
-matches; otherwise it is fetched again.
+`files()` checks every hit belongs to the requested project and that no `(uuid, version)`
+appears twice. `download()` re-reads the project's terms and refuses anything not open; asks
+`/fetch` for a signed location (waiting exactly the `Retry-After` it is given while a file is
+staged, and refusing a staging step that changes the catalog, file or version); follows only
+https redirects; asks once more for a fresh location if the signed URL has expired; reads at
+most `max_bytes`; verifies the size and sha256 from the index; and only then renames a
+temporary file into place, beside a sidecar recording the source, size and sha256. The saved
+name starts with the file's UUID and version, so two files that share a name (common: many
+projects ship a `features.tsv.gz`) never overwrite each other. A cached copy is reused only if
+it still matches; otherwise it is fetched again.
 
 ```python
 import hca
@@ -460,13 +542,44 @@ Hs10X.counts.features.tsv.gz 233057 242868f7a2cf
 Hs10X.data.features.tsv.gz 233057 242868f7a2cf
 HsDrop.counts.features.tsv.gz 233057 242868f7a2cf
 HsDrop.data.features.tsv.gz 233057 242868f7a2cf
-./HsDrop.counts.features.tsv.gz 29093 ('ENSG00000121410.11', 'A1BG', 'Gene Expression')
+./e2221eb4-89a1-4b53-b930-f88d8bc2c8d4.2025-01-30T10-26-05.666000Z.HsDrop.counts.features.tsv.gz 29093 ('ENSG00000121410.11', 'A1BG', 'Gene Expression')
 [('ENSG00000181092.9', 'ADIPOQ', 'Gene Expression'), ('ENSG00000174697.4', 'LEP', 'Gene Expression'), ('ENSG00000132170.19', 'PPARG', 'Gene Expression')]
 ```
 
-`download()` holds the whole file in memory and refuses anything over `max_bytes` (50 MB by
-default). Matrices and FASTQs are often gigabytes; for those, take the signed `Location` from
-`/fetch` yourself and stream it to disk, then check the sha256 against the index record.
+`download()` holds the whole file in memory and stops at `max_bytes` (50 MB by default).
+Matrices and FASTQs are often gigabytes; for those, take the signed `Location` from `/fetch`
+yourself, stream it to disk, and check the sha256 against the index record.
+
+The `datasets:` entry for this file is its `/fetch` URL with the version pinned. The
+registry's nightly link check only reaches that first step (the JSON answer naming a signed
+location); it does not download the file. Try it is what checks the bytes, the pinned version
+and the sha256.
+
+## Requesting access
+
+**This skill never downloads managed-access data and does not promise it.** It reports which
+projects are managed access (six in dcp60, each with a `duosId`) so a reader can tell whether
+their question needs them; usually an open project answers it.
+
+How to apply, from the portal's guide "Requesting Access to Controlled Access Data"
+(<https://data.humancellatlas.org/guides/requesting-access-to-controlled-access-data>, read
+2026-12-15):
+
+- **Who decides:** the HCA Data Access Committee, an independent committee, reviews requests;
+  the HCA Data Access Compliance Office at McGill's Centre of Genomics and Policy supports it.
+  Requests go through the Broad Institute's Data Use Oversight System (DUOS).
+- **What you need:** an HCA (Google) sign-in, a Terra account, an **NIH eRA Commons ID** (any
+  researcher can obtain one through their institution, inside or outside the US), and a
+  **signing official** at your institution registered in DUOS.
+- **The request:** on the project's page in the portal, choose *Request Access*, which opens
+  the DUOS HCA Data Library; select the dataset (the `duosId` this skill reports) and complete
+  the Data Access Request: researchers and collaborators, the research, ethical
+  considerations, then attest and submit.
+- **How long:** the guide says to contact HCA support (data-wrangler-team@humancellatlas.org)
+  if you have not heard from the committee within two weeks.
+- **What approval allows:** use within the dataset's consent code. Three of the six
+  managed-access projects are `GRU-NCU`: general research use, **non-commercial**, so they
+  cannot be used commercially even after approval.
 
 ## Joining to other skills
 
@@ -486,9 +599,9 @@ d=$(mktemp -d) || exit 1; cd "$d" || exit 1
 cat > hca.py <<'PYEOF'
 """Human Cell Atlas Data Portal (Azul API): projects, their access terms, files, verified downloads.
 
-Standard library only. The catalog is pinned: every call names it, and catalog() checks it is
-still served and public before anything else. A failed or malformed answer raises HCAError and
-never reads as "none".
+Standard library only. The catalog is pinned: every call names it, catalog() checks it is still
+served and public, and every follow-up URL (next page, staging step) must keep the same catalog
+and the same request. A failed or malformed answer raises HCAError and never reads as "none".
 """
 import gzip, hashlib, http.client, json, os, re, tempfile, time, urllib.error, urllib.parse, urllib.request
 
@@ -498,7 +611,9 @@ UA = {"User-Agent": "heurekaskills-hca-data-portal/1.0 (+https://heurekaskills.c
 UUID = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$")
 SHA256 = re.compile(r"^[0-9a-f]{64}$")
 PAGE = 50                       # Azul refuses size > 50
+MAX_WAIT = 600                  # refuse a staging Retry-After longer than this (seconds)
 OPEN, NOT_RECORDED, MANAGED, OTHER = "open", "open-restriction-not-recorded", "managed-access", "check-terms"
+_sleep = time.sleep             # replaced by Try it's stubs to observe the waits
 
 
 class HCAError(Exception):
@@ -506,27 +621,50 @@ class HCAError(Exception):
 
 
 class NotFound(HCAError):
-    """Azul's documented 404 NotFoundError for exactly the requested entity."""
+    """Azul's documented 404 NotFoundError naming exactly the requested project."""
 
 
-def _open(url, timeout=120):
+class _HttpsOnly(urllib.request.HTTPRedirectHandler):
+    """Follow redirects only to https URLs (a signed storage URL must not downgrade)."""
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        if not newurl.startswith("https://"):
+            raise HCAError(f"refusing redirect to non-https URL: {newurl[:80]}")
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+_opener = urllib.request.build_opener(_HttpsOnly)
+
+
+def _open(url, timeout=120, limit=None):
+    """GET url; return (status, headers, body). Reads at most limit+1 bytes when limit is set."""
     if not url.startswith("https://"):
         raise HCAError(f"refusing non-https URL: {url[:80]}")
     for attempt in range(4):
         req = urllib.request.Request(url, headers=UA)
         try:
-            with urllib.request.urlopen(req, timeout=timeout) as r:
-                return r.status, dict(r.headers), r.read()
+            with _opener.open(req, timeout=timeout) as r:
+                if limit is None:
+                    body = r.read()
+                else:
+                    chunks, got = [], 0
+                    while got <= limit:
+                        c = r.read(min(1 << 20, limit + 1 - got))
+                        if not c:
+                            break
+                        chunks.append(c)
+                        got += len(c)
+                    body = b"".join(chunks)
+                return r.status, dict(r.headers), body
         except urllib.error.HTTPError as e:
-            body = e.read()
+            body = e.read(1 << 16)
             if e.code in (429, 500, 502, 503, 504) and attempt < 3:
                 wait = e.headers.get("Retry-After", "")
-                time.sleep(min(int(wait), 60) if wait.isdigit() else 2 ** attempt)
+                _sleep(min(int(wait), 60) if wait.isdigit() else 2 ** attempt)
                 continue
             return e.code, dict(e.headers), body
         except (urllib.error.URLError, http.client.HTTPException, OSError) as e:
             if attempt < 3:
-                time.sleep(2 ** attempt)
+                _sleep(2 ** attempt)
                 continue
             raise HCAError(f"request failed: {url[:100]}: {e}") from e
     raise HCAError(f"gave up: {url[:100]}")
@@ -551,8 +689,23 @@ def _q(path, **params):
     return f"{AZUL}{path}?{urllib.parse.urlencode(params)}"
 
 
+def _same_request(url, path, keep):
+    """Check a follow-up URL is on Azul, at path, with catalog and every key in keep unchanged."""
+    if not isinstance(url, str) or not url.startswith(AZUL + "/"):
+        raise HCAError(f"follow-up URL is not on Azul: {str(url)[:100]}")
+    u = urllib.parse.urlsplit(url)
+    if u.path != path:
+        raise HCAError(f"follow-up URL changed path: {u.path} != {path}")
+    q = urllib.parse.parse_qs(u.query)
+    if q.get("catalog") != [CATALOG]:
+        raise HCAError(f"follow-up URL changed catalog: {q.get('catalog')}")
+    for k, v in keep.items():
+        if q.get(k) != [v]:
+            raise HCAError(f"follow-up URL changed {k}: {q.get(k)} != {v!r}")
+
+
 def catalog():
-    """Confirm the pinned catalog is still served and public; return its atlas name."""
+    """Confirm the pinned catalog is still served and public; return its name and the default."""
     status, d = _json(f"{AZUL}/index/catalogs")
     cats = d.get("catalogs")
     if status != 200 or not isinstance(cats, dict):
@@ -609,14 +762,15 @@ def terms(p):
 
 
 def project(project_id):
-    """One project by UUID. NotFound only for Azul's NotFoundError naming this UUID."""
+    """One project by UUID. NotFound only for Azul's NotFoundError naming this project."""
     if not isinstance(project_id, str) or not UUID.match(project_id):
         raise ValueError(f"not an RFC 4122 UUID: {project_id!r}")
     status, d = _json(_q(f"/index/projects/{project_id}"))
     if status == 404:
-        if d.get("Code") == "NotFoundError" and f"'{project_id}'" in str(d.get("Message", "")):
+        if d.get("Code") == "NotFoundError" and \
+                d.get("Message") == f"No 'projects' entity with UUID '{project_id}' was found":
             raise NotFound(project_id)
-        raise HCAError(f"HTTP 404 that is not the documented NotFoundError: {d}")
+        raise HCAError(f"HTTP 404 that is not the documented NotFoundError for this project: {d}")
     if status != 200:
         raise HCAError(f"HTTP {status}: {d}")
     p = _project_record(d)
@@ -625,10 +779,11 @@ def project(project_id):
     return p
 
 
-def _pages(path, filters, key, max_pages=None):
-    """Yield validated hits across pages; collected must equal the reported total."""
-    url = _q(path, size=PAGE, filters=json.dumps(filters, separators=(",", ":")))
-    total, seen, pages = None, set(), 0
+def _pages(path, filters, key):
+    """Validated hits across all pages; collected must equal the reported total."""
+    fjson = json.dumps(filters, separators=(",", ":"))
+    url = _q(path, size=PAGE, filters=fjson)
+    total, seen, out = None, set(), []
     while url:
         status, d = _json(url)
         if status != 200:
@@ -650,18 +805,16 @@ def _pages(path, filters, key, max_pages=None):
             if k in seen:
                 raise HCAError(f"repeated entry {k} across pages")
             seen.add(k)
-            yield h
-        pages += 1
+            out.append(h)
         nxt = pg.get("next")
-        if nxt is not None and (not isinstance(nxt, str) or not nxt.startswith(AZUL + "/")):
-            raise HCAError(f"bad pagination.next {nxt!r}")
-        if not hits and nxt:
-            raise HCAError("empty page that still points to a next page")
-        if max_pages and pages >= max_pages:
-            return
+        if nxt is not None:
+            _same_request(nxt, path, {"filters": fjson, "size": str(PAGE)})
+            if not hits:
+                raise HCAError("empty page that still points to a next page")
         url = nxt
     if len(seen) != total:
         raise HCAError(f"collected {len(seen)} of {total}")
+    return out
 
 
 def projects(filters=None):
@@ -678,6 +831,8 @@ def _file_record(hit, project_id):
             raise HCAError(f"file record lacks {k!r}")
     if not (isinstance(f["uuid"], str) and UUID.match(f["uuid"])):
         raise HCAError(f"bad file uuid {f['uuid']!r}")
+    if not isinstance(f["version"], str) or not f["version"]:
+        raise HCAError(f"bad version for {f['uuid']}")
     if not (isinstance(f["sha256"], str) and SHA256.match(f["sha256"])):
         raise HCAError(f"bad sha256 for {f['uuid']}")
     if type(f["size"]) is not int or f["size"] < 0:
@@ -690,13 +845,26 @@ def _file_record(hit, project_id):
     return f
 
 
-def files(project_id, filters=None, max_pages=None):
-    """Files of one project (plus optional extra Azul filters), each checked to belong to it."""
+def _file_key(h):
+    try:
+        f = h["files"][0]
+        return (f["uuid"], f["version"])
+    except (KeyError, IndexError, TypeError):
+        raise HCAError("a file hit without files[0].uuid and version")
+
+
+def files(project_id, filters=None):
+    """All files of one project (plus optional Azul filters), each checked to belong to it."""
     if not UUID.match(project_id):
         raise ValueError(f"not a UUID: {project_id!r}")
     flt = {"projectId": {"is": [project_id]}, **(filters or {})}
-    hits = _pages("/index/files", flt, key=lambda h: h.get("entryId"), max_pages=max_pages)
-    return [_file_record(h, project_id) for h in hits]
+    return [_file_record(h, project_id) for h in _pages("/index/files", flt, key=_file_key)]
+
+
+def local_name(f):
+    """Destination file name: unique per (uuid, version), ending in the original name."""
+    ver = re.sub(r"[^0-9A-Za-z.]", "-", f["version"])
+    return f"{f['uuid']}.{ver}.{f['name']}"
 
 
 def _sidecar(path):
@@ -718,10 +886,36 @@ def _cached_ok(path, f, src):
         return False
 
 
+def _locate(f):
+    """Ask Azul for a signed location for (uuid, version), waiting out 'still staging' answers."""
+    path = f"/fetch/repository/files/{f['uuid']}"
+    url = _q(path, version=f["version"])
+    for _ in range(10):
+        status, d = _json(url)
+        st = d.get("Status")
+        if status != 200 or st not in (301, 302) or not isinstance(d.get("Location"), str):
+            raise HCAError(f"fetch for {f['uuid']}: HTTP {status}: {d}")
+        if st == 302:
+            loc = d["Location"]
+            if not loc.startswith("https://"):
+                raise HCAError(f"non-https download location for {f['uuid']}")
+            return loc
+        wait = d.get("Retry-After")
+        if type(wait) is not int or wait < 0:
+            raise HCAError(f"staging answer for {f['uuid']} has no usable Retry-After: {wait!r}")
+        if wait > MAX_WAIT:
+            raise HCAError(f"staging asks to wait {wait}s (over {MAX_WAIT}s); retry later")
+        _same_request(d["Location"], path, {"version": f["version"]})
+        _sleep(wait)
+        url = d["Location"]
+    raise HCAError(f"{f['uuid']} was still being staged after 10 tries")
+
+
 def download(project_id, f, dest_dir, max_bytes=50_000_000):
     """Download one open file, verify size and sha256 against the index record, then rename.
 
-    Refuses managed-access projects and files the index does not mark accessible.
+    Refuses managed-access projects and files the index does not mark accessible. Reads at
+    most max_bytes. Saves to dest_dir/local_name(f), so files sharing a name never collide.
     """
     t = terms(project(project_id))
     if t["tier"] not in (OPEN, NOT_RECORDED) or f.get("accessible") is not True:
@@ -729,24 +923,19 @@ def download(project_id, f, dest_dir, max_bytes=50_000_000):
     if f["size"] > max_bytes:
         raise HCAError(f"{f['name']} is {f['size']} bytes, over max_bytes={max_bytes}")
     src = _q(f"/fetch/repository/files/{f['uuid']}", version=f["version"])
-    path = os.path.join(dest_dir, f["name"])
+    path = os.path.join(dest_dir, local_name(f))
     if os.path.exists(path) and _cached_ok(path, f, src):
         return path
-    location = None
-    for _ in range(10):                     # Azul answers 301 + Retry-After while it stages a file
-        status, d = _json(src)
-        if status != 200 or d.get("Status") not in (301, 302) or not isinstance(d.get("Location"), str):
-            raise HCAError(f"fetch for {f['uuid']}: HTTP {status}: {d}")
-        if d["Status"] == 302:
-            location = d["Location"]
-            break
-        time.sleep(min(int(d.get("Retry-After", 5)), 60))
-        src = d["Location"] if d["Location"].startswith(AZUL + "/") else src
-    if location is None:
-        raise HCAError(f"{f['uuid']} was still being staged after 10 tries")
-    status, _, body = _open(location, timeout=600)
-    if status != 200:
-        raise HCAError(f"download of {f['name']}: HTTP {status}")
+    body = None
+    for attempt in range(2):                # one fresh location if the signed URL expired
+        status, _, body = _open(_locate(f), timeout=600, limit=max_bytes)
+        if status == 403 and b"RequestExpired" in body and attempt == 0:
+            continue
+        if status != 200:
+            raise HCAError(f"download of {f['name']}: HTTP {status}")
+        break
+    if len(body) > max_bytes:
+        raise HCAError(f"{f['name']}: more than max_bytes={max_bytes} arrived")
     if len(body) != f["size"] or hashlib.sha256(body).hexdigest() != f["sha256"]:
         raise HCAError(f"{f['name']}: size or sha256 does not match the index record")
     temps = []
@@ -758,14 +947,15 @@ def download(project_id, f, dest_dir, max_bytes=50_000_000):
         fd2, tmpm = tempfile.mkstemp(dir=dest_dir, prefix=".hca-")
         temps.append(tmpm)
         with os.fdopen(fd2, "w") as out:
-            json.dump({"source": _q(f"/fetch/repository/files/{f['uuid']}", version=f["version"]),
-                       "sha256": f["sha256"], "size": f["size"], "catalog": CATALOG}, out)
+            json.dump({"source": src, "sha256": f["sha256"], "size": f["size"],
+                       "uuid": f["uuid"], "version": f["version"], "name": f["name"],
+                       "catalog": CATALOG}, out)
         os.replace(tmp, path)
         os.replace(tmpm, _sidecar(path))
     finally:
-        for t in temps:
-            if os.path.exists(t):
-                os.unlink(t)
+        for p in temps:
+            if os.path.exists(p):
+                os.unlink(p)
     return path
 
 
@@ -786,7 +976,7 @@ def read_features(path):
 PYEOF
 cat > checks.py <<'PYEOF'
 """Try it checks: live facts at catalog dcp60, then each guard against stubbed answers."""
-import gzip, hashlib, io, json, os, sys, tempfile
+import gzip, hashlib, json, os, sys, tempfile, urllib.parse
 import hca
 
 ok = 0
@@ -799,6 +989,7 @@ def check(cond, msg):
 
 ADIPOSE = "fc2a0b4e-1e4a-447b-a097-47b398402f37"
 FEATURES = "e2221eb4-89a1-4b53-b930-f88d8bc2c8d4"
+FEATURES_VERSION = "2025-01-30T10:26:05.666000Z"   # the version pinned in the frontmatter datasets
 FEATURES_SHA = "242868f7a2cf189af9f5a7fff6df682e1ce7b61eb0421c4e2b71eb4f32b9f513"
 
 # ---- live ---------------------------------------------------------------
@@ -824,10 +1015,13 @@ check(names == ["Hs10X.counts.features.tsv.gz", "Hs10X.data.features.tsv.gz",
                 "HsDrop.counts.features.tsv.gz", "HsDrop.data.features.tsv.gz"],
       "the project's four human feature tables are listed")
 f = next(x for x in fs if x["uuid"] == FEATURES)
-check(f["sha256"] == FEATURES_SHA and f["size"] == 233057, "index record carries the pinned sha256 and size")
+check(f["version"] == FEATURES_VERSION and f["sha256"] == FEATURES_SHA and f["size"] == 233057,
+      "the index record is the pinned version, with the pinned sha256 and size")
 
 work = tempfile.mkdtemp(dir=".")
 path = hca.download(ADIPOSE, f, work)
+check(os.path.basename(path) == hca.local_name(f) and FEATURES in path,
+      "the saved name carries the file's UUID and version")
 h = hashlib.sha256(open(path, "rb").read()).hexdigest()
 check(h == FEATURES_SHA, "downloaded bytes match the published sha256")
 rows = hca.read_features(path)
@@ -836,25 +1030,31 @@ genes = {r[1]: r[0] for r in rows}
 check(genes.get("LEP", "").startswith("ENSG00000174697.") and genes.get("ADIPOQ", "").startswith("ENSG00000181092."),
       "LEP and ADIPOQ map to their Ensembl gene ids")
 
-# corrupt the cached copy: the next call must re-fetch, not reuse it
-with open(path, "r+b") as fh:
+with open(path, "r+b") as fh:                      # corrupt the cached copy: it must be re-fetched
     fh.seek(10); fh.write(b"\x00")
 path2 = hca.download(ADIPOSE, f, work)
 check(hashlib.sha256(open(path2, "rb").read()).hexdigest() == FEATURES_SHA, "a corrupted cache is re-fetched")
 
 # ---- stubs --------------------------------------------------------------
-real_open = hca._open
+real_open, real_sleep = hca._open, hca._sleep
 J = {"Content-Type": "application/json"}
+calls, sleeps = [], []
 
 def stub(answers):
-    """answers: list of (status, headers, body) consumed in order."""
+    """answers: list of (expected URL prefix or None, (status, headers, body)) consumed in order."""
     it = iter(answers)
-    def fake(url, timeout=120):
+    calls.clear(); sleeps.clear()
+    def fake(url, timeout=120, limit=None):
+        calls.append(url)
         try:
-            return next(it)
+            want, answer = next(it)
         except StopIteration:
             raise AssertionError(f"unexpected request {url}")
+        if want is not None and not url.startswith(want):
+            raise AssertionError(f"requested {url}, expected {want}")
+        return answer
     hca._open = fake
+    hca._sleep = sleeps.append
 
 def raises(exc, fn, msg):
     try:
@@ -873,91 +1073,152 @@ def jb(o):
 
 proj = {"entryId": ADIPOSE, "projects": [{"projectId": ADIPOSE, "projectTitle": "t", "projectShortname": "s",
         "accessible": True, "dataUseRestriction": "NRES"}]}
-
-stub([(200, {"Content-Type": "text/html"}, b"<html>maintenance</html>")])
-raises(hca.HCAError, lambda: hca.project(ADIPOSE), "an HTML page is a failure, not a project")
-stub([(200, {"Content-Type": "text/html"}, jb({"catalogs": {"dcp60": {"internal": False, "atlas": "hca"}}}))])
-raises(hca.HCAError, hca.catalog, "a JSON body labelled text/html is refused")
-stub([(200, J, jb({"catalogs": {"dcp60": {"internal": True, "atlas": "hca"}}}))])
-raises(hca.HCAError, hca.catalog, "an internal catalog under the pinned name is refused")
-
 other = "12345678-1234-4234-8234-123456789012"
-stub([(404, J, jb({"Code": "NotFoundError", "Message": f"No 'projects' entity with UUID '{other}' was found"}))])
-raises(hca.HCAError, lambda: hca.project(ADIPOSE), "a 404 naming a different UUID is not NotFound")
 
-stub([(404, J, jb({"Code": "NotFoundError", "Message": f"No 'projects' entity with UUID '{ADIPOSE}' was found"}))])
-raises(hca.NotFound, lambda: hca.project(ADIPOSE), "the documented 404 for this UUID is NotFound")
-
-wrong = json.loads(json.dumps(proj)); wrong["entryId"] = other; wrong["projects"][0]["projectId"] = other
-stub([(200, J, jb(wrong))])
-raises(hca.HCAError, lambda: hca.project(ADIPOSE), "a different project in the answer is refused")
-
-bad = json.loads(json.dumps(proj)); bad["projects"][0]["accessible"] = "true"
-stub([(200, J, jb(bad))])
-raises(hca.HCAError, lambda: hca.project(ADIPOSE), "accessible must be a real boolean")
-
-stub([(200, J, jb({"catalogs": {"dcp61": {"internal": False, "atlas": "hca"}}, "default_catalog": "dcp61"}))])
+stub([(None, (200, {"Content-Type": "text/html"}, b"<html>maintenance</html>"))])
+raises(hca.HCAError, lambda: hca.project(ADIPOSE), "an HTML page is a failure, not a project")
+stub([(None, (200, {"Content-Type": "text/html"}, jb({"catalogs": {"dcp60": {"internal": False, "atlas": "hca"}}})))])
+raises(hca.HCAError, hca.catalog, "a JSON body labelled text/html is refused")
+stub([(None, (200, J, jb({"catalogs": {"dcp60": {"internal": True, "atlas": "hca"}}})))])
+raises(hca.HCAError, hca.catalog, "an internal catalog under the pinned name is refused")
+stub([(None, (200, J, jb({"catalogs": {"dcp61": {"internal": False, "atlas": "hca"}}, "default_catalog": "dcp61"})))])
 raises(hca.HCAError, hca.catalog, "a retired pinned catalog stops everything")
 
-def page(ids, total, nxt):
-    return (200, J, jb({"pagination": {"total": total, "next": nxt},
+stub([(None, (404, J, jb({"Code": "NotFoundError", "Message": f"No 'projects' entity with UUID '{other}' was found"})))])
+raises(hca.HCAError, lambda: hca.project(ADIPOSE), "a 404 naming a different UUID is not NotFound")
+stub([(None, (404, J, jb({"Code": "NotFoundError", "Message": f"No 'files' entity with UUID '{ADIPOSE}' was found"})))])
+raises(hca.HCAError, lambda: hca.project(ADIPOSE), "a 404 naming a files entity is not a project NotFound")
+stub([(None, (404, J, jb({"Code": "NotFoundError", "Message": f"No 'projects' entity with UUID '{ADIPOSE}' was found"})))])
+raises(hca.NotFound, lambda: hca.project(ADIPOSE), "the documented 404 for this project is NotFound")
+
+wrong = json.loads(json.dumps(proj)); wrong["entryId"] = other; wrong["projects"][0]["projectId"] = other
+stub([(None, (200, J, jb(wrong)))])
+raises(hca.HCAError, lambda: hca.project(ADIPOSE), "a different project in the answer is refused")
+bad = json.loads(json.dumps(proj)); bad["projects"][0]["accessible"] = "true"
+stub([(None, (200, J, jb(bad)))])
+raises(hca.HCAError, lambda: hca.project(ADIPOSE), "accessible must be a real boolean")
+
+def ppage(ids, total, nxt):
+    return (None, (200, J, jb({"pagination": {"total": total, "next": nxt},
                          "hits": [{"entryId": i, "projects": [{"projectId": i, "projectTitle": "t",
                                    "projectShortname": "s", "accessible": True, "dataUseRestriction": "NRES"}]}
-                                  for i in ids]}))
+                                  for i in ids]})))
 A, B, C = ADIPOSE, other, "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
-nxt = hca.AZUL + "/index/projects?catalog=dcp60&search_after=x"
-stub([page([A, B], 3, nxt), page([C], 4, None)])
+nxt = hca._q("/index/projects", size=hca.PAGE, filters="{}", search_after="x")
+stub([ppage([A, B], 3, nxt), ppage([C], 4, None)])
 raises(hca.HCAError, lambda: hca.projects(), "a total that changes mid-paging is refused")
-stub([page([A, B], 3, nxt), page([B, C], 3, None)])
+stub([ppage([A, B], 3, nxt), ppage([B, C], 3, None)])
 raises(hca.HCAError, lambda: hca.projects(), "a repeated project across pages is refused")
-stub([page([A, B], 3, None)])
+stub([ppage([A, B], 3, None)])
 raises(hca.HCAError, lambda: hca.projects(), "stopping before the total is refused")
-stub([page([A, B], 3, "https://evil.example/next")])
+stub([ppage([A, B], 3, "https://evil.example/next")])
 raises(hca.HCAError, lambda: hca.projects(), "a next link off the Azul host is refused")
+stub([ppage([A, B], 3, nxt.replace("catalog=dcp60", "catalog=dcp61"))])
+raises(hca.HCAError, lambda: hca.projects(), "a next link to another catalog is refused")
+stub([ppage([A, B], 3, nxt.replace("filters=%7B%7D", "filters=%7B%22x%22%3A1%7D"))])
+raises(hca.HCAError, lambda: hca.projects(), "a next link with different filters is refused")
+stub([ppage([A, B], 3, nxt), ppage([C], 3, None)])
+check(len(hca.projects()) == 3, "a well-formed two-page answer is collected in full")
 
 frec = {"name": "x.tsv.gz", "format": "tsv.gz", "size": 3, "sha256": "0" * 64,
-        "uuid": FEATURES, "version": "v", "accessible": True}
-stub([(200, J, jb({"pagination": {"total": 1, "next": None},
-                   "hits": [{"entryId": FEATURES, "files": [frec], "projects": [{"projectId": [other]}]}]}))])
+        "uuid": FEATURES, "version": "v1", "accessible": True}
+def fpage(hits, total=None):
+    return (None, (200, J, jb({"pagination": {"total": len(hits) if total is None else total, "next": None},
+                         "hits": hits})))
+def fhit(entry, rec, pid=ADIPOSE):
+    return {"entryId": entry, "files": [rec], "projects": [{"projectId": [pid]}]}
+stub([fpage([fhit(FEATURES, frec, other)])])
 raises(hca.HCAError, lambda: hca.files(ADIPOSE), "a file belonging to another project is refused")
-
-evil = dict(frec, name="sub/x.tsv.gz")
-stub([(200, J, jb({"pagination": {"total": 1, "next": None},
-                   "hits": [{"entryId": FEATURES, "files": [evil], "projects": [{"projectId": [ADIPOSE]}]}]}))])
+stub([fpage([fhit(FEATURES, dict(frec, name="sub/x.tsv.gz"))])])
 raises(hca.HCAError, lambda: hca.files(ADIPOSE), "a file name with a path is refused")
+stub([fpage([fhit("e1", frec), fhit("e2", frec)])])
+raises(hca.HCAError, lambda: hca.files(ADIPOSE), "the same (uuid, version) under two entries is refused")
+stub([fpage([], total=1)])
+raises(hca.HCAError, lambda: hca.files(ADIPOSE), "an empty last page short of the total is refused")
 
 payload = b"abc"
 good = dict(frec, sha256=hashlib.sha256(payload).hexdigest())
+fetch = hca._q(f"/fetch/repository/files/{FEATURES}", version="v1")
+signed = "https://bucket.example/x"
 d2 = tempfile.mkdtemp(dir=".")
-stub([(200, J, jb(proj)),
-      (200, J, jb({"Status": 302, "Location": "https://bucket.example/x"})),
-      (200, {}, b"abd")])
+proj_ok = (None, (200, J, jb(proj)))
+
+stub([proj_ok, (fetch, (200, J, jb({"Status": 302, "Location": signed}))), (signed, (200, {}, b"abd"))])
 raises(hca.HCAError, lambda: hca.download(ADIPOSE, good, d2), "bytes that miss the sha256 are refused")
 check(os.listdir(d2) == [], "a refused download leaves nothing behind")
 
-hca._open = real_open
-class _Resp:
-    status, headers = 200, {}
-    def read(self): return b"ok"
-    def __enter__(self): return self
-    def __exit__(self, *a): return False
-_urlopen = hca.urllib.request.urlopen
-hca.urllib.request.urlopen = lambda req, timeout=120: _Resp()
-raises(hca.HCAError, lambda: hca._open("http://bucket.example/x"), "a non-https URL (e.g. a download location) is refused")
-hca.urllib.request.urlopen = _urlopen
+stub([proj_ok, (fetch, (200, J, jb({"Status": 302, "Location": "http://bucket.example/x"})))])
+raises(hca.HCAError, lambda: hca.download(ADIPOSE, good, d2), "a non-https download location is refused")
 
 man = json.loads(json.dumps(proj)); man["projects"][0].update(accessible=False, dataUseRestriction="GRU-NCU")
-stub([(200, J, jb(man))])
+stub([(None, (200, J, jb(man)))])
 raises(hca.HCAError, lambda: hca.download(ADIPOSE, good, d2), "a managed-access project is never downloaded")
 
-stub([(200, J, jb(proj)),
-      (200, J, jb({"Status": 301, "Location": hca.AZUL + "/fetch/repository/files/x?token=1", "Retry-After": 0})),
-      (200, J, jb({"Status": 302, "Location": "https://bucket.example/x"})),
-      (200, {}, payload)])
+staged = hca._q(f"/fetch/repository/files/{FEATURES}", version="v1", token="abc")
+stub([proj_ok,
+      (fetch, (200, J, jb({"Status": 301, "Location": staged, "Retry-After": 7}))),
+      (staged, (200, J, jb({"Status": 302, "Location": signed}))),
+      (signed, (200, {}, payload))])
 p3 = hca.download(ADIPOSE, good, d2)
-check(open(p3, "rb").read() == payload, "a 301 'still staging' answer is waited out, then the file verified")
+check(open(p3, "rb").read() == payload and sleeps == [7] and calls[2] == staged,
+      "a 301 'still staging' answer waits exactly its Retry-After, then follows its Location")
 
-hca._open = real_open
+for bad_wait, why in ((None, "missing"), ("7", "non-integer"), (-1, "negative")):
+    stub([proj_ok, (fetch, (200, J, jb({"Status": 301, "Location": staged, "Retry-After": bad_wait})))])
+    raises(hca.HCAError, lambda: hca.download(ADIPOSE, dict(good, version="v1"), tempfile.mkdtemp(dir=".")),
+           f"a {why} staging Retry-After is refused")
+
+for moved, why in ((staged.replace("catalog=dcp60", "catalog=dcp61"), "another catalog"),
+                   (staged.replace("version=v1", "version=v2"), "another version"),
+                   (staged.replace(FEATURES, other), "another file UUID")):
+    stub([proj_ok, (fetch, (200, J, jb({"Status": 301, "Location": moved, "Retry-After": 1})))])
+    raises(hca.HCAError, lambda: hca.download(ADIPOSE, good, tempfile.mkdtemp(dir=".")),
+           f"a staging Location pointing at {why} is refused")
+
+d3 = tempfile.mkdtemp(dir=".")
+stub([proj_ok,
+      (fetch, (200, J, jb({"Status": 302, "Location": signed}))),
+      (signed, (403, {}, b"<Error><Code>AccessDenied</Code><Message>Request has expired</Message>"
+                         b"<Code>RequestExpired</Code></Error>")),
+      (fetch, (200, J, jb({"Status": 302, "Location": signed + "?fresh"}))),
+      (signed + "?fresh", (200, {}, payload))])
+p4 = hca.download(ADIPOSE, good, d3)
+check(open(p4, "rb").read() == payload, "an expired signed URL is replaced by one fresh location")
+
+twin = dict(good, uuid=other)
+d4 = tempfile.mkdtemp(dir=".")
+for rec in (good, twin):
+    fx = hca._q(f"/fetch/repository/files/{rec['uuid']}", version="v1")
+    stub([proj_ok, (fx, (200, J, jb({"Status": 302, "Location": signed}))), (signed, (200, {}, payload))])
+    hca.download(ADIPOSE, rec, d4)
+check(len([n for n in os.listdir(d4) if not n.endswith(".hca.json")]) == 2,
+      "two files sharing a name are saved side by side, not over each other")
+
+big = dict(good, size=3)
+stub([proj_ok, (fetch, (200, J, jb({"Status": 302, "Location": signed}))), (signed, (200, {}, b"abcdef"))])
+raises(hca.HCAError, lambda: hca.download(ADIPOSE, big, tempfile.mkdtemp(dir="."), max_bytes=4),
+       "more bytes than max_bytes is refused")
+
+hca._open, hca._sleep = real_open, real_sleep
+class _Resp:
+    status, headers = 200, {}
+    def __init__(self, data=b"ok"): self.data = data
+    def read(self, n=-1):
+        if n is None or n < 0:
+            raise AssertionError("unbounded read")
+        out, self.data = self.data[:n], self.data[n:]
+        return out
+    def __enter__(self): return self
+    def __exit__(self, *a): return False
+_op = hca._opener.open
+hca._opener.open = lambda req, timeout=120: _Resp(b"x" * 100)
+st, _, body = hca._open("https://bucket.example/x", limit=10)
+check(len(body) == 11, "a bounded read stops at max_bytes + 1")
+raises(hca.HCAError, lambda: hca._open("http://bucket.example/x"), "a non-https URL is refused")
+hca._opener.open = _op
+raises(hca.HCAError, lambda: hca._HttpsOnly().redirect_request(None, None, 302, "", {}, "http://bucket.example/x"),
+       "a redirect from https to http is refused")
+
 two = os.path.join(d2, "two.tsv.gz")
 with gzip.open(two, "wt") as fh:
     fh.write("ENSG1\tA\n")
@@ -975,13 +1236,14 @@ ok   adipose atlas is open access, NRES, CC BY 4.0
 ok   6 managed-access projects, all classed managed-access
 ok   each managed-access project carries a DUOS id and a GRU or GRU-NCU code
 ok   the project's four human feature tables are listed
-ok   index record carries the pinned sha256 and size
+ok   the index record is the pinned version, with the pinned sha256 and size
+ok   the saved name carries the file's UUID and version
 ok   downloaded bytes match the published sha256
 ok   29,093 features, three columns each
 ok   LEP and ADIPOQ map to their Ensembl gene ids
 ok   a corrupted cache is re-fetched
-... 20 stubbed guard checks ...
-all checks passed (31)
+... 38 stubbed guard checks ...
+all checks passed (50)
 ```
 
 ## Sources
