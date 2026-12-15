@@ -307,6 +307,15 @@ PATH_RE = re.compile(r"[^;\t\r\n]+(?:;[^;\t\r\n]+)*;")
 ACC_RE = re.compile(r"([A-Za-z0-9_]+\.([1-9][0-9]*)\.([1-9][0-9]*))\t([1-9][0-9]*)")
 
 
+def _taxid(x):
+    """A taxid as an int: an int above 0, or a decimal string such as '66046' read from a TSV."""
+    if type(x) is int and x > 0:
+        return x
+    if type(x) is str and re.fullmatch(r"[1-9][0-9]*", x):
+        return int(x)
+    raise ValueError(f"not a taxid: {x!r}")
+
+
 class Taxonomy:
     """tax_slv_[ls]su_<release>.txt: one row per taxon path.
 
@@ -367,6 +376,8 @@ class Taxonomy:
     def taxon(self, taxid=None, path=None):
         if (taxid is None) == (path is None):
             raise ValueError("give exactly one of taxid or path")
+        if path is None:
+            taxid = _taxid(taxid)
         row = self.by_id.get(taxid) if path is None else self.by_path.get(path)
         if row is None:
             raise NotFound(f"{taxid if path is None else path!r} is not in {self.key}")
@@ -374,7 +385,7 @@ class Taxonomy:
 
     def lineage(self, taxid):
         """[(rank, name, taxid), ...] from domain down to this taxon."""
-        segs = self.taxon(taxid=taxid)["path"][:-1].split(";")
+        segs = self.taxon(taxid=_taxid(taxid))["path"][:-1].split(";")
         out = []
         for i in range(1, len(segs) + 1):
             r = self.by_path[";".join(segs[:i]) + ";"]
@@ -531,7 +542,9 @@ size and MD5 above, and never use a file that fails either.
   taxonomy.
 - **`scikit-bio`:** read the TSVs written above into a taxonomy table for diversity analysis.
 
-Join on taxid within one subunit and one release, or on the full path; never on a name.
+Join on (subunit, release, taxid) or (subunit, release, path), never on a path or taxid alone
+and never on a name: the same path can exist in SSU and LSU and in two releases with different
+meanings. The TSVs written above carry `subunit` and `release` columns for exactly this.
 
 ## Try it
 
@@ -540,7 +553,7 @@ Join on taxid within one subunit and one release, or on the full path; never on 
 **Run:** the block writes its own copy of the helper in a fresh directory, checks it against
 the live files, then against stubbed failures: a short body, an HTML reply, a missing
 Content-Length, an altered byte, a re-uploaded MD5, a damaged gzip, and malformed rows.
-**Expect:** `all 53 checks passed`. The counts and ids are fixed by the pins, so a failure means
+**Expect:** `all 60 checks passed`. The counts and ids are fixed by the pins, so a failure means
 SILVA changed a released file or the helper broke.
 
 ```bash
@@ -715,6 +728,15 @@ PATH_RE = re.compile(r"[^;\t\r\n]+(?:;[^;\t\r\n]+)*;")
 ACC_RE = re.compile(r"([A-Za-z0-9_]+\.([1-9][0-9]*)\.([1-9][0-9]*))\t([1-9][0-9]*)")
 
 
+def _taxid(x):
+    """A taxid as an int: an int above 0, or a decimal string such as '66046' read from a TSV."""
+    if type(x) is int and x > 0:
+        return x
+    if type(x) is str and re.fullmatch(r"[1-9][0-9]*", x):
+        return int(x)
+    raise ValueError(f"not a taxid: {x!r}")
+
+
 class Taxonomy:
     """tax_slv_[ls]su_<release>.txt: one row per taxon path.
 
@@ -775,6 +797,8 @@ class Taxonomy:
     def taxon(self, taxid=None, path=None):
         if (taxid is None) == (path is None):
             raise ValueError("give exactly one of taxid or path")
+        if path is None:
+            taxid = _taxid(taxid)
         row = self.by_id.get(taxid) if path is None else self.by_path.get(path)
         if row is None:
             raise NotFound(f"{taxid if path is None else path!r} is not in {self.key}")
@@ -782,7 +806,7 @@ class Taxonomy:
 
     def lineage(self, taxid):
         """[(rank, name, taxid), ...] from domain down to this taxon."""
-        segs = self.taxon(taxid=taxid)["path"][:-1].split(";")
+        segs = self.taxon(taxid=_taxid(taxid))["path"][:-1].split(";")
         out = []
         for i in range(1, len(segs) + 1):
             r = self.by_path[";".join(segs[:i]) + ";"]
@@ -865,6 +889,9 @@ ok(ssu.lineage(65376) == [("domain", "Bacteria", 3), ("kingdom", "Pseudomonadati
    ("order", "Enterobacterales", 65316), ("family", "Enterobacteriaceae", 65319),
    ("genus", "Escherichia-Shigella", 65376)], "SSU 144 lineage of Escherichia-Shigella, with kingdom rank")
 ok(ssu.taxon(taxid=3)["since_release"] is None, "the domain rows carry no release")
+ok(ssu.lineage("66046") == ssu.lineage(66046), "a taxid read from a TSV as text works")
+for badid in (True, 66046.0, "066046", " 66046", 0, -3):
+    raises(ValueError, lambda badid=badid: ssu.taxon(taxid=badid), "not a taxid", f"taxid {badid!r} is refused")
 raises(silva.NotFound, lambda: ssu.taxon(taxid=99999999), "is not in", "unknown taxid is NotFound")
 ok([r["taxid"] for r in ssu.named("Pseudomonas")] == [66046], "named() matches whole names only (not Pseudomonadota, Pseudomonadales)")
 raises(silva.SilvaError, lambda: silva.Taxonomy(("ssu", "144", "acc_taxid")), "not a pinned taxonomy", "Taxonomy refuses a key that is not a taxonomy file")
@@ -988,12 +1015,12 @@ PYEOF
 python3 try_silva.py
 ```
 
-Removing or weakening any one of the helper's 37 checks makes this fail, measured on
+Removing or weakening any one of the helper's 39 checks makes this fail, measured on
 2026-12-15: size, MD5, SHA-256, gzip integrity and error wrapping, the published MD5 (its file
 name, its value and its length), content type, Content-Length, short reads, cache verification,
 cache write errors, the taxonomy key, every row check (fields, path, taxid, rank, remark,
 release, duplicate ids and duplicate paths, parents), both row counts, strict sequence ids,
-`NotFound`, lineage order and exact name matching.
+`NotFound`, lineage order, exact name matching and taxid parsing.
 
 ## Sources
 
