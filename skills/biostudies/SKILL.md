@@ -347,7 +347,7 @@ error.
 ## Searching — collection scope and boolean semantics
 
 ```python
-import json, urllib.parse, urllib.request
+import json, re, urllib.error, urllib.parse, urllib.request
 
 API = "https://www.ebi.ac.uk/biostudies/api/v1"
 
@@ -382,6 +382,9 @@ def search_all(query, scope=None, limit=None, **params):
         d = search(query, scope, page=page, page_size=1000, **params)
         if total is None:
             total, exact = d["totalHits"], d["isTotalHitsExact"]
+        elif exact and (d["totalHits"], d["isTotalHitsExact"]) != (total, True):
+            raise RuntimeError(f"{query!r}: index changed during paging "
+                               f"({total} -> {d['totalHits']}); retry")
         hits = d["hits"]
         if not hits:
             if exact and len(out) != total:
@@ -487,17 +490,28 @@ def geo_import(gse):
     """Free text matches any record that mentions the GSE. An import is the
     E-GEOD record whose own GEO-typed link names that series, nothing looser."""
     acc = "E-GEOD-" + gse.removeprefix("GSE")
-    d = search(f"accession:{acc}", scope="arrayexpress", page_size=2)
-    if d["totalHits"] == 0:
-        return None
-    with urllib.request.urlopen(f"{API}/studies/{acc}", timeout=60) as r:
-        rec = json.loads(r.read())
+    # Ask the record directly: search can miss a record that exists, and a
+    # suppressed import answers 403, which is not the same as "never imported".
+    try:
+        with urllib.request.urlopen(f"{API}/studies/{acc}", timeout=60) as r:
+            rec = json.loads(r.read())
+    except urllib.error.HTTPError as e:
+        if e.code == 404:
+            return None
+        if e.code == 403:
+            raise LookupError(f"{acc}: exists but is suppressed (HTTP 403)") from None
+        raise
     links = []
     for item in rec["section"].get("links") or []:
         links.extend(item if isinstance(item, list) else [item])
-    geo = {l.get("url") for l in links
-           if any(a["name"] == "Type" and a["value"] == "GEO"
-                  for a in l.get("attributes") or [])}
+    geo = set()
+    for l in links:
+        if any(a["name"] == "Type" and a["value"] == "GEO"
+               for a in l.get("attributes") or []):
+            # The link is a bare GSE id or a full NCBI URL (…?acc=GSE16908).
+            m = re.search(r"GSE\d+", l.get("url") or "")
+            if m:
+                geo.add(m.group(0))
     return acc if gse in geo else None
 
 
@@ -727,6 +741,12 @@ def file_list(accession, cap=None):
     loop one page short of the end.
     """
     total = study_info(accession)["files"]
+    listed = file_page(accession, limit=1)["pagination"]["total"]
+    if listed != total:
+        # A deposit updated between the two calls, or the endpoints disagree.
+        # Returning `total` items would silently drop the rest.
+        raise RuntimeError(f"{accession}: /info declares {total} files, "
+                           f"/files lists {listed}; retry")
     want = min(total, cap) if cap is not None else total
     items, seen, offset = [], set(), 0
     while len(items) < want:
@@ -1517,7 +1537,11 @@ def runs(study_acc):
     return tsv(f"{ENA}?accession={study_acc}&result=read_run&format=tsv&fields="
                "run_accession,fastq_bytes,submitted_bytes", "run_accession")
 
-human = runs("ERP203237")                  # E-MTAB-17485's own ENA study
+ena_ids = [l["url"] for l in flatten(root["links"])
+           if any(a["name"] == "Type" and a["value"] == "ENA"
+                  for a in l.get("attributes") or [])]
+assert ena_ids == ["ERP203237"], f"{ACC} links to ENA {ena_ids}, not ERP203237"
+human = runs(ena_ids[0])                   # E-MTAB-17485's own ENA study, from its link
 assert human and all(r["fastq_bytes"] for r in human), "ERP203237 lost its fastq_*"
 assert {r["run_accession"] for r in human} == {
     r[c] for r in sdrf(ACC) for c in r if key(c) == key("Comment[ENA_RUN]")}, \
@@ -1592,6 +1616,8 @@ assert s_bogus == set() and bogus["isTotalHitsExact"], \
 # the larger set, which is how an estimate comparison passes or fails by accident.
 _, s_all = collect("cardiac AND lymphatic")
 _, s_param_and = collect("cardiac AND lymphatic", collection="ArrayExpress")
+assert ACC in s_param_and, "?collection= lost the known record — an empty set is no control"
+assert s_param_and == s_and, "?collection= and the path prefix disagree on the AND query"
 assert s_param_and < s_all, "?collection= is not narrowing the whole archive"
 est_path, est_param = est("cardiac lymphatic", "/arrayexpress"), est("cardiac lymphatic", collection="ArrayExpress")
 
