@@ -63,7 +63,9 @@ Points that trip people up, all measured on 2026-12-14:
   `Accept: text/plain`, so the helper sends `Accept: */*` for text and lets the parameter pick.
 - **Unknown ids answer HTTP 404 with JSON** `{"detail": "Family 'RF99999' not found"}` (and
   `Clan '…' not found`). The helper treats only that exact reply, for the id you asked for, as
-  `NotFound`; any other 404, a 500, an HTML page or malformed JSON is `RfamError`.
+  `NotFound`; any other 404, a 500, an HTML page or malformed JSON is `RfamError`. Once the
+  family record has been found, a 404 from one of its sub-resources (structures, regions,
+  sequences, model, seed) is an `RfamError`, never `NotFound`.
 - **Big families don't fit in one regions table.** tRNA (RF00005) has about 5.3 million regions,
   and `/regions` answers **413**. The helper raises `TooMany`; page through `/sequences` instead.
 - **`/sequences` caps `page_size` at 200** whatever you ask for, and reports `total`, `page` and
@@ -71,8 +73,11 @@ Points that trip people up, all measured on 2026-12-14:
   last, a repeated row, a changing total or page size, and rows without integer coordinates.
 - **`/sequences` and `/regions` count different things.** For RF01725, `/sequences` lists 417
   seed and 567 full rows (984 in all) while the regions table has 579 rows; for RF00162,
-  `/sequences` has 10,261 rows against 9,625 regions. Use the endpoint whose rows you need, and
-  don't add counts across them.
+  `/sequences` has 457 seed and 9,804 full rows against 9,625 regions. The one count that always
+  matches the family record is the seed count, so the helper requires `/sequences` to return
+  exactly the record's seed rows, and refuses an empty full list or an empty regions table when
+  the record reports full-alignment members. Use the endpoint whose rows you need, and don't add
+  counts across them.
 - **The regions table states its own release, size and columns** in its header
   (`# found 9625 regions`, `# columns: …`). The helper requires exactly one of each line, reads
   rows by the named columns (not by position), accepts CRLF, checks the row count and returns the
@@ -263,8 +268,6 @@ def structures(acc):
     `chain` is the PDB author chain id (auth_asym_id), not the label asym id."""
     acc = _resolve(acc)
     status, data, url = _api(f"/family/{acc}/structures", "json")
-    if _not_found(status, data, "Family", acc):
-        raise NotFound(f"no Rfam family {acc}")
     _need(status == 200 and isinstance(data, dict) and isinstance(data.get("mapping"), list), url, f"HTTP {status} or no 'mapping' list")
     out, seen = [], set()
     for m in data["mapping"]:
@@ -289,12 +292,11 @@ def regions(acc):
     The header states the release and the region count; the rows must match it.
     Very large families (tRNA) answer 413: use sequences() instead.
     """
-    acc = _resolve(acc)
+    fam = family(acc)
+    acc = fam["acc"]
     status, data, url = _api(f"/family/{acc}/regions", "text")
     if status == 413:
         raise TooMany(f"{acc} has too many regions for one response; use sequences()")
-    if _not_found(status, data, "Family", acc):
-        raise NotFound(f"no Rfam family {acc}")
     _need(status == 200 and isinstance(data, str), url, f"HTTP {status}")
     lines = data.replace("\r\n", "\n").split("\n")
     head = [l for l in lines if l.startswith("#")]
@@ -316,6 +318,8 @@ def regions(acc):
             "sequence description": "description", "species": "species", "NCBI tax ID": "taxid"}
     _need(set(need) <= set(col) and len(names) == len(set(names)), url, f"unexpected columns: {names}")
     _need(len(rows) == int(m_n.group(1)), url, f"header says {m_n.group(1)} regions, got {len(rows)} rows")
+    _need(m_rel.group(1) == fam["release"], url, f"regions built from Rfam {m_rel.group(1)}, family record is {fam['release']}")
+    _need(len(rows) > 0 or fam["num_full"] == 0, url, f"no regions, but the family record reports {fam['num_full']} full-alignment members")
     out = []
     for i, line in enumerate(rows, 1):
         f = line.split("\t")
@@ -334,12 +338,11 @@ def regions(acc):
 
 def sequences(acc, page_size=PAGE_SIZE):
     """Every seed and full sequence, paged to completion and checked."""
-    acc = _resolve(acc)
+    fam = family(acc)
+    acc = fam["acc"]
     rows, seen, total, page, size = [], set(), None, 1, None
     while True:
         status, data, url = _api(f"/family/{acc}/sequences?page={page}&page_size={page_size}", "json")
-        if _not_found(status, data, "Family", acc):
-            raise NotFound(f"no Rfam family {acc}")
         _need(status == 200 and isinstance(data, dict) and isinstance(data.get("sequences"), list), url, f"HTTP {status} or no 'sequences' list")
         _need(type(data.get("total")) is int and data.get("page") == page and type(data.get("page_size")) is int and data["page_size"] > 0, url, "bad paging fields")
         if total is None:
@@ -361,11 +364,16 @@ def sequences(acc, page_size=PAGE_SIZE):
         if last:
             break
         page += 1
-    _need(len(rows) == total, f"{BASE}/family/{acc}/sequences", f"collected {len(rows)}, total {total}")
+    where = f"{BASE}/family/{acc}/sequences"
+    _need(len(rows) == total, where, f"collected {len(rows)}, total {total}")
+    n_seed = sum(r["alignment_type"] == "Seed" for r in rows)
+    _need(n_seed == fam["num_seed"], where, f"{n_seed} seed rows, but the family record reports {fam['num_seed']}")
+    _need(len(rows) > n_seed or fam["num_full"] == 0, where, f"no full rows, but the family record reports {fam['num_full']}")
     return rows
 
 
-def _check_cm(text, acc):
+def _check_cm(text, fam):
+    acc = fam["acc"] if isinstance(fam, dict) else fam
     lines = text.split("\n")
     if not (lines and lines[0].startswith("INFERNAL1/a")):
         return "not an Infernal 1.1 CM"
@@ -375,10 +383,19 @@ def _check_cm(text, acc):
         return "CM is truncated (no closing //)"
     if not re.search(r"^CM\s*$", text, re.M) or not re.search(r"^HMMER3/f", text, re.M):
         return "CM has no model body (CM and HMM sections)"
+    if isinstance(fam, dict):
+        head = text.split("\nCM\n", 1)[0]
+        ga = re.search(r"^GA\s+(\S+)$", head, re.M)
+        nseq = re.search(r"^NSEQ\s+(\d+)$", head, re.M)
+        if not ga or float(ga.group(1)) != fam["gathering"]:
+            return f"CM GA {ga.group(1) if ga else None} does not match the family record's {fam['gathering']}"
+        if not nseq or int(nseq.group(1)) != fam["num_seed"]:
+            return f"CM NSEQ {nseq.group(1) if nseq else None} does not match the family record's {fam['num_seed']} seed sequences"
     return None
 
 
-def _check_seed(text, acc):
+def _check_seed(text, fam):
+    acc = fam["acc"] if isinstance(fam, dict) else fam
     if not text.startswith("# STOCKHOLM 1.0"):
         return "not a Stockholm alignment"
     records = [r for r in re.split(r"^//\s*$", text.replace("\r\n", "\n"), flags=re.M) if r.strip()]
@@ -390,6 +407,13 @@ def _check_seed(text, acc):
     seqs = [l for l in records[0].split("\n") if l and not l.startswith("#") and not l.startswith("//")]
     if not seqs:
         return "alignment has no sequences"
+    if isinstance(fam, dict):
+        names = {l.split()[0] for l in seqs}
+        if len(names) != fam["num_seed"]:
+            return f"seed has {len(names)} sequences, the family record reports {fam['num_seed']}"
+        ga = re.search(r"^#=GF GA\s+(\S+)\s*$", records[0], re.M)
+        if not ga or float(ga.group(1)) != fam["gathering"]:
+            return f"seed GA {ga.group(1) if ga else None} does not match the family record's {fam['gathering']}"
     return None
 
 
@@ -445,13 +469,11 @@ def _save(path, url, release, text, check):
 def _download(acc, kind, path):
     fam = family(acc)
     url_path = {"cm": f"/family/{fam['acc']}/cm", "seed": f"/family/{fam['acc']}/alignment/stockholm"}[kind]
-    check = (lambda t: _check_cm(t, fam["acc"])) if kind == "cm" else (lambda t: _check_seed(t, fam["acc"]))
+    check = (lambda t: _check_cm(t, fam)) if kind == "cm" else (lambda t: _check_seed(t, fam))
     url = BASE + url_path
     if _cached(path, url, fam["release"], check):
         return path, fam
     status, text, full = _api(url_path, "text")
-    if _not_found(status, text, "Family", fam["acc"]):
-        raise NotFound(f"no Rfam family {fam['acc']}")
     _need(status == 200 and isinstance(text, str), full, f"HTTP {status}")
     return _save(path, url, fam["release"], text, check), fam
 
@@ -477,24 +499,7 @@ def seed_gathering(text):
 PDB_COLUMNS = ("rfam_acc", "pdb_id", "chain", "pdb_start", "pdb_end", "bit_score", "evalue", "cm_start", "cm_end", "colour")
 
 
-def bulk_pdb(release, sha256, path):
-    """Rfam.pdb.gz for a release from the versioned FTP directory, hash-pinned and parsed whole."""
-    url = f"{FTP}/{release}/Rfam.pdb.gz"
-    if not (os.path.exists(path) and _sha(path) == sha256):
-        status, ctype, body = _get(url, "application/gzip")
-        _need(status == 200, url, f"HTTP {status}")
-        _need(hashlib.sha256(body).hexdigest() == sha256, url, "sha256 does not match the pinned value")
-        d = os.path.dirname(os.path.abspath(path))
-        os.makedirs(d, exist_ok=True)
-        fd, tmp = tempfile.mkstemp(dir=d, prefix=".rfam-")
-        try:
-            with os.fdopen(fd, "wb") as f:
-                f.write(body)
-            os.replace(tmp, path)
-        except BaseException:
-            if os.path.exists(tmp):
-                os.unlink(tmp)
-            raise
+def _parse_pdb(path):
     rows = []
     try:
         with gzip.open(path, "rt", encoding="utf-8", newline="") as f:
@@ -514,7 +519,33 @@ def bulk_pdb(release, sha256, path):
                 rows.append(r)
     except (OSError, EOFError, UnicodeDecodeError) as e:
         raise RfamError(f"{path}: unreadable: {e}") from e
-    _need(rows, path, "file has no rows")
+    if not rows:
+        raise RfamError(f"{path}: file has no rows")
+    return rows
+
+
+def bulk_pdb(release, sha256, path):
+    """Rfam.pdb.gz for a release from the versioned FTP directory, hash-pinned and parsed whole.
+
+    A new download is checked and parsed in a temporary file; only then does it replace `path`."""
+    url = f"{FTP}/{release}/Rfam.pdb.gz"
+    if os.path.exists(path) and _sha(path) == sha256:
+        return _parse_pdb(path)
+    status, ctype, body = _get(url, "application/gzip")
+    _need(status == 200, url, f"HTTP {status}")
+    _need(hashlib.sha256(body).hexdigest() == sha256, url, "sha256 does not match the pinned value")
+    d = os.path.dirname(os.path.abspath(path))
+    os.makedirs(d, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=d, prefix=".rfam-", suffix=".gz")
+    try:
+        with os.fdopen(fd, "wb") as f:
+            f.write(body)
+        rows = _parse_pdb(tmp)
+        os.replace(tmp, path)
+    except BaseException:
+        if os.path.exists(tmp):
+            os.unlink(tmp)
+        raise
     return rows
 PYEOF
 python3 -c "import rfam; print('rfam.py ready')"
@@ -608,7 +639,9 @@ rfam_cache/RF00162.sto | seed GA 44.4 | family GA 44.4 | agree: True
 Both downloads are checked before they are kept: the CM must be an `INFERNAL1/a` model whose
 `ACC` line names the family, which contains both the `CM` and the `HMMER3/f` model sections and
 ends with `//`; the seed must be exactly one Stockholm record whose `#=GF AC` names the family,
-with at least one aligned sequence and a closing `//`. Each file is written to a temporary file and moved into place,
+with a closing `//`. Both must also agree with the family record: the model's `GA` and `NSEQ`, and
+the seed's `#=GF GA` and number of sequences, must equal the record's gathering threshold and
+seed count, so a file from another release is refused before it is cached. Each file is written to a temporary file and moved into place,
 next to a sidecar recording its URL, the Rfam release, its size and its SHA-256. A cached copy is
 reused only when all four still match and the file still checks; anything else is fetched again,
 and a refused download leaves the existing file alone.
@@ -627,8 +660,8 @@ The release directories under `https://ftp.ebi.ac.uk/pub/databases/Rfam/<release
 whole database for bulk work. For 15.1 (listing of 2026-12-14): `Rfam.cm.gz` (44 MB, every CM),
 `Rfam.seed.gz`, `Rfam.full_region.gz`, `Rfam.clanin` (clan membership) and `Rfam.pdb.gz` (85 KB,
 every PDB mapping). The directories publish no checksum file, so pin the SHA-256 you measured.
-This block reads `Rfam.pdb.gz` for 15.1, checks it against the hash measured on 2026-12-14 and
-parses every row as ten tab-separated columns: family, PDB id, chain, PDB start, PDB end, bit
+This block reads `Rfam.pdb.gz` for 15.1, checks it against the hash measured on 2026-12-14,
+parses it whole in a temporary file before it replaces any existing copy, and checks every row as ten tab-separated columns: family, PDB id, chain, PDB start, PDB end, bit
 score, E-value, CM start, CM end and a display colour.
 
 ```python
@@ -850,8 +883,6 @@ def structures(acc):
     `chain` is the PDB author chain id (auth_asym_id), not the label asym id."""
     acc = _resolve(acc)
     status, data, url = _api(f"/family/{acc}/structures", "json")
-    if _not_found(status, data, "Family", acc):
-        raise NotFound(f"no Rfam family {acc}")
     _need(status == 200 and isinstance(data, dict) and isinstance(data.get("mapping"), list), url, f"HTTP {status} or no 'mapping' list")
     out, seen = [], set()
     for m in data["mapping"]:
@@ -876,12 +907,11 @@ def regions(acc):
     The header states the release and the region count; the rows must match it.
     Very large families (tRNA) answer 413: use sequences() instead.
     """
-    acc = _resolve(acc)
+    fam = family(acc)
+    acc = fam["acc"]
     status, data, url = _api(f"/family/{acc}/regions", "text")
     if status == 413:
         raise TooMany(f"{acc} has too many regions for one response; use sequences()")
-    if _not_found(status, data, "Family", acc):
-        raise NotFound(f"no Rfam family {acc}")
     _need(status == 200 and isinstance(data, str), url, f"HTTP {status}")
     lines = data.replace("\r\n", "\n").split("\n")
     head = [l for l in lines if l.startswith("#")]
@@ -903,6 +933,8 @@ def regions(acc):
             "sequence description": "description", "species": "species", "NCBI tax ID": "taxid"}
     _need(set(need) <= set(col) and len(names) == len(set(names)), url, f"unexpected columns: {names}")
     _need(len(rows) == int(m_n.group(1)), url, f"header says {m_n.group(1)} regions, got {len(rows)} rows")
+    _need(m_rel.group(1) == fam["release"], url, f"regions built from Rfam {m_rel.group(1)}, family record is {fam['release']}")
+    _need(len(rows) > 0 or fam["num_full"] == 0, url, f"no regions, but the family record reports {fam['num_full']} full-alignment members")
     out = []
     for i, line in enumerate(rows, 1):
         f = line.split("\t")
@@ -921,12 +953,11 @@ def regions(acc):
 
 def sequences(acc, page_size=PAGE_SIZE):
     """Every seed and full sequence, paged to completion and checked."""
-    acc = _resolve(acc)
+    fam = family(acc)
+    acc = fam["acc"]
     rows, seen, total, page, size = [], set(), None, 1, None
     while True:
         status, data, url = _api(f"/family/{acc}/sequences?page={page}&page_size={page_size}", "json")
-        if _not_found(status, data, "Family", acc):
-            raise NotFound(f"no Rfam family {acc}")
         _need(status == 200 and isinstance(data, dict) and isinstance(data.get("sequences"), list), url, f"HTTP {status} or no 'sequences' list")
         _need(type(data.get("total")) is int and data.get("page") == page and type(data.get("page_size")) is int and data["page_size"] > 0, url, "bad paging fields")
         if total is None:
@@ -948,11 +979,16 @@ def sequences(acc, page_size=PAGE_SIZE):
         if last:
             break
         page += 1
-    _need(len(rows) == total, f"{BASE}/family/{acc}/sequences", f"collected {len(rows)}, total {total}")
+    where = f"{BASE}/family/{acc}/sequences"
+    _need(len(rows) == total, where, f"collected {len(rows)}, total {total}")
+    n_seed = sum(r["alignment_type"] == "Seed" for r in rows)
+    _need(n_seed == fam["num_seed"], where, f"{n_seed} seed rows, but the family record reports {fam['num_seed']}")
+    _need(len(rows) > n_seed or fam["num_full"] == 0, where, f"no full rows, but the family record reports {fam['num_full']}")
     return rows
 
 
-def _check_cm(text, acc):
+def _check_cm(text, fam):
+    acc = fam["acc"] if isinstance(fam, dict) else fam
     lines = text.split("\n")
     if not (lines and lines[0].startswith("INFERNAL1/a")):
         return "not an Infernal 1.1 CM"
@@ -962,10 +998,19 @@ def _check_cm(text, acc):
         return "CM is truncated (no closing //)"
     if not re.search(r"^CM\s*$", text, re.M) or not re.search(r"^HMMER3/f", text, re.M):
         return "CM has no model body (CM and HMM sections)"
+    if isinstance(fam, dict):
+        head = text.split("\nCM\n", 1)[0]
+        ga = re.search(r"^GA\s+(\S+)$", head, re.M)
+        nseq = re.search(r"^NSEQ\s+(\d+)$", head, re.M)
+        if not ga or float(ga.group(1)) != fam["gathering"]:
+            return f"CM GA {ga.group(1) if ga else None} does not match the family record's {fam['gathering']}"
+        if not nseq or int(nseq.group(1)) != fam["num_seed"]:
+            return f"CM NSEQ {nseq.group(1) if nseq else None} does not match the family record's {fam['num_seed']} seed sequences"
     return None
 
 
-def _check_seed(text, acc):
+def _check_seed(text, fam):
+    acc = fam["acc"] if isinstance(fam, dict) else fam
     if not text.startswith("# STOCKHOLM 1.0"):
         return "not a Stockholm alignment"
     records = [r for r in re.split(r"^//\s*$", text.replace("\r\n", "\n"), flags=re.M) if r.strip()]
@@ -977,6 +1022,13 @@ def _check_seed(text, acc):
     seqs = [l for l in records[0].split("\n") if l and not l.startswith("#") and not l.startswith("//")]
     if not seqs:
         return "alignment has no sequences"
+    if isinstance(fam, dict):
+        names = {l.split()[0] for l in seqs}
+        if len(names) != fam["num_seed"]:
+            return f"seed has {len(names)} sequences, the family record reports {fam['num_seed']}"
+        ga = re.search(r"^#=GF GA\s+(\S+)\s*$", records[0], re.M)
+        if not ga or float(ga.group(1)) != fam["gathering"]:
+            return f"seed GA {ga.group(1) if ga else None} does not match the family record's {fam['gathering']}"
     return None
 
 
@@ -1032,13 +1084,11 @@ def _save(path, url, release, text, check):
 def _download(acc, kind, path):
     fam = family(acc)
     url_path = {"cm": f"/family/{fam['acc']}/cm", "seed": f"/family/{fam['acc']}/alignment/stockholm"}[kind]
-    check = (lambda t: _check_cm(t, fam["acc"])) if kind == "cm" else (lambda t: _check_seed(t, fam["acc"]))
+    check = (lambda t: _check_cm(t, fam)) if kind == "cm" else (lambda t: _check_seed(t, fam))
     url = BASE + url_path
     if _cached(path, url, fam["release"], check):
         return path, fam
     status, text, full = _api(url_path, "text")
-    if _not_found(status, text, "Family", fam["acc"]):
-        raise NotFound(f"no Rfam family {fam['acc']}")
     _need(status == 200 and isinstance(text, str), full, f"HTTP {status}")
     return _save(path, url, fam["release"], text, check), fam
 
@@ -1064,24 +1114,7 @@ def seed_gathering(text):
 PDB_COLUMNS = ("rfam_acc", "pdb_id", "chain", "pdb_start", "pdb_end", "bit_score", "evalue", "cm_start", "cm_end", "colour")
 
 
-def bulk_pdb(release, sha256, path):
-    """Rfam.pdb.gz for a release from the versioned FTP directory, hash-pinned and parsed whole."""
-    url = f"{FTP}/{release}/Rfam.pdb.gz"
-    if not (os.path.exists(path) and _sha(path) == sha256):
-        status, ctype, body = _get(url, "application/gzip")
-        _need(status == 200, url, f"HTTP {status}")
-        _need(hashlib.sha256(body).hexdigest() == sha256, url, "sha256 does not match the pinned value")
-        d = os.path.dirname(os.path.abspath(path))
-        os.makedirs(d, exist_ok=True)
-        fd, tmp = tempfile.mkstemp(dir=d, prefix=".rfam-")
-        try:
-            with os.fdopen(fd, "wb") as f:
-                f.write(body)
-            os.replace(tmp, path)
-        except BaseException:
-            if os.path.exists(tmp):
-                os.unlink(tmp)
-            raise
+def _parse_pdb(path):
     rows = []
     try:
         with gzip.open(path, "rt", encoding="utf-8", newline="") as f:
@@ -1101,7 +1134,33 @@ def bulk_pdb(release, sha256, path):
                 rows.append(r)
     except (OSError, EOFError, UnicodeDecodeError) as e:
         raise RfamError(f"{path}: unreadable: {e}") from e
-    _need(rows, path, "file has no rows")
+    if not rows:
+        raise RfamError(f"{path}: file has no rows")
+    return rows
+
+
+def bulk_pdb(release, sha256, path):
+    """Rfam.pdb.gz for a release from the versioned FTP directory, hash-pinned and parsed whole.
+
+    A new download is checked and parsed in a temporary file; only then does it replace `path`."""
+    url = f"{FTP}/{release}/Rfam.pdb.gz"
+    if os.path.exists(path) and _sha(path) == sha256:
+        return _parse_pdb(path)
+    status, ctype, body = _get(url, "application/gzip")
+    _need(status == 200, url, f"HTTP {status}")
+    _need(hashlib.sha256(body).hexdigest() == sha256, url, "sha256 does not match the pinned value")
+    d = os.path.dirname(os.path.abspath(path))
+    os.makedirs(d, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=d, prefix=".rfam-", suffix=".gz")
+    try:
+        with os.fdopen(fd, "wb") as f:
+            f.write(body)
+        rows = _parse_pdb(tmp)
+        os.replace(tmp, path)
+    except BaseException:
+        if os.path.exists(tmp):
+            os.unlink(tmp)
+        raise
     return rows
 PYEOF
 cat > checks.py <<'PYEOF'
@@ -1150,7 +1209,7 @@ seed_path, _ = rfam.download_seed("RF00162", "cache/RF00162.sto")
 with open(seed_path) as f:
     ok(rfam.seed_gathering(f.read()) == fam["gathering"], "seed alignment's GA equals the family record's gathering threshold")
 with open(cm_path) as f:
-    ok(rfam._check_cm(f.read(), "RF00162") is None, "downloaded CM is an Infernal 1.1 model for RF00162")
+    ok(rfam._check_cm(f.read(), fam) is None, "downloaded CM is RF00162's model, with the record's GA and seed count")
 raises(rfam.NotFound, lambda: rfam.family("RF99999"), "RF99999 is NotFound (documented 404)")
 raises(rfam.NotFound, lambda: rfam.family("NOTAFAMILY"), "unknown id is NotFound")
 raises(rfam.TooMany, lambda: rfam.regions("RF00005"), "tRNA regions answer 413 -> TooMany")
@@ -1168,7 +1227,7 @@ with open(cm_path, "r+b") as f:
     f.seek(200); b = f.read(1); f.seek(200); f.write(b"#" if b != b"#" else b"!")
 rfam.download_cm("RF00162", cm_path)
 with open(cm_path) as f, open(cm_path + ".json") as g:
-    ok(rfam._sha(cm_path) == json.load(g)["sha256"] and rfam._check_cm(f.read(), "RF00162") is None, "corrupted cached CM is replaced")
+    ok(rfam._sha(cm_path) == json.load(g)["sha256"] and rfam._check_cm(f.read(), fam) is None, "corrupted cached CM is replaced")
 good = open(cm_path, "rb").read()
 
 # ---- stubbed replies: every failure is RfamError, never NotFound or an empty result -----
@@ -1207,6 +1266,10 @@ cases = [
     ("sequences: missing coordinate", {"page=1&": (200, J, json.dumps({"sequences": [{"rfamseq_acc": "A", "seq_end": "2", "alignment_type": "Seed"}], "total": 1, "page": 1, "page_size": 200}).encode())}, lambda: rfam.sequences("RF01725"), "seq_start"),
     ("seed with no sequences", {"/alignment/stockholm": (200, "text/plain", b"# STOCKHOLM 1.0\n#=GF AC   RF00162\n#=GF GA   44.4\n//\n")}, lambda: rfam.download_seed("RF00162", "cache/seed-a.sto"), "no sequences"),
     ("seed whose second record is the family", {"/alignment/stockholm": (200, "text/plain", b"# STOCKHOLM 1.0\n#=GF AC   RF00001\nx ACGU\n//\n# STOCKHOLM 1.0\n#=GF AC   RF00162\ny ACGU\n//\n")}, lambda: rfam.download_seed("RF00162", "cache/seed-b.sto"), "exactly one"),
+    ("sequences: empty where the record has seeds", {"page=1&": (200, J, json.dumps({"sequences": [], "total": 0, "page": 1, "page_size": 200}).encode())}, lambda: rfam.sequences("RF01725"), "seed rows, but the family record"),
+    ("regions: zero rows where the record has members", {"/regions": (200, "text/plain", b"# Rfam regions for family SAM (RF00162)\n# file built using Rfam version 15.1 (released 2026-01-16)\n# found 0 regions\n# columns: sequence accession, bits score, region start, region end, sequence description, species, NCBI tax ID\n")}, lambda: rfam.regions("RF00162"), "no regions, but the family record"),
+    ("structures 404 for a known family", {"/structures": (404, J, b'{"detail":"Family \'RF00162\' not found"}')}, lambda: rfam.structures("RF00162"), "HTTP 404"),
+    ("stale seed (GA 43.7, one sequence)", {"/alignment/stockholm": (200, "text/plain", b"# STOCKHOLM 1.0\n#=GF AC   RF00162\n#=GF GA   43.7\nx ACGU\n//\n")}, lambda: rfam.download_seed("RF00162", "cache/seed-c.sto"), "the family record reports"),
     ("bulk file with the wrong hash", {"Rfam.pdb.gz": (200, "application/x-gzip", b"\x1f\x8b junk")}, lambda: rfam.bulk_pdb("15.1", "0" * 64, "cache/bad.pdb.gz"), "sha256"),
 ]
 for name, routes, fn, why in cases:
@@ -1224,6 +1287,15 @@ stub({"/cm?": (200, "text/plain", b"INFERNAL1/a [1.1.4]\nNAME SAM\nACC      RF00
 raises(rfam.RfamError, lambda: rfam.download_cm("RF00162", cm_path), "CM without a model body", "model body")
 ok(open(cm_path, "rb").read() == good, "a rejected download to the same path leaves the existing good CM untouched")
 rfam._fetch = real
+
+# a hash-pinned but malformed bulk file is refused without touching the good archive at that path
+import gzip, hashlib
+bad_gz = gzip.compress(b"RF00162\tnot-a-pdb\tA\tx\ty\t1.0\t1e-3\t1\t2\t00\n")
+good_bulk = open("cache/Rfam-15.1.pdb.gz", "rb").read()
+stub({"Rfam.pdb.gz": (200, "application/x-gzip", bad_gz)})
+raises(rfam.RfamError, lambda: rfam.bulk_pdb("15.1", hashlib.sha256(bad_gz).hexdigest(), "cache/Rfam-15.1.pdb.gz"), "a hash-matched but malformed bulk file is refused", "line 1")
+ok(open("cache/Rfam-15.1.pdb.gz", "rb").read() == good_bulk, "the refused bulk download leaves the good archive untouched")
+rfam._fetch = real
 stub({"/regions": (413, "text/html", b"<html>too big</html>")})
 raises(rfam.TooMany, lambda: rfam.regions("RF00162"), "a 413 with an HTML body is still TooMany")
 rfam._fetch = real
@@ -1238,7 +1310,7 @@ def flaky(url, accept):
 rfam._fetch = flaky
 ok(rfam.clan("CL00012")["acc"] == "CL00012" and len(calls) == 1, "a transient 503 is retried and the next reply used")
 rfam._fetch = real
-ok(not os.path.exists("cache/other.cm") and not os.path.exists("cache/trunc.cm") and not os.path.exists("cache/bad.pdb.gz"), "refused downloads leave no file behind")
+ok(not any(os.path.exists(p) for p in ("cache/other.cm", "cache/trunc.cm", "cache/bad.pdb.gz", "cache/seed-a.sto", "cache/seed-b.sto", "cache/seed-c.sto")), "refused downloads leave no file behind")
 ok(open(cm_path, "rb").read() == good, "the good cached CM is still untouched")
 ok(all(not n.startswith(".rfam-") for n in os.listdir("cache")), "no temporary files left in the cache")
 print("all checks passed")
@@ -1246,7 +1318,7 @@ PYEOF
 python3 checks.py
 ```
 
-Each check in the helper was removed in turn (28 mutations, run 2026-12-14), and the block failed
+Each check in the helper was removed in turn (32 mutations, run 2026-12-14), and the block failed
 for every one.
 
 ## Sources
