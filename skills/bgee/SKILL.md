@@ -1,6 +1,6 @@
 ---
 name: bgee
-description: Look up normal gene expression in Bgee 16.0 (CC0; 52 animal species) — present calls per gene by anatomy and cell type from the open REST API, and present/absent calls per gene and anatomy from checked release files, with p-values, gold/silver quality and 0–100 expression scores
+description: Look up normal gene expression in Bgee 16.0 (CC0; 52 animal species) — present calls per gene by anatomy and cell type from the open REST API, and present/absent calls per gene and anatomy from release files pinned by SHA-256, with p-values, gold/silver quality and 1–100 expression scores
 category: data
 license: CC-BY-4.0
 author: Heureka Labs
@@ -13,7 +13,7 @@ datasets: ["https://www.bgee.org/api/?page=source&display_type=json", "https://w
 allowed-tools: Read, Write, Edit, Bash
 verified:
   date: 2026-12-14
-  against: Bgee 16.0 (live REST API, whose source list reports Ensembl 113; release files under ftp/16-0, dated 2026-11-11) / Python 3.14.6 standard library / macOS
+  against: Bgee 16.0 (live REST API, whose source list reports Ensembl 113 and Ensembl Metazoa 60; six release-16.0 call files under ftp/16-0, dated 2026-11-11, pinned by SHA-256) / Python 3.14.6 standard library / macOS
   executed: 4
   unverified: 0
 ---
@@ -40,8 +40,9 @@ What Bgee adds next to the registry's neighbours:
 - **Absent calls.** Bgee states where a gene is confidently *not* expressed (from bulk RNA-Seq
   and in situ data only), which most expression resources don't. These are in the release
   files; the REST API serves present calls only.
-- **`ensembl`** supplies the gene ids Bgee uses: Bgee 16.0 is built on Ensembl 113 (and
-  Ensembl Metazoa 60), so join on Ensembl gene ids from that release.
+- **`ensembl`** supplies the gene ids Bgee uses. Bgee 16.0 takes each species' genes from
+  either Ensembl 113 or Ensembl Metazoa 60; the species list gives each species' source (its
+  `genomeAssemblyXRef`), so join on gene ids from that release.
 
 ## Terms of use
 
@@ -53,21 +54,40 @@ it; cite Bastian et al. 2021 and Bastian et al. 2025 (below). Third-party materi
 ## The data model
 
 - **Release.** Everything here is **Bgee 16.0** (released November 2026). The REST API at
-  `www.bgee.org/api/` always serves the **current** release and reports no release number in its
-  answers; Bgee moves superseded releases to `archives.bgee.org/api-15-2/` and the like. The
-  helper checks the live API is still 16.0 through its source list, which names the Ensembl
-  release (113 for Bgee 16.0), and refuses otherwise. Release files are read from the versioned
-  folder `ftp/16-0/`, never `current/`.
+  `www.bgee.org/api/` serves only the **current** release and reports no release number in its
+  answers; Bgee moves superseded releases to `archives.bgee.org/api-15-2/` and the like. Before
+  its first call the helper checks the live API's source list names Ensembl 113 and Ensembl
+  Metazoa 60, the genome releases Bgee 16.0 was built on, and refuses every call otherwise.
+  When Bgee 17 goes live the API examples stop working rather than mixing releases. Release
+  files are read from the versioned folder `ftp/16-0/`, never `current/`.
 - **Genes** are Ensembl ids (`ENSG…`, `ENSMUSG…`, `WBGene…` for worms, `FBgn…` for flies),
-  always paired with an NCBI taxon id. The same id is not shared across species.
+  always paired with an NCBI taxon id. Every row the helper returns carries `species_id`.
 - **Calls.** One per gene × condition. A condition is an anatomical entity (UBERON, or a
   species-specific anatomy term where none fits) plus any of
-  cell type (CL), developmental stage, sex and strain. Present calls are **gold** when p ≤ 0.01
-  and **silver** when p ≤ 0.05; bronze calls are not reported. p-values below 1e-15 are reported
-  as 1e-15. The **expression score** (1–100 per Bgee's documentation) is the gene's normalised
-  expression rank in that condition: high means highly expressed relative to the species' other
-  genes. Calls are propagated up the condition graph, so expression in the midbrain also supports
-  a call in the brain.
+  cell type (CL), developmental stage, sex and strain. From Bgee's
+  [call documentation](https://www.bgee.org/support/tutorial-expression-call-download-documentation):
+  - **present gold**: p ≤ 0.01; **present silver**: 0.01 < p ≤ 0.05;
+  - **absent gold**: p > 0.1; **absent silver**: the same test at 0.05. An absent call also needs
+    bulk RNA-Seq or in situ data observed in that condition itself, and no present call
+    (p ≤ 0.05) in any sub-condition. Its quality also depends on a second p-value from those
+    data types only, which the files don't report.
+  - Bronze calls are not reported. p-values below 1e-15 are reported as 1e-15.
+
+  The printed p-values are rounded to three significant digits, so values at a boundary (0.01,
+  0.05, 0.1) appear in either class. The helper enforces the thresholds with those boundaries
+  inclusive, and checks absent calls only against p ≥ 0.05 (gold: p ≥ 0.1), because of the
+  unreported second p-value. All six pinned files pass this check row by row.
+- **Expression score**: 1–100, the gene's expression rank in that condition normalised to the
+  species' minimum and maximum ranks; high means highly expressed relative to the species'
+  other genes. The helper refuses a score outside 1–100.
+- **Propagation.** p-values are propagated *up* the condition graph: a present call in the
+  brain can rest entirely on data from the midbrain. The API reports a
+  `bestDescendantExpressionScore` when a descendant scores higher; the helper returns it as
+  `best_descendant_score`. Absent calls are not inferred this way: they exist only where the
+  gene was observed, and a present call in any sub-condition prevents them.
+- **No row is not an absent call.** In the release files, a gene × anatomy pair with no row means
+  Bgee had too little data to call it either way. Only an `absent` row means confidently not
+  expressed.
 - **Data types in 16.0** are `RNA_SEQ`, `SC_RNA_SEQ` and `IN_SITU`. Affymetrix and EST are not
   accepted by the 16.0 API (any other value answers `404 Page not found`, measured 2026-12-14).
 
@@ -75,14 +95,18 @@ Two traps, both measured 2026-12-14:
 
 1. **An unknown gene, a gene in the wrong species and an invalid parameter all answer the same
    way**: HTTP 404 with `{"code": 404, "status": "ERROR", "message": "Page not found."}`. So the
-   helper validates the species and parameters itself, and raises `NotFound` only after a lookup
-   of a known gene (human BRCA2) through the same route succeeds.
+   helper validates the species and parameters itself, and raises `NotFound` only after a known
+   gene **of the same species** resolves through the same route and comes back as itself. The
+   control genes are pinned for human, mouse, rat, zebrafish, fly and worm. For other species,
+   or when the control also answers 404, it raises `Unverifiable`, not `NotFound`.
 2. **Asking for anatomy alone when single-cell data is included repeats anatomical entities.**
    With `cond_param=anat_entity` and single-cell data, the API returns the anatomy × cell type
    calls with the cell type dropped: for human BRCA2, 268 calls over 83 anatomical entities, the
    same 268 calls (scores and p-values identical) as when cell type is requested. The helper
-   therefore requires `cell_type` whenever `SC_RNA_SEQ` is requested, and refuses a condition that
-   comes back twice. For one call per gene × anatomical entity, use the release files.
+   therefore requires `cell_type` whenever `SC_RNA_SEQ` is requested, refuses a condition that
+   comes back twice, and refuses a single-cell-only call without a cell type. A call with no cell
+   type is an anatomy-level call that includes bulk data (BRCA2: 45 of 268, two of them supported
+   by single-cell data from descendant cell types as well).
 
 ## Set up the helper
 
@@ -110,14 +134,36 @@ import urllib.request
 import zlib
 
 RELEASE = "16.0"
-API = "https://www.bgee.org/api/"
+API = "https://www.bgee.org/api/"      # serves the CURRENT Bgee release only
 FILES = "https://www.bgee.org/ftp/16-0/download/calls/expr_calls/"
-ENSEMBL_RELEASE = "113"          # Bgee 16.0 is built on Ensembl 113 (release notes)
+# Bgee 16.0 is built on Ensembl 113 and Ensembl Metazoa 60 (release notes; API source list)
+GENOME_SOURCES = {"Ensembl": "113", "EnsemblMetazoa": "60"}
+# Release-16.0 call files pinned on 2026-12-14: taxon -> (file stem, bytes, sha256, rows,
+# genes, gene-id prefix, control gene). Bgee publishes no checksums; these were measured here.
+PINNED = {
+    9606: ("Homo_sapiens", 139633971,
+           "171cdb7519cc05ef9ea4357848529ed51331bd460683f3895743fffdd9387f98",
+           10567595, 78325, "ENSG", "ENSG00000139618"),
+    10090: ("Mus_musculus", 241460301,
+            "1f336f1223194c2ae801db4f0d2d97bc307ea0508f51a6dd16c360444fceab77",
+            17374398, 77880, "ENSMUSG", "ENSMUSG00000041147"),
+    10116: ("Rattus_norvegicus", 17606932,
+            "f9ba33a2e4d662dc12e333c480f978d0f2f3fa6ce5ecb00c4b6ba647486e6439",
+            1902301, 30250, "ENSRNOG", "ENSRNOG00000000001"),
+    7955: ("Danio_rerio", 8617639,
+           "db9d9e739048b6edacfd2413f11d27b26d5bcc4990dc687daf6c320460213f05",
+           847808, 27641, "ENSDARG", "ENSDARG00000079015"),
+    7227: ("Drosophila_melanogaster", 30442849,
+           "06dcee5e045a2f056c392a824300a7feda51d8f679c59ceb171de8cb78ae9e5a",
+           1897437, 14413, "FBgn", "FBgn0000008"),
+    6239: ("Caenorhabditis_elegans", 2786263,
+           "ee460abef0f55697ad909c466d7a49f522c0f85d61c01e12f62c096f288a91df",
+           372617, 46926, "WBGene", "WBGene00000001"),
+}
 DATA_TYPES = {"RNA_SEQ": "RNA-Seq", "SC_RNA_SEQ": "single-cell RNA-Seq",
               "IN_SITU": "in situ hybridization"}
 CONDITIONS = {"anat_entity": "anatEntity", "cell_type": "cellType", "dev_stage": "devStage",
               "sex": "sex", "strain": "strain"}
-CONTROL_GENE = ("ENSG00000139618", 9606)   # BRCA2, human: proves the gene route is alive
 SIMPLE_HEADER = ["Gene ID", "Gene name", "Anatomical entity ID", "Anatomical entity name",
                  "Expression", "Call quality", "pValue", "Expression score"]
 NOT_FOUND = {"code": 404, "status": "ERROR", "message": "Page not found.",
@@ -131,6 +177,10 @@ class BgeeError(Exception):
 
 class NotFound(BgeeError):
     """Bgee has no such gene in that species."""
+
+
+class Unverifiable(BgeeError):
+    """A 404 that can't be told apart from a broken route: no working same-species control."""
 
 
 def _get(url, timeout=120, tries=3):
@@ -162,8 +212,13 @@ class _PageNotFound(BgeeError):
     pass
 
 
+_release_ok = False
+
+
 def api(**params):
-    """Call the REST API; return its `data` dict, or raise."""
+    """Call the REST API; return its `data` dict, or raise. Checks the release first."""
+    if params.get("page") != "source":
+        check_release()
     params["display_type"] = "json"
     url = API + "?" + urllib.parse.urlencode(params, doseq=True)
     status, _, body = _get(url)
@@ -182,15 +237,21 @@ def api(**params):
 
 
 def check_release():
-    """The API reports no release number; Bgee 16.0 is the release built on Ensembl 113."""
+    """The API reports no release number and serves only the current release. Bgee 16.0 is
+    the release built on Ensembl 113 and Ensembl Metazoa 60; anything else is refused."""
+    global _release_ok
+    if _release_ok:
+        return RELEASE
     sources = api(page="source").get("sources")
     if not isinstance(sources, list):
         raise BgeeError("source list missing")
-    ens = [s.get("releaseVersion") for s in sources
-           if isinstance(s, dict) and s.get("name") == "Ensembl"]
-    if ens != [ENSEMBL_RELEASE]:
-        raise BgeeError(f"API Ensembl release {ens}, expected [{ENSEMBL_RELEASE!r}]: "
-                        f"the live API is no longer Bgee {RELEASE}")
+    for name, want in GENOME_SOURCES.items():
+        got = [s.get("releaseVersion") for s in sources
+               if isinstance(s, dict) and s.get("name") == name]
+        if got != [want]:
+            raise BgeeError(f"API {name} release {got}, expected [{want!r}]: the live API is "
+                            f"no longer Bgee {RELEASE} (older releases: archives.bgee.org)")
+    _release_ok = True
     return RELEASE
 
 
@@ -225,18 +286,7 @@ def _check_args(gene_id, species_id):
         raise ValueError(f"taxon {species_id} is not a Bgee {RELEASE} species")
 
 
-def gene(gene_id, species_id):
-    """The gene's record, checked to be exactly the requested gene in the requested species."""
-    _check_args(gene_id, species_id)
-    try:
-        data = api(page="gene", action="general_info", gene_id=gene_id, species_id=species_id)
-    except _PageNotFound:
-        try:   # Bgee answers an unknown gene and a dead route alike, so prove the route works
-            api(page="gene", action="general_info", gene_id=CONTROL_GENE[0],
-                species_id=CONTROL_GENE[1])
-        except _PageNotFound as e:
-            raise BgeeError("gene route itself answers 'Page not found'") from e
-        raise NotFound(f"Bgee {RELEASE} has no gene {gene_id} in taxon {species_id}") from None
+def _one_gene(data, gene_id, species_id):
     genes = data.get("genes")
     if not isinstance(genes, list):
         raise BgeeError("general_info: no genes list")
@@ -246,6 +296,30 @@ def gene(gene_id, species_id):
         raise BgeeError(f"general_info for {gene_id}/{species_id} returned {len(genes)} "
                         f"genes, {len(hits)} matching")
     return hits[0]
+
+
+def gene(gene_id, species_id):
+    """The gene's record, checked to be exactly the requested gene in the requested species.
+
+    Bgee answers an unknown gene, a gene in the wrong species and a broken route with the same
+    404. So NotFound is raised only after a known gene of the SAME species resolves through
+    the same route. Species without a pinned control gene give Unverifiable instead."""
+    _check_args(gene_id, species_id)
+    try:
+        return _one_gene(api(page="gene", action="general_info", gene_id=gene_id,
+                             species_id=species_id), gene_id, species_id)
+    except _PageNotFound:
+        pass
+    control = PINNED.get(species_id, (None,) * 7)[6]
+    if control is None or control == gene_id:
+        raise Unverifiable(f"404 for {gene_id} in taxon {species_id}, and no other known gene "
+                           f"of that species to tell 'no such gene' from a broken route")
+    try:
+        _one_gene(api(page="gene", action="general_info", gene_id=control,
+                      species_id=species_id), control, species_id)
+    except _PageNotFound as e:
+        raise Unverifiable(f"the control gene {control} also answers 404") from e
+    raise NotFound(f"Bgee {RELEASE} has no gene {gene_id} in taxon {species_id}")
 
 
 def _num(x, lo, hi, what):
@@ -301,6 +375,12 @@ def present_calls(gene_id, species_id, data_types=("RNA_SEQ", "SC_RNA_SEQ", "IN_
         if set(cond) - set(keys) or "anatEntity" not in cond:
             raise BgeeError(f"call condition {sorted(cond)} outside requested {keys}")
         row = {"gene_id": gene_id, "species_id": species_id}
+        types = c.get("dataTypesWithData")
+        if not isinstance(types, list) or not types or not set(types) <= allowed_types:
+            raise BgeeError(f"call data types {types!r}")
+        if "cellType" in keys and "cellType" not in cond \
+                and set(types) <= {"single-cell RNA-Seq"}:
+            raise BgeeError(f"single-cell-only call without a cell type: {cond!r}")
         for k in keys:
             term = cond.get(k)
             if term is None and k != "anatEntity":
@@ -321,37 +401,46 @@ def present_calls(gene_id, species_id, data_types=("RNA_SEQ", "SC_RNA_SEQ", "IN_
         score = c.get("expressionScore")
         if not isinstance(score, dict):
             raise BgeeError("expressionScore missing")
-        types = c.get("dataTypesWithData")
-        if not isinstance(types, list) or not types or not set(types) <= allowed_types:
-            raise BgeeError(f"call data types {types!r}")
-        row.update(quality=c["expressionQuality"],
-                   p_value=_num(c.get("pValue"), 0, 1, "pValue"),
-                   score=_num(score.get("expressionScore"), 0, 100, "expressionScore"),
+        p = _num(c.get("pValue"), 0, 1, "pValue")
+        _check_quality("present", c["expressionQuality"], p)
+        best = score.get("bestDescendantExpressionScore")
+        row.update(quality=c["expressionQuality"], p_value=p,
+                   score=_num(score.get("expressionScore"), 1, 100, "expressionScore"),
+                   best_descendant_score=None if best is None
+                   else _num(best, 1, 100, "bestDescendantExpressionScore"),
                    data_types=sorted(types))
         out.append(row)
     return out
 
 
-def species_file_name(species_id):
-    return species()[species_id]["speciesFullNameWithoutSpace"] if species_id in species() \
-        else None
+def _check_quality(state, quality, p):
+    """Bgee's thresholds (call-file documentation). Printed p-values are rounded to three
+    significant digits, so a boundary value (0.01, 0.05, 0.1) can sit in either class.
+    Absent quality also depends on a second, unreported p-value from bulk RNA-Seq and in situ
+    data only, so an absent call is checked only against p >= 0.05 (gold also >= 0.1)."""
+    ok = {("present", "gold"): p <= 0.01,
+          ("present", "silver"): 0.01 <= p <= 0.05,
+          ("absent", "gold"): p >= 0.1,
+          ("absent", "silver"): p >= 0.05}.get((state, quality), False)
+    if not ok:
+        raise BgeeError(f"{state} {quality} call with p = {p}")
 
 
-def _parse_simple(raw):
-    """Fully decompress and validate a *_expr_simple.tsv.gz; return the row count."""
+def _parse_simple(raw, species_id):
+    """Fully decompress and validate a *_expr_simple.tsv.gz; return (rows, genes)."""
     try:
         text = gzip.decompress(raw).decode("utf-8")
     except (OSError, EOFError, zlib.error, UnicodeDecodeError) as e:
         raise BgeeError(f"call file does not decompress: {e}") from e
-    rows = 0
-    for row in _simple_rows(io.StringIO(text, newline="")):
+    rows, genes = 0, set()
+    for row in _simple_rows(io.StringIO(text, newline=""), species_id):
         rows += 1
-    if rows == 0:
-        raise BgeeError("call file has a header and no calls")
-    return rows
+        genes.add(row["gene_id"])
+    return rows, len(genes)
 
 
-def _simple_rows(stream):
+def _simple_rows(stream, species_id):
+    prefix = PINNED[species_id][5]
     r = csv.reader(stream, delimiter="\t", strict=True)
     try:
         header = next(r)
@@ -359,7 +448,7 @@ def _simple_rows(stream):
         raise BgeeError("call file has no header") from e
     if header != SIMPLE_HEADER:
         raise BgeeError(f"unexpected header {header}")
-    seen = set()
+    seen, n = set(), 1
     try:
         for n, row in enumerate(r, 2):
             if len(row) != len(SIMPLE_HEADER):
@@ -367,25 +456,33 @@ def _simple_rows(stream):
             g, gname, a, aname, expr, q, p, s = row
             if not g or not a or g != g.strip() or a != a.strip():
                 raise BgeeError(f"line {n}: blank or padded id")
+            if not g.startswith(prefix):
+                raise BgeeError(f"line {n}: gene {g} is not a {prefix} id of taxon {species_id}")
             if expr not in ("present", "absent") or q not in ("gold quality", "silver quality"):
                 raise BgeeError(f"line {n}: expression {expr!r} quality {q!r}")
             if (g, a) in seen:
                 raise BgeeError(f"line {n}: {g} in {a} repeated")
             seen.add((g, a))
-            yield {"gene_id": g, "gene_name": gname, "anat_entity": a, "anat_entity_name": aname,
-                   "expression": expr, "quality": q.split()[0],
-                   "p_value": _num(p, 0, 1, f"line {n} pValue"),
-                   "score": _num(s, 0, 100, f"line {n} score")}
+            pv = _num(p, 0, 1, f"line {n} pValue")
+            _check_quality(expr, q.split()[0], pv)
+            yield {"species_id": species_id, "gene_id": g, "gene_name": gname,
+                   "anat_entity": a, "anat_entity_name": aname,
+                   "expression": expr, "quality": q.split()[0], "p_value": pv,
+                   "score": _num(s, 1, 100, f"line {n} score")}
     except csv.Error as e:
         raise BgeeError(f"malformed TSV: {e}") from e
+    if n == 1:
+        raise BgeeError("call file has a header and no calls")
 
 
 def calls_file(species_id, cache_dir):
-    """Download (or reuse) the Bgee 16.0 per-species 'simple' call file: one present or absent
-    call per gene x anatomical entity. Returns its path. Human is 133 MB; C. elegans 2.7 MB."""
-    name = species_file_name(species_id)
-    if name is None:
-        raise ValueError(f"taxon {species_id} is not a Bgee {RELEASE} species")
+    """Download (or reuse) a pinned Bgee 16.0 'simple' call file: one present or absent call
+    per gene x anatomical entity. Returns its path. Only the species in PINNED are supported:
+    their bytes, SHA-256, row and gene counts were measured on 2026-12-14."""
+    if species_id not in PINNED:
+        raise ValueError(f"no pinned Bgee {RELEASE} call file for taxon {species_id}; "
+                         f"pinned: {sorted(PINNED)}")
+    name, size, sha, nrows, ngenes = PINNED[species_id][:5]
     url = f"{FILES}{name}_expr_simple.tsv.gz"
     os.makedirs(cache_dir, exist_ok=True)
     path = os.path.join(cache_dir, f"bgee-{RELEASE}-{name}_expr_simple.tsv.gz")
@@ -395,9 +492,8 @@ def calls_file(species_id, cache_dir):
             meta = json.load(f)
         with open(path, "rb") as f:
             raw = f.read()
-        if isinstance(meta, dict) and meta.get("url") == url and meta.get("size") == len(raw) \
-                and meta.get("sha256") == hashlib.sha256(raw).hexdigest():
-            _parse_simple(raw)
+        if isinstance(meta, dict) and meta.get("url") == url and len(raw) == size \
+                and hashlib.sha256(raw).hexdigest() == sha:
             return path
     except (OSError, ValueError, BgeeError):
         pass                              # missing, stale or corrupt: fetch again
@@ -407,9 +503,16 @@ def calls_file(species_id, cache_dir):
     length = headers.get("Content-Length")
     if length is None or not length.isdigit() or int(length) != len(raw):
         raise BgeeError(f"{url}: got {len(raw)} bytes, Content-Length {length!r}")
-    rows = _parse_simple(raw)
-    meta = {"url": url, "size": len(raw), "sha256": hashlib.sha256(raw).hexdigest(),
-            "rows": rows, "last_modified": headers.get("Last-Modified"), "release": RELEASE}
+    if len(raw) != size or hashlib.sha256(raw).hexdigest() != sha:
+        raise BgeeError(f"{url}: {len(raw)} bytes with SHA-256 "
+                        f"{hashlib.sha256(raw).hexdigest()[:12]}..., not the pinned Bgee "
+                        f"{RELEASE} file ({size} bytes, {sha[:12]}...)")
+    rows, genes = _parse_simple(raw, species_id)
+    if (rows, genes) != (nrows, ngenes):
+        raise BgeeError(f"{url}: {rows} rows / {genes} genes, pinned {nrows} / {ngenes}")
+    meta = {"url": url, "size": len(raw), "sha256": sha, "rows": rows, "genes": genes,
+            "taxon": species_id, "last_modified": headers.get("Last-Modified"),
+            "release": RELEASE}
     for target, payload in ((path, raw), (side, json.dumps(meta).encode())):
         fd, tmp = tempfile.mkstemp(dir=cache_dir, prefix=".part-")
         try:
@@ -423,24 +526,34 @@ def calls_file(species_id, cache_dir):
     return path
 
 
-def read_calls(path):
-    """Yield validated rows from a cached simple call file."""
-    with gzip.open(path, "rt", encoding="utf-8", newline="") as f:
-        yield from _simple_rows(f)
+def read_calls(path, species_id):
+    """Yield validated rows from a cached simple call file. Raises on a header-only file.
+
+    A gene x anatomy pair with no row has NO call: Bgee had too little data to say. That is
+    different from an explicit 'absent' row, which means confidently not expressed."""
+    if species_id not in PINNED:
+        raise ValueError(f"no pinned call file for taxon {species_id}")
+    try:
+        with gzip.open(path, "rt", encoding="utf-8", newline="") as f:
+            yield from _simple_rows(f, species_id)
+    except (OSError, EOFError, zlib.error, UnicodeDecodeError) as e:
+        raise BgeeError(f"{path}: {e}") from e
 PYEOF
 python3 -c "import bgee; print('bgee helper for Bgee', bgee.RELEASE)"
 ```
 
-`present_calls()` checks the gene exists in the species first, then validates every call: the
-condition keys are exactly those requested, each term has an id and a name, no condition repeats,
-the state is `expressed`, the quality is gold or silver, the p-value lies in [0, 1] and the score
-in [0, 100], and the call's data types are among those requested. A cell type key that is absent
-means the call is not split by cell type (bulk RNA-Seq or in situ), recorded as `None`.
+`present_calls()` checks the release and that the gene exists in the species first, then
+validates every call: the condition keys are among those requested, each term has an id and a
+name, no condition repeats, the state is `expressed`, the quality fits its p-value, the score lies
+in 1–100, and the call's data types are among those requested. A missing cell type on a call
+with bulk data means an anatomy-level call, recorded as `None`.
 
 ## Look up a gene's present calls across species
 
-BRCA2 in human, mouse and zebrafish, where each is expressed in the testis. Anatomy ids are the
-same UBERON terms in every species, so the organ lines up directly.
+BRCA2 in human, mouse and zebrafish testis. To compare like with like, this asks for **bulk data
+only** (RNA-Seq and in situ) and **anatomy only**, which gives one anatomy-level call per
+anatomical entity. Anatomy ids are the same UBERON terms in every species, so the organ lines up.
+A single-cell call is for one cell type in one organ, so compare those only for the same CL term.
 
 ```python
 import bgee
@@ -449,46 +562,61 @@ print("API release:", bgee.check_release())
 for gid, tax in (("ENSG00000139618", 9606), ("ENSMUSG00000041147", 10090),
                  ("ENSDARG00000079015", 7955)):
     g = bgee.gene(gid, tax)
-    calls = bgee.present_calls(gid, tax)
-    testis = [c for c in calls if c["anatEntity"] == "UBERON:0000473"]
-    best = max(testis, key=lambda c: c["score"])
-    where = best["cellType_name"] if best["cellType"] else "no cell type"
-    print(f"{bgee.species()[tax]['speciesFullNameWithoutSpace']:<14} {g['name']:<6} "
-          f"{len(calls):>4} present calls; best testis call {best['score']:.2f} "
-          f"({best['quality']}, {where})")
+    calls = bgee.present_calls(gid, tax, data_types=["RNA_SEQ", "IN_SITU"],
+                               conditions=["anat_entity"])
+    (testis,) = [c for c in calls if c["anatEntity"] == "UBERON:0000473"]
+    print(f"{tax:>5} {bgee.species()[tax]['speciesFullNameWithoutSpace']:<14} {g['name']:<6} "
+          f"testis: {testis['quality']}, p {testis['p_value']:.3g}, score {testis['score']:.2f}, "
+          f"from {'+'.join(testis['data_types'])}")
 ```
 
 Output on 2026-12-14:
 
 ```text
 API release: 16.0
-Homo_sapiens   BRCA2   268 present calls; best testis call 97.19 (gold, primary spermatocyte)
-Mus_musculus   Brca2   689 present calls; best testis call 91.84 (gold, early spermatid)
-Danio_rerio    brca2    27 present calls; best testis call 78.80 (gold, no cell type)
+ 9606 Homo_sapiens   BRCA2  testis: gold, p 0.000692, score 58.30, from RNA-Seq
+10090 Mus_musculus   Brca2  testis: gold, p 3.4e-09, score 86.76, from RNA-Seq
+ 7955 Danio_rerio    brca2  testis: gold, p 0.000812, score 78.80, from RNA-Seq+in situ hybridization
 ```
 
-The counts differ mostly because of how much single-cell data each species has; compare scores
-and qualities, not call counts.
+The score is relative to each species' own genes, so it ranks a gene within a species better
+than it compares absolute levels between species. The testis call may also rest partly on data
+from testis sub-structures (see propagation above).
 
 ## Get the files
 
 Each species has four call files under `ftp/16-0/download/calls/expr_calls/`, dated 2026-11-11:
 `<Species>_expr_simple.tsv.gz` (one present or absent call per gene × anatomical entity),
 `_expr_advanced` (adds per-data-type columns), and `_all_conditions` versions of both (adding cell
-type, stage, sex and strain). Sizes for human: simple 133 MB, advanced 241 MB, simple all
-conditions 777 MB, advanced all conditions 1.1 GB. *C. elegans* simple is 2.7 MB. Bgee publishes
-no checksums for these files, so the helper requires the full `Content-Length`, decompresses the
-whole file (which checks its CRC), validates every row (header, 8 fields, present/absent, gold or
-silver, numbers in range, no gene × anatomy pair twice), writes it to a temporary file and
-renames it into place. The cache records the URL, size and SHA-256, and a cached copy is reused
-only if all three still match.
+type, stage, sex and strain). Human: simple 133 MB, advanced 241 MB, simple all conditions 777 MB,
+advanced all conditions 1.1 GB.
+
+**Bgee publishes no checksums for these files**, and the files name neither species nor release.
+So the helper supports six species whose release-16.0 simple files were downloaded and measured on
+2026-12-14, and pins each one's name, size, SHA-256, row count and gene count:
+
+| Taxon | File | Size | Rows | Genes |
+|---|---|---|---|---|
+| 9606 | `Homo_sapiens_expr_simple.tsv.gz` | 139,633,971 | 10,567,595 | 78,325 |
+| 10090 | `Mus_musculus_expr_simple.tsv.gz` | 241,460,301 | 17,374,398 | 77,880 |
+| 10116 | `Rattus_norvegicus_expr_simple.tsv.gz` | 17,606,932 | 1,902,301 | 30,250 |
+| 7955 | `Danio_rerio_expr_simple.tsv.gz` | 8,617,639 | 847,808 | 27,641 |
+| 7227 | `Drosophila_melanogaster_expr_simple.tsv.gz` | 30,442,849 | 1,897,437 | 14,413 |
+| 6239 | `Caenorhabditis_elegans_expr_simple.tsv.gz` | 2,786,263 | 372,617 | 46,926 |
+
+A download must have the full `Content-Length` and the pinned size and SHA-256. It then
+decompresses whole, and every row is validated: the header, 8 fields, the species' gene-id
+prefix, present or absent, quality consistent with the p-value, score 1–100, and no gene ×
+anatomy pair twice. The row and gene counts must match, and only then is the file written to a
+temporary file and renamed into place. A cached copy is reused only if its size and SHA-256 still
+match the pin. Other species: read the files yourself, with the same checks.
 
 ```python
 import collections
 import bgee
 
 path = bgee.calls_file(6239, "bgee-cache")          # C. elegans, 2.7 MB
-rows = list(bgee.read_calls(path))
+rows = list(bgee.read_calls(path, 6239))
 print(len(rows), "calls,", len({r["gene_id"] for r in rows}), "genes")
 print(dict(collections.Counter(r["expression"] for r in rows)))
 aap1 = [r for r in rows if r["gene_id"] == "WBGene00000001"]
@@ -513,7 +641,9 @@ WBbt:0005451 pharyngeal muscle cell (C elegans) present gold 79.43
 
 ## Joining to other skills
 
-- **Genes:** Ensembl gene ids from Ensembl 113 (`ensembl`); map symbols or other ids there, never
+- **Genes:** join on gene id **and** taxon id (every row carries `species_id`). Ids come from
+  Ensembl 113 or Ensembl Metazoa 60, depending on the species (`species()[taxon]
+  ["genomeAssemblyXRef"]` names the source); map symbols or other ids there (`ensembl`), never
   by name.
 - **Anatomy and cell types:** UBERON and CL ids match those used by `cellxgene-census` and
   `gtex` (UBERON tissue ids), so join on the ontology id.
@@ -547,14 +677,36 @@ import urllib.request
 import zlib
 
 RELEASE = "16.0"
-API = "https://www.bgee.org/api/"
+API = "https://www.bgee.org/api/"      # serves the CURRENT Bgee release only
 FILES = "https://www.bgee.org/ftp/16-0/download/calls/expr_calls/"
-ENSEMBL_RELEASE = "113"          # Bgee 16.0 is built on Ensembl 113 (release notes)
+# Bgee 16.0 is built on Ensembl 113 and Ensembl Metazoa 60 (release notes; API source list)
+GENOME_SOURCES = {"Ensembl": "113", "EnsemblMetazoa": "60"}
+# Release-16.0 call files pinned on 2026-12-14: taxon -> (file stem, bytes, sha256, rows,
+# genes, gene-id prefix, control gene). Bgee publishes no checksums; these were measured here.
+PINNED = {
+    9606: ("Homo_sapiens", 139633971,
+           "171cdb7519cc05ef9ea4357848529ed51331bd460683f3895743fffdd9387f98",
+           10567595, 78325, "ENSG", "ENSG00000139618"),
+    10090: ("Mus_musculus", 241460301,
+            "1f336f1223194c2ae801db4f0d2d97bc307ea0508f51a6dd16c360444fceab77",
+            17374398, 77880, "ENSMUSG", "ENSMUSG00000041147"),
+    10116: ("Rattus_norvegicus", 17606932,
+            "f9ba33a2e4d662dc12e333c480f978d0f2f3fa6ce5ecb00c4b6ba647486e6439",
+            1902301, 30250, "ENSRNOG", "ENSRNOG00000000001"),
+    7955: ("Danio_rerio", 8617639,
+           "db9d9e739048b6edacfd2413f11d27b26d5bcc4990dc687daf6c320460213f05",
+           847808, 27641, "ENSDARG", "ENSDARG00000079015"),
+    7227: ("Drosophila_melanogaster", 30442849,
+           "06dcee5e045a2f056c392a824300a7feda51d8f679c59ceb171de8cb78ae9e5a",
+           1897437, 14413, "FBgn", "FBgn0000008"),
+    6239: ("Caenorhabditis_elegans", 2786263,
+           "ee460abef0f55697ad909c466d7a49f522c0f85d61c01e12f62c096f288a91df",
+           372617, 46926, "WBGene", "WBGene00000001"),
+}
 DATA_TYPES = {"RNA_SEQ": "RNA-Seq", "SC_RNA_SEQ": "single-cell RNA-Seq",
               "IN_SITU": "in situ hybridization"}
 CONDITIONS = {"anat_entity": "anatEntity", "cell_type": "cellType", "dev_stage": "devStage",
               "sex": "sex", "strain": "strain"}
-CONTROL_GENE = ("ENSG00000139618", 9606)   # BRCA2, human: proves the gene route is alive
 SIMPLE_HEADER = ["Gene ID", "Gene name", "Anatomical entity ID", "Anatomical entity name",
                  "Expression", "Call quality", "pValue", "Expression score"]
 NOT_FOUND = {"code": 404, "status": "ERROR", "message": "Page not found.",
@@ -568,6 +720,10 @@ class BgeeError(Exception):
 
 class NotFound(BgeeError):
     """Bgee has no such gene in that species."""
+
+
+class Unverifiable(BgeeError):
+    """A 404 that can't be told apart from a broken route: no working same-species control."""
 
 
 def _get(url, timeout=120, tries=3):
@@ -599,8 +755,13 @@ class _PageNotFound(BgeeError):
     pass
 
 
+_release_ok = False
+
+
 def api(**params):
-    """Call the REST API; return its `data` dict, or raise."""
+    """Call the REST API; return its `data` dict, or raise. Checks the release first."""
+    if params.get("page") != "source":
+        check_release()
     params["display_type"] = "json"
     url = API + "?" + urllib.parse.urlencode(params, doseq=True)
     status, _, body = _get(url)
@@ -619,15 +780,21 @@ def api(**params):
 
 
 def check_release():
-    """The API reports no release number; Bgee 16.0 is the release built on Ensembl 113."""
+    """The API reports no release number and serves only the current release. Bgee 16.0 is
+    the release built on Ensembl 113 and Ensembl Metazoa 60; anything else is refused."""
+    global _release_ok
+    if _release_ok:
+        return RELEASE
     sources = api(page="source").get("sources")
     if not isinstance(sources, list):
         raise BgeeError("source list missing")
-    ens = [s.get("releaseVersion") for s in sources
-           if isinstance(s, dict) and s.get("name") == "Ensembl"]
-    if ens != [ENSEMBL_RELEASE]:
-        raise BgeeError(f"API Ensembl release {ens}, expected [{ENSEMBL_RELEASE!r}]: "
-                        f"the live API is no longer Bgee {RELEASE}")
+    for name, want in GENOME_SOURCES.items():
+        got = [s.get("releaseVersion") for s in sources
+               if isinstance(s, dict) and s.get("name") == name]
+        if got != [want]:
+            raise BgeeError(f"API {name} release {got}, expected [{want!r}]: the live API is "
+                            f"no longer Bgee {RELEASE} (older releases: archives.bgee.org)")
+    _release_ok = True
     return RELEASE
 
 
@@ -662,18 +829,7 @@ def _check_args(gene_id, species_id):
         raise ValueError(f"taxon {species_id} is not a Bgee {RELEASE} species")
 
 
-def gene(gene_id, species_id):
-    """The gene's record, checked to be exactly the requested gene in the requested species."""
-    _check_args(gene_id, species_id)
-    try:
-        data = api(page="gene", action="general_info", gene_id=gene_id, species_id=species_id)
-    except _PageNotFound:
-        try:   # Bgee answers an unknown gene and a dead route alike, so prove the route works
-            api(page="gene", action="general_info", gene_id=CONTROL_GENE[0],
-                species_id=CONTROL_GENE[1])
-        except _PageNotFound as e:
-            raise BgeeError("gene route itself answers 'Page not found'") from e
-        raise NotFound(f"Bgee {RELEASE} has no gene {gene_id} in taxon {species_id}") from None
+def _one_gene(data, gene_id, species_id):
     genes = data.get("genes")
     if not isinstance(genes, list):
         raise BgeeError("general_info: no genes list")
@@ -683,6 +839,30 @@ def gene(gene_id, species_id):
         raise BgeeError(f"general_info for {gene_id}/{species_id} returned {len(genes)} "
                         f"genes, {len(hits)} matching")
     return hits[0]
+
+
+def gene(gene_id, species_id):
+    """The gene's record, checked to be exactly the requested gene in the requested species.
+
+    Bgee answers an unknown gene, a gene in the wrong species and a broken route with the same
+    404. So NotFound is raised only after a known gene of the SAME species resolves through
+    the same route. Species without a pinned control gene give Unverifiable instead."""
+    _check_args(gene_id, species_id)
+    try:
+        return _one_gene(api(page="gene", action="general_info", gene_id=gene_id,
+                             species_id=species_id), gene_id, species_id)
+    except _PageNotFound:
+        pass
+    control = PINNED.get(species_id, (None,) * 7)[6]
+    if control is None or control == gene_id:
+        raise Unverifiable(f"404 for {gene_id} in taxon {species_id}, and no other known gene "
+                           f"of that species to tell 'no such gene' from a broken route")
+    try:
+        _one_gene(api(page="gene", action="general_info", gene_id=control,
+                      species_id=species_id), control, species_id)
+    except _PageNotFound as e:
+        raise Unverifiable(f"the control gene {control} also answers 404") from e
+    raise NotFound(f"Bgee {RELEASE} has no gene {gene_id} in taxon {species_id}")
 
 
 def _num(x, lo, hi, what):
@@ -738,6 +918,12 @@ def present_calls(gene_id, species_id, data_types=("RNA_SEQ", "SC_RNA_SEQ", "IN_
         if set(cond) - set(keys) or "anatEntity" not in cond:
             raise BgeeError(f"call condition {sorted(cond)} outside requested {keys}")
         row = {"gene_id": gene_id, "species_id": species_id}
+        types = c.get("dataTypesWithData")
+        if not isinstance(types, list) or not types or not set(types) <= allowed_types:
+            raise BgeeError(f"call data types {types!r}")
+        if "cellType" in keys and "cellType" not in cond \
+                and set(types) <= {"single-cell RNA-Seq"}:
+            raise BgeeError(f"single-cell-only call without a cell type: {cond!r}")
         for k in keys:
             term = cond.get(k)
             if term is None and k != "anatEntity":
@@ -758,37 +944,46 @@ def present_calls(gene_id, species_id, data_types=("RNA_SEQ", "SC_RNA_SEQ", "IN_
         score = c.get("expressionScore")
         if not isinstance(score, dict):
             raise BgeeError("expressionScore missing")
-        types = c.get("dataTypesWithData")
-        if not isinstance(types, list) or not types or not set(types) <= allowed_types:
-            raise BgeeError(f"call data types {types!r}")
-        row.update(quality=c["expressionQuality"],
-                   p_value=_num(c.get("pValue"), 0, 1, "pValue"),
-                   score=_num(score.get("expressionScore"), 0, 100, "expressionScore"),
+        p = _num(c.get("pValue"), 0, 1, "pValue")
+        _check_quality("present", c["expressionQuality"], p)
+        best = score.get("bestDescendantExpressionScore")
+        row.update(quality=c["expressionQuality"], p_value=p,
+                   score=_num(score.get("expressionScore"), 1, 100, "expressionScore"),
+                   best_descendant_score=None if best is None
+                   else _num(best, 1, 100, "bestDescendantExpressionScore"),
                    data_types=sorted(types))
         out.append(row)
     return out
 
 
-def species_file_name(species_id):
-    return species()[species_id]["speciesFullNameWithoutSpace"] if species_id in species() \
-        else None
+def _check_quality(state, quality, p):
+    """Bgee's thresholds (call-file documentation). Printed p-values are rounded to three
+    significant digits, so a boundary value (0.01, 0.05, 0.1) can sit in either class.
+    Absent quality also depends on a second, unreported p-value from bulk RNA-Seq and in situ
+    data only, so an absent call is checked only against p >= 0.05 (gold also >= 0.1)."""
+    ok = {("present", "gold"): p <= 0.01,
+          ("present", "silver"): 0.01 <= p <= 0.05,
+          ("absent", "gold"): p >= 0.1,
+          ("absent", "silver"): p >= 0.05}.get((state, quality), False)
+    if not ok:
+        raise BgeeError(f"{state} {quality} call with p = {p}")
 
 
-def _parse_simple(raw):
-    """Fully decompress and validate a *_expr_simple.tsv.gz; return the row count."""
+def _parse_simple(raw, species_id):
+    """Fully decompress and validate a *_expr_simple.tsv.gz; return (rows, genes)."""
     try:
         text = gzip.decompress(raw).decode("utf-8")
     except (OSError, EOFError, zlib.error, UnicodeDecodeError) as e:
         raise BgeeError(f"call file does not decompress: {e}") from e
-    rows = 0
-    for row in _simple_rows(io.StringIO(text, newline="")):
+    rows, genes = 0, set()
+    for row in _simple_rows(io.StringIO(text, newline=""), species_id):
         rows += 1
-    if rows == 0:
-        raise BgeeError("call file has a header and no calls")
-    return rows
+        genes.add(row["gene_id"])
+    return rows, len(genes)
 
 
-def _simple_rows(stream):
+def _simple_rows(stream, species_id):
+    prefix = PINNED[species_id][5]
     r = csv.reader(stream, delimiter="\t", strict=True)
     try:
         header = next(r)
@@ -796,7 +991,7 @@ def _simple_rows(stream):
         raise BgeeError("call file has no header") from e
     if header != SIMPLE_HEADER:
         raise BgeeError(f"unexpected header {header}")
-    seen = set()
+    seen, n = set(), 1
     try:
         for n, row in enumerate(r, 2):
             if len(row) != len(SIMPLE_HEADER):
@@ -804,25 +999,33 @@ def _simple_rows(stream):
             g, gname, a, aname, expr, q, p, s = row
             if not g or not a or g != g.strip() or a != a.strip():
                 raise BgeeError(f"line {n}: blank or padded id")
+            if not g.startswith(prefix):
+                raise BgeeError(f"line {n}: gene {g} is not a {prefix} id of taxon {species_id}")
             if expr not in ("present", "absent") or q not in ("gold quality", "silver quality"):
                 raise BgeeError(f"line {n}: expression {expr!r} quality {q!r}")
             if (g, a) in seen:
                 raise BgeeError(f"line {n}: {g} in {a} repeated")
             seen.add((g, a))
-            yield {"gene_id": g, "gene_name": gname, "anat_entity": a, "anat_entity_name": aname,
-                   "expression": expr, "quality": q.split()[0],
-                   "p_value": _num(p, 0, 1, f"line {n} pValue"),
-                   "score": _num(s, 0, 100, f"line {n} score")}
+            pv = _num(p, 0, 1, f"line {n} pValue")
+            _check_quality(expr, q.split()[0], pv)
+            yield {"species_id": species_id, "gene_id": g, "gene_name": gname,
+                   "anat_entity": a, "anat_entity_name": aname,
+                   "expression": expr, "quality": q.split()[0], "p_value": pv,
+                   "score": _num(s, 1, 100, f"line {n} score")}
     except csv.Error as e:
         raise BgeeError(f"malformed TSV: {e}") from e
+    if n == 1:
+        raise BgeeError("call file has a header and no calls")
 
 
 def calls_file(species_id, cache_dir):
-    """Download (or reuse) the Bgee 16.0 per-species 'simple' call file: one present or absent
-    call per gene x anatomical entity. Returns its path. Human is 133 MB; C. elegans 2.7 MB."""
-    name = species_file_name(species_id)
-    if name is None:
-        raise ValueError(f"taxon {species_id} is not a Bgee {RELEASE} species")
+    """Download (or reuse) a pinned Bgee 16.0 'simple' call file: one present or absent call
+    per gene x anatomical entity. Returns its path. Only the species in PINNED are supported:
+    their bytes, SHA-256, row and gene counts were measured on 2026-12-14."""
+    if species_id not in PINNED:
+        raise ValueError(f"no pinned Bgee {RELEASE} call file for taxon {species_id}; "
+                         f"pinned: {sorted(PINNED)}")
+    name, size, sha, nrows, ngenes = PINNED[species_id][:5]
     url = f"{FILES}{name}_expr_simple.tsv.gz"
     os.makedirs(cache_dir, exist_ok=True)
     path = os.path.join(cache_dir, f"bgee-{RELEASE}-{name}_expr_simple.tsv.gz")
@@ -832,9 +1035,8 @@ def calls_file(species_id, cache_dir):
             meta = json.load(f)
         with open(path, "rb") as f:
             raw = f.read()
-        if isinstance(meta, dict) and meta.get("url") == url and meta.get("size") == len(raw) \
-                and meta.get("sha256") == hashlib.sha256(raw).hexdigest():
-            _parse_simple(raw)
+        if isinstance(meta, dict) and meta.get("url") == url and len(raw) == size \
+                and hashlib.sha256(raw).hexdigest() == sha:
             return path
     except (OSError, ValueError, BgeeError):
         pass                              # missing, stale or corrupt: fetch again
@@ -844,9 +1046,16 @@ def calls_file(species_id, cache_dir):
     length = headers.get("Content-Length")
     if length is None or not length.isdigit() or int(length) != len(raw):
         raise BgeeError(f"{url}: got {len(raw)} bytes, Content-Length {length!r}")
-    rows = _parse_simple(raw)
-    meta = {"url": url, "size": len(raw), "sha256": hashlib.sha256(raw).hexdigest(),
-            "rows": rows, "last_modified": headers.get("Last-Modified"), "release": RELEASE}
+    if len(raw) != size or hashlib.sha256(raw).hexdigest() != sha:
+        raise BgeeError(f"{url}: {len(raw)} bytes with SHA-256 "
+                        f"{hashlib.sha256(raw).hexdigest()[:12]}..., not the pinned Bgee "
+                        f"{RELEASE} file ({size} bytes, {sha[:12]}...)")
+    rows, genes = _parse_simple(raw, species_id)
+    if (rows, genes) != (nrows, ngenes):
+        raise BgeeError(f"{url}: {rows} rows / {genes} genes, pinned {nrows} / {ngenes}")
+    meta = {"url": url, "size": len(raw), "sha256": sha, "rows": rows, "genes": genes,
+            "taxon": species_id, "last_modified": headers.get("Last-Modified"),
+            "release": RELEASE}
     for target, payload in ((path, raw), (side, json.dumps(meta).encode())):
         fd, tmp = tempfile.mkstemp(dir=cache_dir, prefix=".part-")
         try:
@@ -860,10 +1069,18 @@ def calls_file(species_id, cache_dir):
     return path
 
 
-def read_calls(path):
-    """Yield validated rows from a cached simple call file."""
-    with gzip.open(path, "rt", encoding="utf-8", newline="") as f:
-        yield from _simple_rows(f)
+def read_calls(path, species_id):
+    """Yield validated rows from a cached simple call file. Raises on a header-only file.
+
+    A gene x anatomy pair with no row has NO call: Bgee had too little data to say. That is
+    different from an explicit 'absent' row, which means confidently not expressed."""
+    if species_id not in PINNED:
+        raise ValueError(f"no pinned call file for taxon {species_id}")
+    try:
+        with gzip.open(path, "rt", encoding="utf-8", newline="") as f:
+            yield from _simple_rows(f, species_id)
+    except (OSError, EOFError, zlib.error, UnicodeDecodeError) as e:
+        raise BgeeError(f"{path}: {e}") from e
 PYEOF
 python3 - <<'PYEOF'
 import gzip, hashlib, io, json, os
@@ -883,7 +1100,7 @@ def raises(exc, fn, msg):
         raise SystemExit(f"FAIL: {msg}: raised {type(e).__name__}: {e}")
     raise SystemExit(f"FAIL: {msg}: no exception")
 
-check(bgee.check_release() == "16.0", "live API is Bgee 16.0 (Ensembl 113)")
+check(bgee.check_release() == "16.0", "live API is Bgee 16.0 (Ensembl 113, Ensembl Metazoa 60)")
 sp = bgee.species()
 check(len(sp) == 52 and sp[9606]["speciesFullNameWithoutSpace"] == "Homo_sapiens"
       and sp[6239]["speciesFullNameWithoutSpace"] == "Caenorhabditis_elegans", "52 species")
@@ -892,11 +1109,20 @@ calls = bgee.present_calls("ENSG00000139618", 9606)
 check(len(calls) > 100 and all(c["quality"] in ("gold", "silver") for c in calls),
       f"{len(calls)} present calls for BRCA2")
 keys = [(c["anatEntity"], c["cellType"]) for c in calls]
-check(len(keys) == len(set(keys)), "no condition repeats")
+check(len(keys) == len(set(keys)), "no (anatomy, cell type) pair repeats")
+sc_only = [c for c in calls if c["data_types"] == ["single-cell RNA-Seq"]]
+check(len(sc_only) > 100 and all(c["cellType"] for c in sc_only),
+      f"all {len(sc_only)} single-cell-only calls carry a cell type")
+check(all(c["cellType"] or "RNA-Seq" in c["data_types"] or "in situ hybridization" in c["data_types"]
+          for c in calls), "every call without a cell type includes bulk data")
+bulk = bgee.present_calls("ENSG00000139618", 9606, data_types=["RNA_SEQ", "IN_SITU"],
+                          conditions=["anat_entity"])
+check(len(bulk) == len({c["anatEntity"] for c in bulk}), "bulk anatomy-only calls: one per anatomy")
 check(any(c["anatEntity"] == "UBERON:0000473" and c["quality"] == "gold" for c in calls),
       "BRCA2 has a gold present call in testis")
 raises(bgee.NotFound, lambda: bgee.gene("ENSG99999999999", 9606), "unknown gene -> NotFound")
 raises(bgee.NotFound, lambda: bgee.gene("ENSG00000139618", 10090), "human gene in mouse -> NotFound")
+raises(bgee.Unverifiable, lambda: bgee.gene("NOPE1", 9615), "404 in a species with no control -> Unverifiable")
 raises(ValueError, lambda: bgee.present_calls("ENSG00000139618", 9606, conditions=["anat_entity"]),
        "anatomy alone with single-cell data is refused")
 raises(ValueError, lambda: bgee.present_calls("ENSG00000139618", 9606, data_types=["AFFYMETRIX"]),
@@ -908,7 +1134,8 @@ raw = open(path, "rb").read()
 check(hashlib.sha256(raw).hexdigest() ==
       "ee460abef0f55697ad909c466d7a49f522c0f85d61c01e12f62c096f288a91df",
       "C. elegans 16.0 simple file matches its recorded SHA-256")
-rows = list(bgee.read_calls(path))
+rows = list(bgee.read_calls(path, 6239))
+check(all(r["species_id"] == 6239 for r in rows), "every row carries taxon 6239")
 counts = {e: sum(r["expression"] == e for r in rows) for e in ("present", "absent")}
 check(len(rows) == 372617 and counts == {"present": 108147, "absent": 264470},
       "372,617 calls: 108,147 present, 264,470 absent")
@@ -922,7 +1149,7 @@ with open(path, "r+b") as f:
 bgee.calls_file(6239, "cache")
 check(open(path, "rb").read() == raw, "a corrupted cached file is fetched again")
 # a different, valid file of the same size (padded gzip name field) is caught by the SHA-256
-small = "\t".join(bgee.SIMPLE_HEADER) + "\nG1\tg\tUBERON:1\ta\tpresent\tgold quality\t1e-5\t50.0\n"
+small = "\t".join(bgee.SIMPLE_HEADER) + "\nWBGene1\tg\tUBERON:1\ta\tpresent\tgold quality\t1e-5\t50.0\n"
 def padded(n):
     buf = io.BytesIO()
     with gzip.GzipFile(filename="x" * n, mode="wb", fileobj=buf, mtime=0) as g:
@@ -960,12 +1187,29 @@ for label, fn in cases:
 # a dead gene route is not NotFound
 nf = env(404, "ERROR", "Page not found.", {"exceptionType": "PageNotFoundException"})
 bgee._get = stub(404, nf)
+for gid in ("ENSG00000012048", "ENSG00000139618"):
+    try:
+        bgee.gene(gid, 9606); raise SystemExit("FAIL: dead route returned a gene")
+    except bgee.NotFound:
+        raise SystemExit("FAIL: dead route read as NotFound")
+    except bgee.Unverifiable:
+        print("ok   'Page not found' for", gid, "and for the control is Unverifiable")
+# only a SAME-species control counts: a working human route does not clear a mouse 404
+mouse_404 = lambda url, timeout=120, tries=3: ((200, {}, info) if "species_id=9606" in url
+                                               else (404, {}, nf))
+bgee._get = mouse_404
+raises(bgee.Unverifiable, lambda: bgee.gene("ENSMUSG00000000001", 10090),
+       "a mouse 404 with the mouse control also 404 is Unverifiable, whatever human does")
+# a control that answers 200 but is not the control gene does not clear the 404
+empty = env(200, "SUCCESS", "ok", {"genes": []})
+bgee._get = lambda url, timeout=120, tries=3: ((404, {}, nf) if "ENSG00000012048" in url
+                                               else (200, {}, empty))
 try:
-    bgee.gene("ENSG00000139618", 9606); raise SystemExit("FAIL: dead route returned a gene")
+    bgee.gene("ENSG00000012048", 9606); raise SystemExit("FAIL: returned a gene")
 except bgee.NotFound:
-    raise SystemExit("FAIL: dead route read as NotFound")
+    raise SystemExit("FAIL: an empty control answer cleared the 404")
 except bgee.BgeeError:
-    print("ok   a route answering 'Page not found' for the control gene is BgeeError")
+    print("ok   a control answer with no genes does not turn a 404 into NotFound")
 two = env(200, "SUCCESS", "ok", {"genes": [{"geneId": "ENSG00000139618", "species": {"id": 9606}},
                                             {"geneId": "ENSG00000012048", "species": {"id": 9606}}]})
 bgee._get = stub(200, two)
@@ -982,9 +1226,17 @@ except bgee.NotFound:
 except bgee.BgeeError:
     print("ok   an undocumented 404 on the gene route is BgeeError, not NotFound")
 
-# the release check refuses an API on another Ensembl release
-bgee._get = stub(200, env(200, "SUCCESS", "ok", {"sources": [{"name": "Ensembl", "releaseVersion": "114"}]}))
-raises(bgee.BgeeError, bgee.check_release, "an API on Ensembl 114 is not Bgee 16.0")
+# the release check refuses an API on other genome releases, and gates every call
+for label, srcs in {"Ensembl 114": [{"name": "Ensembl", "releaseVersion": "114"},
+                                    {"name": "EnsemblMetazoa", "releaseVersion": "60"}],
+                    "Metazoa 61": [{"name": "Ensembl", "releaseVersion": "113"},
+                                   {"name": "EnsemblMetazoa", "releaseVersion": "61"}]}.items():
+    bgee._release_ok = False
+    src = env(200, "SUCCESS", "ok", {"sources": srcs})
+    bgee._get = lambda url, timeout=120, tries=3, src=src: (200, {}, src if "page=source" in url else info)
+    raises(bgee.BgeeError, lambda: bgee.gene("ENSG00000139618", 9606),
+           f"an API on {label} is refused before any data call")
+bgee._release_ok = True
 
 # malformed calls are refused
 good = {"requestedCallType": "EXPRESSED",
@@ -1008,6 +1260,11 @@ bad = {
     "another gene": with_calls([call], gene={"geneId": "ENSG00000012048", "species": {"id": 9606}}),
     "another call type": with_calls([call], requestedCallType="NOT_EXPRESSED"),
     "no calls list": with_calls(None),
+    "a gold call with p 0.8": with_calls([dict(call, pValue="0.8")]),
+    "a silver call with p 0.001": with_calls([dict(call, expressionQuality="silver", pValue="0.001")]),
+    "score 0": with_calls([dict(call, expressionScore={"expressionScore": 0})]),
+    "a single-cell-only call without a cell type": with_calls(
+        [dict(call, dataTypesWithData=["single-cell RNA-Seq"])]),
 }
 for label, fn in bad.items():
     bgee._get = fn
@@ -1017,27 +1274,43 @@ check(len(bgee.present_calls("ENSG00000139618", 9606)) == 1, "the well-formed st
 
 # malformed and truncated call files are refused
 hdr = "\t".join(bgee.SIMPLE_HEADER) + "\n"
-line = "G1\tg\tUBERON:1\ta\tpresent\tgold quality\t1e-5\t50.0\n"
+line = "WBGene1\tg\tUBERON:1\ta\tpresent\tgold quality\t1e-5\t50.0\n"
 def gz(t): return gzip.compress(t.encode())
 for label, blob in {
     "header only": gz(hdr),
     "a repeated gene x anatomy": gz(hdr + line + line),
     "an unknown expression value": gz(hdr + line.replace("present", "maybe")),
-    "a short row": gz(hdr + "G1\tg\tUBERON:1\n"),
+    "a short row": gz(hdr + "WBGene1\tg\tUBERON:1\n"),
     "a truncated gzip": gz(hdr + line)[:-6],
+    "a human gene in the worm file": gz(hdr + line.replace("WBGene1", "ENSG00000139618")),
+    "an absent call with p 0.01": gz(hdr + line.replace("present\tgold quality\t1e-5", "absent\tgold quality\t0.01")),
+    "score 0": gz(hdr + line.replace("\t50.0", "\t0")),
 }.items():
-    raises(bgee.BgeeError, lambda: bgee._parse_simple(blob), label + " -> BgeeError")
+    raises(bgee.BgeeError, lambda: bgee._parse_simple(blob, 6239), label + " -> BgeeError")
+open("header_only.gz", "wb").write(gz(hdr))
+raises(bgee.BgeeError, lambda: list(bgee.read_calls("header_only.gz", 6239)),
+       "read_calls on a header-only file -> BgeeError")
 os.makedirs("cache2")
 blob = gz(hdr + line)
 bgee._get = lambda url, timeout=120, tries=3: (200, {"Content-Length": str(len(blob) + 10)}, blob)
 raises(bgee.BgeeError, lambda: bgee.calls_file(6239, "cache2"), "a short download -> BgeeError")
+bgee._get = lambda url, timeout=120, tries=3: (200, {"Content-Length": str(len(blob))}, blob)
+pin = bgee.PINNED[6239]
+# isolate each first-download check by making the other one agree with the stub
+bgee.PINNED[6239] = (pin[0], len(blob), "0" * 64, 1, 1) + pin[5:]
+raises(bgee.BgeeError, lambda: bgee.calls_file(6239, "cache2"),
+       "a file at the worm URL whose SHA-256 is not pinned -> BgeeError")
+bgee.PINNED[6239] = (pin[0], len(blob), hashlib.sha256(blob).hexdigest(), 2, 1) + pin[5:]
+raises(bgee.BgeeError, lambda: bgee.calls_file(6239, "cache2"),
+       "a file whose row count differs from the pin -> BgeeError")
+bgee.PINNED[6239] = pin
 check(os.listdir("cache2") == [], "nothing written after a failed download")
 bgee._get = real_get
 print("all checks passed")
 PYEOF
 ```
 
-Output on 2026-12-14 ends with `all checks passed` (44 checks).
+Output on 2026-12-14 ends with `all checks passed` (63 checks).
 
 ## Sources
 
