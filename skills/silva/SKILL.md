@@ -23,10 +23,11 @@ verified:
 SILVA (DSMZ and MPI Bremen) is the reference set of quality-checked small-subunit (16S/18S,
 **SSU**) and large-subunit (23S/28S, **LSU**) ribosomal RNA sequences for Bacteria, Archaea and
 Eukarya, each placed on a curated SILVA taxonomy. It is the default reference for classifying
-16S/18S amplicons. Everything SILVA offers for download is **CC BY 4.0**: commercial use is
-allowed if SILVA is credited and the licence is linked. Separately, SILVA warns that use of the
-data may carry **benefit-sharing obligations for Digital Sequence Information** under the UN
-Convention on Biological Diversity, including Cali Fund contributions by commercial users.
+16S/18S amplicons. Everything SILVA offers for download is **CC BY 4.0**, for academic and
+commercial use; when you share the material, credit SILVA and link the licence. Separately,
+SILVA's terms say the data accessed through the database "may be subject to benefit-sharing
+obligations" from the use of **Digital Sequence Information** under the UN Convention on
+Biological Diversity, including Cali Fund contributions from commercial users.
 No account or key is needed.
 
 This skill works from SILVA's pinned release files, not a live API:
@@ -60,11 +61,12 @@ And, on the same page, under "Terms of use":
 > Diversity (CBD)’s multilateral mechanism, including monetary contributions to the Cali Fund
 > from commercial users.
 
-The CC BY licence and the DSI note are separate. The licence covers sharing the data: when you
-share it, credit SILVA (cite Quast et al. 2013 and Yilmaz et al. 2014), link the licence, and
-say what you changed. The DSI note is about the sequences themselves; SILVA links the CBD's
-guide for databases (https://www.cbd.int/califund/guides/guide%20for%20database.pdf). A
-commercial user should read that guide; this skill does not decide whether it applies.
+The CC BY licence and the DSI notice are separate. The licence's conditions apply when you
+share the material: credit SILVA (cite Quast et al. 2013 and Yilmaz et al. 2014), link the
+licence, and say what you changed. The DSI notice covers the data accessed through the
+database, and any obligation arises from the use of DSI; SILVA links the CBD's guide for
+databases (https://www.cbd.int/califund/guides/guide%20for%20database.pdf). A commercial user
+should read that guide; this skill does not decide whether it applies.
 
 ## The data model
 
@@ -127,7 +129,9 @@ reads get different names under each.
 
 Write the helper once (Python standard library only). It loads a pinned file from a local
 cache or downloads it, and refuses it unless the size, MD5 and SHA-256 all match the pin and
-the gzip stream is intact. A failure raises `SilvaError` and is never reported as "not found";
+the gzip stream is intact. `Taxonomy(key)` and `acc_taxid(tax)` load the file pinned for that
+subunit and release themselves, so bytes from one file can never be parsed as another.
+Sequence ids are kept exactly as written; zero-padded coordinates are refused. A failure raises `SilvaError` and is never reported as "not found";
 `NotFound` means only that the id is not in that pinned file. The parsers check every row: five
 fields, a well-formed path, a numeric id, a known remark, no duplicates, a parent row for every
 path, and the pinned row count.
@@ -139,7 +143,7 @@ path, and the pinned row count.
 Standard library only. Every file is pinned by size, md5 (SILVA's own) and sha256;
 nothing is parsed until the exact bytes have matched all three.
 """
-import gzip, hashlib, json, os, re, tempfile, urllib.request, urllib.error, http.client
+import gzip, hashlib, json, os, re, tempfile, zlib, urllib.request, urllib.error, http.client
 
 BASE = "https://www.arb-silva.de/fileadmin/silva_databases"
 UA = "heurekaskills-silva/1.0 (+https://github.com/heurekalabsco/heurekaskills)"
@@ -187,7 +191,7 @@ def _check(data, pin):
         raise SilvaError("sha256 does not match the pin")
     try:
         gzip.decompress(data)          # full read: checks the gzip CRC and length trailer
-    except (OSError, EOFError) as e:
+    except (OSError, EOFError, zlib.error) as e:
         raise SilvaError(f"gzip damaged: {e}") from None
 
 
@@ -195,12 +199,18 @@ def published_md5(key):
     """SILVA's own .md5 file for a pinned file; raise if it disagrees with the pin."""
     pin = PINS[key]
     url = f"{BASE}/{pin['path']}.md5"
-    with _open(url, timeout=60) as r:
-        if r.status != 200:
-            raise SilvaError(f"HTTP {r.status} for {url}")
-        body = r.read(4097)
+    try:
+        with _open(url, timeout=60) as r:
+            if r.status != 200:
+                raise SilvaError(f"HTTP {r.status} for {url}")
+            clen = r.headers.get("Content-Length")
+            body = r.read(4097)                 # to EOF, bounded
+    except (http.client.HTTPException, OSError) as e:
+        raise SilvaError(f"md5 file transfer failed: {e}") from None
     if len(body) > 4096:
         raise SilvaError("md5 file is unexpectedly large")
+    if clen is None or not clen.isdigit() or int(clen) != len(body):
+        raise SilvaError(f"md5 file is {len(body)} bytes, Content-Length {clen}")
     m = re.fullmatch(rb"([0-9a-f]{32}) [ *]?(\S+)\s*", body)
     if not m or m.group(2).decode() != os.path.basename(pin["path"]):
         raise SilvaError(f"unexpected md5 file: {body[:80]!r}")
@@ -252,6 +262,13 @@ def _write(path, data):
 
 def load(key, dest="silva_files"):
     """Return the verified bytes of a pinned file, from cache or a fresh download."""
+    try:
+        return _load(key, dest)
+    except OSError as e:                        # e.g. an unwritable cache directory
+        raise SilvaError(f"cache error for {key}: {e}") from None
+
+
+def _load(key, dest):
     if key not in PINS:
         raise SilvaError(f"no pin for {key}; pinned: {sorted(PINS)}")
     pin = PINS[key]
@@ -287,18 +304,31 @@ def _sidecar(path, pin, url):
 
 
 PATH_RE = re.compile(r"[^;\t\r\n]+(?:;[^;\t\r\n]+)*;")
-ACC_RE = re.compile(r"([A-Za-z0-9_]+)\.([0-9]+)\.([0-9]+)\t([0-9]+)")
+ACC_RE = re.compile(r"([A-Za-z0-9_]+\.([1-9][0-9]*)\.([1-9][0-9]*))\t([1-9][0-9]*)")
 
 
 class Taxonomy:
-    """tax_slv_[ls]su_<release>.txt: one row per taxon path."""
+    """tax_slv_[ls]su_<release>.txt: one row per taxon path.
 
-    def __init__(self, key, data):
+    Taxonomy(key) loads and verifies the pinned file for that key itself, so the bytes
+    always belong to the subunit and release the key names.
+    """
+
+    def __init__(self, key, dest="silva_files"):
+        if key not in PINS or key[2] != "taxonomy":
+            raise SilvaError(f"not a pinned taxonomy: {key}")
+        self._parse(key, load(key, dest))
+
+    @classmethod
+    def _from_bytes(cls, key, data):            # for tests with stub data only
+        t = cls.__new__(cls); t._parse(key, data); return t
+
+    def _parse(self, key, data):
         self.key = key
         self.by_id, self.by_path = {}, {}
         try:
             text = gzip.decompress(data).decode("utf-8")
-        except (OSError, EOFError, UnicodeDecodeError) as e:
+        except (OSError, EOFError, zlib.error, UnicodeDecodeError) as e:
             raise SilvaError(f"cannot read {key}: {e}") from None
         lines = text.split("\n")
         if lines[-1] != "":
@@ -356,12 +386,19 @@ class Taxonomy:
         return [r for p, r in self.by_path.items() if p[:-1].split(";")[-1] == name]
 
 
-def acc_taxid(tax, data):
-    """tax_slv_ssu_<release>.acc_taxid: SSU Ref NR99 sequence id -> taxid. Returns a dict."""
+def acc_taxid(tax, dest="silva_files", _data=None):
+    """tax_slv_ssu_<release>.acc_taxid: SSU Ref NR99 sequence id -> taxid. Returns a dict.
+
+    Loads and verifies the map pinned for the taxonomy's own subunit and release.
+    Keys are the ids exactly as written in the file.
+    """
     key = (tax.key[0], tax.key[1], "acc_taxid")
+    if key not in PINS:
+        raise SilvaError(f"no pinned sequence-id map for {tax.key[:2]}")
+    data = load(key, dest) if _data is None else _data
     try:
         text = gzip.decompress(data).decode("ascii")
-    except (OSError, EOFError, UnicodeDecodeError) as e:
+    except (OSError, EOFError, zlib.error, UnicodeDecodeError) as e:
         raise SilvaError(f"cannot read {key}: {e}") from None
     lines = text.split("\n")
     if lines[-1] != "":
@@ -371,10 +408,9 @@ def acc_taxid(tax, data):
         m = ACC_RE.fullmatch(line)
         if not m:
             raise SilvaError(f"line {n}: malformed row {line[:60]!r}")
-        acc, start, stop, tid = m.group(1), int(m.group(2)), int(m.group(3)), int(m.group(4))
-        if start < 1 or stop < start:
+        sid, start, stop, tid = m.group(1), int(m.group(2)), int(m.group(3)), int(m.group(4))
+        if stop < start:
             raise SilvaError(f"line {n}: bad region {start}..{stop}")
-        sid = f"{acc}.{start}.{stop}"
         if sid in out:
             raise SilvaError(f"line {n}: duplicate id {sid}")
         if tid not in tax.by_id:
@@ -392,7 +428,7 @@ The lineage of a taxon, ranks included:
 ```python
 import collections, silva
 SSU = ("ssu", "144", "taxonomy")
-ssu = silva.Taxonomy(SSU, silva.load(SSU))
+ssu = silva.Taxonomy(SSU)
 print(len(ssu.by_id), "SSU taxa in release 144")
 for rank, name, taxid in ssu.lineage(66046):
     print(f"  {rank:<8} {name:<22} {taxid}")
@@ -423,8 +459,8 @@ not in NR99 144; it may still be in Ref or Parc.
 ```python
 import collections, silva
 SSU = ("ssu", "144", "taxonomy")
-ssu = silva.Taxonomy(SSU, silva.load(SSU))
-ids = silva.acc_taxid(ssu, silva.load(("ssu", "144", "acc_taxid")))
+ssu = silva.Taxonomy(SSU)
+ids = silva.acc_taxid(ssu)
 print(len(ids), "SSU Ref NR99 144 sequence ids")
 sid = "HG374866.9.1343"
 acc, start, stop = sid.split(".")
@@ -451,7 +487,7 @@ pin. A mismatch means SILVA re-uploaded the file; the helper stops rather than m
 import csv, hashlib, silva
 for key in [("ssu", "144", "taxonomy"), ("lsu", "138.2", "taxonomy")]:
     print(key, "published md5 matches pin:", silva.published_md5(key) == silva.PINS[key]["md5"])
-    tax = silva.Taxonomy(key, silva.load(key))
+    tax = silva.Taxonomy(key)
     out = f"silva_{key[0]}_{key[1]}_taxonomy.tsv"
     with open(out, "w", newline="") as f:
         w = csv.writer(f, delimiter="\t", lineterminator="\n")
@@ -504,7 +540,7 @@ Join on taxid within one subunit and one release, or on the full path; never on 
 **Run:** the block writes its own copy of the helper in a fresh directory, checks it against
 the live files, then against stubbed failures: a short body, an HTML reply, a missing
 Content-Length, an altered byte, a re-uploaded MD5, a damaged gzip, and malformed rows.
-**Expect:** `all 44 checks passed`. The counts and ids are fixed by the pins, so a failure means
+**Expect:** `all 53 checks passed`. The counts and ids are fixed by the pins, so a failure means
 SILVA changed a released file or the helper broke.
 
 ```bash
@@ -515,7 +551,7 @@ cat > silva.py <<'PYEOF'
 Standard library only. Every file is pinned by size, md5 (SILVA's own) and sha256;
 nothing is parsed until the exact bytes have matched all three.
 """
-import gzip, hashlib, json, os, re, tempfile, urllib.request, urllib.error, http.client
+import gzip, hashlib, json, os, re, tempfile, zlib, urllib.request, urllib.error, http.client
 
 BASE = "https://www.arb-silva.de/fileadmin/silva_databases"
 UA = "heurekaskills-silva/1.0 (+https://github.com/heurekalabsco/heurekaskills)"
@@ -563,7 +599,7 @@ def _check(data, pin):
         raise SilvaError("sha256 does not match the pin")
     try:
         gzip.decompress(data)          # full read: checks the gzip CRC and length trailer
-    except (OSError, EOFError) as e:
+    except (OSError, EOFError, zlib.error) as e:
         raise SilvaError(f"gzip damaged: {e}") from None
 
 
@@ -571,12 +607,18 @@ def published_md5(key):
     """SILVA's own .md5 file for a pinned file; raise if it disagrees with the pin."""
     pin = PINS[key]
     url = f"{BASE}/{pin['path']}.md5"
-    with _open(url, timeout=60) as r:
-        if r.status != 200:
-            raise SilvaError(f"HTTP {r.status} for {url}")
-        body = r.read(4097)
+    try:
+        with _open(url, timeout=60) as r:
+            if r.status != 200:
+                raise SilvaError(f"HTTP {r.status} for {url}")
+            clen = r.headers.get("Content-Length")
+            body = r.read(4097)                 # to EOF, bounded
+    except (http.client.HTTPException, OSError) as e:
+        raise SilvaError(f"md5 file transfer failed: {e}") from None
     if len(body) > 4096:
         raise SilvaError("md5 file is unexpectedly large")
+    if clen is None or not clen.isdigit() or int(clen) != len(body):
+        raise SilvaError(f"md5 file is {len(body)} bytes, Content-Length {clen}")
     m = re.fullmatch(rb"([0-9a-f]{32}) [ *]?(\S+)\s*", body)
     if not m or m.group(2).decode() != os.path.basename(pin["path"]):
         raise SilvaError(f"unexpected md5 file: {body[:80]!r}")
@@ -628,6 +670,13 @@ def _write(path, data):
 
 def load(key, dest="silva_files"):
     """Return the verified bytes of a pinned file, from cache or a fresh download."""
+    try:
+        return _load(key, dest)
+    except OSError as e:                        # e.g. an unwritable cache directory
+        raise SilvaError(f"cache error for {key}: {e}") from None
+
+
+def _load(key, dest):
     if key not in PINS:
         raise SilvaError(f"no pin for {key}; pinned: {sorted(PINS)}")
     pin = PINS[key]
@@ -663,18 +712,31 @@ def _sidecar(path, pin, url):
 
 
 PATH_RE = re.compile(r"[^;\t\r\n]+(?:;[^;\t\r\n]+)*;")
-ACC_RE = re.compile(r"([A-Za-z0-9_]+)\.([0-9]+)\.([0-9]+)\t([0-9]+)")
+ACC_RE = re.compile(r"([A-Za-z0-9_]+\.([1-9][0-9]*)\.([1-9][0-9]*))\t([1-9][0-9]*)")
 
 
 class Taxonomy:
-    """tax_slv_[ls]su_<release>.txt: one row per taxon path."""
+    """tax_slv_[ls]su_<release>.txt: one row per taxon path.
 
-    def __init__(self, key, data):
+    Taxonomy(key) loads and verifies the pinned file for that key itself, so the bytes
+    always belong to the subunit and release the key names.
+    """
+
+    def __init__(self, key, dest="silva_files"):
+        if key not in PINS or key[2] != "taxonomy":
+            raise SilvaError(f"not a pinned taxonomy: {key}")
+        self._parse(key, load(key, dest))
+
+    @classmethod
+    def _from_bytes(cls, key, data):            # for tests with stub data only
+        t = cls.__new__(cls); t._parse(key, data); return t
+
+    def _parse(self, key, data):
         self.key = key
         self.by_id, self.by_path = {}, {}
         try:
             text = gzip.decompress(data).decode("utf-8")
-        except (OSError, EOFError, UnicodeDecodeError) as e:
+        except (OSError, EOFError, zlib.error, UnicodeDecodeError) as e:
             raise SilvaError(f"cannot read {key}: {e}") from None
         lines = text.split("\n")
         if lines[-1] != "":
@@ -732,12 +794,19 @@ class Taxonomy:
         return [r for p, r in self.by_path.items() if p[:-1].split(";")[-1] == name]
 
 
-def acc_taxid(tax, data):
-    """tax_slv_ssu_<release>.acc_taxid: SSU Ref NR99 sequence id -> taxid. Returns a dict."""
+def acc_taxid(tax, dest="silva_files", _data=None):
+    """tax_slv_ssu_<release>.acc_taxid: SSU Ref NR99 sequence id -> taxid. Returns a dict.
+
+    Loads and verifies the map pinned for the taxonomy's own subunit and release.
+    Keys are the ids exactly as written in the file.
+    """
     key = (tax.key[0], tax.key[1], "acc_taxid")
+    if key not in PINS:
+        raise SilvaError(f"no pinned sequence-id map for {tax.key[:2]}")
+    data = load(key, dest) if _data is None else _data
     try:
         text = gzip.decompress(data).decode("ascii")
-    except (OSError, EOFError, UnicodeDecodeError) as e:
+    except (OSError, EOFError, zlib.error, UnicodeDecodeError) as e:
         raise SilvaError(f"cannot read {key}: {e}") from None
     lines = text.split("\n")
     if lines[-1] != "":
@@ -747,10 +816,9 @@ def acc_taxid(tax, data):
         m = ACC_RE.fullmatch(line)
         if not m:
             raise SilvaError(f"line {n}: malformed row {line[:60]!r}")
-        acc, start, stop, tid = m.group(1), int(m.group(2)), int(m.group(3)), int(m.group(4))
-        if start < 1 or stop < start:
+        sid, start, stop, tid = m.group(1), int(m.group(2)), int(m.group(3)), int(m.group(4))
+        if stop < start:
             raise SilvaError(f"line {n}: bad region {start}..{stop}")
-        sid = f"{acc}.{start}.{stop}"
         if sid in out:
             raise SilvaError(f"line {n}: duplicate id {sid}")
         if tid not in tax.by_id:
@@ -786,7 +854,7 @@ def raises(exc, fn, text, msg):
 SSU, LSU = ("ssu", "144", "taxonomy"), ("lsu", "138.2", "taxonomy")
 for k in (SSU, LSU, ("ssu", "144", "acc_taxid")):
     ok(silva.published_md5(k) == silva.PINS[k]["md5"], f"SILVA's published md5 matches the pin for {k}")
-ssu = silva.Taxonomy(SSU, silva.load(SSU))
+ssu = silva.Taxonomy(SSU)
 ok(len(ssu.by_id) == 12405, "SSU 144 taxonomy has 12,405 taxa")
 ecoli = "Bacteria;Pseudomonadati;Pseudomonadota;Gammaproteobacteria;Enterobacterales;Enterobacteriaceae;Escherichia-Shigella;"
 row = ssu.taxon(path=ecoli)
@@ -798,14 +866,16 @@ ok(ssu.lineage(65376) == [("domain", "Bacteria", 3), ("kingdom", "Pseudomonadati
    ("genus", "Escherichia-Shigella", 65376)], "SSU 144 lineage of Escherichia-Shigella, with kingdom rank")
 ok(ssu.taxon(taxid=3)["since_release"] is None, "the domain rows carry no release")
 raises(silva.NotFound, lambda: ssu.taxon(taxid=99999999), "is not in", "unknown taxid is NotFound")
+ok([r["taxid"] for r in ssu.named("Pseudomonas")] == [66046], "named() matches whole names only (not Pseudomonadota, Pseudomonadales)")
+raises(silva.SilvaError, lambda: silva.Taxonomy(("ssu", "144", "acc_taxid")), "not a pinned taxonomy", "Taxonomy refuses a key that is not a taxonomy file")
 
-lsu = silva.Taxonomy(LSU, silva.load(LSU))
+lsu = silva.Taxonomy(LSU)
 ok(len(lsu.by_id) == 8789, "LSU 138.2 taxonomy has 8,789 taxa")
 es = sorted((r["taxid"], r["since_release"]) for r in lsu.named("Escherichia-Shigella"))
 ok(es == [(28078, "138.1"), (39766, "138.2")], "LSU 138.2 lists Escherichia-Shigella twice (138.1 and 138.2 paths)")
 ok(lsu.by_id.get(65376) is None or lsu.by_id[65376]["path"] != ecoli, "SSU and LSU taxids are separate number spaces")
 
-ids = silva.acc_taxid(ssu, silva.load(("ssu", "144", "acc_taxid")))
+ids = silva.acc_taxid(ssu)
 ok(len(ids) == 905628, "SSU Ref NR99 144 maps 905,628 sequence ids")
 ok(ids["AAAA02020713.1.1297"] == 65376, "AAAA02020713.1.1297 (region 1..1297) is Escherichia-Shigella")
 ok(ssu.by_id[ids["AAAA02020732.66.1488"]]["path"] == ecoli, "AAAA02020732.66.1488 resolves to the same genus path")
@@ -815,6 +885,13 @@ p = os.path.join("silva_files", "tax_slv_ssu_144.txt.gz")
 b = bytearray(open(p, "rb").read()); b[100] ^= 1; open(p, "wb").write(bytes(b))
 ok(hashlib.sha256(silva.load(SSU)).hexdigest() == silva.PINS[SSU]["sha256"], "a same-size corrupt cache is re-downloaded")
 ok(json.load(open(p + ".json"))["sha256"] == silva.PINS[SSU]["sha256"], "sidecar records the pinned sha256")
+
+# a cache directory that cannot be written is a SilvaError
+ro = "ro_cache"; os.makedirs(ro); os.chmod(ro, 0o500)
+try:
+    raises(silva.SilvaError, lambda: silva.load(SSU, dest=ro), "cache error", "an unwritable cache raises SilvaError")
+finally:
+    os.chmod(ro, 0o700)
 
 # ---- stubbed failures ----
 good = open(p, "rb").read()
@@ -852,6 +929,9 @@ raises(silva.SilvaError, lambda: with_open([Resp(bytes(bad))], lambda: silva._do
        "md5 does not match", "a same-size altered body fails the md5 pin")
 raises(silva.SilvaError, lambda: with_open([Resp(b"0" * 32 + b"  tax_slv_ssu_144.txt.gz\n")],
        lambda: silva.published_md5(SSU)), "re-uploaded", "a changed published md5 is reported as a re-upload")
+md5body = (pin["md5"] + "  tax_slv_ssu_144.txt.gz\n").encode()
+raises(silva.SilvaError, lambda: with_open([Resp(md5body, clen=len(md5body) + 15)], lambda: silva.published_md5(SSU)),
+       "Content-Length", "a short md5 file is refused")
 raises(silva.SilvaError, lambda: with_open([Resp(pin["md5"].encode() + b"  other.txt.gz\n")],
        lambda: silva.published_md5(SSU)), "unexpected md5 file", "an md5 file for another file is refused")
 
@@ -869,7 +949,7 @@ small[("ssu", "t", "taxonomy")] = dict(rows=3)
 small[("ssu", "t", "acc_taxid")] = dict(rows=1)
 T = ("ssu", "t", "taxonomy")
 base = "A;\t1\tdomain\t\t\nA;B;\t2\tphylum\t\t144\nA;B;C;\t3\tgenus\ta\t144\n"
-t = silva.Taxonomy(T, gz(base))
+t = silva.Taxonomy._from_bytes(T, gz(base))
 ok(t.by_id[3]["environmental"] is True, "remark 'a' reads as environmental")
 ok([r["taxid"] for r in t.named("B")] == [2], "named() matches the last segment exactly")
 for txt, why, msg in [
@@ -881,8 +961,11 @@ for txt, why, msg in [
     (base.replace("A;B;C;", "A;B;;"), "malformed path", "an empty path segment is refused"),
     (base[:-1], "newline", "a file cut mid-line is refused"),
     (base + "A;B;D;\t4\tgenus\t\t144\n", "4 rows", "a row count other than the pin is refused"),
+    (base.replace("\tgenus\t", "\tGenus\t"), "malformed rank", "a malformed rank is refused"),
+    (base.replace("\t144\n", "\t14x\n", 1), "malformed release", "a malformed release is refused"),
+    (base.replace("A;B;C;\t3", "A;B;\t3"), "duplicate", "a duplicate path is refused"),
 ]:
-    raises(silva.SilvaError, lambda txt=txt: silva.Taxonomy(T, gz(txt)), why, msg)
+    raises(silva.SilvaError, lambda txt=txt: silva.Taxonomy._from_bytes(T, gz(txt)), why, msg)
 for txt, why, msg in [
     ("X1.1.10\t3\n", None, None),
     ("X1.1.10\t9\n", "is not in", "an acc_taxid row naming an unknown taxid is refused"),
@@ -890,22 +973,27 @@ for txt, why, msg in [
     ("X1.1\t3\n", "malformed row", "an id without start.stop is refused"),
     ("X1.1.10\t3\nX1.1.10\t3\n", "duplicate", "a duplicate sequence id is refused"),
     ("X1.1.10\t3x\n", "malformed row", "trailing text after the taxid is refused"),
+    ("X1.01.10\t3\n", "malformed row", "a zero-padded coordinate is refused, never normalised"),
     ("X1.1.10\t3\nX2.1.10\t3\n", "2 rows", "an acc_taxid row count other than the pin is refused"),
 ]:
     if why is None:
-        ok(silva.acc_taxid(t, gz(txt)) == {"X1.1.10": 3}, "a well-formed acc_taxid row maps")
+        ok(silva.acc_taxid(t, _data=gz(txt)) == {"X1.1.10": 3}, "a well-formed acc_taxid row maps")
     else:
-        raises(silva.SilvaError, lambda txt=txt: silva.acc_taxid(t, gz(txt)), why, msg)
-raises(silva.SilvaError, lambda: silva.Taxonomy(T, b"not gzip"), "cannot read", "a non-gzip file is refused")
+        raises(silva.SilvaError, lambda txt=txt: silva.acc_taxid(t, _data=gz(txt)), why, msg)
+raises(silva.SilvaError, lambda: silva.Taxonomy._from_bytes(T, b"not gzip"), "cannot read", "a non-gzip file is refused")
+raw = gzip.compress(b"A;\t1\tdomain\t\t\n"); broken = raw[:10] + b"\xff" * (len(raw) - 18) + raw[-8:]
+raises(silva.SilvaError, lambda: silva._check(broken, pin_for(broken)), "gzip damaged", "a corrupt deflate stream raises SilvaError, not zlib.error")
 print(f"all {n} checks passed")
 PYEOF
 python3 try_silva.py
 ```
 
-Removing any one of the helper's 28 checks makes this fail, measured on 2026-12-15: size, MD5,
-SHA-256, gzip integrity, the published MD5 and its file name, content type, Content-Length,
-short reads, cache verification, every row check, both row counts, `NotFound`, the remark and
-release fields, lineage order and exact name matching.
+Removing or weakening any one of the helper's 37 checks makes this fail, measured on
+2026-12-15: size, MD5, SHA-256, gzip integrity and error wrapping, the published MD5 (its file
+name, its value and its length), content type, Content-Length, short reads, cache verification,
+cache write errors, the taxonomy key, every row check (fields, path, taxid, rank, remark,
+release, duplicate ids and duplicate paths, parents), both row counts, strict sequence ids,
+`NotFound`, lineage order and exact name matching.
 
 ## Sources
 
