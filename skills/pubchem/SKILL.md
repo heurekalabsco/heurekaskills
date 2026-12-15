@@ -4,16 +4,16 @@ description: Resolve names, SMILES and InChIKeys to PubChem CIDs and parents; ba
 category: data
 license: CC-BY-4.0
 author: Heureka Labs
-version: 1.1.0
+version: 1.2.0
 tags: [public-data, cheminformatics, drug-discovery, smiles]
 covers: [pubchem, ncbi, pug-rest, pug-view, cid, sid, aid, compound, substance, bioassay, small molecule, chemical structure, smiles, inchikey, inchi, iupac name, synonyms, cas number, molecular weight, xlogp, tpsa, lipinski, similarity search, substructure search, tanimoto, salt, parent compound, high-throughput screening, tox21]
 papers: [PMID:39558165, PMID:29718389]
 access: [open]
-datasets: ["https://pubchem.ncbi.nlm.nih.gov/rest/pug/compound/name/imatinib/cids/JSON", "https://pubchem.ncbi.nlm.nih.gov/rest/pug/compound/cid/2244/property/SMILES,ConnectivitySMILES,MolecularWeight,XLogP/JSON", "https://pubchem.ncbi.nlm.nih.gov/rest/pug_view/data/compound/123596/JSON?heading=Parent+Compound", "https://pubchem.ncbi.nlm.nih.gov/rest/pug/compound/cid/2244/cids/JSON?cids_type=same_parent", "https://pubchem.ncbi.nlm.nih.gov/rest/pug/compound/fastsimilarity_2d/cid/5291/cids/JSON?Threshold=90&MaxRecords=100", "https://ftp.ncbi.nlm.nih.gov/pubchem/Compound/Extras/CID-SMILES.gz.md5"]
+datasets: ["https://pubchem.ncbi.nlm.nih.gov/rest/pug/compound/name/imatinib/cids/JSON", "https://pubchem.ncbi.nlm.nih.gov/rest/pug/compound/cid/2244/property/SMILES,ConnectivitySMILES,MolecularWeight,XLogP/JSON", "https://pubchem.ncbi.nlm.nih.gov/rest/pug_view/data/compound/123596/JSON?heading=Parent+Compound", "https://pubchem.ncbi.nlm.nih.gov/rest/pug_view/data/compound/2244/JSON?heading=Related+Compounds", "https://pubchem.ncbi.nlm.nih.gov/rest/pug/compound/fastsimilarity_2d/cid/5291/cids/JSON?Threshold=90&MaxRecords=100", "https://ftp.ncbi.nlm.nih.gov/pubchem/Compound/Extras/CID-SMILES.gz.md5"]
 allowed-tools: Read, Write, Edit, Bash
 verified:
-  date: 2026-12-12
-  against: PubChem PUG-REST and PUG-View live on 2026-12-12, the Compound/Extras CID-SMILES.gz and CID-Parent.gz of 2026-12-12 / Python 3.14.6 standard library only / curl 8.7.1 / macOS arm64, no key
+  date: 2026-12-15
+  against: PubChem PUG-REST and PUG-View live on 2026-12-15, the Compound/Extras CID-SMILES.gz of 2026-12-12 and CID-Parent.gz of 2026-12-14 / Python 3.14.6 standard library only / curl 8.7.1 / macOS arm64, no key
   executed: 7
   unverified: 0
 ---
@@ -89,6 +89,7 @@ for an unknown SMILES (see below). Later blocks import it:
 cat > pubchem_api.py <<'PY'
 """PubChem PUG-REST: paced requests, retries on 'server busy', one identifier at a time where order matters."""
 import json
+import re
 import time
 import urllib.error
 import urllib.parse
@@ -146,48 +147,68 @@ def cids_for(query, kind):
     return [c for c in out["IdentifierList"]["CID"] if c]
 
 
-def _parent_cids(view):
-    """The CIDs named in the record's 'Parent Compound' section, and nowhere else."""
-    found, stack = set(), list(view.get("Record", {}).get("Section", []))
+def _sections(view, cid, heading):
+    """Every section titled `heading` in a PUG-View record, after checking it is `cid`'s record."""
+    record = view.get("Record", {})
+    if record.get("RecordNumber") != cid:
+        raise RuntimeError(f"asked for CID {cid}, PUG-View answered {record.get('RecordNumber')!r}")
+    found, stack = [], list(record.get("Section", []))
     while stack:
         sec = stack.pop()
-        if sec.get("TOCHeading") == "Parent Compound":
-            for info in sec.get("Information", []):
-                for swm in info.get("Value", {}).get("StringWithMarkup", []):
-                    text = swm.get("String", "")
-                    if text.startswith("CID ") and text[4:].split(" ")[0].isdigit():
-                        found.add(int(text[4:].split(" ")[0]))
+        if sec.get("TOCHeading") == heading:
+            found.append(sec)
         stack.extend(sec.get("Section", []))
     return found
+
+
+def _view(cid, heading):
+    """One PUG-View heading for one CID; None for the documented 'No data found' (no such section)."""
+    try:
+        return request(f"{PUG_VIEW}/data/compound/{cid}/JSON", params={"heading": heading})
+    except NotFound as e:
+        if str(e) != "No data found":        # "No record found": PubChem has no such CID
+            raise
+        return None
 
 
 def parent_of(cid):
     """The parent compound PubChem assigns (salt and solvent removed); None when there is none.
 
-    Reads PUG-View's 'Parent Compound' section. A compound that is its own parent has no such
-    section, and neither does one with no parent (sodium chloride, or a mixture with no
-    dominant component such as co-trimoxazole), so those two are told apart by whether the
-    compound has a parent family (cids_type=same_parent): a parent belongs to its own family.
-    Each fault is told apart by its text, and anything unexpected raises rather than guesses.
+    A salt or mixture with a parent carries a PUG-View 'Parent Compound' section naming it.
+    A compound that is its own parent has no such section, and neither does one with no parent
+    (sodium chloride, or a mixture with no dominant component such as co-trimoxazole). Those two
+    are told apart by the 'Same Parent, Exact Count' line of the record's 'Related Compounds'
+    section, which PubChem prints only for compounds that have a parent: a compound with that
+    line and no Parent Compound section is its own parent. Anything unexpected raises.
     """
-    try:
-        view = request(f"{PUG_VIEW}/data/compound/{cid}/JSON", params={"heading": "Parent Compound"})
-    except NotFound as e:
-        if str(e) != "No data found":        # "No record found": PubChem has no such CID
-            raise
-        view = None
+    view = _view(cid, "Parent Compound")
     if view is not None:
-        found = _parent_cids(view)
+        found = set()
+        for sec in _sections(view, cid, "Parent Compound"):
+            for info in sec.get("Information", []):
+                for swm in info.get("Value", {}).get("StringWithMarkup", []):
+                    m = re.match(r"CID (\d+)\b", swm.get("String", ""))
+                    if m:
+                        found.add(int(m.group(1)))
         if len(found) != 1:
             raise RuntimeError(f"CID {cid}: Parent Compound section names {sorted(found) or 'no CID'}")
         return found.pop()
-    try:
-        family = request(f"compound/cid/{cid}/cids/JSON", params={"cids_type": "same_parent"})
-    except NotFound as e:
-        if str(e) != "No CIDs found for the given type":
-            raise
-        return None
-    return cid if cid in family["IdentifierList"]["CID"] else None
+    related = _view(cid, "Related Compounds")
+    if related is None:
+        raise RuntimeError(f"CID {cid}: no Related Compounds section, so its parent cannot be read")
+    counts = {}
+    for sec in _sections(related, cid, "Related Compounds"):
+        for info in sec.get("Information", []):
+            counts[info.get("Name")] = info.get("Value", {}).get("Number")
+    if "Same Connectivity Count" not in counts:     # present on every compound record
+        raise RuntimeError(f"CID {cid}: Related Compounds section has an unexpected shape: {sorted(counts)}")
+    same_parent = counts.get("Same Parent, Exact Count")
+    if same_parent is None:
+        return None                                 # PubChem assigns this compound no parent
+    if not (isinstance(same_parent, list) and len(same_parent) == 1
+            and type(same_parent[0]) is int and same_parent[0] >= 1):
+        raise RuntimeError(f"CID {cid}: Same Parent, Exact Count is {same_parent!r}")
+    return cid                                      # no Parent Compound section: its own parent
 
 
 def properties(cids, props, chunk=1000):
@@ -205,24 +226,31 @@ python3 -c "import pubchem_api as p; print(p.cids_for('imatinib mesylate','name'
 
 Prints `[123596] 5291`: the salt, then its parent.
 
-The direct route, `compound/cid/<cid>/cids/JSON?cids_type=parent`, returned
-`PUGREST.NotFound` ("No CIDs found for the given type") for every compound tried by
-2026-12-12, salts and parents alike, while the rest of PUG-REST answered. Hence the two
-requests above. Neither alternative in PUG-REST is the parent on its own: `cids_type=component`
-returns every component, counter-ions included (`[5291, 6395]` for the mesylate), and
-`same_parent` returns the whole family of salts and mixtures.
+PUG-REST no longer answers the parent question directly. On 2026-12-15 every family lookup,
+`compound/cid/<cid>/cids/JSON` with `cids_type` set to `parent`, `same_parent`,
+`same_connectivity`, `same_parent_connectivity` or `same_parent_stereo`, returned HTTP 404
+`PUGREST.NotFound` "No CIDs found for the given type" for every compound tried, salts and
+parents alike, with or without `list_return`. (`parent` had already stopped by 2026-12-12;
+version 1.1.0 of this skill used `same_parent`, which stopped by 2026-12-15.) Only
+`cids_type=component` still answers, and it isn't the parent: it returns every component,
+counter-ions included (`[5291, 6395]` for the mesylate). Hence the two PUG-View reads above.
+The `Same Parent, Exact Count` line they rely on is the count PubChem itself prints on the
+compound page, linked to the dead `same_parent` URL.
 
-On 2026-12-12 `parent_of` agreed with the bulk `CID-Parent.gz` file (see Get the files; that
-day's copy, md5 `3e3b5c58bc841dca3ed88804cd50f14d`) on all 18 CIDs compared. Salts:
-123596 to 5291, 14219 to 4091, 23665706 to 7533. Their own parent: 2244, 3672, 4091, 5291,
-5426, 5793, 6395, 9576037, 2733526. No parent, so absent from the file: 313, 962, 5234,
-5360545, 5462222, and co-trimoxazole 358641, a mixture whose two components
-(`cids_type=component` gives 5329 and 5578) are neither one dominant.
+On 2026-12-15 `parent_of` agreed with the bulk `CID-Parent.gz` file (see Get the files; the
+copy of 2026-12-14, 546,978,810 bytes) on all 18 CIDs compared. Salts: 123596 to 5291, 14219
+to 4091, 23665706 to 7533. Their own parent: 2244, 3672, 4091, 5291, 5426, 5793, 6395,
+9576037, 2733526. No parent, so absent from the file: 313, 962, 5234, 5360545, 5462222, and
+co-trimoxazole 358641, a mixture whose two components (`cids_type=component` gives 5329 and
+5578) are neither one dominant. Every one of the nine own-parent compounds carried the
+`Same Parent, Exact Count` line (between 9 and 577), and none of the six no-parent compounds
+did.
 
 The faults it tells apart, as PubChem returned them that day: a record without the section
-is HTTP 404 `PUGVIEW.NotFound` "No data found", a CID PubChem does not have is 404
-`PUGVIEW.NotFound` "No record found", and a compound with no parent family is 404
-`PUGREST.NotFound` "No CIDs found for the given type".
+is HTTP 404 `PUGVIEW.NotFound` "No data found", and a CID PubChem does not have is 404
+`PUGVIEW.NotFound` "No record found", which `parent_of` raises as `NotFound` rather than
+reading as "no parent". A record without a `Related Compounds` section, or one missing its
+`Same Connectivity Count` line, raises: that is a change in PubChem's page, not an answer.
 
 ## Resolving identifiers: where it goes wrong
 
@@ -231,7 +259,7 @@ Each of these was observed on 2026-11-06:
 | trap | what happens | do this |
 |---|---|---|
 | **A name resolves to one CID, and it may not be the form you meant** | `glucose` gives CID 5793 (D-glucopyranose, anomer unspecified). α-D-glucopyranose is 79025 and open-chain D-glucose is 107526. `name_type=word` returns every CID whose synonyms contain the word, 3,373 for `glucose` | resolve by structure when stereo matters, and compare on the InChIKey's first block (`WQZGKKKJIJFFOK`), which is the same for all stereo forms |
-| **Salt and parent are different compounds** | `imatinib mesylate` is CID 123596 and `imatinib` is 5291. Bioassay results, synonyms and properties sit on different records | map every CID to its parent with `parent_of()` above and describe the parent. `cids_type=parent` stopped answering by 2026-12-12 |
+| **Salt and parent are different compounds** | `imatinib mesylate` is CID 123596 and `imatinib` is 5291. Bioassay results, synonyms and properties sit on different records | map every CID to its parent with `parent_of()` above and describe the parent. PUG-REST's `cids_type=parent` and `same_parent` stopped answering by 2026-12-15 |
 | **An unknown SMILES is not an error** | `compound/smiles/cids` returns `{"CID": [0]}` with HTTP 200 | treat 0 as no match. The helper drops it |
 | **Stereo in, stereo out** | racemic thalidomide SMILES gives CID 5426. The same SMILES with `[C@@H]` gives 75792 | decide whether your list carries stereo before matching |
 | **Batch lookups lose your order** | POSTing two InChIKeys returned `[5291, 2244]` whatever order they were sent in | ask for `property/InChIKey` and join back on the key, or resolve one at a time |
@@ -289,7 +317,7 @@ with open(f"{stem}.pubchem.csv", "w", newline="") as fh:
                     **{k: p.get(k, "") for k in PROPS}})
 prov = {"source": "PubChem PUG-REST", "retrieved": date.today().isoformat(),
         "properties_describe": "the parent compound when PubChem assigns one, else the CID itself",
-        "parents_from": "PUG-View Parent Compound section; PUG-REST same_parent family for compounds that are their own parent",
+        "parents_from": "PUG-View Parent Compound section; else PUG-View Related Compounds \"Same Parent, Exact Count\" (own parent) or its absence (no parent)",
         "resolution": status,
         "properties_absent_for_cids": {k: v for k, v in missing.items() if v}}
 with open(f"{stem}.pubchem.provenance.json", "w") as fh:
@@ -302,7 +330,7 @@ PY
 python3 pubchem_table.py compounds.tsv
 ```
 
-On 2026-11-06, and identical on 2026-12-12:
+On 2026-11-06, and identical on 2026-12-12 and on 2026-12-15 with the 1.2.0 parent rule:
 
 ```
 imatinib mesylate                  cid=123596 parent=5291 C29H31N7O KTUFNOKKBVMGRW-UHFFFAOYSA-N
@@ -543,11 +571,13 @@ structure sets are under `pubchem/Compound/CURRENT-Full/`, in files of 500,000 C
 
 **Data.** The live PUG-REST service, which is anonymous and needs no key. The block
 resolves imatinib, its mesylate salt and the salt's parent, checks the parent rule on a
-compound that is its own parent and one that has none, and it hits five of the traps
+compound that is its own parent, a salt and a mixture that have none, and an unknown CID
+(an error, not "no parent"), feeds the rule ten stubbed PUG-View replies of which seven are
+malformed and must raise, and it hits five of the traps
 above on purpose: CID 0 for an unknown SMILES, renamed SMILES keys, string-typed numbers,
 order-losing batch lookups, and silent truncation at `MaxRecords`. It prints results and
 writes nothing. PubChem's own computed data has no use restriction. Confirmed reachable on
-2026-12-12. Python 3 standard library only.
+2026-12-15. Python 3 standard library only.
 
 **Run.** In an empty directory:
 
@@ -576,32 +606,87 @@ cids = lambda d: d["IdentifierList"]["CID"]
 def fault(e):
     return json.loads(e.read() or b"{}").get("Fault", {}).get("Message")
 
-def parent(cid):
-    """The same rule as parent_of() above: PUG-View's Parent Compound section, else the family."""
+def view(cid, heading):
+    """One PUG-View heading; None only for the documented 'No data found'."""
     try:
-        view = get(f"https://pubchem.ncbi.nlm.nih.gov/rest/pug_view/data/compound/{cid}/JSON", heading="Parent Compound")
+        return get(f"https://pubchem.ncbi.nlm.nih.gov/rest/pug_view/data/compound/{cid}/JSON", heading=heading)
     except urllib.error.HTTPError as e:
-        if fault(e) != "No data found":                # anything else is not "no section"
-            raise
-        try:
-            family = cids(get(f"compound/cid/{cid}/cids/JSON", cids_type="same_parent"))
-        except urllib.error.HTTPError as e:
-            if fault(e) != "No CIDs found for the given type":
-                raise
-            return None                                # no parent family: no parent
-        return cid if cid in family else None          # a parent belongs to its own family
-    found = {int(m) for top in view["Record"]["Section"] for sec in top.get("Section", [])
-             if sec["TOCHeading"] == "Parent Compound" for info in sec["Information"]
-             for v in info["Value"]["StringWithMarkup"] for m in re.findall(r"^CID (\d+)", v["String"])}
-    assert len(found) == 1, found
-    return found.pop()
+        message = fault(e)
+        if message != "No data found":                 # "No record found" and the rest are errors
+            raise LookupError(f"{e.code} {message}") from e
+        return None
+
+def infos(record, cid, heading):
+    if record["Record"]["RecordNumber"] != cid:
+        raise ValueError(f"asked for {cid}, got {record['Record']['RecordNumber']}")
+    out, stack = [], list(record["Record"]["Section"])
+    while stack:
+        sec = stack.pop()
+        out += sec.get("Information", []) if sec["TOCHeading"] == heading else []
+        stack += sec.get("Section", [])
+    return out
+
+def parent(cid, fetch=view):
+    """The same rule as parent_of() above: the Parent Compound section, else Related Compounds."""
+    pc = fetch(cid, "Parent Compound")
+    if pc is not None:
+        found = {int(m) for info in infos(pc, cid, "Parent Compound")
+                 for v in info["Value"]["StringWithMarkup"] for m in re.findall(r"^CID (\d+)\b", v["String"])}
+        if len(found) != 1:
+            raise ValueError(f"Parent Compound names {found}")
+        return found.pop()
+    rc = fetch(cid, "Related Compounds")
+    if rc is None:
+        raise ValueError("no Related Compounds section")
+    counts = {i["Name"]: i["Value"].get("Number") for i in infos(rc, cid, "Related Compounds")}
+    if "Same Connectivity Count" not in counts:
+        raise ValueError(f"unexpected Related Compounds shape {sorted(counts)}")
+    n = counts.get("Same Parent, Exact Count")
+    if n is None:
+        return None                                    # PubChem assigns no parent
+    if not (isinstance(n, list) and len(n) == 1 and type(n[0]) is int and n[0] >= 1):
+        raise ValueError(f"Same Parent, Exact Count is {n!r}")
+    return cid                                         # no Parent Compound section: its own parent
+
+def refuses(f):
+    try:
+        f()
+    except (ValueError, KeyError):
+        return True
+    return False
 
 # 1. Names resolve to one CID each; the salt and the parent are different compounds.
 imatinib = cids(get("compound/name/cids/JSON", data={"name": "imatinib"}))
 salt = cids(get("compound/name/cids/JSON", data={"name": "imatinib mesylate"}))
 assert len(imatinib) == 1 and salt != imatinib and parent(salt[0]) == imatinib[0]
 #    A parent is its own parent; a simple inorganic salt has none.
-assert parent(2244) == 2244 and parent(5234) is None
+assert parent(2244) == 2244 and parent(5234) is None and parent(358641) is None
+#    A CID PubChem doesn't have is an error, not "no parent".
+try:
+    parent(999999999)
+    raise SystemExit("an unknown CID read as an answer")
+except LookupError as e:
+    assert str(e) == "404 No record found", e
+#    Stubbed PUG-View replies: each malformed answer must raise, never read as "no parent".
+rec = lambda n, infos: {"Record": {"RecordNumber": n, "Section": [{"TOCHeading": "Related Records",
+      "Section": [{"TOCHeading": "Related Compounds", "Information": infos}]}]}}
+num = lambda name, v: {"Name": name, "Value": {"Number": v}}
+conn = num("Same Connectivity Count", [3])
+stub = lambda reply: (lambda cid, heading: None if heading == "Parent Compound" else reply)
+assert parent(7, stub(rec(7, [conn, num("Same Parent, Exact Count", [4])]))) == 7
+assert parent(7, stub(rec(7, [conn]))) is None
+assert refuses(lambda: parent(7, stub(None)))                                       # section gone
+assert refuses(lambda: parent(7, stub(rec(8, [conn, num("Same Parent, Exact Count", [4])]))))  # wrong record
+assert refuses(lambda: parent(7, stub(rec(7, [num("Same Parent, Exact Count", [4])]))))        # shape changed
+assert refuses(lambda: parent(7, stub(rec(7, [conn, num("Same Parent, Exact Count", [0])]))))  # zero
+assert refuses(lambda: parent(7, stub(rec(7, [conn, num("Same Parent, Exact Count", ["4"])])))) # string
+pcrec = lambda n, texts: {"Record": {"RecordNumber": n, "Section": [{"TOCHeading": "Related Records",
+        "Section": [{"TOCHeading": "Parent Compound",
+                     "Information": [{"Value": {"StringWithMarkup": [{"String": t} for t in texts]}}]}]}]}}
+pcstub = lambda reply: (lambda cid, heading: reply)
+assert parent(7, pcstub(pcrec(7, ["CID 5 (X)"]))) == 5
+assert refuses(lambda: parent(7, pcstub(pcrec(7, ["CID 5 (X)", "CID 6 (Y)"]))))           # two parents
+assert refuses(lambda: parent(7, pcstub(pcrec(7, ["no identifier"]))))                    # none named
 
 # 2. A SMILES PubChem has never seen is not an error: it returns CID 0.
 unseen = cids(get("compound/smiles/cids/JSON", data={"smiles": "C" * 40 + "N(C)C(=O)c1ccccc1F"}))
@@ -625,7 +710,7 @@ capped = cids(get(f"compound/fastsimilarity_2d/cid/{imatinib[0]}/cids/JSON", Thr
 assert len(capped) == 100
 
 active = get("compound/cid/2244/aids/JSON", aids_type="active")["InformationList"]["Information"][0]["AID"]
-print(f"imatinib CID {imatinib[0]}; 'imatinib mesylate' CID {salt[0]}, parent {parent(salt[0])}; aspirin parent {parent(2244)}; sodium chloride parent {parent(5234)}")
+print(f"imatinib CID {imatinib[0]}; 'imatinib mesylate' CID {salt[0]}, parent {parent(salt[0])}; aspirin parent {parent(2244)}; sodium chloride parent {parent(5234)}; co-trimoxazole parent {parent(358641)}")
 print(f"unseen SMILES -> {unseen}; aspirin MW {p['MolecularWeight']!r}, XLogP {p['XLogP']}, keys {sorted(p)}")
 print(f"InChIKey batch returned {batch}; rejoined in input order -> {[by_key[k] for k in keys]}")
 print(f"similarity at 90 with MaxRecords=100 -> {len(capped)} CIDs (truncated); aspirin active in {len(active)} assays")
@@ -633,10 +718,10 @@ PY
 python3 pubchem_check.py
 ```
 
-**Expect.** Run cold three times on 2026-12-12, about 15 seconds each (the first line's parent checks are new; the other lines read the same on 2026-11-06):
+**Expect.** Run cold on 2026-12-15, about 20 seconds (the first line's parent checks changed in 1.2.0; the other lines read the same on 2026-11-06 and 2026-12-12):
 
 ```
-imatinib CID 5291; 'imatinib mesylate' CID 123596, parent 5291; aspirin parent 2244; sodium chloride parent None
+imatinib CID 5291; 'imatinib mesylate' CID 123596, parent 5291; aspirin parent 2244; sodium chloride parent None; co-trimoxazole parent None
 unseen SMILES -> [0]; aspirin MW '180.16', XLogP 1.2, keys ['CID', 'ConnectivitySMILES', 'MolecularWeight', 'SMILES', 'XLogP']
 InChIKey batch returned [5291, 2244]; rejoined in input order -> [5291, 2244]
 similarity at 90 with MaxRecords=100 -> 100 CIDs (truncated); aspirin active in 149 assays
@@ -645,14 +730,18 @@ similarity at 90 with MaxRecords=100 -> 100 CIDs (truncated); aspirin active in 
 *Invariants*, asserted, so a failure means the skill is wrong:
 
 - A name gives one CID, and the salt's parent is the free base. Aspirin is its own parent, and
-  sodium chloride has none.
+  sodium chloride and co-trimoxazole have none. An unknown CID raises `404 No record found`.
+- A PUG-View reply that lacks the Related Compounds section, names another record, lacks the
+  `Same Connectivity Count` line, or carries a zero or non-integer `Same Parent, Exact Count`
+  raises, and so does a Parent Compound section naming two CIDs or none; none of them is ever
+  read as "no parent".
 - An unseen SMILES gives `[0]`.
 - `CanonicalSMILES` and `IsomericSMILES` come back as `ConnectivitySMILES` and `SMILES`.
 - `MolecularWeight` is a string and `XLogP` a number.
 - Joining on the returned InChIKey restores input order.
 - A similarity search capped at 100 returns exactly 100.
 
-*Observed values, 2026-11-06, unchanged on 2026-12-12*. These move as PubChem grows, so a mismatch is drift:
+*Observed values, 2026-11-06, unchanged on 2026-12-12 and 2026-12-15*. These move as PubChem grows, so a mismatch is drift:
 
 - The CIDs above are stable identifiers and should not change.
 - Aspirin is active in 149 assays.
