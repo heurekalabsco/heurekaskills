@@ -1,6 +1,6 @@
 ---
 name: flybase
-description: Look up Drosophila genes, alleles, phenotypes and genetic interactions in FlyBase (CC BY 4.0, no key) from the md5-pinned FB2026_03 release files — current and secondary FBgn ids resolved through FlyBase's own tables, never by symbol, splits refused, every allele joined to its gene by id, and suppressor or enhancer direction kept
+description: Look up Drosophila genes, alleles, phenotypes and genetic interactions in FlyBase (CC BY 4.0, no key) from the md5-pinned FB2026_03 release files — current and secondary FBgn ids resolved through FlyBase's own tables, never by symbol, listed splits refused, every allele joined to its gene by id, and suppressor or enhancer direction kept
 category: data
 license: CC-BY-4.0
 author: Heureka Labs
@@ -74,11 +74,15 @@ Papers and older datasets quote retired ids, so resolve every FBgn before joinin
   organisms in FB2026_03);
 - a **secondary** FBgn maps to its current gene(s) through `fbgn_annotation_ID`, which records
   13,889 secondary ids in FB2026_03. **788 of them map to more than one current gene**. Those
-  are splits, and the helper refuses to pick one;
+  are splits the table lists, and the helper raises `Ambiguous` rather than pick one;
 - that table covers **annotated *D. melanogaster* genes only**, the ones with a CG or CR
-  annotation id. A retired id of an unannotated gene is not in any release file. The helper
-  reports such an id as `Unresolved`, never as "no data"; FlyBase's web ID Validator handles
-  those.
+  annotation id. A retired id of an unannotated gene is not in any release file, and the
+  helper reports it as `Unresolved`, never as "no data";
+- so `Ambiguous` catches only the splits the table records. If a gene was split and only one
+  of the resulting genes is annotated, the table lists one successor, and the helper returns
+  it as an ordinary resolution with `via_secondary: True`. For any id that came through a
+  secondary mapping, and for every `Unresolved` id, FlyBase's web ID Validator
+  (https://flybase.org/convert/id) gives the full history.
 
 Never match on symbols. Symbols change, are reused across species (`Hsap\PTPRA` is the human
 gene in FlyBase), and an allele symbol such as `a[7]` contains its gene's symbol only by
@@ -125,8 +129,12 @@ Standard library only. It downloads each file into `flybase_FB2026_03/`:
    md5 and sha256.
 3. A cached copy whose md5 no longer matches is downloaded again.
 
-Each file's exact column header, field count, release stamp and footer are checked as it is
-read, so a changed format stops with `FlyBaseError` instead of returning fewer rows.
+As each file is read, the helper checks its exact column header, its exact release-stamp line
+(the `Using datasource` or `Generated from` line naming FB2026_03), the field count of every
+non-empty line, and, for the two files that end with a `## Finished` footer, that exact footer
+as the last line. A changed format or a cut file stops with `FlyBaseError` instead of returning
+fewer rows. The sidecar is rewritten from the verified file whenever it is missing, unreadable
+or disagrees.
 
 ```bash
 cat > flybase.py <<'PYEOF'
@@ -136,19 +144,25 @@ import gzip, hashlib, http.client, json, os, re, tempfile, urllib.error, urllib.
 RELEASE = "FB2026_03"
 BASE = "https://s3ftp.flybase.org/releases/FB2026_03/precomputed_files/"
 UA = {"User-Agent": "heurekaskills-flybase/1.0"}
-# name: (path under BASE, bytes, md5, exact column-header line, fields per row) -- measured 2026-12-15
+# name: (path under BASE, bytes, md5, exact column-header line, fields per row,
+#        exact release-stamp line, exact last line or None if the file has no footer) -- measured 2026-12-15
+DS = "## Using datasource: dbi:Pg:dbname=fb_2026_03_reporting;host=flysql25;port=5432"
 FILES = {
     "synonyms": ("synonyms/fb_synonym_fb_2026_03.tsv.gz", 11943023, "a7814e7469ae6bd417c92184cc3a4782",
-        "##primary_FBid\torganism_abbreviation\tcurrent_symbol\tcurrent_fullname\tfullname_synonym(s)\tsymbol_synonym(s)", 6),
+        "##primary_FBid\torganism_abbreviation\tcurrent_symbol\tcurrent_fullname\tfullname_synonym(s)\tsymbol_synonym(s)", 6,
+        DS + "...", None),
     "annotation_ids": ("genes/fbgn_annotation_ID_fb_2026_03.tsv.gz", 239903, "561ce54bf4a7d67426b8a547a64ed39c",
-        "##gene_symbol\torganism_abbreviation\tprimary_FBgn#\tsecondary_FBgn#(s)\tannotation_ID\tsecondary_annotation_ID(s)", 6),
+        "##gene_symbol\torganism_abbreviation\tprimary_FBgn#\tsecondary_FBgn#(s)\tannotation_ID\tsecondary_annotation_ID(s)", 6,
+        DS + "...", None),
     "allele_genes": ("alleles/fbal_to_fbgn_fb_2026_03.tsv.gz", 3831186, "24a5a1becfeb47e64642ffa042f92cdf",
-        "#\tAlleleID\tAlleleSymbol\tGeneID\tGeneSymbol", 4),
+        "#\tAlleleID\tAlleleSymbol\tGeneID\tGeneSymbol", 4, "# Generated from FlyBase release FB2026_03", None),
     "phenotypes": ("alleles/genotype_phenotype_data_fb_2026_03.tsv.gz", 4295132, "d95f46bbf2f6390b695ccc3c4c1403c7",
-        "#genotype_symbols\tgenotype_FBids\tphenotype_name\tphenotype_id\tqualifier_names\tqualifier_ids\treference", 7),
+        "#genotype_symbols\tgenotype_FBids\tphenotype_name\tphenotype_id\tqualifier_names\tqualifier_ids\treference", 7,
+        "## Using datasource: fb_2026_03_reporting", "## Finished FlyBase genotype-phenotype report."),
     "interactions": ("genes/gene_genetic_interactions_fb_2026_03.tsv.gz", 330824, "22620ed7c9a71397bd1dc8fdfec35e0b",
         "##Starting_gene(s)_symbol\tStarting_gene(s)_FBgn\tInteracting_gene(s)_symbol\tInteracting_gene(s)_FBgn"
-        "\tInteraction_type\tPublication_FBrf", 6),
+        "\tInteraction_type\tPublication_FBrf", 6,
+        DS, "## Finished derive_gene_genetic_interaction: Sat Aug 29 05:43:12 2026"),
 }
 FBGN, FBAL, FBRF = re.compile(r"FBgn\d{7}"), re.compile(r"FBal\d{7}"), re.compile(r"FBrf\d{7}")
 COMPONENT = re.compile(r"FB(al|ab|ti|ba|tp)\d{7}")      # allele, aberration, insertion, balancer, construct
@@ -182,8 +196,18 @@ def _digest(path):
 
 
 def _sidecar(path, url, n, md5, sha):
-    with open(path + ".json", "w") as f:
-        json.dump({"url": url, "release": RELEASE, "bytes": n, "md5": md5, "sha256": sha}, f, indent=1)
+    """Write the sidecar from verified values unless it already says exactly that."""
+    want = {"url": url, "release": RELEASE, "bytes": n, "md5": md5, "sha256": sha}
+    try:
+        with open(path + ".json") as f:
+            if json.load(f) == want:
+                return
+    except (OSError, ValueError):
+        pass                                          # missing or unreadable: rewrite it
+    fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path) or ".", suffix=".json.part")
+    with os.fdopen(fd, "w") as f:
+        json.dump(want, f, indent=1)
+    os.replace(tmp, path + ".json")
 
 
 def fetch(name, dest=DEST):
@@ -194,8 +218,7 @@ def fetch(name, dest=DEST):
     if os.path.exists(path):
         n, got_md5, sha = _digest(path)
         if (n, got_md5) == (size, md5):              # a bad cached copy falls through and is replaced
-            if not os.path.exists(path + ".json"):
-                _sidecar(path, url, n, got_md5, sha)
+            _sidecar(path, url, n, got_md5, sha)
             return path
     fd, tmp = tempfile.mkstemp(dir=dest, suffix=".part")
     try:
@@ -203,7 +226,7 @@ def fetch(name, dest=DEST):
             try:
                 with urllib.request.urlopen(urllib.request.Request(url, headers=UA), timeout=120) as r:
                     length = r.headers.get("Content-Length")
-                    if r.status != 200 or length != str(size):
+                    if r.status != 200 or length != str(size):     # a 206 or 304 is not the file
                         raise FlyBaseError(f"{url}: HTTP {r.status}, Content-Length {length}, pinned {size}")
                     got = 0
                     while got <= size:
@@ -225,30 +248,29 @@ def fetch(name, dest=DEST):
 
 
 def rows(name, dest=DEST):
-    """Yield the data rows of a pinned file as lists of fields, checking its header and shape."""
-    rel, _, _, header, ncols = FILES[name]
-    path, comments, started, finished = fetch(name, dest), [], False, False
+    """Yield the data rows of a pinned file as lists of fields, checking its header, stamp and footer."""
+    rel, _, _, header, ncols, stamp, footer = FILES[name]
+    path, comments, started, last = fetch(name, dest), [], False, None
     try:
         with gzip.open(path, "rt", encoding="utf-8", newline="\n") as f:
             for i, line in enumerate(f, 1):
                 line = line.rstrip("\n")
-                if not line.strip():
+                if line == "":
                     continue
-                if finished:
-                    raise FlyBaseError(f"{rel}:{i}: content after the '## Finished' footer")
+                if last is not None and last == footer:
+                    raise FlyBaseError(f"{rel}:{i}: content after the footer")
+                last = line
                 if line.startswith("#"):
-                    if started:
-                        if not line.startswith("## Finished"):
-                            raise FlyBaseError(f"{rel}:{i}: comment line inside the data")
-                        finished = True
-                    else:
+                    if started and line != footer:
+                        raise FlyBaseError(f"{rel}:{i}: comment line inside the data")
+                    if not started:
                         comments.append(line)
                     continue
                 if not started:
                     if not comments or comments[-1] != header:
                         raise FlyBaseError(f"{rel}: column header is not the pinned one")
-                    if not any(re.search(r"(?i)fb_?2026_03", c) for c in comments):
-                        raise FlyBaseError(f"{rel}: header does not name release {RELEASE}")
+                    if stamp not in comments:
+                        raise FlyBaseError(f"{rel}: release stamp is not {stamp!r}")
                     started = True
                 fields = line.split("\t")
                 if len(fields) != ncols:
@@ -258,6 +280,8 @@ def rows(name, dest=DEST):
         raise FlyBaseError(f"{rel}: {e}") from e
     if not started:
         raise FlyBaseError(f"{rel}: no data rows")
+    if footer is not None and last != footer:
+        raise FlyBaseError(f"{rel}: the file does not end with its footer {footer!r}")
 
 
 _tables = {}
@@ -303,11 +327,12 @@ def resolve(fbgn, dest=DEST):
 
 
 def gene(fbgn, dest=DEST):
-    """The current gene record for an FBgn id. A split secondary id raises Ambiguous."""
+    """The current gene record for an FBgn id. A secondary id the table lists against more than one
+    current gene raises Ambiguous; a split whose other successors are not annotated is not visible."""
     current = resolve(fbgn, dest)
     if len(current) > 1:
         raise Ambiguous(fbgn, current)
-    return dict(tables(dest)[0][current[0]], requested=fbgn)
+    return dict(tables(dest)[0][current[0]], requested=fbgn, via_secondary=current[0] != fbgn)
 
 
 def alleles(fbgn, dest=DEST):
@@ -358,7 +383,7 @@ PYEOF
 
 ## Get the files
 
-The five files total about 20 MB; on 2026-12-15 they downloaded in about a minute.
+The five files total about 20 MB; on 2026-12-15 they downloaded in 30 to 60 seconds.
 
 ```python
 import json
@@ -388,7 +413,8 @@ import flybase as fb
 for fbgn in ["FBgn0000008", "FBgn0034701", "FBgn0052954", "FBgn9999999"]:
     try:
         g = fb.gene(fbgn)
-        print(f"{fbgn} -> {g['fbgn']} {g['symbol']} ({g['fullname']}, {g['organism']})")
+        via = " via a secondary id" if g["via_secondary"] else ""
+        print(f"{fbgn} -> {g['fbgn']} {g['symbol']} ({g['fullname']}, {g['organism']}){via}")
     except fb.Ambiguous as e:
         print(f"{fbgn} -> split: {', '.join(e.current)}; choose by the paper's context, not by symbol")
     except fb.Unresolved as e:
@@ -399,14 +425,15 @@ Output, FB2026_03:
 
 ```text
 FBgn0000008 -> FBgn0000008 a (arc, Dmel)
-FBgn0034701 -> FBgn0000008 a (arc, Dmel)
+FBgn0034701 -> FBgn0000008 a (arc, Dmel) via a secondary id
 FBgn0052954 -> split: FBgn0000055, FBgn0000056; choose by the paper's context, not by symbol
 FBgn9999999 -> unresolved: FBgn9999999: not current in FB2026_03 and not a recorded secondary id of an annotated gene
 ```
 
 `resolve()` returns a tuple of current ids, and `gene()` returns one record or raises
-`Ambiguous`, `Unresolved` or `ValueError` (not an FBgn id). Keep `requested` next to `fbgn` in
-anything you publish, so the mapping can be checked.
+`Ambiguous`, `Unresolved` or `ValueError` (not an FBgn id). The record carries `requested` and
+`via_secondary`; keep both next to `fbgn` in anything you publish, so the mapping can be
+checked.
 
 ## Alleles and phenotypes of a gene
 
@@ -417,8 +444,9 @@ import flybase as fb
 g = fb.gene("FBgn0003975")                                   # vestigial
 al = fb.alleles(g["fbgn"])
 ph = fb.phenotypes(g["fbgn"])
-print(f"{g['symbol']} {g['fbgn']}: {len(al)} alleles, {len(ph)} phenotype rows "
-      f"from {len({r['reference'] for r in ph})} references")
+refs = {r["reference"] for r in ph} - {"unattributed"}
+print(f"{g['symbol']} {g['fbgn']}: {len(al)} alleles, {len(ph)} phenotype rows from {len(refs)} "
+      f"references, {sum(r['reference'] == 'unattributed' for r in ph)} rows unattributed")
 print("terms by ontology:", dict(Counter(r["term"].split(":")[0] for r in ph)))
 print("most frequent phenotypic classes (FBcv):")
 for name, n in Counter(r["phenotype"] for r in ph if r["term"].startswith("FBcv:")).most_common(5):
@@ -432,7 +460,7 @@ for r in single[:3]:
 Output, FB2026_03:
 
 ```text
-vg FBgn0003975: 463 alleles, 884 phenotype rows from 75 references
+vg FBgn0003975: 463 alleles, 884 phenotype rows from 74 references, 1 rows unattributed
 terms by ontology: {'FBbt': 472, 'FBcv': 412}
 most frequent phenotypic classes (FBcv):
    139  visible
@@ -450,44 +478,61 @@ The rows count annotations, not animals or experiments. One paper usually contri
 rows, one per phenotypic class and anatomical part. `vg[1]` appears three times above because
 three papers report it. An empty list from `phenotypes()` means FlyBase has curated no
 phenotype for any allele of that gene in this release. That is a statement about curation, not
-evidence that mutants are normal.
+evidence that mutants are normal. Count references as distinct `FBrf` ids and leave
+`unattributed` out of the count; it is not a reference.
 
 ## Genetic interactions of a gene
 
 ```python
-from collections import Counter
+from collections import Counter, defaultdict
 import flybase as fb
 
 g = fb.gene("FBgn0026379")                                   # Pten
 rows = fb.interactions(g["fbgn"])
-print(f"{g['symbol']}: {len(rows)} interaction rows, "
-      f"{len({r['reference'] for r in rows})} references")
+refs = {r["reference"] for r in rows} - {"unattributed"}
+print(f"{g['symbol']}: {len(rows)} interaction rows from {len(refs)} references "
+      f"({sum(r['reference'] == 'unattributed' for r in rows)} unattributed)")
 print(dict(Counter((r["role"], r["type"]) for r in rows)))
 genes = fb.tables()[0]
-partners = Counter(x for r in rows if r["role"] == "starting" and r["type"] == "suppressible"
-                   for x in r["interacting"])
-print("genes whose mutation suppresses Pten mutant phenotypes, by number of references:")
-for fbgn, n in partners.most_common(5):
-    print(f"  {n:3}  {genes[fbgn]['symbol']:10} {fbgn}")
+single, joint = defaultdict(set), []
+for r in rows:
+    if r["role"] == "starting" and r["type"] == "suppressible":
+        if r["starting"] == [g["fbgn"]] and len(r["interacting"]) == 1:
+            single[r["interacting"][0]].add(r["reference"])
+        else:
+            joint.append(r)
+print("single genes whose mutation suppresses Pten mutant phenotypes, by distinct references:")
+for fbgn, rs in sorted(single.items(), key=lambda kv: (-len(kv[1] - {"unattributed"}), kv[0]))[:5]:
+    print(f"  {len(rs - {'unattributed'}):3}  {genes[fbgn]['symbol']:10} {fbgn}")
+print(f"{len(joint)} more rows involve a joint genotype; they credit the genes together, not each alone:")
+for r in joint[:2]:
+    print("  ", "+".join(genes[x]["symbol"] for x in r["starting"]), "suppressed by",
+          "+".join(genes[x]["symbol"] for x in r["interacting"]), r["reference"])
 ```
 
 Output, FB2026_03:
 
 ```text
-Pten: 119 interaction rows, 48 references
+Pten: 119 interaction rows from 48 references (0 unattributed)
 {('starting', 'suppressible'): 60, ('interacting', 'enhanceable'): 16, ('starting', 'enhanceable'): 16, ('interacting', 'suppressible'): 27}
-genes whose mutation suppresses Pten mutant phenotypes, by number of references:
-    6  Pi3K92E    FBgn0015279
+single genes whose mutation suppresses Pten mutant phenotypes, by distinct references:
     6  Akt        FBgn0010379
-    3  Tsc1       FBgn0290397
+    6  Pi3K92E    FBgn0015279
     3  mTor       FBgn0021796
-    2  Tep1       FBgn0041183
+    1  bsk        FBgn0000229
+    1  Hr3        FBgn0000448
+9 more rows involve a joint genotype; they credit the genes together, not each alone:
+   Pten+Ras85D suppressed by Tep1 FBrf0245801
+   Pten+Ras85D suppressed by yki FBrf0245801
 ```
 
 Read `("starting", "suppressible")` as "Pten mutant phenotypes are suppressed by a mutation in
 the partner", and `("interacting", "suppressible")` as "Pten mutation suppresses the partner's
-mutant phenotypes". The table is a summary FlyBase computes from its allele-level interaction
-curation. It includes loss- and gain-of-function alleles and alleles on transgenic constructs,
+mutant phenotypes". A row whose starting or interacting side lists several genes describes a
+joint genotype (Pten together with Ras85D above). It is evidence about the combination, so the
+example lists those rows separately instead of crediting each gene alone, and counts distinct
+`FBrf` ids per partner. The table is a summary FlyBase computes from its allele-level
+interaction curation. It includes loss- and gain-of-function alleles and alleles on transgenic constructs,
 so read the cited reference before calling a partner a loss-of-function suppressor.
 
 ## Joining to other skills
@@ -495,9 +540,10 @@ so read the cited reference before calling a partner a loss-of-function suppress
 Join on current FBgn ids after `resolve()`, never on symbols. `alliance-genome` keys fly genes
 as `FB:FBgn…`; strip the `FB:` prefix to join. For human orthologs, go through
 `alliance-genome`'s orthology with its stringency filter rather than reading FlyBase's own
-ortholog file. That file draws on third-party predictions, and this skill does not cover it. `bgee` uses
-FBgn ids for fly genes. Allele and phenotype rows carry `FBrf` references; FlyBase's
-`fbrf_pmid_pmcid_doi` file in the same release maps them to PMIDs if you need the papers.
+ortholog file. That file draws on third-party predictions, and this skill does not cover it.
+`bgee` uses FBgn ids for fly genes. Phenotype and interaction rows carry `FBrf` references
+(`fbal_to_fbgn` carries none); FlyBase's `fbrf_pmid_pmcid_doi` file in the same release maps
+them to PMIDs if you need the papers. `unattributed` has no paper to map.
 
 ## Try it
 
@@ -512,7 +558,9 @@ invariants:
 - `FBgn0034701` resolves to `a` (`FBgn0000008`);
 - `FBgn0052954` is refused as a split;
 - `a` has 51 alleles and 64 phenotype rows;
-- FlyBase's own documented example holds: Pten phenotypes are suppressed by Akt1 (`FBrf0127089`).
+- FlyBase's own documented example holds: Pten phenotypes are suppressed by Akt1 (`FBrf0127089`);
+  in the same paper Pten mutation enhances Pi3K92E phenotypes, where Pten's role is
+  `interacting`.
 
 ```bash
 d=$(mktemp -d) || exit 1; cd "$d" || exit 1
@@ -523,19 +571,25 @@ import gzip, hashlib, http.client, json, os, re, tempfile, urllib.error, urllib.
 RELEASE = "FB2026_03"
 BASE = "https://s3ftp.flybase.org/releases/FB2026_03/precomputed_files/"
 UA = {"User-Agent": "heurekaskills-flybase/1.0"}
-# name: (path under BASE, bytes, md5, exact column-header line, fields per row) -- measured 2026-12-15
+# name: (path under BASE, bytes, md5, exact column-header line, fields per row,
+#        exact release-stamp line, exact last line or None if the file has no footer) -- measured 2026-12-15
+DS = "## Using datasource: dbi:Pg:dbname=fb_2026_03_reporting;host=flysql25;port=5432"
 FILES = {
     "synonyms": ("synonyms/fb_synonym_fb_2026_03.tsv.gz", 11943023, "a7814e7469ae6bd417c92184cc3a4782",
-        "##primary_FBid\torganism_abbreviation\tcurrent_symbol\tcurrent_fullname\tfullname_synonym(s)\tsymbol_synonym(s)", 6),
+        "##primary_FBid\torganism_abbreviation\tcurrent_symbol\tcurrent_fullname\tfullname_synonym(s)\tsymbol_synonym(s)", 6,
+        DS + "...", None),
     "annotation_ids": ("genes/fbgn_annotation_ID_fb_2026_03.tsv.gz", 239903, "561ce54bf4a7d67426b8a547a64ed39c",
-        "##gene_symbol\torganism_abbreviation\tprimary_FBgn#\tsecondary_FBgn#(s)\tannotation_ID\tsecondary_annotation_ID(s)", 6),
+        "##gene_symbol\torganism_abbreviation\tprimary_FBgn#\tsecondary_FBgn#(s)\tannotation_ID\tsecondary_annotation_ID(s)", 6,
+        DS + "...", None),
     "allele_genes": ("alleles/fbal_to_fbgn_fb_2026_03.tsv.gz", 3831186, "24a5a1becfeb47e64642ffa042f92cdf",
-        "#\tAlleleID\tAlleleSymbol\tGeneID\tGeneSymbol", 4),
+        "#\tAlleleID\tAlleleSymbol\tGeneID\tGeneSymbol", 4, "# Generated from FlyBase release FB2026_03", None),
     "phenotypes": ("alleles/genotype_phenotype_data_fb_2026_03.tsv.gz", 4295132, "d95f46bbf2f6390b695ccc3c4c1403c7",
-        "#genotype_symbols\tgenotype_FBids\tphenotype_name\tphenotype_id\tqualifier_names\tqualifier_ids\treference", 7),
+        "#genotype_symbols\tgenotype_FBids\tphenotype_name\tphenotype_id\tqualifier_names\tqualifier_ids\treference", 7,
+        "## Using datasource: fb_2026_03_reporting", "## Finished FlyBase genotype-phenotype report."),
     "interactions": ("genes/gene_genetic_interactions_fb_2026_03.tsv.gz", 330824, "22620ed7c9a71397bd1dc8fdfec35e0b",
         "##Starting_gene(s)_symbol\tStarting_gene(s)_FBgn\tInteracting_gene(s)_symbol\tInteracting_gene(s)_FBgn"
-        "\tInteraction_type\tPublication_FBrf", 6),
+        "\tInteraction_type\tPublication_FBrf", 6,
+        DS, "## Finished derive_gene_genetic_interaction: Sat Aug 29 05:43:12 2026"),
 }
 FBGN, FBAL, FBRF = re.compile(r"FBgn\d{7}"), re.compile(r"FBal\d{7}"), re.compile(r"FBrf\d{7}")
 COMPONENT = re.compile(r"FB(al|ab|ti|ba|tp)\d{7}")      # allele, aberration, insertion, balancer, construct
@@ -569,8 +623,18 @@ def _digest(path):
 
 
 def _sidecar(path, url, n, md5, sha):
-    with open(path + ".json", "w") as f:
-        json.dump({"url": url, "release": RELEASE, "bytes": n, "md5": md5, "sha256": sha}, f, indent=1)
+    """Write the sidecar from verified values unless it already says exactly that."""
+    want = {"url": url, "release": RELEASE, "bytes": n, "md5": md5, "sha256": sha}
+    try:
+        with open(path + ".json") as f:
+            if json.load(f) == want:
+                return
+    except (OSError, ValueError):
+        pass                                          # missing or unreadable: rewrite it
+    fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path) or ".", suffix=".json.part")
+    with os.fdopen(fd, "w") as f:
+        json.dump(want, f, indent=1)
+    os.replace(tmp, path + ".json")
 
 
 def fetch(name, dest=DEST):
@@ -581,8 +645,7 @@ def fetch(name, dest=DEST):
     if os.path.exists(path):
         n, got_md5, sha = _digest(path)
         if (n, got_md5) == (size, md5):              # a bad cached copy falls through and is replaced
-            if not os.path.exists(path + ".json"):
-                _sidecar(path, url, n, got_md5, sha)
+            _sidecar(path, url, n, got_md5, sha)
             return path
     fd, tmp = tempfile.mkstemp(dir=dest, suffix=".part")
     try:
@@ -590,7 +653,7 @@ def fetch(name, dest=DEST):
             try:
                 with urllib.request.urlopen(urllib.request.Request(url, headers=UA), timeout=120) as r:
                     length = r.headers.get("Content-Length")
-                    if r.status != 200 or length != str(size):
+                    if r.status != 200 or length != str(size):     # a 206 or 304 is not the file
                         raise FlyBaseError(f"{url}: HTTP {r.status}, Content-Length {length}, pinned {size}")
                     got = 0
                     while got <= size:
@@ -612,30 +675,29 @@ def fetch(name, dest=DEST):
 
 
 def rows(name, dest=DEST):
-    """Yield the data rows of a pinned file as lists of fields, checking its header and shape."""
-    rel, _, _, header, ncols = FILES[name]
-    path, comments, started, finished = fetch(name, dest), [], False, False
+    """Yield the data rows of a pinned file as lists of fields, checking its header, stamp and footer."""
+    rel, _, _, header, ncols, stamp, footer = FILES[name]
+    path, comments, started, last = fetch(name, dest), [], False, None
     try:
         with gzip.open(path, "rt", encoding="utf-8", newline="\n") as f:
             for i, line in enumerate(f, 1):
                 line = line.rstrip("\n")
-                if not line.strip():
+                if line == "":
                     continue
-                if finished:
-                    raise FlyBaseError(f"{rel}:{i}: content after the '## Finished' footer")
+                if last is not None and last == footer:
+                    raise FlyBaseError(f"{rel}:{i}: content after the footer")
+                last = line
                 if line.startswith("#"):
-                    if started:
-                        if not line.startswith("## Finished"):
-                            raise FlyBaseError(f"{rel}:{i}: comment line inside the data")
-                        finished = True
-                    else:
+                    if started and line != footer:
+                        raise FlyBaseError(f"{rel}:{i}: comment line inside the data")
+                    if not started:
                         comments.append(line)
                     continue
                 if not started:
                     if not comments or comments[-1] != header:
                         raise FlyBaseError(f"{rel}: column header is not the pinned one")
-                    if not any(re.search(r"(?i)fb_?2026_03", c) for c in comments):
-                        raise FlyBaseError(f"{rel}: header does not name release {RELEASE}")
+                    if stamp not in comments:
+                        raise FlyBaseError(f"{rel}: release stamp is not {stamp!r}")
                     started = True
                 fields = line.split("\t")
                 if len(fields) != ncols:
@@ -645,6 +707,8 @@ def rows(name, dest=DEST):
         raise FlyBaseError(f"{rel}: {e}") from e
     if not started:
         raise FlyBaseError(f"{rel}: no data rows")
+    if footer is not None and last != footer:
+        raise FlyBaseError(f"{rel}: the file does not end with its footer {footer!r}")
 
 
 _tables = {}
@@ -690,11 +754,12 @@ def resolve(fbgn, dest=DEST):
 
 
 def gene(fbgn, dest=DEST):
-    """The current gene record for an FBgn id. A split secondary id raises Ambiguous."""
+    """The current gene record for an FBgn id. A secondary id the table lists against more than one
+    current gene raises Ambiguous; a split whose other successors are not annotated is not visible."""
     current = resolve(fbgn, dest)
     if len(current) > 1:
         raise Ambiguous(fbgn, current)
-    return dict(tables(dest)[0][current[0]], requested=fbgn)
+    return dict(tables(dest)[0][current[0]], requested=fbgn, via_secondary=current[0] != fbgn)
 
 
 def alleles(fbgn, dest=DEST):
@@ -784,6 +849,9 @@ ok(len(pten) == 119, "119 interaction rows for Pten")
 ok({"role": "starting", "starting": ["FBgn0026379"], "interacting": ["FBgn0010379"],
     "type": "suppressible", "reference": "FBrf0127089"} in pten,
    "Pten phenotypes are suppressed by Akt1 (FlyBase's documented example)")
+ok({"role": "interacting", "starting": ["FBgn0015279"], "interacting": ["FBgn0026379"],
+    "type": "enhanceable", "reference": "FBrf0127089"} in pten,
+   "Pi3K92E phenotypes are enhanced by Pten: Pten's role there is interacting")
 
 # --- stubbed failures: each guard must fire ---
 dest = tempfile.mkdtemp(dir=".")
@@ -796,8 +864,10 @@ class Resp(io.BytesIO):
 
 real_urlopen, real_fetch = urllib.request.urlopen, fb.fetch
 good = open(fb.fetch("annotation_ids"), "rb").read()
-def serve(body, length):
-    urllib.request.urlopen = lambda req, timeout=None: Resp(body, length)
+def serve(body, length, status=200):
+    urllib.request.urlopen = lambda req, timeout=None: Resp(body, length, status)
+serve(good, str(len(good)), 206)
+raises(fb.FlyBaseError, lambda: fb.fetch("annotation_ids", dest), "a 206 reply, even with the right bytes")
 serve(good, str(len(good) + 1))
 raises(fb.FlyBaseError, lambda: fb.fetch("annotation_ids", dest), "a Content-Length other than the pinned size")
 bad = bytearray(good); bad[100] ^= 1
@@ -810,6 +880,14 @@ serve(good, str(len(good)))
 p = fb.fetch("annotation_ids", dest)
 open(p, "r+b").write(bytes(bad[:200]))                     # corrupt the cached copy in place
 ok(fb.fetch("annotation_ids", dest) == p and open(p, "rb").read() == good, "a corrupt cache is fetched again")
+open(p + ".json", "w").write('{"md5": "stale"')                # partial sidecar on a good file
+fb.fetch("annotation_ids", dest)
+import json
+ok(json.load(open(p + ".json"))["md5"] == fb.FILES["annotation_ids"][2], "a partial sidecar is rewritten")
+meta = json.load(open(p + ".json"))
+open(p + ".json", "w").write(json.dumps(dict(meta, release="FB2026_04")))
+fb.fetch("annotation_ids", dest)
+ok(json.load(open(p + ".json"))["release"] == "FB2026_03", "a sidecar that disagrees is rewritten")
 urllib.request.urlopen = real_urlopen
 
 def gz(text):
@@ -817,8 +895,8 @@ def gz(text):
     with gzip.open(path, "wt", encoding="utf-8") as f:
         f.write(text)
     return path
-H = fb.FILES["interactions"][3]
-head = "## FlyBase gene genetic interactions report\n## Using datasource: fb_2026_03_reporting\n"
+_, _, _, H, _, STAMP, FOOT = fb.FILES["interactions"]
+head = "## FlyBase gene genetic interactions report\n" + STAMP + "\n"
 row = "Pten\tFBgn0026379\tAkt1\tFBgn0010379\tsuppressible\tFBrf0127089\n"
 def rows_of(text):
     fb.fetch = lambda name, d=None: gz(text)
@@ -826,13 +904,18 @@ def rows_of(text):
         return list(fb.rows("interactions"))
     finally:
         fb.fetch = real_fetch
-ok(rows_of(head + H + "\n" + row + "## Finished\n") == [row.rstrip("\n").split("\t")], "a well-formed file parses")
-raises(fb.FlyBaseError, lambda: rows_of(head + H.replace("Interaction_type", "Type") + "\n" + row), "a changed header")
-raises(fb.FlyBaseError, lambda: rows_of(head.replace("2026_03", "2026_04") + H + "\n" + row), "another release")
-raises(fb.FlyBaseError, lambda: rows_of(head + H + "\n" + row.replace("\tFBrf", "\t\tFBrf")), "a row with 7 fields")
-raises(fb.FlyBaseError, lambda: rows_of(head + H + "\n" + row + "# note\n"), "a comment after the data that is not the footer")
-raises(fb.FlyBaseError, lambda: rows_of(head + H + "\n" + row + "## Finished\n" + row), "rows after the footer")
-raises(fb.FlyBaseError, lambda: rows_of(head + H + "\n"), "a file with no data rows")
+end = FOOT + "\n"
+ok(rows_of(head + H + "\n" + row + end) == [row.rstrip("\n").split("\t")], "a well-formed file parses")
+raises(fb.FlyBaseError, lambda: rows_of(head + H + "\n" + row), "a file cut before its footer")
+raises(fb.FlyBaseError, lambda: rows_of(head + H + "\n" + row + "## Finished? no\n"), "a footer that is not the pinned one")
+raises(fb.FlyBaseError, lambda: rows_of(head.replace("2026_03", "2026_04") + "# FB2026_03\n" + H + "\n" + row + end),
+       "another release's datasource, with FB2026_03 mentioned elsewhere")
+raises(fb.FlyBaseError, lambda: rows_of(head + H + "\n" + row + "\t\t\n" + end), "a line of empty fields")
+raises(fb.FlyBaseError, lambda: rows_of(head + H.replace("Interaction_type", "Type") + "\n" + row + end), "a changed header")
+raises(fb.FlyBaseError, lambda: rows_of(head + H + "\n" + row.replace("\tFBrf", "\t\tFBrf") + end), "a row with 7 fields")
+raises(fb.FlyBaseError, lambda: rows_of(head + H + "\n" + row + "# note\n" + row + end), "a comment line inside the data")
+raises(fb.FlyBaseError, lambda: rows_of(head + H + "\n" + row + end + row + end), "rows after the footer")
+raises(fb.FlyBaseError, lambda: rows_of(head + H + "\n" + end), "a file with no data rows")
 
 def with_rows(name, fields, call):
     real_rows = fb.rows
@@ -877,8 +960,8 @@ PYEOF
 python3 -I tryit.py
 ```
 
-Expect 34 `ok` lines ending in `all checks passed`. On 2026-12-15 the run took about
-50 seconds, most of it downloading. Each of 23 single-check mutations of the helper makes it
+Expect 41 `ok` lines ending in `all checks passed`. On 2026-12-15 the run took 30 to
+50 seconds, most of it downloading. Each of 29 single-check mutations of the helper makes it
 fail. One check is not tested: the read cap (`while got <= size`). A body that runs past the
 pinned size also fails the md5 check, so removing the cap changes no result. It is there to
 bound memory and disk.
