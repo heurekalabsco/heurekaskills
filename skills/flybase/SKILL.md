@@ -14,7 +14,7 @@ allowed-tools: Read, Write, Edit, Bash
 verified:
   date: 2026-12-15
   against: FlyBase release FB2026_03 precomputed files (generated 2026-08-29 to 2026-09-18, md5-pinned) from s3ftp.flybase.org / Python 3.14.6 standard library / macOS 27.2
-  executed: 6
+  executed: 7
   unverified: 0
 ---
 
@@ -187,12 +187,16 @@ class Ambiguous(FlyBaseError):
         self.current = current
 
 
-def _digest(path):
+def _digest_handle(f):
     md5, sha, n = hashlib.md5(), hashlib.sha256(), 0
-    with open(path, "rb") as f:
-        for block in iter(lambda: f.read(1 << 20), b""):
-            md5.update(block); sha.update(block); n += len(block)
+    for block in iter(lambda: f.read(1 << 20), b""):
+        md5.update(block); sha.update(block); n += len(block)
     return n, md5.hexdigest(), sha.hexdigest()
+
+
+def _digest(path):
+    with open(path, "rb") as f:
+        return _digest_handle(f)
 
 
 def _sidecar(path, url, n, md5, sha):
@@ -249,10 +253,14 @@ def fetch(name, dest=DEST):
 
 def rows(name, dest=DEST):
     """Yield the data rows of a pinned file as lists of fields, checking its header, stamp and footer."""
-    rel, _, _, header, ncols, stamp, footer = FILES[name]
+    rel, size, md5, header, ncols, stamp, footer = FILES[name]
     path, comments, started, last = fetch(name, dest), [], False, None
     try:
-        with gzip.open(path, "rt", encoding="utf-8", newline="\n") as f:
+        # verify and parse the same open handle, so the bytes parsed are the bytes checked
+        with open(path, "rb") as raw, gzip.open(raw, "rt", encoding="utf-8", newline="\n") as f:
+            if _digest_handle(raw)[:2] != (size, md5):
+                raise FlyBaseError(f"{rel}: the cached file changed after it was verified")
+            raw.seek(0)
             for i, line in enumerate(f, 1):
                 line = line.rstrip("\n")
                 if line == "":
@@ -537,8 +545,36 @@ so read the cited reference before calling a partner a loss-of-function suppress
 
 ## Joining to other skills
 
-Join on current FBgn ids after `resolve()`, never on symbols. `alliance-genome` keys fly genes
-as `FB:FBgn…`; strip the `FB:` prefix to join. For human orthologs, go through
+Join on current FBgn ids, never on symbols. For any join that needs one gene per id, go through
+`gene()`, not `resolve()`: `resolve()` returns every successor of a split id, and joining on that
+tuple would attach one record to several genes. Handle `Ambiguous` and `Unresolved` explicitly:
+
+```python
+import flybase as fb
+
+def current_fbgn(fbgn):
+    """One current FBgn for a join, or None with the reason recorded; never a guess."""
+    try:
+        return fb.gene(fbgn)["fbgn"], None
+    except fb.Ambiguous as e:
+        return None, f"split into {', '.join(e.current)}"
+    except fb.Unresolved:
+        return None, "not in the FB2026_03 tables; check the ID Validator"
+
+for old in ["FBgn0034701", "FBgn0052954", "FBgn9999999"]:
+    print(old, current_fbgn(old))
+```
+
+Output, FB2026_03:
+
+```text
+FBgn0034701 ('FBgn0000008', None)
+FBgn0052954 (None, 'split into FBgn0000055, FBgn0000056')
+FBgn9999999 (None, 'not in the FB2026_03 tables; check the ID Validator')
+```
+
+Rows that come back as `None` stay in your table with their reason; drop them only on purpose.
+`alliance-genome` keys fly genes as `FB:FBgn…`; strip the `FB:` prefix to join. For human orthologs, go through
 `alliance-genome`'s orthology with its stringency filter rather than reading FlyBase's own
 ortholog file. That file draws on third-party predictions, and this skill does not cover it.
 `bgee` uses FBgn ids for fly genes. Phenotype and interaction rows carry `FBrf` references
@@ -614,12 +650,16 @@ class Ambiguous(FlyBaseError):
         self.current = current
 
 
-def _digest(path):
+def _digest_handle(f):
     md5, sha, n = hashlib.md5(), hashlib.sha256(), 0
-    with open(path, "rb") as f:
-        for block in iter(lambda: f.read(1 << 20), b""):
-            md5.update(block); sha.update(block); n += len(block)
+    for block in iter(lambda: f.read(1 << 20), b""):
+        md5.update(block); sha.update(block); n += len(block)
     return n, md5.hexdigest(), sha.hexdigest()
+
+
+def _digest(path):
+    with open(path, "rb") as f:
+        return _digest_handle(f)
 
 
 def _sidecar(path, url, n, md5, sha):
@@ -676,10 +716,14 @@ def fetch(name, dest=DEST):
 
 def rows(name, dest=DEST):
     """Yield the data rows of a pinned file as lists of fields, checking its header, stamp and footer."""
-    rel, _, _, header, ncols, stamp, footer = FILES[name]
+    rel, size, md5, header, ncols, stamp, footer = FILES[name]
     path, comments, started, last = fetch(name, dest), [], False, None
     try:
-        with gzip.open(path, "rt", encoding="utf-8", newline="\n") as f:
+        # verify and parse the same open handle, so the bytes parsed are the bytes checked
+        with open(path, "rb") as raw, gzip.open(raw, "rt", encoding="utf-8", newline="\n") as f:
+            if _digest_handle(raw)[:2] != (size, md5):
+                raise FlyBaseError(f"{rel}: the cached file changed after it was verified")
+            raw.seek(0)
             for i, line in enumerate(f, 1):
                 line = line.rstrip("\n")
                 if line == "":
@@ -898,13 +942,19 @@ def gz(text):
 _, _, _, H, _, STAMP, FOOT = fb.FILES["interactions"]
 head = "## FlyBase gene genetic interactions report\n" + STAMP + "\n"
 row = "Pten\tFBgn0026379\tAkt1\tFBgn0010379\tsuppressible\tFBrf0127089\n"
-def rows_of(text):
-    fb.fetch = lambda name, d=None: gz(text)
+def rows_of(text, pin=True):
+    real_pins, path = fb.FILES["interactions"], gz(text)
+    if pin:                                         # pin the stub's own bytes, as fetch() would have
+        n, md5, _ = fb._digest(path)
+        fb.FILES["interactions"] = (real_pins[0], n, md5) + real_pins[3:]
+    fb.fetch = lambda name, d=None: path
     try:
         return list(fb.rows("interactions"))
     finally:
-        fb.fetch = real_fetch
+        fb.fetch, fb.FILES["interactions"] = real_fetch, real_pins
 end = FOOT + "\n"
+raises(fb.FlyBaseError, lambda: rows_of(head + H + "\n" + row + end, pin=False),
+       "bytes that differ from the pins when parsed")
 ok(rows_of(head + H + "\n" + row + end) == [row.rstrip("\n").split("\t")], "a well-formed file parses")
 raises(fb.FlyBaseError, lambda: rows_of(head + H + "\n" + row), "a file cut before its footer")
 raises(fb.FlyBaseError, lambda: rows_of(head + H + "\n" + row + "## Finished? no\n"), "a footer that is not the pinned one")
