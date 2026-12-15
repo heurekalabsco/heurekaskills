@@ -108,6 +108,10 @@ members so you can see them; it does not rewrite edges.
   a `PMC…` id, or several PMIDs joined by `|` or `;`. The helper splits it into `pmids` and
   `other_refs`.
 - **Self-loops exist**: AKT1 phosphorylates itself in `SIGNOR-276054` and `SIGNOR-276055`.
+- **Not every id under `ChEBI` is a ChEBI id.** 30 are spelled `ChEBI:` rather than `CHEBI:`,
+  and 10 are PubChem substance ids (`SID:…`) filed under ChEBI. The helper keeps them as written;
+  normalise the case before joining to ChEBI, and don't join an `SID:` id to ChEBI at all. Every
+  other id is checked against the form its database and type use, and a mismatch raises.
 - **Complex and family definitions are rolling; the release is not.** The definition files
   describe today's entities, and three entities named in the Oct2026 release (`SIGNOR-C653`,
   `SIGNOR-C685`, `SIGNOR-PF33`) are no longer defined there. The helper raises `Undefined` for
@@ -157,6 +161,22 @@ EFFECTS = {
     "form complex": 0, "unknown": None,
 }
 DIRECT = {"t": True, "f": False, "": None}
+UNIPROT = r"(?:[OPQ][0-9][A-Z0-9]{3}[0-9]|[A-NR-Z][0-9](?:[A-Z][A-Z0-9]{2}[0-9]){1,2})"
+# Each (database, type) pair in the Oct2026 release and the id form it uses. 30 ChEBI ids are
+# spelled "ChEBI:" and 10 "ChEBI" ids are PubChem substance ids ("SID:"); both are kept as written.
+ID_FORMS = {
+    ("UNIPROT", "protein"): UNIPROT + r"(?:-(?:PRO_[0-9]{10}|[0-9]+))?",
+    ("SIGNOR", "complex"): r"SIGNOR-C[0-9]+", ("SIGNOR", "proteinfamily"): r"SIGNOR-PF[0-9]+",
+    ("SIGNOR", "phenotype"): r"SIGNOR-PH[0-9]+", ("SIGNOR", "stimulus"): r"SIGNOR-ST[0-9]+",
+    ("SIGNOR", "fusion protein"): r"SIGNOR-FP[0-9]+",
+    ("ChEBI", "smallmolecule"): r"(?:CHEBI|ChEBI):[0-9]+|SID:[0-9]+",
+    ("ChEBI", "chemical"): r"(?:CHEBI|ChEBI):[0-9]+|SID:[0-9]+",
+    ("PUBCHEM", "chemical"): r"CID:[0-9]+", ("PUBCHEM", "smallmolecule"): r"CID:[0-9]+",
+    ("RNAcentral", "mirna"): r"URS[0-9A-F]{10}_[0-9]+", ("RNAcentral", "ncrna"): r"URS[0-9A-F]{10}_[0-9]+",
+    ("DRUGBANK", "antibody"): r"DB[0-9]{5}",
+}
+MEMBER = UNIPROT + r"|SIGNOR-(?:C|PF)[0-9]+|CHEBI:[0-9]+"
+MIN_COMPLEXES, MIN_FAMILIES = 600, 80      # 692 and 92 on 2026-12-15
 
 
 class SignorError(Exception):
@@ -211,7 +231,7 @@ def references(field):
 
 def uniprot_parts(acc):
     """'P01189-PRO_0000024969' -> ('P01189', 'PRO_0000024969'); 'P17861-2' -> ('P17861', '2')."""
-    m = re.fullmatch(r"([A-Z0-9]{6,10})(?:-(PRO_[0-9]{10}|[0-9]+))?", acc, re.ASCII)
+    m = re.fullmatch("(" + UNIPROT + r")(?:-(PRO_[0-9]{10}|[0-9]+))?", acc, re.ASCII)
     if not m:
         raise SignorError(f"not a UniProt accession: {acc!r}")
     return m.group(1), m.group(2)
@@ -235,6 +255,12 @@ def _relations(text, width, header):
             raise SignorError(f"row {n}: unknown entity type {r['TYPEA']!r} / {r['TYPEB']!r}")
         if r["DATABASEA"] not in DATABASES or r["DATABASEB"] not in DATABASES:
             raise SignorError(f"row {n}: unknown database {r['DATABASEA']!r} / {r['DATABASEB']!r}")
+        for side in "AB":
+            form = ID_FORMS.get((r["DATABASE" + side], r["TYPE" + side]))
+            if form is None:
+                raise SignorError(f"row {n}: type {r['TYPE' + side]!r} with database {r['DATABASE' + side]!r}")
+            if not re.fullmatch(form, r["ID" + side], re.ASCII):
+                raise SignorError(f"row {n}: id {r['ID' + side]!r} is not a {r['DATABASE' + side]} {r['TYPE' + side]} id")
         if r["DIRECT"] not in DIRECT:
             raise SignorError(f"row {n}: DIRECT is {r['DIRECT']!r}")
         # Four Oct2026 ids end in a non-breaking space and name a different relation from the same
@@ -244,19 +270,24 @@ def _relations(text, width, header):
         if r["SIGNOR_ID"] in seen:
             raise SignorError(f"row {n}: relation {r['SIGNOR_ID']} repeated")
         seen.add(r["SIGNOR_ID"])
-        if not r["IDA"] or not r["IDB"]:
-            raise SignorError(f"row {n}: empty entity id")
         r["sign"] = sign(r["EFFECT"])
         r["direct"] = DIRECT[r["DIRECT"]]
         r["pmids"], r["other_refs"] = references(r["PMID"])
-        r["score"] = row[27] if width >= 28 else None
+        r["score"] = None
+        if width == 29:
+            try:
+                r["score"] = float(row[27])
+            except ValueError:
+                raise SignorError(f"row {n}: score {row[27]!r} is not a number") from None
+            if not 0 <= r["score"] <= 1:
+                raise SignorError(f"row {n}: score {r['score']} outside 0-1")
         out.append(r)
     return out
 
 
-def _check_release(data):
-    if len(data) != RELEASE["size"] or _sha256(data) != RELEASE["sha256"]:
-        raise SignorError(f"{RELEASE['name']} release: {len(data)} bytes, sha256 {_sha256(data)[:12]}"
+def _check_release(data, rel=RELEASE):
+    if len(data) != rel["size"] or _sha256(data) != rel["sha256"]:
+        raise SignorError(f"{rel['name']} release: {len(data)} bytes, sha256 {_sha256(data)[:12]}"
                           f" - not the pinned file (a corrupt download, or SIGNOR replaced it)")
 
 
@@ -265,12 +296,15 @@ def download_release(dest_dir="signor_data"):
     os.makedirs(dest_dir, exist_ok=True)
     path = os.path.join(dest_dir, f"SIGNOR_{RELEASE['name']}_release.txt")
     if os.path.exists(path):
+        with open(path, "rb") as fh:
+            data = fh.read()
         try:
-            with open(path, "rb") as fh:
-                _check_release(fh.read())
-            return path
+            _check_release(data)
         except SignorError:
-            pass                       # corrupt cache: fetch again; the good file is replaced only after verifying
+            data = None                # corrupt cache: fetch again; the file is replaced only after verifying
+        if data is not None:
+            _write_sidecar(path, data)
+            return path
     status, ctype, data = _get(RELEASE["url"])
     if status != 200 or not ctype.startswith("text/plain"):
         raise SignorError(f"release: HTTP {status}, {ctype}")
@@ -280,27 +314,43 @@ def download_release(dest_dir="signor_data"):
     try:
         with os.fdopen(fd, "wb") as fh:
             fh.write(data)
-        side = {"url": RELEASE["url"], "release": RELEASE["name"], "size": len(data),
-                "sha256": _sha256(data), "fetched": time.strftime("%Y-%m-%d")}
-        with open(tmp + ".json", "w") as fh:
-            json.dump(side, fh, indent=1)
         os.replace(tmp, path)
-        os.replace(tmp + ".json", path + ".json")
     finally:
-        for p in (tmp, tmp + ".json"):
-            if os.path.exists(p):
-                os.remove(p)
+        if os.path.exists(tmp):
+            os.remove(tmp)
+    _write_sidecar(path, data, fetched=True)
     return path
 
 
-def read_release(path):
+def _write_sidecar(path, data, fetched=False):
+    """(Re)write path.json from the verified bytes when it is missing, unreadable or different."""
+    want = {"url": RELEASE["url"], "release": RELEASE["name"], "size": len(data), "sha256": _sha256(data)}
+    try:
+        with open(path + ".json") as fh:
+            have = json.load(fh)
+        if not fetched and all(have.get(k) == v for k, v in want.items()):
+            return
+    except (OSError, ValueError):
+        pass
+    want["checked"] = time.strftime("%Y-%m-%d")
+    fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path) or ".", prefix=".part-")
+    try:
+        with os.fdopen(fd, "w") as fh:
+            json.dump(want, fh, indent=1)
+        os.replace(tmp, path + ".json")
+    finally:
+        if os.path.exists(tmp):
+            os.remove(tmp)
+
+
+def read_release(path, rel=RELEASE):
     """Verify and parse the pinned release from the same bytes. Returns a list of relation dicts."""
     with open(path, "rb") as fh:
         data = fh.read()
-    _check_release(data)
+    _check_release(data, rel)
     rels = _relations(data.decode("utf-8"), 27, HEADER)
-    if len(rels) != RELEASE["rows"]:
-        raise SignorError(f"{len(rels)} relations, pinned {RELEASE['rows']}")
+    if len(rels) != rel["rows"]:
+        raise SignorError(f"{len(rels)} relations, pinned {rel['rows']}")
     return rels
 
 
@@ -319,7 +369,7 @@ def live(entity):
     does not know and for one with no relations - it cannot tell you which.
     """
     if not re.fullmatch(r"[A-Za-z0-9:_\-.]+", entity, re.ASCII):
-        raise ValueError(f"unsafe id {entity!r}")
+        raise SignorError(f"not a SIGNOR entity id: {entity!r}")
     status, ctype, body = _get(f"{BASE}/getData.php?id={entity}")
     text = body.decode("utf-8")
     if status != 200 or not ctype.startswith("text/plain"):
@@ -349,7 +399,12 @@ def definitions():
             raise SignorError(f"complexes line {n}: {line[:80]!r}")
         if f[0] in defs:
             raise SignorError(f"complexes: {f[0]} repeated")
-        defs[f[0]] = {"name": f[1], "members": f[2].split(";"), "complex_portal": f[3] or None}
+        mem = [m.strip() for m in f[2].split(";")]
+        if not all(re.fullmatch(MEMBER, m, re.ASCII) for m in mem):
+            raise SignorError(f"complexes line {n}: members {f[2]!r}")
+        defs[f[0]] = {"name": f[1], "members": mem, "complex_portal": f[3] or None}
+    if len(defs) < MIN_COMPLEXES:
+        raise SignorError(f"complexes: {len(defs)} defined, expected at least {MIN_COMPLEXES}")
     status, ctype, body = _get(f"{BASE}/download_complexes.php", data=b"submit=Download+protein+family+data")
     rows = list(csv.reader(io.StringIO(body.decode("utf-8"), newline=""), delimiter=";", strict=True))
     if status != 200 or not rows or rows[0] != ["SIGNOR ID", "PROT. FAMILY NAME", "LIST OF ENTITIES"]:
@@ -360,7 +415,12 @@ def definitions():
             raise SignorError(f"families row {n}: {row}")
         if row[0] in defs:
             raise SignorError(f"families: {row[0]} repeated")
-        defs[row[0]] = {"name": row[1], "members": [m.strip() for m in row[2].split(",")], "complex_portal": None}
+        mem = [m.strip() for m in row[2].split(",")]
+        if not all(re.fullmatch(MEMBER, m, re.ASCII) for m in mem):
+            raise SignorError(f"families row {n}: members {row[2]!r}")
+        defs[row[0]] = {"name": row[1], "members": mem, "complex_portal": None}
+    if sum(k.startswith("SIGNOR-PF") for k in defs) < MIN_FAMILIES:
+        raise SignorError(f"families: fewer than {MIN_FAMILIES} defined")
     out["entities"] = defs
     return out
 
@@ -408,10 +468,13 @@ SIGNOR-255109 AKT1 -> GSK3B down-regulates activity - - tax 9606 direct True ['1
 ```
 
 The 332 and 126 add up to 458 because AKT1's two self-loops count on both sides; there are 456
-distinct relations. Two rows give the same AKT1→GSK3B claim from two papers, and a third gives
-it without a residue: SIGNOR records evidence per paper, so count distinct `(source, target,
-effect, residue)` if you want claims, and rows if you want evidence. 21 AKT1 edges have an
-`unknown` sign.
+distinct relations. Each row is one curation row, usually one paper's evidence for one claim:
+two rows give the same AKT1→GSK3B claim from two papers, and a third gives it without a
+residue. To count distinct claims, key on `(IDA, IDB, EFFECT, MECHANISM, RESIDUE, TAX_ID,
+DIRECT)`, because a mouse result, an indirect effect or a different mechanism is a different
+claim. To count supporting references, take the union of each row's `pmids` and `other_refs`
+rather than counting rows, since one `PMID` field can name several papers. 21 AKT1 edges have
+an `unknown` sign.
 
 ## Complexes and families
 
@@ -491,7 +554,9 @@ found", which SIGNOR also returns for an id it has never heard of.
 ## Get the files
 
 This writes the pinned release, its sidecar, the current complex and family definitions with
-their fingerprints, and a TSV of the signed relations for a list of proteins.
+their fingerprints, and a TSV of the signed relations for a list of proteins. The family list is
+served only to a form POST (a GET answers `Invalid download request.`), so the nightly dataset
+check, which probes by GET, can't cover it; Try it fetches it and checks it.
 
 ```python
 import csv, json, time, signor
@@ -578,6 +643,22 @@ EFFECTS = {
     "form complex": 0, "unknown": None,
 }
 DIRECT = {"t": True, "f": False, "": None}
+UNIPROT = r"(?:[OPQ][0-9][A-Z0-9]{3}[0-9]|[A-NR-Z][0-9](?:[A-Z][A-Z0-9]{2}[0-9]){1,2})"
+# Each (database, type) pair in the Oct2026 release and the id form it uses. 30 ChEBI ids are
+# spelled "ChEBI:" and 10 "ChEBI" ids are PubChem substance ids ("SID:"); both are kept as written.
+ID_FORMS = {
+    ("UNIPROT", "protein"): UNIPROT + r"(?:-(?:PRO_[0-9]{10}|[0-9]+))?",
+    ("SIGNOR", "complex"): r"SIGNOR-C[0-9]+", ("SIGNOR", "proteinfamily"): r"SIGNOR-PF[0-9]+",
+    ("SIGNOR", "phenotype"): r"SIGNOR-PH[0-9]+", ("SIGNOR", "stimulus"): r"SIGNOR-ST[0-9]+",
+    ("SIGNOR", "fusion protein"): r"SIGNOR-FP[0-9]+",
+    ("ChEBI", "smallmolecule"): r"(?:CHEBI|ChEBI):[0-9]+|SID:[0-9]+",
+    ("ChEBI", "chemical"): r"(?:CHEBI|ChEBI):[0-9]+|SID:[0-9]+",
+    ("PUBCHEM", "chemical"): r"CID:[0-9]+", ("PUBCHEM", "smallmolecule"): r"CID:[0-9]+",
+    ("RNAcentral", "mirna"): r"URS[0-9A-F]{10}_[0-9]+", ("RNAcentral", "ncrna"): r"URS[0-9A-F]{10}_[0-9]+",
+    ("DRUGBANK", "antibody"): r"DB[0-9]{5}",
+}
+MEMBER = UNIPROT + r"|SIGNOR-(?:C|PF)[0-9]+|CHEBI:[0-9]+"
+MIN_COMPLEXES, MIN_FAMILIES = 600, 80      # 692 and 92 on 2026-12-15
 
 
 class SignorError(Exception):
@@ -632,7 +713,7 @@ def references(field):
 
 def uniprot_parts(acc):
     """'P01189-PRO_0000024969' -> ('P01189', 'PRO_0000024969'); 'P17861-2' -> ('P17861', '2')."""
-    m = re.fullmatch(r"([A-Z0-9]{6,10})(?:-(PRO_[0-9]{10}|[0-9]+))?", acc, re.ASCII)
+    m = re.fullmatch("(" + UNIPROT + r")(?:-(PRO_[0-9]{10}|[0-9]+))?", acc, re.ASCII)
     if not m:
         raise SignorError(f"not a UniProt accession: {acc!r}")
     return m.group(1), m.group(2)
@@ -656,6 +737,12 @@ def _relations(text, width, header):
             raise SignorError(f"row {n}: unknown entity type {r['TYPEA']!r} / {r['TYPEB']!r}")
         if r["DATABASEA"] not in DATABASES or r["DATABASEB"] not in DATABASES:
             raise SignorError(f"row {n}: unknown database {r['DATABASEA']!r} / {r['DATABASEB']!r}")
+        for side in "AB":
+            form = ID_FORMS.get((r["DATABASE" + side], r["TYPE" + side]))
+            if form is None:
+                raise SignorError(f"row {n}: type {r['TYPE' + side]!r} with database {r['DATABASE' + side]!r}")
+            if not re.fullmatch(form, r["ID" + side], re.ASCII):
+                raise SignorError(f"row {n}: id {r['ID' + side]!r} is not a {r['DATABASE' + side]} {r['TYPE' + side]} id")
         if r["DIRECT"] not in DIRECT:
             raise SignorError(f"row {n}: DIRECT is {r['DIRECT']!r}")
         # Four Oct2026 ids end in a non-breaking space and name a different relation from the same
@@ -665,19 +752,24 @@ def _relations(text, width, header):
         if r["SIGNOR_ID"] in seen:
             raise SignorError(f"row {n}: relation {r['SIGNOR_ID']} repeated")
         seen.add(r["SIGNOR_ID"])
-        if not r["IDA"] or not r["IDB"]:
-            raise SignorError(f"row {n}: empty entity id")
         r["sign"] = sign(r["EFFECT"])
         r["direct"] = DIRECT[r["DIRECT"]]
         r["pmids"], r["other_refs"] = references(r["PMID"])
-        r["score"] = row[27] if width >= 28 else None
+        r["score"] = None
+        if width == 29:
+            try:
+                r["score"] = float(row[27])
+            except ValueError:
+                raise SignorError(f"row {n}: score {row[27]!r} is not a number") from None
+            if not 0 <= r["score"] <= 1:
+                raise SignorError(f"row {n}: score {r['score']} outside 0-1")
         out.append(r)
     return out
 
 
-def _check_release(data):
-    if len(data) != RELEASE["size"] or _sha256(data) != RELEASE["sha256"]:
-        raise SignorError(f"{RELEASE['name']} release: {len(data)} bytes, sha256 {_sha256(data)[:12]}"
+def _check_release(data, rel=RELEASE):
+    if len(data) != rel["size"] or _sha256(data) != rel["sha256"]:
+        raise SignorError(f"{rel['name']} release: {len(data)} bytes, sha256 {_sha256(data)[:12]}"
                           f" - not the pinned file (a corrupt download, or SIGNOR replaced it)")
 
 
@@ -686,12 +778,15 @@ def download_release(dest_dir="signor_data"):
     os.makedirs(dest_dir, exist_ok=True)
     path = os.path.join(dest_dir, f"SIGNOR_{RELEASE['name']}_release.txt")
     if os.path.exists(path):
+        with open(path, "rb") as fh:
+            data = fh.read()
         try:
-            with open(path, "rb") as fh:
-                _check_release(fh.read())
-            return path
+            _check_release(data)
         except SignorError:
-            pass                       # corrupt cache: fetch again; the good file is replaced only after verifying
+            data = None                # corrupt cache: fetch again; the file is replaced only after verifying
+        if data is not None:
+            _write_sidecar(path, data)
+            return path
     status, ctype, data = _get(RELEASE["url"])
     if status != 200 or not ctype.startswith("text/plain"):
         raise SignorError(f"release: HTTP {status}, {ctype}")
@@ -701,27 +796,43 @@ def download_release(dest_dir="signor_data"):
     try:
         with os.fdopen(fd, "wb") as fh:
             fh.write(data)
-        side = {"url": RELEASE["url"], "release": RELEASE["name"], "size": len(data),
-                "sha256": _sha256(data), "fetched": time.strftime("%Y-%m-%d")}
-        with open(tmp + ".json", "w") as fh:
-            json.dump(side, fh, indent=1)
         os.replace(tmp, path)
-        os.replace(tmp + ".json", path + ".json")
     finally:
-        for p in (tmp, tmp + ".json"):
-            if os.path.exists(p):
-                os.remove(p)
+        if os.path.exists(tmp):
+            os.remove(tmp)
+    _write_sidecar(path, data, fetched=True)
     return path
 
 
-def read_release(path):
+def _write_sidecar(path, data, fetched=False):
+    """(Re)write path.json from the verified bytes when it is missing, unreadable or different."""
+    want = {"url": RELEASE["url"], "release": RELEASE["name"], "size": len(data), "sha256": _sha256(data)}
+    try:
+        with open(path + ".json") as fh:
+            have = json.load(fh)
+        if not fetched and all(have.get(k) == v for k, v in want.items()):
+            return
+    except (OSError, ValueError):
+        pass
+    want["checked"] = time.strftime("%Y-%m-%d")
+    fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path) or ".", prefix=".part-")
+    try:
+        with os.fdopen(fd, "w") as fh:
+            json.dump(want, fh, indent=1)
+        os.replace(tmp, path + ".json")
+    finally:
+        if os.path.exists(tmp):
+            os.remove(tmp)
+
+
+def read_release(path, rel=RELEASE):
     """Verify and parse the pinned release from the same bytes. Returns a list of relation dicts."""
     with open(path, "rb") as fh:
         data = fh.read()
-    _check_release(data)
+    _check_release(data, rel)
     rels = _relations(data.decode("utf-8"), 27, HEADER)
-    if len(rels) != RELEASE["rows"]:
-        raise SignorError(f"{len(rels)} relations, pinned {RELEASE['rows']}")
+    if len(rels) != rel["rows"]:
+        raise SignorError(f"{len(rels)} relations, pinned {rel['rows']}")
     return rels
 
 
@@ -740,7 +851,7 @@ def live(entity):
     does not know and for one with no relations - it cannot tell you which.
     """
     if not re.fullmatch(r"[A-Za-z0-9:_\-.]+", entity, re.ASCII):
-        raise ValueError(f"unsafe id {entity!r}")
+        raise SignorError(f"not a SIGNOR entity id: {entity!r}")
     status, ctype, body = _get(f"{BASE}/getData.php?id={entity}")
     text = body.decode("utf-8")
     if status != 200 or not ctype.startswith("text/plain"):
@@ -770,7 +881,12 @@ def definitions():
             raise SignorError(f"complexes line {n}: {line[:80]!r}")
         if f[0] in defs:
             raise SignorError(f"complexes: {f[0]} repeated")
-        defs[f[0]] = {"name": f[1], "members": f[2].split(";"), "complex_portal": f[3] or None}
+        mem = [m.strip() for m in f[2].split(";")]
+        if not all(re.fullmatch(MEMBER, m, re.ASCII) for m in mem):
+            raise SignorError(f"complexes line {n}: members {f[2]!r}")
+        defs[f[0]] = {"name": f[1], "members": mem, "complex_portal": f[3] or None}
+    if len(defs) < MIN_COMPLEXES:
+        raise SignorError(f"complexes: {len(defs)} defined, expected at least {MIN_COMPLEXES}")
     status, ctype, body = _get(f"{BASE}/download_complexes.php", data=b"submit=Download+protein+family+data")
     rows = list(csv.reader(io.StringIO(body.decode("utf-8"), newline=""), delimiter=";", strict=True))
     if status != 200 or not rows or rows[0] != ["SIGNOR ID", "PROT. FAMILY NAME", "LIST OF ENTITIES"]:
@@ -781,7 +897,12 @@ def definitions():
             raise SignorError(f"families row {n}: {row}")
         if row[0] in defs:
             raise SignorError(f"families: {row[0]} repeated")
-        defs[row[0]] = {"name": row[1], "members": [m.strip() for m in row[2].split(",")], "complex_portal": None}
+        mem = [m.strip() for m in row[2].split(",")]
+        if not all(re.fullmatch(MEMBER, m, re.ASCII) for m in mem):
+            raise SignorError(f"families row {n}: members {row[2]!r}")
+        defs[row[0]] = {"name": row[1], "members": mem, "complex_portal": None}
+    if sum(k.startswith("SIGNOR-PF") for k in defs) < MIN_FAMILIES:
+        raise SignorError(f"families: fewer than {MIN_FAMILIES} defined")
     out["entities"] = defs
     return out
 
@@ -794,7 +915,7 @@ def members(entity, defs):
     return defs["entities"][entity]["members"]
 PY
 cat > tryit.py <<'PY'
-import io, os, shutil, sys
+import io, json, os, shutil, sys
 import signor as s
 
 
@@ -804,12 +925,15 @@ def check(cond, msg):
     print("ok  ", msg)
 
 
-def raises(exc, fn, msg):
+def raises(exc, fn, msg, text):
+    """Pass only if fn raises exc with text in its message; any other outcome is a failure."""
     try:
         fn()
-    except exc:
-        print("ok  ", msg)
-        return
+    except Exception as e:
+        if isinstance(e, exc) and text in str(e):
+            print("ok  ", msg)
+            return
+        sys.exit(f"FAIL: {msg} (got {type(e).__name__}: {e})")
     sys.exit("FAIL: " + msg + " (no " + exc.__name__ + ")")
 
 
@@ -841,14 +965,16 @@ for r in rels:
 check(signs == {1: 25267, -1: 14508, 0: 2869, None: 1083}, "signs: 25267 +, 14508 -, 2869 form complex, 1083 unknown")
 check(s.uniprot_parts("P01189-PRO_0000024969") == ("P01189", "PRO_0000024969") and s.uniprot_parts("P17861-2") == ("P17861", "2"),
       "UniProt chain and isoform suffixes are split, not dropped")
+raises(s.SignorError, lambda: s.uniprot_parts("ABCDEF"), "a string that is not a UniProt accession raises", "not a UniProt accession")
+pinned_akt1 = {r["SIGNOR_ID"] for r in s.edges(rels, "P31749")}
 
 # --- live: definitions and the API ----------------------------------------------------------
 defs = s.definitions()
 check({"P42345", "Q6R327"} <= set(s.members("SIGNOR-C2", defs)), "mTORC2 (SIGNOR-C2) contains MTOR and RICTOR")
 check(set(s.members("SIGNOR-PF1", defs)) == {"P27361", "P28482"}, "ERK1/2 (SIGNOR-PF1) is MAPK3 and MAPK1")
 now = s.live("P31749")
-check(len(now) >= 456 and "SIGNOR-245416" in {r["SIGNOR_ID"] for r in now} and all(r["score"] for r in now),
-      "live AKT1 has at least the release's 456 relations, each with a score")
+check(pinned_akt1 <= {r["SIGNOR_ID"] for r in now}, "live AKT1 still has every one of the release's 456 AKT1 relation ids")
+check(all(isinstance(r["score"], float) and 0 <= r["score"] <= 1 for r in now), "every live score is a number from 0 to 1")
 check(s.live("Q9ZZZ9") == [], "live: 'No result found.' for an id with no relations is []")
 
 # --- stubbed failures -----------------------------------------------------------------------
@@ -866,15 +992,24 @@ def row(**kw):
 
 
 check(len(s._relations(H + row(), 27, s.HEADER)) == 1, "stub: one well-formed row parses")
-raises(s.SignorError, lambda: s._relations(H.replace("EFFECT", "EFFECTS") + row(), 27, s.HEADER), "stub: a changed header raises")
-raises(s.SignorError, lambda: s._relations(H + row().replace("\tSIGNOR-1", ""), 27, s.HEADER), "stub: a short row raises")
-raises(s.SignorError, lambda: s._relations(H + row(EFFECT="up-regulates strongly"), 27, s.HEADER), "stub: an unlisted effect raises")
-raises(s.SignorError, lambda: s._relations(H + row(TYPEB="organelle"), 27, s.HEADER), "stub: an unknown entity type raises")
-raises(s.SignorError, lambda: s._relations(H + row(DATABASEB="ENSEMBL"), 27, s.HEADER), "stub: an unknown id database raises")
-raises(s.SignorError, lambda: s._relations(H + row(DIRECT="yes"), 27, s.HEADER), "stub: a DIRECT value other than t/f/empty raises")
-raises(s.SignorError, lambda: s._relations(H + row() + row(), 27, s.HEADER), "stub: a repeated relation id raises")
-raises(s.SignorError, lambda: s._relations(H + row(SIGNOR_ID="SIGNOR-1 "), 27, s.HEADER), "stub: a malformed relation id raises")
-raises(s.SignorError, lambda: s._relations(H + row(IDB=""), 27, s.HEADER), "stub: an empty entity id raises")
+raises(s.SignorError, lambda: s._relations(H.replace("EFFECT", "EFFECTS") + row(), 27, s.HEADER), "stub: a changed header raises", "unexpected header")
+raises(s.SignorError, lambda: s._relations(H + row().replace("\tSIGNOR-1", ""), 27, s.HEADER), "stub: a short row raises", "26 fields, expected 27")
+raises(s.SignorError, lambda: s._relations(H + row(EFFECT="up-regulates strongly"), 27, s.HEADER), "stub: an unlisted effect raises", "not in the pinned vocabulary")
+raises(s.SignorError, lambda: s._relations(H + row(TYPEB="organelle"), 27, s.HEADER), "stub: an unknown entity type raises", "unknown entity type")
+raises(s.SignorError, lambda: s._relations(H + row(DATABASEB="ENSEMBL"), 27, s.HEADER), "stub: an unknown id database raises", "unknown database")
+raises(s.SignorError, lambda: s._relations(H + row(DIRECT="yes"), 27, s.HEADER), "stub: a DIRECT value other than t/f/empty raises", "DIRECT is")
+raises(s.SignorError, lambda: s._relations(H + row() + row(), 27, s.HEADER), "stub: a repeated relation id raises", "repeated")
+raises(s.SignorError, lambda: s._relations(H + row(SIGNOR_ID="SIGNOR-1 "), 27, s.HEADER), "stub: a malformed relation id raises", "relation id")
+raises(s.SignorError, lambda: s._relations(H + row(IDB=""), 27, s.HEADER), "stub: an empty entity id raises", "is not a UNIPROT protein id")
+raises(s.SignorError, lambda: s._relations(H + row(IDA="SIGNOR-C2"), 27, s.HEADER), "stub: a SIGNOR id tagged as a UniProt protein raises", "is not a UNIPROT protein id")
+raises(s.SignorError, lambda: s._relations(H + row(IDB="CHEBI:abc", TYPEB="chemical", DATABASEB="ChEBI"), 27, s.HEADER), "stub: a malformed ChEBI id raises", "is not a ChEBI chemical id")
+raises(s.SignorError, lambda: s._relations(H + row(TYPEA="complex"), 27, s.HEADER), "stub: a type that doesn't belong to its database raises", "with database")
+with open("one.txt", "w", newline="") as fh:
+    fh.write(H + row())
+blob1 = open("one.txt", "rb").read()
+import hashlib
+fake = {"name": "fixture", "size": len(blob1), "sha256": hashlib.sha256(blob1).hexdigest(), "rows": 2}
+raises(s.SignorError, lambda: s.read_release("one.txt", fake), "stub: a verified file with the wrong row count raises", "1 relations, pinned 2")
 check(s.sign("form complex") == 0 and s.sign("unknown") is None and s.sign("up-regulates quantity by expression") == 1,
       "form complex is 0, unknown is None, never + or -")
 
@@ -890,22 +1025,40 @@ try:
     serve(200, "text/plain;charset=UTF-8", "No result found.")
     check(s.live("P31749") == [], "stub: the exact 'No result found.' reply is []")
     serve(200, "text/plain;charset=UTF-8", "<br />\n<b>Fatal error</b>:  Uncaught TypeError\n")
-    raises(s.SignorError, lambda: s.live("P31749"), "stub: a PHP error page sent as 200 raises")
+    raises(s.SignorError, lambda: s.live("P31749"), "stub: a PHP error page sent as 200 raises", "fields, expected 29")
     serve(200, "text/html; charset=UTF-8", live_row)
-    raises(s.SignorError, lambda: s.live("P31749"), "stub: an HTML content type raises")
+    raises(s.SignorError, lambda: s.live("P31749"), "stub: an HTML content type raises", "getData: HTTP 200, text/html")
     serve(200, "text/plain;charset=UTF-8", live_row)
     check(len(s.live("P31749")) == 1, "stub: a well-formed live row parses")
-    raises(s.SignorError, lambda: s.live("P04637"), "stub: a live row not involving the requested id raises")
+    raises(s.SignorError, lambda: s.live("P04637"), "stub: a live row not involving the requested id raises", "relations not involving it")
     serve(200, "text/plain;charset=UTF-8", "\t".join(good[:26] + ["SIGNOR-1", "0.5"]) + "\n")
-    raises(s.SignorError, lambda: s.live("P31749"), "stub: a live row of the wrong width raises")
+    raises(s.SignorError, lambda: s.live("P31749"), "stub: a live row of the wrong width raises", "28 fields, expected 29")
     serve(200, "text/plain;charset=UTF-8", "\t".join(good[:26] + ["SIGNOR-1", "0.5", "extra"]) + "\n")
-    raises(s.SignorError, lambda: s.live("P31749"), "stub: a non-empty 29th live field raises")
+    raises(s.SignorError, lambda: s.live("P31749"), "stub: a non-empty 29th live field raises", "unexpected 29th field")
+    serve(200, "text/plain;charset=UTF-8", live_row.replace("0.5", "garbage"))
+    raises(s.SignorError, lambda: s.live("P31749"), "stub: a live score that is not a number raises", "is not a number")
+    serve(200, "text/plain;charset=UTF-8", live_row.replace("0.5", "1.5"))
+    raises(s.SignorError, lambda: s.live("P31749"), "stub: a live score above 1 raises", "outside 0-1")
+    raises(s.SignorError, lambda: s.live("P31749&organism=1"), "an id carrying query text is refused before any request", "not a SIGNOR entity id")
     serve(200, "text/plain;charset=UTF-8", live_row.rstrip("\n"))
-    raises(s.SignorError, lambda: s.live("P31749"), "stub: a live reply cut before its final newline raises")
+    raises(s.SignorError, lambda: s.live("P31749"), "stub: a live reply cut before its final newline raises", "not a relation table")
     fam = '"SIGNOR ID";"PROT. FAMILY NAME";"LIST OF ENTITIES"\nSIGNOR-PF1;ERK1/2;"P27361,  P28482"\n'
     s._get = lambda url, data=None, **k: (200, "text/plain", ("SIGNOR_ID\tNAME\tMEMBERS\nSIGNOR-C1\tNFY\tP23511\n" if "Complex" in url else fam).encode())
-    raises(s.SignorError, s.definitions, "stub: a complex file with a changed header raises")
-    raises(s.Undefined, lambda: s.members("SIGNOR-C653", {"entities": {}}), "stub: an undefined complex raises Undefined")
+    raises(s.SignorError, s.definitions, "stub: a complex file with a changed header raises", "complexes: unexpected reply")
+    raises(s.Undefined, lambda: s.members("SIGNOR-C653", {"entities": {}}), "stub: an undefined complex raises Undefined", "not in the current")
+    cxh = "SIGNOR_ID\tCOMPLEX_NAME\tMEMBERS\tCOMPLEX_PORTAL_ID\tDESCRIPTION\n"
+    many = cxh + "".join(f"SIGNOR-C{i}\tX\tP31749;P49841\n" for i in range(1, 701))
+    famh = '"SIGNOR ID";"PROT. FAMILY NAME";"LIST OF ENTITIES"\n'
+    def two(cx, fm):
+        s._get = lambda url, data=None, **k: (200, "text/plain", (cx if "Complex" in url else fm).encode())
+    two(cxh, fam)
+    raises(s.SignorError, s.definitions, "stub: a header-only complex file raises (never an empty catalogue)", "complexes: 0 defined")
+    two(many, famh)
+    raises(s.SignorError, s.definitions, "stub: a header-only family file raises", "families: fewer than")
+    two(cxh + "SIGNOR-C1\tNFY\t;\n", fam)
+    raises(s.SignorError, s.definitions, "stub: a complex with empty member ids raises", "members")
+    two(many, famh + 'SIGNOR-PF1;ERK1/2;","\n')
+    raises(s.SignorError, s.definitions, "stub: a family with empty member ids raises", "members")
 
     # downloads: a corrupt cache is replaced only by a verified copy
     os.makedirs("cache", exist_ok=True)
@@ -915,13 +1068,22 @@ try:
     corrupt, other = blob[:i] + b"we" + blob[i + 2:], blob[:i] + b"WE" + blob[i + 2:]
     with open(cpath, "wb") as fh:
         fh.write(corrupt)
-    raises(s.SignorError, lambda: s.read_release(cpath), "stub: read_release refuses a same-size edit that still parses")
+    raises(s.SignorError, lambda: s.read_release(cpath), "stub: read_release refuses a same-size edit that still parses", "not the pinned file")
     serve(200, "text/plain", other)
-    raises(s.SignorError, lambda: s.download_release("cache"), "stub: a same-size download with the wrong sha256 raises")
+    raises(s.SignorError, lambda: s.download_release("cache"), "stub: a same-size download with the wrong sha256 raises", "not the pinned file")
     check(open(cpath, "rb").read() == corrupt and not [f for f in os.listdir("cache") if f.startswith(".part")],
           "stub: a rejected download leaves the cache untouched and no temp files")
     serve(200, "text/plain", blob)
     check(s.download_release("cache") == cpath and open(cpath, "rb").read() == blob, "stub: a corrupt cache is replaced by a verified download")
+    # a verified cache with no sidecar gets one, without fetching again
+    os.makedirs("side", exist_ok=True)
+    shutil.copy(path, os.path.join("side", os.path.basename(path)))
+    def no_fetch(*a, **k):
+        raise RuntimeError("fetched")
+    s._get = no_fetch
+    sp = s.download_release("side") + ".json"
+    check(os.path.exists(sp) and json.load(open(sp))["sha256"] == s.RELEASE["sha256"],
+          "stub: a verified cache with no sidecar gets its sidecar rebuilt, with no download")
 finally:
     s._get = real
 
@@ -941,18 +1103,20 @@ import urllib.request
 real_open = urllib.request.urlopen
 urllib.request.urlopen = lambda req, timeout=None: Fake(b"x" * 50)
 try:
-    raises(s.SignorError, lambda: s._get("https://signor.uniroma2.it/x", tries=1), "stub: a short body (50 of 100 bytes) raises")
+    raises(s.SignorError, lambda: s._get("https://signor.uniroma2.it/x", tries=1), "stub: a short body (50 of 100 bytes) raises", "short body")
 finally:
     urllib.request.urlopen = real_open
-shutil.rmtree("cache")
+shutil.rmtree("cache"); shutil.rmtree("side"); os.remove("one.txt")
 print("all checks passed")
 PY
 python3 tryit.py
 ```
 
-The last line printed is `all checks passed`. Deleting any one of the helper's 20 checks (the
-header, field counts, vocabularies, id forms, the pins, the live-reply checks, the definition
-header, `Undefined` and the short-body check) makes Try it fail; this was tested on 2026-12-15.
+The last line printed is `all checks passed`. Deleting any one of the helper's 30 checks (the
+header, field counts, vocabularies, id forms by database and type, the pins and row count, the
+sidecar, the live-reply and score checks, the definition header, members and minimum counts,
+`Undefined` and the short-body check) makes Try it fail at an assertion naming that check, not
+by crashing; this was tested on 2026-12-15.
 
 ## Sources
 
