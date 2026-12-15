@@ -13,10 +13,9 @@ datasets: [https://www.ebi.ac.uk/biostudies/api/v1/studies/E-MTAB-17485, https:/
 allowed-tools: Read, Write, Edit, Bash
 verified:
   date: 2026-12-14
-  against: BioStudies API v1 / ENA Portal API / Python 3.13.18 standard library only / curl 8.5.0 / every fenced block re-run 2026-12-14 and Try it re-run cold in a fresh empty directory
-  executed: 6
-  unverified: 1
-  unverified_reason: the MAGE-TAB and raw-reads block needs the ENA Portal API, which timed out or reset on four consecutive attempts from this run while the BioStudies half of the same block reproduced exactly. Both ENA studies it relies on are also exercised by Try it, which did run. Re-run it from a host with a stable path to the ENA Portal API.
+  against: BioStudies API v1 / ENA Portal API / Python 3.14.6 standard library only / curl 8.7.1 / every fenced block re-run 2026-12-14 in a fresh empty directory, including the MAGE-TAB block against all three ENA studies (ERP203237, ERP203682, ERP000486), which Try it also exercises
+  executed: 7
+  unverified: 0
   uncounted_reason: one SKILL.md block continues the section-tree block before it — it reuses that block's study object and does not run standalone
   records: 20 accessions across ArrayExpress, BioImages, BioImages-EMPIAR, JCB,
     SourceData, BioModels, EuropePMC and uncollected S-BSST deposits
@@ -140,6 +139,10 @@ def fetch_study(accession, timeout=45):
             raise LookupError(
                 f"{accession}: not found, not yet released, withdrawn — "
                 "or wrong case, the lookup is case-sensitive") from None
+        if e.code == 403:
+            # A suppressed record (S-BIAD1499 is one) answers 403, not 404.
+            raise LookupError(f"{accession}: record exists but is not accessible "
+                              "(HTTP 403, suppressed)") from None
         raise
 
 
@@ -359,8 +362,9 @@ def search(query, scope=None, page=1, page_size=100, **params):
     twice and reports that they agree without ever sending the parameter.
     """
     prefix = f"/{scope}" if scope else ""
-    qs = urllib.parse.urlencode({"query": query, "page": page,
-                                 "pageSize": min(page_size, 1000), **params})
+    params.pop("pageSize", None)          # the clamp below is the only page size
+    qs = urllib.parse.urlencode({"query": query, **params, "page": page,
+                                 "pageSize": min(page_size, 1000)})
     with urllib.request.urlopen(f"{API}{prefix}/search?{qs}", timeout=90) as r:
         return json.loads(r.read())
 
@@ -373,14 +377,28 @@ def search_all(query, scope=None, limit=None, **params):
     caller reports 20,000 records as the whole of an 81,201-record collection.
     Search itself has no deep-page cap — page 3,303 of EuropePMC works.
     """
-    out, page = [], 1
+    out, seen, page, total, exact = [], set(), 1, None, False
     while True:
-        hits = search(query, scope, page=page, page_size=1000, **params)["hits"]
+        d = search(query, scope, page=page, page_size=1000, **params)
+        if total is None:
+            total, exact = d["totalHits"], d["isTotalHitsExact"]
+        hits = d["hits"]
         if not hits:
+            if exact and len(out) != total:
+                raise RuntimeError(f"{query!r}: pages ended at {len(out)} of an "
+                                   f"exact {total}")
             return out, True
-        out += hits
+        for h in hits:
+            if h["accession"] in seen:
+                raise RuntimeError(f"{query!r}: {h['accession']} served twice")
+            seen.add(h["accession"])
+            out.append(h)
         if limit and len(out) >= limit:
             return out[:limit], False
+        if exact and len(out) >= total:
+            if len(out) > total:
+                raise RuntimeError(f"{query!r}: {len(out)} hits against an exact {total}")
+            return out, True
         page += 1
 
 
@@ -463,9 +481,28 @@ for h in search("lymphatic", scope="arrayexpress", page_size=3,
 
 print()
 print("a GEO series number resolves to its ArrayExpress import, if there was one")
+
+
+def geo_import(gse):
+    """Free text matches any record that mentions the GSE. An import is the
+    E-GEOD record whose own GEO-typed link names that series, nothing looser."""
+    acc = "E-GEOD-" + gse.removeprefix("GSE")
+    d = search(f"accession:{acc}", scope="arrayexpress", page_size=2)
+    if d["totalHits"] == 0:
+        return None
+    with urllib.request.urlopen(f"{API}/studies/{acc}", timeout=60) as r:
+        rec = json.loads(r.read())
+    links = []
+    for item in rec["section"].get("links") or []:
+        links.extend(item if isinstance(item, list) else [item])
+    geo = {l.get("url") for l in links
+           if any(a["name"] == "Type" and a["value"] == "GEO"
+                  for a in l.get("attributes") or [])}
+    return acc if gse in geo else None
+
+
 for gse in ("GSE16908", "GSE115989", "GSE250000"):
-    h = search(gse, scope="arrayexpress", page_size=2)["hits"]
-    print(f"  {gse:12} -> {[x['accession'] for x in h] or 'not imported'}")
+    print(f"  {gse:12} -> {geo_import(gse) or 'not imported'}")
 ```
 
 Printed 2026-12-14:
@@ -520,8 +557,8 @@ newest first
   E-MTAB-16797   2026-09-28  files=2   links=1   Single-cell RNA sequencing data of zebrafish l
 
 a GEO series number resolves to its ArrayExpress import, if there was one
-  GSE16908     -> ['E-GEOD-16908']
-  GSE115989    -> ['E-GEOD-115989']
+  GSE16908     -> E-GEOD-16908
+  GSE115989    -> E-GEOD-115989
   GSE250000    -> not imported
 ```
 
@@ -630,9 +667,10 @@ submission, is a compendium whose own record enumerates GSM and GSE accessions
 accessions that carry no `E-GEOD-` marking. Treat `NOT accession:E-GEOD*` as "not
 imported wholesale from GEO", and check the record itself before telling anyone a
 specific study is absent from GEO. `accession:E-MTAB* AND <your terms>` is the query for
-what GEO does not have *and is still receiving* — 32 records for `lymphatic`, against 97
-for the `E-GEOD-*` imports — while `*:* NOT accession:E-GEOD*` is the query for the whole
-of it. Note the `*:*`: a bare `NOT accession:E-GEOD*` returns **zero**, because the parser
+direct submissions that are still arriving — 32 records for `lymphatic`, against 97 for
+the `E-GEOD-*` imports — and the closest this archive comes to "not in GEO", with the
+`E-MTAB-62` caveat above, while `*:* NOT accession:E-GEOD*` is the query for everything
+not imported wholesale. Note the `*:*`: a bare `NOT accession:E-GEOD*` returns **zero**, because the parser
 needs a positive clause to subtract from and does not say so. The older families are
 microarray-era and small, which is why they are easy to forget and also why forgetting
 them costs little for recent work.
@@ -646,7 +684,7 @@ collections, its count equalled `/info`'s `files` every time. Four defaults arou
 will silently lose data.
 
 ```python
-import json, urllib.request
+import json, urllib.error, urllib.request
 
 API = "https://www.ebi.ac.uk/biostudies/api/v1"
 PAGE = 1000                       # hard cap; limit=2000 returns zero items, not an error
@@ -659,9 +697,16 @@ def file_page(accession, offset=0, limit=PAGE, timeout=120):
 
 
 def study_info(accession, timeout=60):
-    """`/info` answers 200 with `{}` for an accession that does not exist."""
-    with urllib.request.urlopen(f"{API}/studies/{accession}/info", timeout=timeout) as r:
-        info = json.loads(r.read())
+    """`/info` answers 200 with `{}` for an accession that does not exist, and 403
+    for a suppressed record. Both are a LookupError, never a raw HTTPError."""
+    try:
+        with urllib.request.urlopen(f"{API}/studies/{accession}/info",
+                                    timeout=timeout) as r:
+            info = json.loads(r.read())
+    except urllib.error.HTTPError as e:
+        if e.code in (403, 404):
+            raise LookupError(f"{accession}: /info answered HTTP {e.code}") from None
+        raise
     if "files" not in info:
         raise LookupError(f"{accession}: no such released study — /info returned {{}}")
     return info
@@ -682,18 +727,22 @@ def file_list(accession, cap=None):
     loop one page short of the end.
     """
     total = study_info(accession)["files"]
+    want = min(total, cap) if cap is not None else total
     items, seen, offset = [], set(), 0
-    while len(items) < (min(total, cap) if cap else total):
+    while len(items) < want:
         page = file_page(accession, offset=offset)["items"]
         offset += PAGE
-        fresh = [i for i in page if i["path"] not in seen]
-        if not fresh:
-            break
-        seen.update(i["path"] for i in fresh)
-        items += fresh
-    if cap is None and len(items) != total:
-        raise RuntimeError(f"{accession}: listed {len(items)} of {total} declared")
-    return items, total
+        added = 0
+        for i in page:                      # dedupe item by item, before counting
+            if i["path"] in seen:
+                continue
+            seen.add(i["path"])
+            items.append(i)
+            added += 1
+        if not added:
+            raise RuntimeError(f"{accession}: listing ended at {len(items)} of "
+                               f"{want} wanted ({total} declared)")
+    return items[:want], total
 
 
 print("the default is 25 items — always check pagination.total")
@@ -798,9 +847,10 @@ S-BIAD4        info.files=19988  listed=19988/19988  1.78 GB  zipped-folder entr
   file and that pager issues roughly a thousand requests before stopping. Terminate on
   `pagination.total`, and dedupe on `path`.
 - **A suppressed record answers 403 on `/studies` and `/info` while `/files` still answers
-  200.** `S-BIAD1499` is one. The helpers special-case 404 only, so a 403 propagates as a
-  raw `HTTPError` and kills a loop over a list of accessions instead of raising the
-  `LookupError` the rest of the skill promises. Catch both.
+  200.** `S-BIAD1499` is one, answering `{"errorMessage":"Study not accessible"}`. A helper
+  that special-cases 404 alone lets the 403 propagate as a raw `HTTPError` and kill a loop
+  over a list of accessions; the helpers here map both to `LookupError`, and so should
+  yours.
 - **`isDirectory: "true"` is a zipped folder, and it is often the whole deposit.** It
   carries a real `Size` and is usually fetchable. Sampled across 60 BioImages and S-BSST
   studies, three had such entries — `S-BIAD1500`, `S-BSST1197`, `S-BSST225` — and in each
@@ -830,8 +880,13 @@ MAX_BYTES = 500_000_000            # per file; raise deliberately, not by accide
 
 
 def get_json(url, timeout=120):
-    with urllib.request.urlopen(url, timeout=timeout) as r:
-        return json.loads(r.read())
+    try:
+        with urllib.request.urlopen(url, timeout=timeout) as r:
+            return json.loads(r.read())
+    except urllib.error.HTTPError as e:
+        if e.code in (403, 404):            # 403 is a suppressed record
+            raise LookupError(f"HTTP {e.code} on {url}") from None
+        raise
 
 
 def study_info(accession):
@@ -854,13 +909,16 @@ def all_files(accession):
         page = get_json(f"{API}/studies/{accession}/files"
                         f"?limit=1000&offset={offset}")["items"]
         offset += 1000
-        fresh = [i for i in page if i["path"] not in seen]
-        if not fresh:
-            break
-        seen.update(i["path"] for i in fresh)
-        items += fresh
-    if len(items) != total:
-        raise RuntimeError(f"{accession}: listed {len(items)} of {total} declared")
+        added = 0
+        for i in page:                      # dedupe item by item, before counting
+            if i["path"] in seen:
+                continue
+            seen.add(i["path"])
+            items.append(i)
+            added += 1
+        if not added:
+            raise RuntimeError(f"{accession}: listing ended at {len(items)} of "
+                               f"{total} declared")
     return items
 
 
@@ -896,6 +954,8 @@ def harvest(ACC, OUT=None):
     OUT = OUT or f"Data/biostudies/{ACC}"
     os.makedirs(OUT, exist_ok=True)
     study = get_json(f"{API}/studies/{ACC}")
+    if study.get("accno") != ACC:
+        raise RuntimeError(f"asked for {ACC}, the record says {study.get('accno')!r}")
     info = study_info(ACC)
 
     manifest, skipped, failed = [], [], []
@@ -1072,11 +1132,23 @@ def cols_like(row, prefix):
     return [c for c in row if key(c).startswith(key(prefix))]
 
 
+def tsv_body(url, must_start, timeout=90):
+    """An HTML error page served with 200 is not "an empty table". Refuse anything
+    that is not a tab-separated body whose header starts with the expected column."""
+    with urllib.request.urlopen(url, timeout=timeout) as r:
+        ctype = r.headers.get("Content-Type", "")
+        body = r.read().decode("utf-8", "replace")
+    first = body.split("\n", 1)[0]
+    if "html" in ctype.lower() or not first.startswith(must_start):
+        raise RuntimeError(f"{url}: not the expected TSV "
+                           f"(Content-Type {ctype!r}, header {first[:40]!r})")
+    return body
+
+
 def sdrf(acc):
     url = f"{BS}/files/{acc}/{urllib.parse.quote(acc)}.sdrf.txt"
-    with urllib.request.urlopen(url, timeout=90) as r:
-        return list(csv.DictReader(r.read().decode("utf-8", "replace").splitlines(),
-                                   delimiter="\t"))
+    body = tsv_body(url, "Source Name")
+    return list(csv.DictReader(body.splitlines(), delimiter="\t"))
 
 
 def ena_link(acc):
@@ -1096,8 +1168,7 @@ def ena_runs(study_acc):
     fields = ("run_accession,sample_title,library_layout,read_count,"
               "fastq_ftp,fastq_bytes,fastq_md5,submitted_ftp,submitted_bytes")
     url = f"{ENA}?accession={study_acc}&result=read_run&format=tsv&fields={fields}"
-    with urllib.request.urlopen(url, timeout=90) as r:
-        tsv = r.read().decode()
+    tsv = tsv_body(url, "run_accession")
     # ENA does not promise a row order — sort, or "the first run" moves between calls.
     return sorted(csv.DictReader(tsv.splitlines(), delimiter="\t"),
                   key=lambda x: x["run_accession"])
@@ -1125,12 +1196,15 @@ for ACC in ("E-MTAB-17485", "E-MTAB-17510", "E-ERAD-0", "E-GEOD-129166"):
     print(f"  organism col   {org_col!r}")
     print(f"  factor columns {[c for c in factors]}")
     print(f"  runs in SDRF   {len(runs)}"
-          + ("" if run_col else "   <- array study: no sequencing runs at all"))
+          + ("" if run_col else "   <- no run column in the SDRF; check the ENA link"))
 
     study = ena_link(ACC)
     if not study:
         arr = col(rows[0], "Array Design REF")
-        print(f"  no ENA link — hybridisations, not runs; array {rows[0].get(arr)}\n")
+        verdict = ("no run column and no ENA link — hybridisations, not runs; "
+                   f"array {rows[0].get(arr)}") if not run_col else \
+                  "runs named in the SDRF but no ENA link in the record"
+        print(f"  {verdict}\n")
         continue
 
     got = ena_runs(study)
@@ -1149,7 +1223,7 @@ for ACC in ("E-MTAB-17485", "E-MTAB-17510", "E-ERAD-0", "E-GEOD-129166"):
     print(f"    {total / 1e9:.1f} GB across {len(got)} runs\n")
 ```
 
-Printed 2026-08-19:
+Printed 2026-08-19, and re-run 2026-12-14 with the same counts:
 
 ```
 E-MTAB-17485  24 SDRF rows
@@ -1185,8 +1259,8 @@ E-GEOD-129166  212 SDRF rows
   run column     None
   organism col   'Characteristics[organism]'
   factor columns ['Factor Value[organism part]', 'Factor Value[clinical information]', 'Factor Value[clinical history]']
-  runs in SDRF   0   <- array study: no sequencing runs at all
-  no ENA link — hybridisations, not runs; array A-AFFY-44
+  runs in SDRF   0   <- no run column in the SDRF; check the ENA link
+  no run column and no ENA link — hybridisations, not runs; array A-AFFY-44
 ```
 
 Five things this establishes. The first four are why the four accessions are there:
@@ -1412,13 +1486,23 @@ first = j(f"{API}/studies/S-BIAD1069/files?limit=1000&offset=0")["items"]
 assert j(f"{API}/studies/S-BIAD1069/files?limit=1000&offset=999")["items"] == first
 
 # 10. MAGE-TAB column names are not stable, and most of ArrayExpress has no runs.
-def sdrf(acc):
-    url = f"https://www.ebi.ac.uk/biostudies/files/{acc}/{acc}.sdrf.txt"
+#     An HTML page served with 200 must not read as a table with no run column, so
+#     both TSV fetches check the content type and the first header cell.
+def tsv(url, must_start, timeout=120):
     def once():
-        with urllib.request.urlopen(url, timeout=90) as r:
-            return list(csv.DictReader(r.read().decode("utf-8", "replace").splitlines(),
-                                       delimiter="\t"))
+        with urllib.request.urlopen(url, timeout=timeout) as r:
+            ctype = r.headers.get("Content-Type", "")
+            body = r.read().decode("utf-8", "replace")
+        first = body.split("\n", 1)[0]
+        assert "html" not in ctype.lower() and first.startswith(must_start), \
+            f"{url}: not the expected TSV ({ctype!r}, {first[:40]!r})"
+        return list(csv.DictReader(body.splitlines(), delimiter="\t"))
     return retry(once)
+
+
+def sdrf(acc):
+    return tsv(f"https://www.ebi.ac.uk/biostudies/files/{acc}/{acc}.sdrf.txt",
+               "Source Name")
 
 erad, geod = sdrf("E-ERAD-0")[0], sdrf("E-GEOD-129166")[0]
 assert "Comment[ENA_RUN]" not in erad and "Comment [ENA_RUN]" in erad
@@ -1430,28 +1514,42 @@ assert any(key(c) == key("Comment[ENA_RUN]") for c in sdrf(ACC)[0])
 #     the bytes are only under submitted_*. int("") kills a byte budget.
 ENA = "https://www.ebi.ac.uk/ena/portal/api/filereport"
 def runs(study_acc):
-    url = (f"{ENA}?accession={study_acc}&result=read_run&format=tsv&fields="
-           "run_accession,fastq_bytes,submitted_bytes")
-    def once():
-        with urllib.request.urlopen(url, timeout=120) as r:
-            return list(csv.DictReader(r.read().decode().splitlines(), delimiter="\t"))
-    return retry(once)
+    return tsv(f"{ENA}?accession={study_acc}&result=read_run&format=tsv&fields="
+               "run_accession,fastq_bytes,submitted_bytes", "run_accession")
 
+human = runs("ERP203237")                  # E-MTAB-17485's own ENA study
+assert human and all(r["fastq_bytes"] for r in human), "ERP203237 lost its fastq_*"
+assert {r["run_accession"] for r in human} == {
+    r[c] for r in sdrf(ACC) for c in r if key(c) == key("Comment[ENA_RUN]")}, \
+    "SDRF runs and ENA runs disagree for E-MTAB-17485"
 mouse = runs("ERP203682")
 assert mouse and all(not r["fastq_bytes"] for r in mouse), "fastq_* filled in upstream"
 assert all(r["submitted_bytes"] for r in mouse)
 assert runs("ERP000486") == [], "ENA: 200 and a header row is an empty result"
 
 # 12. Collections nest. /bioimages is a strict superset of the S-BIAD deposits.
-def hits(q, coll="arrayexpress"):
-    got, page = [], 1
+def collect(q, prefix="", **extra):
+    """Page a search to its end. A repeated accession fails, and when the first
+    page says the total is exact, the collected set must be exactly that size."""
+    got, page, first = set(), 1, None
     while True:
-        qs = urllib.parse.urlencode({"query": q, "pageSize": 1000, "page": page})
-        d = j(f"{API}/{coll}/search?{qs}")
+        qs = urllib.parse.urlencode({"query": q, "pageSize": 1000, "page": page, **extra})
+        d = j(f"{API}{prefix}/search?{qs}")
+        first = first or d
         if not d["hits"]:
-            return d, {h["accession"] for h in got}
-        got += d["hits"]
+            break
+        for h in d["hits"]:
+            assert h["accession"] not in got, f"{q!r}: {h['accession']} served twice"
+            got.add(h["accession"])
         page += 1
+    if first["isTotalHitsExact"]:
+        assert len(got) == first["totalHits"], \
+            f"{q!r}: collected {len(got)} of an exact {first['totalHits']}"
+    return first, got
+
+
+def hits(q, coll="arrayexpress"):
+    return collect(q, f"/{coll}")
 
 def total(q, coll):
     d = j(f"{API}/{coll}/search?" + urllib.parse.urlencode({"query": q, "pageSize": 1}))
@@ -1481,33 +1579,36 @@ assert s_bad == set()
 #     own path argument is also called `collection` sends the path form twice and
 #     reports agreement it never measured. Page both, and keep a positive control
 #     so "the parameter is being ignored" cannot read as "the two forms agree".
-def page_set(q, prefix="", **extra):
-    got, page = set(), 1
-    while True:
-        qs = urllib.parse.urlencode({"query": q, "pageSize": 1000, "page": page, **extra})
-        d = j(f"{API}{prefix}/search?{qs}")
-        if not d["hits"]:
-            return got
-        got |= {h["accession"] for h in d["hits"]}
-        page += 1
-
 def est(q, prefix="", **extra):
     qs = urllib.parse.urlencode({"query": q, "pageSize": 1, **extra})
     return j(f"{API}{prefix}/search?{qs}")["totalHits"]
 
-by_param = page_set("cardiac lymphatic", collection="ArrayExpress")
+_, by_param = collect("cardiac lymphatic", collection="ArrayExpress")
 assert by_param == s_or, "the path prefix and ?collection= no longer return the same set"
-assert est("cardiac AND lymphatic", collection="not-a-collection") == 0, \
+bogus, s_bogus = collect("cardiac AND lymphatic", collection="not-a-collection")
+assert s_bogus == set() and bogus["isTotalHitsExact"], \
     "?collection= stopped scoping — a nonsense value should return zero"
-assert est("cardiac AND lymphatic") > est("cardiac AND lymphatic", collection="ArrayExpress"), \
-    "?collection= is not narrowing the whole archive"
+# The unscoped control compares SETS, not estimates: an estimate can sit lower for
+# the larger set, which is how an estimate comparison passes or fails by accident.
+_, s_all = collect("cardiac AND lymphatic")
+_, s_param_and = collect("cardiac AND lymphatic", collection="ArrayExpress")
+assert s_param_and < s_all, "?collection= is not narrowing the whole archive"
 est_path, est_param = est("cardiac lymphatic", "/arrayexpress"), est("cardiac lymphatic", collection="ArrayExpress")
 
 # 16. The documented download route serves bytes, and the declared `Size` is what
 #     checks it. S-BSST717's only file has a comma and accents in its path, which is
 #     the case that broke once already, so fetch that one. Either route satisfies the
 #     invariant; which one answered is an observation, not a requirement.
-pdf = j(f"{API}/studies/S-BSST717/files?limit=10")["items"][0]
+PDF_NAME = ("PEREIRA, Ricardo Aparecido. Efeitos do tratamento do extrato metanólico "
+            "de Baccharis dracunculifolia sobre alterações bioquímicas e histológicas "
+            "de um modelo animal de diabetes..pdf")
+rec = j(f"{API}/studies/S-BSST717")
+assert rec["accno"] == "S-BSST717", rec.get("accno")
+assert attrs(rec)["Title"][0].startswith("Efeitos do tratamento do extrato metanólico")
+listing = j(f"{API}/studies/S-BSST717/files?limit=10")["items"]
+pdf = [i for i in listing if i["path"] == PDF_NAME and i.get("file_owner") == "S-BSST717"]
+assert len(pdf) == 1, f"the accented PDF is not listed once under S-BSST717: {listing}"
+pdf = pdf[0]
 quoted = urllib.parse.quote(pdf["path"])
 mirror = j(f"{API}/studies/S-BSST717/info")["httpLink"]
 served, got = None, None
@@ -1519,10 +1620,13 @@ with tempfile.TemporaryDirectory() as tmp:
             retry(lambda u=url: urllib.request.urlretrieve(u, dest))
         except OSError:
             continue                          # including a 404 on this route
+        with open(dest, "rb") as fh:
+            magic = fh.read(5)
         served, got = label, os.path.getsize(dest)
         break
 assert served, "neither route served S-BSST717 — suspect the network before the skill"
 assert got == pdf["Size"], f"fetched {got} B against a declared {pdf['Size']} B"
+assert magic == b"%PDF-", f"the fetched bytes are not a PDF: {magic!r}"
 
 print("accession      :", study["accno"], "| envelope keys:", sorted(study))
 print("collection     :", attrs(study)["AttachTo"][0])
@@ -1547,6 +1651,7 @@ print("E-GEOD-129166 run column     : absent — array study, no ENA link")
 print("ERP203682 fastq_bytes        :", {r["fastq_bytes"] for r in mouse},
       "-> reads only under submitted_*")
 print("ERP000486 runs               :", len(runs("ERP000486")), "(200, header row only)")
+print("ERP203237 runs               :", len(human), "fastq_* filled, matching the SDRF")
 print()
 print("bioimages scope              :", bioimages, "=", biad, "S-BIAD +", empiar,
       "EMPIAR +", total("*:*", "JCB"), "JCB + others")
@@ -1608,17 +1713,25 @@ passes. They are assertions so the simplification cannot come back:
   the prefix.
 - **ENA's `fastq_*` columns are empty when the submission was never normalised**
   (`ERP203682`), and an ENA link in the record does not mean ENA has runs (`ERP000486`
-  answers 200 with a header row and nothing else).
+  answers 200 with a header row and nothing else). `ERP203237`, `E-MTAB-17485`'s own
+  study, is the positive control: its runs carry `fastq_*` and match the SDRF's run
+  column exactly.
+- **An HTML page is never read as a table.** Both TSV fetches check the content type
+  and the first header cell (`Source Name` for an SDRF, `run_accession` for ENA), so an
+  error page served with 200 fails instead of reading as "no run column" or "no runs".
 - **Collections nest.** `/bioimages` is a strict superset of the `S-BIAD*` deposits, and
   the `EMPIAR-*` sub-collection alone outnumbers them.
 - **The path prefix and `?collection=` select the same set.** Paged to exhaustion they
-  agree exactly, while a nonsense `?collection=` value returns zero and the unscoped
-  archive returns strictly more — the two controls that keep "the parameter is ignored"
+  agree exactly — every pager refuses a repeated accession and, when the first page
+  calls its total exact, must collect exactly that many — while a nonsense `?collection=`
+  value returns zero and the unscoped archive returns a strict superset — the two controls that keep "the parameter is ignored"
   from passing as "the forms agree". Their `totalHits` estimates are *not* asserted to
   match, because they do not.
 - **The declared `Size` is what proves a download.** Fetching `S-BSST717`'s only file —
   a path with a comma and accents, the case that broke once — returns exactly the bytes
-  the listing declares. Which of the two routes served it is an observation, not a
+  the listing declares, and they start with `%PDF-`. The file is selected by its exact
+  name and owning accession, and the record itself is fetched to confirm it is
+  `S-BSST717`. Which of the two routes served it is an observation, not a
   requirement.
 
 Observed 2026-12-14 — these move as studies are released, so a mismatch is drift to
@@ -1644,9 +1757,10 @@ E-ERAD-0 run column          : 'Comment [ENA_RUN]'  (spaced, and no bare form)
 E-GEOD-129166 run column     : absent — array study, no ENA link
 ERP203682 fastq_bytes        : {''} -> reads only under submitted_*
 ERP000486 runs               : 0 (200, header row only)
+ERP203237 runs               : 12 fastq_* filled, matching the SDRF
 
-bioimages scope              : 5401 = 1594 S-BIAD + 3187 EMPIAR + 424 JCB + others
-search 'cardiac lymphatic'   : 1414 records (OR); totalHits said 1414 exact = True
+bioimages scope              : 5402 = 1595 S-BIAD + 3187 EMPIAR + 424 JCB + others
+search 'cardiac lymphatic'   : 1414 records (OR); totalHits said 1413 exact = False
 search 'cardiac AND …'       : 10 records; totalHits said 10 exact = True
 search '"cardiac lymphatic"' : 2 records -> ['E-MTAB-17485', 'E-MTAB-17510']
 bad collection name          : 0 records, HTTP 200
