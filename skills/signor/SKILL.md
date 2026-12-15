@@ -110,12 +110,19 @@ members so you can see them; it does not rewrite edges.
 - **Self-loops exist**: AKT1 phosphorylates itself in `SIGNOR-276054` and `SIGNOR-276055`.
 - **Not every id under `ChEBI` is a ChEBI id.** 30 are spelled `ChEBI:` rather than `CHEBI:`,
   and 10 are PubChem substance ids (`SID:…`) filed under ChEBI. The helper keeps them as written;
-  normalise the case before joining to ChEBI, and don't join an `SID:` id to ChEBI at all. Every
+  `signor.edges()` folds the case, so `CHEBI:17066` finds the four relations filed under
+`ChEBI:17066`; normalise it yourself (`signor.canonical()`) in any other join, and don't join an
+`SID:` id to ChEBI at all. Every
   other id is checked against the form its database and type use, and a mismatch raises.
 - **Complex and family definitions are rolling; the release is not.** The definition files
   describe today's entities, and three entities named in the Oct2026 release (`SIGNOR-C653`,
   `SIGNOR-C685`, `SIGNOR-PF33`) are no longer defined there. The helper raises `Undefined` for
   them rather than returning no members.
+- **Neither the live API nor the definition files can be proven complete.** They are sent
+  chunked, with no length, row count or checksum. A connection cut mid-reply raises, but a reply
+  the server itself cut short looks complete. So an empty or short live result is not proof of
+  absence (the pinned release, verified by sha256, is), and `Undefined` means "not in this
+  catalogue download", not "SIGNOR has no such entity".
 - **The live API never says "not found" distinctly.** `getData.php` answers `No result found.`
   both for an id it doesn't know and for one with no relations, and it answers a bad
   `organism` value with a PHP error page sent as HTTP 200. The helper accepts only the exact
@@ -354,19 +361,27 @@ def read_release(path, rel=RELEASE):
     return rels
 
 
+def canonical(entity):
+    """The id as compared by edges(): SIGNOR writes some ChEBI ids as 'ChEBI:'; both read as 'CHEBI:'."""
+    return "CHEBI:" + entity[6:] if entity[:6].upper() == "CHEBI:" else entity
+
+
 def edges(rels, entity, role="either"):
-    """Relations where entity (an exact IDA/IDB string) is the source, the target, or either."""
+    """Relations where entity is the source, the target, or either (exact ids; ChEBI case-folded)."""
     if role not in ("source", "target", "either"):
         raise ValueError(role)
+    e = canonical(entity)
     return [r for r in rels
-            if (role != "target" and r["IDA"] == entity) or (role != "source" and r["IDB"] == entity)]
+            if (role != "target" and canonical(r["IDA"]) == e) or (role != "source" and canonical(r["IDB"]) == e)]
 
 
 def live(entity):
     """Current curation for one entity from getData.php (rolling, not pinned).
 
     Returns [] only for the exact 'No result found.' reply, which SIGNOR sends both for an id it
-    does not know and for one with no relations - it cannot tell you which.
+    does not know and for one with no relations - it cannot tell you which. The reply is chunked
+    and carries no row count, so a connection cut mid-stream raises, but a reply the server
+    itself cut short cannot be detected: use the pinned release for a definitive absence.
     """
     if not re.fullmatch(r"[A-Za-z0-9:_\-.]+", entity, re.ASCII):
         raise SignorError(f"not a SIGNOR entity id: {entity!r}")
@@ -426,7 +441,11 @@ def definitions():
 
 
 def members(entity, defs):
-    """Members of a SIGNOR complex or family. Raises Undefined if the current files lack it."""
+    """Members of a SIGNOR complex or family.
+
+    Raises Undefined when this catalogue download lacks the id. SIGNOR publishes no count or
+    checksum for these files, so the minimum counts in definitions() only catch gross truncation.
+    """
     if entity not in defs["entities"]:
         raise Undefined(f"{entity} is not in the current complex/family definitions "
                         f"(they are rolling; the pinned release may name entities since retired)")
@@ -471,8 +490,10 @@ The 332 and 126 add up to 458 because AKT1's two self-loops count on both sides;
 distinct relations. Each row is one curation row, usually one paper's evidence for one claim:
 two rows give the same AKT1→GSK3B claim from two papers, and a third gives it without a
 residue. To count distinct claims, key on `(IDA, IDB, EFFECT, MECHANISM, RESIDUE, TAX_ID,
-DIRECT)`, because a mouse result, an indirect effect or a different mechanism is a different
-claim. To count supporting references, take the union of each row's `pmids` and `other_refs`
+DIRECT, MODULATOR_COMPLEX, TARGET_COMPLEX, CELL_DATA, TISSUE_DATA)`, because a mouse result, an
+indirect effect, a different mechanism or a different complex is a different claim: MTOR
+phosphorylates SGK1 at Ser422 in `SIGNOR-179113` as part of mTORC1 and in `SIGNOR-181531` as
+part of mTORC2. To count supporting references, take the union of each row's `pmids` and `other_refs`
 rather than counting rows, since one `PMID` field can name several papers. 21 AKT1 edges have
 an `unknown` sign.
 
@@ -570,7 +591,8 @@ with open("signor_data/definitions.json", "w") as fh:
 
 genes = {"P31749": "AKT1", "P60484": "PTEN", "P42345": "MTOR"}
 cols = ["SIGNOR_ID", "ENTITYA", "TYPEA", "IDA", "ENTITYB", "TYPEB", "IDB", "EFFECT", "sign",
-        "MECHANISM", "RESIDUE", "TAX_ID", "DIRECT", "PMID"]
+        "MECHANISM", "RESIDUE", "TAX_ID", "DIRECT", "MODULATOR_COMPLEX", "TARGET_COMPLEX",
+        "CELL_DATA", "TISSUE_DATA", "PMID"]
 rows = {r["SIGNOR_ID"]: r for g in genes for r in signor.edges(rels, g)}
 with open("signor_data/selected_relations.tsv", "w", newline="") as fh:
     w = csv.writer(fh, delimiter="\t", lineterminator="\n")
@@ -836,19 +858,27 @@ def read_release(path, rel=RELEASE):
     return rels
 
 
+def canonical(entity):
+    """The id as compared by edges(): SIGNOR writes some ChEBI ids as 'ChEBI:'; both read as 'CHEBI:'."""
+    return "CHEBI:" + entity[6:] if entity[:6].upper() == "CHEBI:" else entity
+
+
 def edges(rels, entity, role="either"):
-    """Relations where entity (an exact IDA/IDB string) is the source, the target, or either."""
+    """Relations where entity is the source, the target, or either (exact ids; ChEBI case-folded)."""
     if role not in ("source", "target", "either"):
         raise ValueError(role)
+    e = canonical(entity)
     return [r for r in rels
-            if (role != "target" and r["IDA"] == entity) or (role != "source" and r["IDB"] == entity)]
+            if (role != "target" and canonical(r["IDA"]) == e) or (role != "source" and canonical(r["IDB"]) == e)]
 
 
 def live(entity):
     """Current curation for one entity from getData.php (rolling, not pinned).
 
     Returns [] only for the exact 'No result found.' reply, which SIGNOR sends both for an id it
-    does not know and for one with no relations - it cannot tell you which.
+    does not know and for one with no relations - it cannot tell you which. The reply is chunked
+    and carries no row count, so a connection cut mid-stream raises, but a reply the server
+    itself cut short cannot be detected: use the pinned release for a definitive absence.
     """
     if not re.fullmatch(r"[A-Za-z0-9:_\-.]+", entity, re.ASCII):
         raise SignorError(f"not a SIGNOR entity id: {entity!r}")
@@ -908,7 +938,11 @@ def definitions():
 
 
 def members(entity, defs):
-    """Members of a SIGNOR complex or family. Raises Undefined if the current files lack it."""
+    """Members of a SIGNOR complex or family.
+
+    Raises Undefined when this catalogue download lacks the id. SIGNOR publishes no count or
+    checksum for these files, so the minimum counts in definitions() only catch gross truncation.
+    """
     if entity not in defs["entities"]:
         raise Undefined(f"{entity} is not in the current complex/family definitions "
                         f"(they are rolling; the pinned release may name entities since retired)")
@@ -957,6 +991,8 @@ check((c["IDA"], c["TYPEA"], c["DATABASEA"], c["IDB"], c["sign"], c["RESIDUE"]) 
 check(by["SIGNOR-277414"]["RESIDUE"] == "Ser301" and by["SIGNOR-277414\xa0"]["RESIDUE"] == "Ser310",
       "SIGNOR-277414 and SIGNOR-277414+NBSP are different relations (Ser301, Ser310)")
 check(len(s.edges(rels, "P31749")) == 456, "AKT1 is in 456 relations")
+check(len(s.edges(rels, "CHEBI:17066")) == len(s.edges(rels, "ChEBI:17066")) == 4,
+      "CHEBI:17066 finds its 4 relations, which SIGNOR files under 'ChEBI:17066'")
 check({r["SIGNOR_ID"] for r in s.edges(rels, "P31749", "source")} & {r["SIGNOR_ID"] for r in s.edges(rels, "P31749", "target")}
       == {"SIGNOR-276054", "SIGNOR-276055"}, "AKT1's two self-loops count on both sides")
 signs = {}
@@ -1112,9 +1148,9 @@ PY
 python3 tryit.py
 ```
 
-The last line printed is `all checks passed`. Deleting any one of the helper's 30 checks (the
+The last line printed is `all checks passed`. Deleting any one of the helper's 31 checks (the
 header, field counts, vocabularies, id forms by database and type, the pins and row count, the
-sidecar, the live-reply and score checks, the definition header, members and minimum counts,
+sidecar, ChEBI case folding, the live-reply and score checks, the definition header, members and minimum counts,
 `Undefined` and the short-body check) makes Try it fail at an assertion naming that check, not
 by crashing; this was tested on 2026-12-15.
 
