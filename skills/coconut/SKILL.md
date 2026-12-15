@@ -134,8 +134,9 @@ block first and work in its folder. `download()` fetches the release to a unique
 beside the target, checks its size and sha256 against the pins, and only then moves it into place,
 writing a `.json` sidecar (size, sha256, URL) just before. A copy already there is used only if it
 still matches the pins, and a failed download leaves the file already there and no temporary files.
-`records()`, which every lookup goes through, first checks the file's size and sha256 against the
-pins, so a lookup can never report absence from bytes that are not the release. It then streams
+`records()`, which every lookup goes through, opens the file once, checks its size and sha256
+against the pins through that handle, and parses from the same handle, so a lookup can never
+report absence from bytes that are not the release, even if the file is replaced while it reads. It then streams
 the rows and raises `BadRelease` unless the archive holds exactly the pinned CSV (its CRC checked),
 with the pinned header, 44 correctly quoted fields on every row (strict CSV: an unterminated quote
 is an error, not a long last field), a valid identifier and InChIKey on every row, and exactly
@@ -285,13 +286,18 @@ class BadRelease(Exception):
     """The file is not the pinned release in the expected shape: not read, or read only in part."""
 
 
-def _sha256(path):
+def _digest(f):
+    """(bytes, sha256) of an open binary file from its current position to the end."""
     h, n = hashlib.sha256(), 0
-    with open(path, "rb") as f:
-        for chunk in iter(lambda: f.read(1 << 20), b""):
-            h.update(chunk)
-            n += len(chunk)
+    for chunk in iter(lambda: f.read(1 << 20), b""):
+        h.update(chunk)
+        n += len(chunk)
     return n, h.hexdigest()
+
+
+def _sha256(path):
+    with open(path, "rb") as f:
+        return _digest(f)
 
 
 def _put(path, data):
@@ -368,15 +374,17 @@ def records(path, rows=ROWS, pins=None):
     the row count is only known there."""
     want = pins or (SIZE, SHA256)
     try:
-        have = _sha256(path)
+        f = open(path, "rb")                         # one handle: the bytes hashed are the bytes parsed
     except OSError as e:
         raise BadRelease(f"{path} unreadable: {e}") from e
-    if have != want:
-        raise BadRelease(f"{path} is {have[0]} bytes with sha256 {have[1]}, not the pinned release; "
-                         "fetch it with download()")
     n = 0
     try:
-        with zipfile.ZipFile(path) as z:
+        have = _digest(f)
+        f.seek(0)
+        if have != want:
+            raise BadRelease(f"{path} is {have[0]} bytes with sha256 {have[1]}, not the pinned release; "
+                             "fetch it with download()")
+        with zipfile.ZipFile(f) as z:
             if z.namelist() != [MEMBER]:
                 raise BadRelease(f"archive holds {z.namelist()[:3]}, not [{MEMBER!r}]")
             with z.open(MEMBER) as raw:
@@ -397,6 +405,8 @@ def records(path, rows=ROWS, pins=None):
         raise BadRelease(f"{path}: archive damaged after {n} rows: {e}") from e
     except (OSError, zlib.error, UnicodeDecodeError, csv.Error, EOFError) as e:
         raise BadRelease(f"{path} unreadable after {n} rows: {e}") from e
+    finally:
+        f.close()
     if n != rows:
         raise BadRelease(f"{n} rows; the pinned release has {rows}")
 
@@ -471,6 +481,25 @@ if ([r["identifier"] for r in got["inchikey"]["ABCDEFGHIJKLMN-OPQRSTUVSA-N"]] !=
         or got["inchikey"]["ABCDEFGHIJKLMN-OPQRSTUVSA-N"][0]["organisms"] != ["Homo sapiens", "Mus musculus"]):
     raise SystemExit(f"positive control read wrong: {got}")
 refused(lambda: cc.find(good, rows=2), cc.BadRelease, "not the pinned release")   # right shape, wrong bytes
+real_digest = cc._digest
+with open(good, "rb") as f:
+    kept = f.read()
+open("race.zip", "wb").write(kept)
+other = archive("other.zip", [row("CNP0000003.0"), row("CNP0000004.0")])
+
+
+def swap_after_hash(f):                               # replace the file on disk once it has been hashed
+    out = real_digest(f)
+    os.replace(other, "race.zip")
+    return out
+
+
+good_pins = pins(good)
+cc._digest = swap_after_hash
+got = cc.find("race.zip", identifiers=["CNP0000001.0"], rows=2, pins=good_pins)
+cc._digest = real_digest
+if got["identifier"]["CNP0000001.0"] is None:
+    raise SystemExit("records() parsed a file other than the one it hashed")
 head = ",".join(cc.HEADER) + "\r\n"
 damaged = [
     (archive("hdr.zip", [row()], header=cc.HEADER[:-1]), "header"),
@@ -500,7 +529,7 @@ refused(lambda: cc.find(good, blocks=["IPCSVZSSVZVIGE-UHFFFAOYSA-N"], rows=2, pi
         "first block")
 for bad in ["CNP0420987", "CNP٠٤٢٠٩٨٧.٠"]:
     refused(lambda: cc.find(good, identifiers=[bad], rows=2, pins=pins(good)), ValueError, "COCONUT identifier")
-ok("tiny release read (queries given as an iterator); unpinned bytes, wrong header, BOM, wrong or extra "
+ok("tiny release read (queries given as an iterator); the bytes parsed are the bytes hashed; unpinned bytes, wrong header, BOM, wrong or extra "
    "member, short row, bad key or id, non-ASCII digits, an unterminated quote, wrong row count and a "
    "CRC-only corruption refused; malformed and placeholder queries refused")
 
@@ -604,7 +633,7 @@ python3 test.py
 Output on 2026-12-15, ending in `PASS`:
 
 ```text
-ok   tiny release read (queries given as an iterator); unpinned bytes, wrong header, BOM, wrong or extra member, short row, bad key or id, non-ASCII digits, an unterminated quote, wrong row count and a CRC-only corruption refused; malformed and placeholder queries refused
+ok   tiny release read (queries given as an iterator); the bytes parsed are the bytes hashed; unpinned bytes, wrong header, BOM, wrong or extra member, short row, bad key or id, non-ASCII digits, an unterminated quote, wrong row count and a CRC-only corruption refused; malformed and placeholder queries refused
 ok   206, wrong Content-Length, short body, an endless body (stopped by the byte cap) and wrong bytes refused with nothing left behind; a failed replace leaves no temp file; a corrupt cache is kept until a verified copy replaces it; a verified cache is reused
 ok   HCXVJBMSMIARIN-PHZDYDNGSA-N -> CNP0389131.15 STIGMASTEROL, CAS 83-48-7; 2256 organism names, 21 collections, 1194 DOIs
 ok   LPXQRXLUHJKZIE-UHFFFAOYSA-N -> six COCONUT ids, CNP0152746.0, CNP0487418.0, CNP0498209.0, CNP0500747.0, CNP0530747.0, CNP0584344.0: one key, several drawn tautomers
@@ -614,7 +643,7 @@ ok   absent key -> [], absent id -> None; CNP0389131.15 -> its own record
 PASS
 ```
 
-Each check in the helper was disabled in turn (21 mutations: the archive member, header, row
+Each check in the helper was disabled in turn (22 mutations: parsing from the hashed handle, the archive member, header, row
 length, row identifier and key, row count, the CRC message, query validation, reading the queries
 once, HTTP status, `Content-Length`, the byte cap, the download pin comparison, the cache check,
 the reader's pin check, strict CSV, ASCII-only digits, both temp-file cleanups, list splitting,
