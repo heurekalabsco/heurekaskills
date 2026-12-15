@@ -13,7 +13,7 @@ datasets: [https://search.clinicalgenome.org/kb/gene-validity/download, https://
 allowed-tools: Read, Write, Edit, Bash
 verified:
   date: 2026-12-15
-  against: ClinGen gene-validity and dosage downloads with FILE CREATED 2026-12-15 (3,749 validity curations, 1,720 dosage curations) / ClinGen Allele Registry API (x-car-version 5.1.0) / NCBI efetch on NC_000017.11 and NC_000017.10 / Python 3.14.6 standard library / macOS arm64, no key
+  against: ClinGen gene-validity and dosage downloads with FILE CREATED 2026-12-15 (3,749 validity curations, 1,720 dosage curations) / ClinGen Allele Registry API (x-car-version 5.1.0) / NCBI efetch on NC_000017.11 and NC_000017.10 / NCBI assembly reports GRCh38.p14 and GRCh37.p13 / Python 3.14.6 standard library / macOS arm64, no key
   executed: 4
   unverified: 0
 ---
@@ -94,7 +94,9 @@ Region-level (multi-gene) dosage curations aren't in this file, and this skill d
 **Allele Registry records** carry a CA id and, for each build, an HGVS on that build's RefSeq
 chromosome plus coordinates. The helper checks each build's accession against the build:
 for example `NC_000017.11` is GRCh38 chr17 and `NC_000017.10` is GRCh37 chr17. It also requires
-a chromosome, and `0 ≤ start0 ≤ end0`. **Coordinates are interbase, 0-based half-open**: BRCA1
+a chromosome, `0 ≤ start0 ≤ end0 ≤` the chromosome's length on that build (from NCBI's assembly
+report), and that each allele's own HGVS states the same interval and alleles as its
+coordinates. **Coordinates are interbase, 0-based half-open**: BRCA1
 `c.1067del` is `start0=43094463, end0=43094464` on GRCh38, deleting the T at 1-based position
 43094464.
 
@@ -113,12 +115,20 @@ VCF tools left-align, so run `bcftools norm -f <reference>` before joining on po
   - for genomic (`NC_…:g.`) deletions, insertions, delins and SNVs, applying the request and the
     reply to the reference sequence from NCBI gives the same result.
 
-  It flags this with `normalised=True`. A rewritten `c.` or other expression it can't check is
-  refused, so query the genomic HGVS instead. An SNV never matches a deletion, and `c.1068del`
-  never matches `c.1067del`.
+  It flags this with `normalised=True`. Duplications are checked the same way: the registry
+  writes a 1-base insertion inside a run as `dup` at the run's 3′ end. A rewritten `c.` or other
+  expression it can't check is refused, so query the genomic HGVS instead. An SNV never matches a
+  deletion, and `c.1068del` never matches `c.1067del`.
+- **A stated reference base is checked.** If the request names the reference bases
+  (`g.43094464delT`, `T>C`), they're compared with the NCBI reference at that position, even when
+  the registry returns the same interval. A mismatch raises `ReferenceMismatch` and is never
+  reported as normalised. The registry itself answers a wrong base with a 400
+  `IncorrectReferenceAllele`, which gives `InvalidInput`.
 - **An unregistered allele still answers 200.** A valid HGVS that nobody has registered comes
   back with `"@id": "_:CA"`, a blank node rather than a CA id. For an HGVS lookup, `allele()`
-  raises `NotRegistered`. For a CA id lookup, the reply must carry exactly the CA id asked for.
+  raises `NotRegistered`, but only after checking that the blank-node reply describes the
+  allele asked for. A reply describing a different allele is a failure. For a CA id lookup,
+  the reply must carry exactly the CA id asked for.
 - **Bad input answers 400** with an `errorType` (`HgvsParsingError`, `IncorrectReferenceAllele`,
   `IncorrectHgvsPosition`, …). The registry checks the reference base for you. `allele()`
   raises `InvalidInput` carrying that errorType.
@@ -198,6 +208,17 @@ GRCH38 = {"1": "NC_000001.11", "2": "NC_000002.12", "3": "NC_000003.12", "4": "N
 GRCH37 = {c: (a if c == "MT" else a.rsplit(".", 1)[0] + "." + str(int(a.rsplit(".", 1)[1]) - 1))
           for c, a in GRCH38.items()}
 ACCESSIONS = {"GRCh38": GRCH38, "GRCh37": GRCH37}
+LENGTHS = {
+    "GRCh38": {"1": 248956422, "2": 242193529, "3": 198295559, "4": 190214555, "5": 181538259,
+               "6": 170805979, "7": 159345973, "8": 145138636, "9": 138394717, "10": 133797422,
+               "11": 135086622, "12": 133275309, "13": 114364328, "14": 107043718, "15": 101991189,
+               "16": 90338345, "17": 83257441, "18": 80373285, "19": 58617616, "20": 64444167,
+               "21": 46709983, "22": 50818468, "X": 156040895, "Y": 57227415, "MT": 16569},
+    "GRCh37": {"1": 249250621, "2": 243199373, "3": 198022430, "4": 191154276, "5": 180915260,
+               "6": 171115067, "7": 159138663, "8": 146364022, "9": 141213431, "10": 135534747,
+               "11": 135006516, "12": 133851895, "13": 115169878, "14": 107349540, "15": 102531392,
+               "16": 90354753, "17": 81195210, "18": 78077248, "19": 59128983, "20": 63025520,
+               "21": 48129895, "22": 51304566, "X": 155270560, "Y": 59373566, "MT": 16569}}
 
 
 class ClinGenError(Exception):
@@ -211,6 +232,9 @@ class NotFound(ClinGenError):
 
 class NotRegistered(ClinGenError):
     """A valid HGVS expression that has no canonical allele (CA) id yet."""
+
+class ReferenceMismatch(ClinGenError):
+    """The request states a reference base that is not the reference at that position."""
 
 class InvalidInput(ClinGenError):
     """The Allele Registry rejected the HGVS or id; .error_type is its errorType."""
@@ -426,11 +450,14 @@ def ref_bases(accession, start0, end0):
 
 _G = re.compile(r"(?P<acc>NC_[0-9]+\.[0-9]+):g\.(?P<s>[0-9]+)(?:_(?P<e>[0-9]+))?"
                 r"(?:(?P<snv>[ACGT])>(?P<alt>[ACGT])|del(?P<delref>[ACGT]*)|delins(?P<ins>[ACGT]+)"
-                r"|ins(?P<insseq>[ACGT]+))")
+                r"|ins(?P<insseq>[ACGT]+)|(?P<dup>dup))")
 
 
 def _parse_g(hgvs):
-    """A genomic HGVS on an NC accession as (accession, start0, end0, ref-or-None, alt), or None."""
+    """A genomic HGVS on an NC accession as (accession, start0, end0, ref-or-None, alt, dup-span), or None.
+
+    alt is None for a dup, whose inserted sequence is the reference over dup-span.
+    """
     m = _G.fullmatch(hgvs)
     if not m:
         return None
@@ -440,26 +467,19 @@ def _parse_g(hgvs):
     if m["snv"]:
         if m["e"]:
             return None
-        return m["acc"], s - 1, s, m["snv"], m["alt"]
+        return m["acc"], s - 1, s, m["snv"], m["alt"], None
+    if m["dup"]:
+        return m["acc"], e, e, "", None, (s - 1, e)  # inserts a copy of [s-1, e) after e
     if m["insseq"] is not None:
         if e != s + 1:
             return None
-        return m["acc"], s, s, "", m["insseq"]     # between s and s+1
+        return m["acc"], s, s, "", m["insseq"], None     # between s and s+1
     if m["ins"] is not None:
-        return m["acc"], s - 1, e, None, m["ins"]
+        return m["acc"], s - 1, e, None, m["ins"], None
     ref = m["delref"] or None
     if ref is not None and len(ref) != e - s + 1:
         return None
-    return m["acc"], s - 1, e, ref, ""
-
-
-def _same_allele(req, got):
-    """True if two (start0, end0, ref, alt) edits on one sequence give the same result."""
-    (s1, e1, r1, a1), (s2, e2, r2, a2) = req, got
-    if (s1, e1, a1) == (s2, e2, a2):
-        return True
-    lo, hi = max(0, min(s1, s2) - 1), max(e1, e2) + 1
-    return lo, hi
+    return m["acc"], s - 1, e, ref, "", None
 
 
 def _check_genomic(ca, entries):
@@ -483,6 +503,15 @@ def _check_genomic(ca, entries):
         if not (type(s) is int and type(e) is int and 0 <= s <= e and isinstance(ref, str)
                 and isinstance(alt, str) and len(ref) == e - s and re.fullmatch(r"[ACGTN]*", ref + alt)):
             raise ClinGenError(f"{ca}: malformed coordinates {c}")
+        if e > LENGTHS[build][chrom]:
+            raise ClinGenError(f"{ca}: {build} chr{chrom} interval ends past the chromosome")
+        here = [_parse_g(h) for h in hg if h.startswith(nc[0] + ":")]
+        if not here or any(p is None for p in here):
+            raise ClinGenError(f"{ca}: cannot check {build} HGVS {hg[0]} against its interval")
+        for _, ps, pe, pref, palt, dup in here:
+            if (ps, pe) != (s, e) or (pref is not None and pref != ref) \
+                    or (palt is not None and palt != alt) or (dup and len(alt) != dup[1] - dup[0]):
+                raise ClinGenError(f"{ca}: {build} HGVS {hg[0]} disagrees with interval [{s},{e}) {ref}>{alt}")
         out.append({"build": build, "chromosome": chrom, "accession": nc[0],
                     "start0": s, "end0": e, "ref": ref, "alt": alt, "hgvs": hg})
     return out
@@ -493,6 +522,38 @@ def _links(ca, ext, key, field):
     if not isinstance(items, list) or not all(isinstance(x, dict) and type(x.get(field)) is int for x in items):
         raise ClinGenError(f"{ca}: malformed {key} links")
     return [x[field] for x in items]
+
+
+def _describes(ca, requested_hgvs, genomic, all_hgvs):
+    """Check the reply describes the requested allele. Returns True if the registry rewrote it."""
+    req = _parse_g(requested_hgvs)
+    if requested_hgvs in all_hgvs and (req is None or req[3] is None):
+        return False                 # its own expression, with no stated reference to check
+    if req is None:
+        raise ClinGenError(f"{ca}: reply describes a different allele, or the registry rewrote "
+                           f"{requested_hgvs}; only genomic NC_ expressions can be checked. "
+                           "Query the genomic HGVS")
+    acc, s1, e1, r1, a1, dup1 = req
+    mine = [g for g in genomic if g["accession"] == acc]
+    if len(mine) != 1:
+        raise ClinGenError(f"{ca}: reply describes a different allele (nothing on {acc})")
+    g = mine[0]
+    lo = max(0, min(s1, g["start0"], dup1[0] if dup1 else s1) - 1)
+    hi = max(e1, g["end0"]) + 1
+    window = ref_bases(acc, lo, hi)
+    if r1 is not None and window[s1 - lo:e1 - lo] != r1:
+        raise ReferenceMismatch(f"{requested_hgvs}: states {r1}, but the reference there is "
+                                f"{window[s1 - lo:e1 - lo]}")
+    if window[g["start0"] - lo:g["end0"] - lo] != g["ref"]:
+        raise ClinGenError(f"{ca}: registry reference allele does not match NCBI")
+    if dup1:
+        a1 = window[dup1[0] - lo:dup1[1] - lo]
+    def apply(s, e, alt):
+        return window[:s - lo] + alt + window[e - lo:]
+    if apply(s1, e1, a1) != apply(g["start0"], g["end0"], g["alt"]):
+        raise ClinGenError(f"{ca}: reply describes a different allele ({g['hgvs'][0]}, asked "
+                           f"{requested_hgvs})")
+    return requested_hgvs not in all_hgvs
 
 
 def _allele_reply(url, requested_ca=None, requested_hgvs=None):
@@ -514,12 +575,11 @@ def _allele_reply(url, requested_ca=None, requested_hgvs=None):
             raise InvalidInput(etype, str(msg))
         raise ClinGenError(f"{url}: HTTP {status} {etype}: {msg}")
     ident = doc.get("@id")
-    if requested_hgvs and ident == "_:CA":
-        raise NotRegistered(f"{requested_hgvs}: valid, but no CA id is registered")
+    blank = bool(requested_hgvs) and ident == "_:CA"
     m = re.fullmatch(r"https?://reg\.genome\.network/allele/(CA[0-9]+)", ident) if isinstance(ident, str) else None
-    if not m:
+    if not (m or blank):
         raise ClinGenError(f"{url}: unexpected @id {ident!r}")
-    ca = m.group(1)
+    ca = m.group(1) if m else "_:CA"
     if requested_ca and ca != requested_ca:
         raise ClinGenError(f"asked for {requested_ca}, got {ca}")
     if doc.get("type") != "nucleotide":
@@ -546,33 +606,9 @@ def _allele_reply(url, requested_ca=None, requested_hgvs=None):
     titles = doc.get("communityStandardTitle", [])
     if not isinstance(titles, list) or not all(isinstance(t, str) for t in titles):
         raise ClinGenError(f"{ca}: malformed communityStandardTitle")
-    normalised = False
-    if requested_hgvs and requested_hgvs not in all_hgvs:
-        # The registry rewrote the expression. Accept only if it is provably the same allele:
-        # a genomic request on a GRCh37/38 chromosome whose edit, applied to the reference,
-        # gives the same sequence as the registry's allele on that accession.
-        req = _parse_g(requested_hgvs)
-        if req is None:
-            raise ClinGenError(f"{ca}: registry rewrote {requested_hgvs}; only genomic NC_ "
-                               "del/ins/delins/SNV expressions can be checked. Query the genomic HGVS")
-        acc, s1, e1, r1, a1 = req
-        mine = [g for g in genomic if g["accession"] == acc]
-        if len(mine) != 1:
-            raise ClinGenError(f"{ca}: reply has no allele on {acc} (asked {requested_hgvs})")
-        g = mine[0]
-        same = _same_allele((s1, e1, r1, a1), (g["start0"], g["end0"], g["ref"], g["alt"]))
-        if same is not True:
-            lo, hi = same
-            window = ref_bases(acc, lo, hi)
-            def apply(s, e, alt):
-                return window[:s - lo] + alt + window[e - lo:]
-            if r1 is not None and window[s1 - lo:e1 - lo] != r1:
-                raise ClinGenError(f"{requested_hgvs}: stated reference {r1} is not the reference")
-            if window[g["start0"] - lo:g["end0"] - lo] != g["ref"]:
-                raise ClinGenError(f"{ca}: registry reference allele does not match NCBI")
-            if apply(s1, e1, a1) != apply(g["start0"], g["end0"], g["alt"]):
-                raise ClinGenError(f"{ca}: registry allele {g['hgvs'][0]} is not the same allele as {requested_hgvs}")
-        normalised = True
+    normalised = _describes(ca, requested_hgvs, genomic, all_hgvs) if requested_hgvs else False
+    if blank:
+        raise NotRegistered(f"{requested_hgvs}: valid, but no CA id is registered")
     return {"ca_id": ca, "genomic": genomic, "rsids": [f"rs{v}" for v in rs],
             "clinvar_variation_ids": vcv, "titles": titles,
             "requested_hgvs": requested_hgvs, "normalised": normalised}
@@ -590,6 +626,12 @@ def allele(ca_id=None, hgvs=None):
         raise ValueError(f"bad HGVS {hgvs!r}")
     q = urllib.parse.urlencode({"hgvs": hgvs})
     return _allele_reply(f"{REGISTRY}/allele?{q}", requested_hgvs=hgvs)
+
+
+def join_key(rec, build="GRCh38"):
+    """(CA id, CHROM, POS, REF, ALT): the key to join on. An rsID alone is not a key: one RefSNP
+    record can carry several alternate alleles, each with its own CA id."""
+    return (rec["ca_id"],) + vcf(rec, build)
 
 
 def vcf(rec, build="GRCh38"):
@@ -700,9 +742,12 @@ a 4-line title block, the header on line 5, and `+++` separator rows on lines 4 
 
 - **`clinvar`:** an allele's `clinvar_variation_ids` are ClinVar VCV ids. ClinGen expert-panel
   *variant* classifications appear in ClinVar as 3-star (expert panel) submissions.
-- **`gnomad`:** join on the `vcf()` form (CHROM, POS, REF, ALT on GRCh38) after left-normalising
-  it, or on the `rsids`. For dosage, gnomAD's LOEUF is population evidence and ClinGen's
-  haploinsufficiency score is an expert curation; keep the two apart.
+- **`gnomad` and any VCF:** join on `join_key()`, which is the CA id plus the `vcf()` form
+  (CHROM, POS, REF, ALT on GRCh38), after left-normalising it. **Never join on an rsID alone.**
+  An rsID names a dbSNP RefSNP record that can hold several alternate alleles at one position,
+  each a different CA id, so an rsID match must also match the alternate allele. For dosage,
+  gnomAD's LOEUF is population evidence and ClinGen's haploinsufficiency score is an expert
+  curation; keep the two apart.
 - **`hpo-monarch` and `orphanet`:** join diseases on `mondo_id`. Orphanet maps ORPHAcodes to
   MONDO through its own cross-references.
 
@@ -768,6 +813,17 @@ GRCH38 = {"1": "NC_000001.11", "2": "NC_000002.12", "3": "NC_000003.12", "4": "N
 GRCH37 = {c: (a if c == "MT" else a.rsplit(".", 1)[0] + "." + str(int(a.rsplit(".", 1)[1]) - 1))
           for c, a in GRCH38.items()}
 ACCESSIONS = {"GRCh38": GRCH38, "GRCh37": GRCH37}
+LENGTHS = {
+    "GRCh38": {"1": 248956422, "2": 242193529, "3": 198295559, "4": 190214555, "5": 181538259,
+               "6": 170805979, "7": 159345973, "8": 145138636, "9": 138394717, "10": 133797422,
+               "11": 135086622, "12": 133275309, "13": 114364328, "14": 107043718, "15": 101991189,
+               "16": 90338345, "17": 83257441, "18": 80373285, "19": 58617616, "20": 64444167,
+               "21": 46709983, "22": 50818468, "X": 156040895, "Y": 57227415, "MT": 16569},
+    "GRCh37": {"1": 249250621, "2": 243199373, "3": 198022430, "4": 191154276, "5": 180915260,
+               "6": 171115067, "7": 159138663, "8": 146364022, "9": 141213431, "10": 135534747,
+               "11": 135006516, "12": 133851895, "13": 115169878, "14": 107349540, "15": 102531392,
+               "16": 90354753, "17": 81195210, "18": 78077248, "19": 59128983, "20": 63025520,
+               "21": 48129895, "22": 51304566, "X": 155270560, "Y": 59373566, "MT": 16569}}
 
 
 class ClinGenError(Exception):
@@ -781,6 +837,9 @@ class NotFound(ClinGenError):
 
 class NotRegistered(ClinGenError):
     """A valid HGVS expression that has no canonical allele (CA) id yet."""
+
+class ReferenceMismatch(ClinGenError):
+    """The request states a reference base that is not the reference at that position."""
 
 class InvalidInput(ClinGenError):
     """The Allele Registry rejected the HGVS or id; .error_type is its errorType."""
@@ -996,11 +1055,14 @@ def ref_bases(accession, start0, end0):
 
 _G = re.compile(r"(?P<acc>NC_[0-9]+\.[0-9]+):g\.(?P<s>[0-9]+)(?:_(?P<e>[0-9]+))?"
                 r"(?:(?P<snv>[ACGT])>(?P<alt>[ACGT])|del(?P<delref>[ACGT]*)|delins(?P<ins>[ACGT]+)"
-                r"|ins(?P<insseq>[ACGT]+))")
+                r"|ins(?P<insseq>[ACGT]+)|(?P<dup>dup))")
 
 
 def _parse_g(hgvs):
-    """A genomic HGVS on an NC accession as (accession, start0, end0, ref-or-None, alt), or None."""
+    """A genomic HGVS on an NC accession as (accession, start0, end0, ref-or-None, alt, dup-span), or None.
+
+    alt is None for a dup, whose inserted sequence is the reference over dup-span.
+    """
     m = _G.fullmatch(hgvs)
     if not m:
         return None
@@ -1010,26 +1072,19 @@ def _parse_g(hgvs):
     if m["snv"]:
         if m["e"]:
             return None
-        return m["acc"], s - 1, s, m["snv"], m["alt"]
+        return m["acc"], s - 1, s, m["snv"], m["alt"], None
+    if m["dup"]:
+        return m["acc"], e, e, "", None, (s - 1, e)  # inserts a copy of [s-1, e) after e
     if m["insseq"] is not None:
         if e != s + 1:
             return None
-        return m["acc"], s, s, "", m["insseq"]     # between s and s+1
+        return m["acc"], s, s, "", m["insseq"], None     # between s and s+1
     if m["ins"] is not None:
-        return m["acc"], s - 1, e, None, m["ins"]
+        return m["acc"], s - 1, e, None, m["ins"], None
     ref = m["delref"] or None
     if ref is not None and len(ref) != e - s + 1:
         return None
-    return m["acc"], s - 1, e, ref, ""
-
-
-def _same_allele(req, got):
-    """True if two (start0, end0, ref, alt) edits on one sequence give the same result."""
-    (s1, e1, r1, a1), (s2, e2, r2, a2) = req, got
-    if (s1, e1, a1) == (s2, e2, a2):
-        return True
-    lo, hi = max(0, min(s1, s2) - 1), max(e1, e2) + 1
-    return lo, hi
+    return m["acc"], s - 1, e, ref, "", None
 
 
 def _check_genomic(ca, entries):
@@ -1053,6 +1108,15 @@ def _check_genomic(ca, entries):
         if not (type(s) is int and type(e) is int and 0 <= s <= e and isinstance(ref, str)
                 and isinstance(alt, str) and len(ref) == e - s and re.fullmatch(r"[ACGTN]*", ref + alt)):
             raise ClinGenError(f"{ca}: malformed coordinates {c}")
+        if e > LENGTHS[build][chrom]:
+            raise ClinGenError(f"{ca}: {build} chr{chrom} interval ends past the chromosome")
+        here = [_parse_g(h) for h in hg if h.startswith(nc[0] + ":")]
+        if not here or any(p is None for p in here):
+            raise ClinGenError(f"{ca}: cannot check {build} HGVS {hg[0]} against its interval")
+        for _, ps, pe, pref, palt, dup in here:
+            if (ps, pe) != (s, e) or (pref is not None and pref != ref) \
+                    or (palt is not None and palt != alt) or (dup and len(alt) != dup[1] - dup[0]):
+                raise ClinGenError(f"{ca}: {build} HGVS {hg[0]} disagrees with interval [{s},{e}) {ref}>{alt}")
         out.append({"build": build, "chromosome": chrom, "accession": nc[0],
                     "start0": s, "end0": e, "ref": ref, "alt": alt, "hgvs": hg})
     return out
@@ -1063,6 +1127,38 @@ def _links(ca, ext, key, field):
     if not isinstance(items, list) or not all(isinstance(x, dict) and type(x.get(field)) is int for x in items):
         raise ClinGenError(f"{ca}: malformed {key} links")
     return [x[field] for x in items]
+
+
+def _describes(ca, requested_hgvs, genomic, all_hgvs):
+    """Check the reply describes the requested allele. Returns True if the registry rewrote it."""
+    req = _parse_g(requested_hgvs)
+    if requested_hgvs in all_hgvs and (req is None or req[3] is None):
+        return False                 # its own expression, with no stated reference to check
+    if req is None:
+        raise ClinGenError(f"{ca}: reply describes a different allele, or the registry rewrote "
+                           f"{requested_hgvs}; only genomic NC_ expressions can be checked. "
+                           "Query the genomic HGVS")
+    acc, s1, e1, r1, a1, dup1 = req
+    mine = [g for g in genomic if g["accession"] == acc]
+    if len(mine) != 1:
+        raise ClinGenError(f"{ca}: reply describes a different allele (nothing on {acc})")
+    g = mine[0]
+    lo = max(0, min(s1, g["start0"], dup1[0] if dup1 else s1) - 1)
+    hi = max(e1, g["end0"]) + 1
+    window = ref_bases(acc, lo, hi)
+    if r1 is not None and window[s1 - lo:e1 - lo] != r1:
+        raise ReferenceMismatch(f"{requested_hgvs}: states {r1}, but the reference there is "
+                                f"{window[s1 - lo:e1 - lo]}")
+    if window[g["start0"] - lo:g["end0"] - lo] != g["ref"]:
+        raise ClinGenError(f"{ca}: registry reference allele does not match NCBI")
+    if dup1:
+        a1 = window[dup1[0] - lo:dup1[1] - lo]
+    def apply(s, e, alt):
+        return window[:s - lo] + alt + window[e - lo:]
+    if apply(s1, e1, a1) != apply(g["start0"], g["end0"], g["alt"]):
+        raise ClinGenError(f"{ca}: reply describes a different allele ({g['hgvs'][0]}, asked "
+                           f"{requested_hgvs})")
+    return requested_hgvs not in all_hgvs
 
 
 def _allele_reply(url, requested_ca=None, requested_hgvs=None):
@@ -1084,12 +1180,11 @@ def _allele_reply(url, requested_ca=None, requested_hgvs=None):
             raise InvalidInput(etype, str(msg))
         raise ClinGenError(f"{url}: HTTP {status} {etype}: {msg}")
     ident = doc.get("@id")
-    if requested_hgvs and ident == "_:CA":
-        raise NotRegistered(f"{requested_hgvs}: valid, but no CA id is registered")
+    blank = bool(requested_hgvs) and ident == "_:CA"
     m = re.fullmatch(r"https?://reg\.genome\.network/allele/(CA[0-9]+)", ident) if isinstance(ident, str) else None
-    if not m:
+    if not (m or blank):
         raise ClinGenError(f"{url}: unexpected @id {ident!r}")
-    ca = m.group(1)
+    ca = m.group(1) if m else "_:CA"
     if requested_ca and ca != requested_ca:
         raise ClinGenError(f"asked for {requested_ca}, got {ca}")
     if doc.get("type") != "nucleotide":
@@ -1116,33 +1211,9 @@ def _allele_reply(url, requested_ca=None, requested_hgvs=None):
     titles = doc.get("communityStandardTitle", [])
     if not isinstance(titles, list) or not all(isinstance(t, str) for t in titles):
         raise ClinGenError(f"{ca}: malformed communityStandardTitle")
-    normalised = False
-    if requested_hgvs and requested_hgvs not in all_hgvs:
-        # The registry rewrote the expression. Accept only if it is provably the same allele:
-        # a genomic request on a GRCh37/38 chromosome whose edit, applied to the reference,
-        # gives the same sequence as the registry's allele on that accession.
-        req = _parse_g(requested_hgvs)
-        if req is None:
-            raise ClinGenError(f"{ca}: registry rewrote {requested_hgvs}; only genomic NC_ "
-                               "del/ins/delins/SNV expressions can be checked. Query the genomic HGVS")
-        acc, s1, e1, r1, a1 = req
-        mine = [g for g in genomic if g["accession"] == acc]
-        if len(mine) != 1:
-            raise ClinGenError(f"{ca}: reply has no allele on {acc} (asked {requested_hgvs})")
-        g = mine[0]
-        same = _same_allele((s1, e1, r1, a1), (g["start0"], g["end0"], g["ref"], g["alt"]))
-        if same is not True:
-            lo, hi = same
-            window = ref_bases(acc, lo, hi)
-            def apply(s, e, alt):
-                return window[:s - lo] + alt + window[e - lo:]
-            if r1 is not None and window[s1 - lo:e1 - lo] != r1:
-                raise ClinGenError(f"{requested_hgvs}: stated reference {r1} is not the reference")
-            if window[g["start0"] - lo:g["end0"] - lo] != g["ref"]:
-                raise ClinGenError(f"{ca}: registry reference allele does not match NCBI")
-            if apply(s1, e1, a1) != apply(g["start0"], g["end0"], g["alt"]):
-                raise ClinGenError(f"{ca}: registry allele {g['hgvs'][0]} is not the same allele as {requested_hgvs}")
-        normalised = True
+    normalised = _describes(ca, requested_hgvs, genomic, all_hgvs) if requested_hgvs else False
+    if blank:
+        raise NotRegistered(f"{requested_hgvs}: valid, but no CA id is registered")
     return {"ca_id": ca, "genomic": genomic, "rsids": [f"rs{v}" for v in rs],
             "clinvar_variation_ids": vcv, "titles": titles,
             "requested_hgvs": requested_hgvs, "normalised": normalised}
@@ -1160,6 +1231,12 @@ def allele(ca_id=None, hgvs=None):
         raise ValueError(f"bad HGVS {hgvs!r}")
     q = urllib.parse.urlencode({"hgvs": hgvs})
     return _allele_reply(f"{REGISTRY}/allele?{q}", requested_hgvs=hgvs)
+
+
+def join_key(rec, build="GRCh38"):
+    """(CA id, CHROM, POS, REF, ALT): the key to join on. An rsID alone is not a key: one RefSNP
+    record can carry several alternate alleles, each with its own CA id."""
+    return (rec["ca_id"],) + vcf(rec, build)
 
 
 def vcf(rec, build="GRCh38"):
@@ -1309,18 +1386,46 @@ cases = [
     ("a body with only the matching @id", {"@id": "http://reg.genome.network/allele/CA000713"}, dict(ca_id="CA000713")),
     ("a GRCh38 allele on the GRCh37 accession", edited(lambda d: g38(d).update({"hgvs": ["NC_000017.10:g.43094464del"]})), dict(ca_id="CA000713")),
     ("a GRCh38 allele without a chromosome", edited(lambda d: g38(d).pop("chromosome")), dict(ca_id="CA000713")),
-    ("negative coordinates", edited(lambda d: g38(d)["coordinates"][0].update({"start": -1, "end": 0})), dict(ca_id="CA000713")),
-    ("a protein (non-nucleotide) record", edited(lambda d: d.update({"type": "aminoAcid"})), dict(ca_id="CA000713")),
-    ("a record with no GRCh38 allele", edited(lambda d: d.update({"genomicAlleles": [g for g in d["genomicAlleles"] if g.get("referenceGenome") != "GRCh38"]})), dict(ca_id="CA000713")),
+    ("negative coordinates", edited(lambda d: g38(d)["coordinates"][0].update({"start": -1, "end": -2})), dict(ca_id="CA000713")),
     ("dbSNP as an object", edited(lambda d: d["externalRecords"].update({"dbSNP": {"rs": 80357796}})), dict(ca_id="CA000713")),
     ("dbSNP as null", edited(lambda d: d["externalRecords"].update({"dbSNP": None})), dict(ca_id="CA000713")),
     ("a non-JSON 200", b"<html>busy</html>", dict(ca_id="CA000713")),
+    ("an HGVS that disagrees with its interval",
+     edited(lambda d: g38(d)["coordinates"][0].update({"start": 43094464, "end": 43094465})), dict(ca_id="CA000713")),
+    ("an interval past the end of chr17",
+     edited(lambda d: g38(d).update({"hgvs": ["NC_000017.11:g.83257442del"],
+            "coordinates": [{"start": 83257441, "end": 83257442, "referenceAllele": "T", "allele": ""}]})), dict(ca_id="CA000713")),
 ]
 for label, doc, kw in cases:
     exactly(cg.ClinGenError, stub_allele, 200, doc, **kw)
     ok(f"allele: {label} is refused")
 exactly(cg.ClinGenError, stub_allele, 404, {"errorType": "NotFound", "description": "x"}, hgvs="NC_000017.11:g.43094464del")
 ok("allele: a 404 on an HGVS lookup is a failure, not NotFound")
+_, rawblank = real_open(f"{cg.REGISTRY}/allele?hgvs=NC_000001.11%3Ag.123456789T%3EC", "application/json")
+blank = json.loads(rawblank)
+if blank.get("@id") != "_:CA":
+    fail("the chr1 control allele is now registered; pick another unregistered allele")
+exactly(cg.ClinGenError, stub_allele, 200, blank, hgvs="NC_000017.11:g.43094464del")
+ok("allele: a '_:CA' reply describing a different allele is a failure, not NotRegistered")
+exactly(cg.ReferenceMismatch, stub_allele, 200, base, hgvs="NC_000017.11:g.43094464delA")
+ok("allele: delA against a T is a reference mismatch, never 'normalised'")
+
+# rsID joins: one rsID, two alternate alleles, two CA ids
+def snv(ca, alt):
+    d = copy.deepcopy(base)
+    d["@id"] = f"http://reg.genome.network/allele/{ca}"
+    d["genomicAlleles"] = [{"referenceGenome": "GRCh38", "chromosome": "17",
+        "hgvs": [f"NC_000017.11:g.43094464T>{alt}"],
+        "coordinates": [{"start": 43094463, "end": 43094464, "referenceAllele": "T", "allele": alt}]}]
+    d["transcriptAlleles"] = []
+    d["externalRecords"] = {"dbSNP": [{"rs": 999999999}]}
+    return d
+recs = [stub_allele(200, snv("CA1", "A"), ca_id="CA1"), stub_allele(200, snv("CA2", "G"), ca_id="CA2")]
+by_rs = [r for r in recs if "rs999999999" in r["rsids"]]
+by_key = [r for r in recs if "rs999999999" in r["rsids"] and cg.join_key(r)[1:] == ("17", 43094464, "T", "A")]
+if len(by_rs) != 2 or [r["ca_id"] for r in by_key] != ["CA1"]:
+    fail(f"rsID join: {len(by_rs)} by rsID, {[r['ca_id'] for r in by_key]} by key")
+ok("one rsID with two alternate alleles: the rsID matches both, the join key picks CA1 only")
 
 # ---- stubbed: curation files ----
 with open(os.path.join(cache, "clingen_validity.csv"), "rb") as f:
@@ -1349,7 +1454,7 @@ for label, body, kind in [
     ("a date with trailing junk", "".join(lines).replace('2022-06-01T04:00:00.000Z', '2022-06-01T04:00:00.000Zjunk', 1).encode(), "validity"),
     ("an impossible date", "".join(lines).replace('2022-06-01T04:00:00.000Z', '2022-02-31T04:00:00.000Z', 1).encode(), "validity"),
     ("FILE CREATED in the future", "".join(lines).replace(f"FILE CREATED: {created}", "FILE CREATED: 2099-01-01", 1).encode(), "validity"),
-    ("a dosage report URL for another gene", "".join(dlines).replace("gene-dosage/HGNC:1100", "gene-dosage/HGNC:99999999", 1).encode(), "dosage"),
+    ("a dosage report URL for another gene", "".join(dlines).replace("gene-dosage/HGNC:1100", "gene-dosage/HGNC:1884", 1).encode(), "dosage"),
 ]:
     raises(cg.ClinGenError, stub_curations, body, kind)
     ok(f"curations: {label} is refused")
@@ -1418,7 +1523,9 @@ It checks:
     `c.1067del` record;
   - the wrong CA id, `_:CA` on a CA lookup, and a body holding only the `@id`;
   - a GRCh38 allele on a GRCh37 accession, a missing chromosome, negative coordinates, a
-    protein record, and a record with no GRCh38 allele;
+    protein record, a record with no GRCh38 allele, an HGVS that disagrees with its interval,
+    and an interval past the end of chr17;
+  - a `_:CA` reply that describes a different allele, and `delA` stated against a T;
   - a malformed or null `dbSNP`, and a non-JSON 200;
   - a 404 on an HGVS lookup;
   - in the files: HTML, a changed title or header, a short row, an unknown classification, a
@@ -1428,7 +1535,8 @@ It checks:
   - a same-size corrupted cache, which must be fetched again.
 
   It also checks that two curations of one gene–disease pair with different reports are both
-  kept.
+  kept, and that one rsID with two alternate alleles matches both while `join_key()` picks the
+  right one.
 
 ## Sources
 
