@@ -9,7 +9,7 @@ tags: [public-data, microscopy, imaging, ome-zarr, licences]
 covers: [bioimage archive, bia, s-biad, s-bsst, empiar, bioimages collection, biostudies, microscopy data, image deposit, ome-zarr, ome-ngff, volume em, light microscopy, electron microscopy, image licence, cc0, cc by, cc by-nc, commercial reuse, suppressed study, rembi, image search, voxel size, embl-ebi]
 papers: [PMID:35189131, PMID:34021280, PMID:42984421]
 access: [open]
-datasets: ["https://beta.bioimagearchive.org/search/v1/search/fts?pagination.page_size=1", "https://beta.bioimagearchive.org/search/v1/search/fts?facet.accession_id=S-BIAD2808&pagination.page_size=2", "https://beta.bioimagearchive.org/search/v1/search/fts/image?facet.accession_id=S-BIAD2808&pagination.page=1&pagination.page_size=2", https://www.ebi.ac.uk/biostudies/api/v1/studies/S-BIAD2808, https://www.ebi.ac.uk/biostudies/api/v1/studies/S-BIAD3975, https://www.ebi.ac.uk/biostudies/api/v1/studies/EMPIAR-10148, "https://www.ebi.ac.uk/biostudies/api/v1/studies/S-BIAD2808/files?offset=0&limit=100", https://www.ebi.ac.uk/biostudies/files/S-BIAD2808/Dataset008_ME2-Stem/split.json, https://livingobjects.ebi.ac.uk/bioimaging-integrator-data/S-BIAD2808/010fcbe0-7726-4ad6-8c4f-f11eb2c4e139/bd33588a-4086-4492-87d3-ae78384372a5.ome.zarr/0/.zattrs]
+datasets: ["https://beta.bioimagearchive.org/search/v1/search/fts?pagination.page_size=1", "https://beta.bioimagearchive.org/search/v1/search/fts?facet.accession_id=S-BIAD2808&pagination.page_size=2", "https://beta.bioimagearchive.org/search/v1/search/fts/image?facet.accession_id=S-BIAD2808&pagination.page=1&pagination.page_size=2", https://www.ebi.ac.uk/biostudies/api/v1/studies/S-BIAD2808, https://www.ebi.ac.uk/biostudies/api/v1/studies/S-BIAD3975, https://www.ebi.ac.uk/biostudies/api/v1/studies/S-BIAD3236, https://www.ebi.ac.uk/biostudies/api/v1/studies/EMPIAR-10148, "https://www.ebi.ac.uk/biostudies/api/v1/studies/S-BIAD2808/files?offset=0&limit=100", https://www.ebi.ac.uk/biostudies/files/S-BIAD2808/Dataset008_ME2-Stem/split.json, https://livingobjects.ebi.ac.uk/bioimaging-integrator-data/S-BIAD2808/010fcbe0-7726-4ad6-8c4f-f11eb2c4e139/bd33588a-4086-4492-87d3-ae78384372a5.ome.zarr/0/.zattrs, https://livingobjects.ebi.ac.uk/bioimaging-integrator-data/S-BIAD2808/010fcbe0-7726-4ad6-8c4f-f11eb2c4e139/bd33588a-4086-4492-87d3-ae78384372a5.ome.zarr/0/0/.zarray]
 allowed-tools: Read, Write, Edit, Bash
 verified:
   date: 2026-12-15
@@ -56,17 +56,25 @@ provided by the data owner". So a study with no stated licence is not thereby CC
 terms are simply unknown. EMPIAR is the exception: its FAQ states that all EMPIAR data is
 available under CC0.
 
-The helper reads every licence from the study's own deposit record and classes it on a closed
-list:
+The helper reads every licence attribute in the study's own deposit record, on the study and on
+each component, with every URL each attribute gives, and classes the result on a closed list:
 
-| Class | Labels | Commercial reuse |
-|---|---|---|
-| `open` | CC0, CC BY 2.0–4.0, MIT; EMPIAR by archive policy | yes, with attribution where the licence asks |
-| `share-alike` | CC BY-SA 3.0, CC BY-SA 4.0, CC BY-SA 2.1 JP | yes, derived data under the same licence |
-| `restricted` | any CC BY-NC or CC BY-ND variant | no |
-| `check-terms` | any other text | read the study page |
-| `unstated` | no licence in the deposit | read the study page and contact the submitter |
-| `conflict` | two different licences in one deposit | read the study page |
+| Class | Labels | Commercial use | Share adapted material |
+|---|---|---|---|
+| `open` | CC0, CC BY 2.0–4.0, MIT; EMPIAR by archive policy | yes | yes |
+| `share-alike` | CC BY-SA 3.0, CC BY-SA 4.0, CC BY-SA 2.1 JP | yes | yes, under the same licence |
+| `no-derivatives` | CC BY-ND | yes, unadapted only | no |
+| `non-commercial` | CC BY-NC, CC BY-NC-SA | no | yes, non-commercially |
+| `non-commercial-no-derivatives` | CC BY-NC-ND | no | no |
+| `check-terms` | any other text | read the study page | |
+| `unstated` | no licence anywhere in the deposit | read the study page and contact the submitter | |
+| `partial` | licences on some components but none on the study | read the study page | |
+| `conflict` | two different licences anywhere in the deposit, or a label and URL that disagree | read the study page | |
+
+`licence()` returns `commercial_ok` and `adaptations_ok`; both are false for the last four
+classes, which need a person to read the terms. Attribution is required for every CC BY variant.
+Every licence seen in a sample of 40 deposits sat on the study itself, with a matching
+creativecommons.org URL.
 
 **The index does not always agree with the deposit.** On 2026-12-15 the search index labelled
 S-BIAD3236, S-BIAD1, S-BSST325 and EMPIAR-10148 as CC0 although none of their deposit records
@@ -150,6 +158,8 @@ def _json(status, ctype, body, url, want=dict):
         raise BIAError(f"{url}: not JSON ({ctype})") from e
     if not isinstance(data, want):
         raise BIAError(f"{url}: expected a JSON {want.__name__}")
+    if isinstance(data, dict) and any(k in data for k in ("errorMessage", "error", "detail")):
+        raise BIAError(f"{url}: error reply: {str(data)[:200]}")
     return data
 
 
@@ -169,8 +179,12 @@ def _check_acc(acc):
 # Closed lists. Anything else -- an unknown version, an extra qualifier -- is 'check-terms'.
 OPEN = {"CC0", "CC BY 4.0", "CC BY 3.0", "CC BY 2.5", "CC BY 2.0", "MIT"}
 SHARE_ALIKE = {"CC BY-SA 4.0", "CC BY-SA 3.0", "CC BY-SA 2.1 JP"}
-RESTRICTED = re.compile(r"^CC BY-(NC|ND|NC-SA|NC-ND)( \d\.\d)?( [A-Z]{2})?$")
+NO_DERIV = re.compile(r"^CC BY-ND( \d\.\d)?( [A-Z]{2})?$")
+NON_COMM = re.compile(r"^CC BY-NC(-SA|-ND)?( \d\.\d)?( [A-Z]{2})?$")
 _CC_URL = re.compile(r"^https?://creativecommons\.org/(publicdomain/zero/1\.0|licenses/([a-z-]+)/(\d\.\d)(?:/([a-z]{2}))?)/?(legalcode)?$")
+# class -> (commercial use allowed, adapted material may be shared)
+RIGHTS = {"open": (True, True), "share-alike": (True, True), "no-derivatives": (True, False),
+          "non-commercial": (False, True), "non-commercial-no-derivatives": (False, False)}
 
 
 def normalise(label):
@@ -181,14 +195,15 @@ def normalise(label):
         if m.group(1).startswith("publicdomain"):
             return "CC0"
         port = f" {m.group(4).upper()}" if m.group(4) else ""
-        return f"CC {m.group(2).upper()} {m.group(3)}{port}".replace("CC BY-", "CC BY-")
+        return f"CC {m.group(2).upper()} {m.group(3)}{port}"
     s = re.sub(r"(?i)^cc[- ]?0$", "CC0", s)
     s = re.sub(r"(?i)^cc[- ]by", "CC BY", s)
     return s
 
 
 def classify(labels):
-    """('open' | 'share-alike' | 'restricted' | 'check-terms' | 'unstated' | 'conflict', detail)."""
+    """(class, detail). Classes: open, share-alike, no-derivatives, non-commercial,
+    non-commercial-no-derivatives, check-terms, unstated, conflict."""
     found = sorted({normalise(x) for x in labels if str(x).strip()})
     if not found:
         return "unstated", ("the deposit states no licence; the EMBL-EBI Terms of Use add no restriction "
@@ -200,13 +215,17 @@ def classify(labels):
         return "open", lab
     if lab in SHARE_ALIKE:
         return "share-alike", lab
-    if RESTRICTED.match(lab):
-        return "restricted", lab
+    if NO_DERIV.match(lab):
+        return "no-derivatives", lab
+    m = NON_COMM.match(lab)
+    if m:
+        return ("non-commercial-no-derivatives" if m.group(1) == "-ND" else "non-commercial"), lab
     return "check-terms", lab
 
 
-def commercial_ok(cls):
-    return cls in ("open", "share-alike")
+def rights(cls):
+    """(commercial_ok, adaptations_ok); both False for any class that needs a person to read the terms."""
+    return RIGHTS.get(cls, (False, False))
 
 
 def deposit(acc):
@@ -221,23 +240,31 @@ def deposit(acc):
     rec = _json(st, ct, body, url)
     if rec.get("accno") != acc:
         raise BIAError(f"{url}: record is for {rec.get('accno')!r}")
-    licences, title = [], None
-    def walk(o):
+    licences, title = [], None          # (where, value, [urls]); where = "study" or "component"
+    def attrs(attributes, where):
         nonlocal title
-        if isinstance(o, dict):
-            name = o.get("name")
+        for a in attributes or []:
+            if not isinstance(a, dict):
+                continue
+            name = a.get("name")
             if isinstance(name, str) and name.lower() in ("license", "licence"):
-                vq = [q.get("value") for q in o.get("valqual") or [] if isinstance(q, dict) and q.get("name") == "URL"]
-                licences.append((o.get("value"), vq[0] if vq else None))
-            if name == "Title" and title is None and isinstance(o.get("value"), str):
-                title = o["value"]
-            for v in o.values():
+                urls = [q.get("value") for q in a.get("valqual") or [] if isinstance(q, dict) and q.get("name") == "URL"]
+                licences.append((where, a.get("value"), urls))
+            if name == "Title" and title is None and isinstance(a.get("value"), str):
+                title = a["value"]
+    def walk(sec):
+        if isinstance(sec, dict):
+            attrs(sec.get("attributes"), "component")
+            for v in sec.get("subsections") or []:
                 walk(v)
-        elif isinstance(o, list):
-            for v in o:
+        elif isinstance(sec, list):
+            for v in sec:
                 walk(v)
-    walk(rec.get("attributes"))
-    walk(rec.get("section"))
+    attrs(rec.get("attributes"), "study")
+    root = rec.get("section")
+    if isinstance(root, dict):
+        attrs(root.get("attributes"), "study")
+        walk(root.get("subsections") or [])
     return {"accession": acc, "title": title, "licences": licences}
 
 
@@ -258,13 +285,14 @@ def index_record(acc):
 def licence(acc):
     """Licence class from the deposit record (authoritative), with the index's label beside it."""
     dep = deposit(acc)
-    labels = []
-    for value, url in dep["licences"]:
-        if value:
-            labels.append(value)
-        if url and _CC_URL.match(url):
-            labels.append(url)
-    cls, detail = classify(labels)
+    study = [x for x in dep["licences"] if x[0] == "study"]
+    labels = [v for _, v, urls in dep["licences"] for v in [v, *urls] if v]
+    if dep["licences"] and not study:
+        cls, detail = "partial", "licences are stated only on some components, not on the study -- read the study page"
+        if len({normalise(x) for x in labels}) > 1:
+            cls, detail = "conflict", f"components state different licences: {sorted({normalise(x) for x in labels})}"
+    else:
+        cls, detail = classify(labels)
     basis = "deposit record" if dep["licences"] else "none stated"
     if cls == "unstated" and acc.startswith("EMPIAR-"):
         # EMPIAR's own policy covers every EMPIAR entry: "All data in EMPIAR is freely and publicly
@@ -276,9 +304,10 @@ def licence(acc):
         idx = normalise(details["label"]) if isinstance(details, dict) and details.get("label") else None
     except NotFound:
         idx = None
-    agree = idx is None or (cls not in ("unstated", "conflict") and idx == detail)
+    agree = idx is None or (cls in RIGHTS and idx == detail)
+    commercial_ok, adaptations_ok = rights(cls)
     return {"accession": acc, "class": cls, "detail": detail, "basis": basis, "index_label": idx,
-            "agree": agree, "commercial_ok": commercial_ok(cls)}
+            "agree": agree, "commercial_ok": commercial_ok, "adaptations_ok": adaptations_ok}
 
 
 # ---------- search -------------------------------------------------------------------------
@@ -295,27 +324,34 @@ def _hits(d, url):
         if not isinstance(src, dict) or not isinstance(src.get("accession_id"), str) or not ACC.fullmatch(src["accession_id"]):
             raise BIAError(f"{url}: a hit without a valid accession_id")
         out.append(src)
+    if len(out) > tot["value"]:
+        raise BIAError(f"{url}: {len(out)} hits but a total of {tot['value']}")
     return out, tot["value"]
 
 
 def licence_facets(query=None):
-    """{licence label: study count} from the index, for the whole archive or a query."""
+    """(exact study total, {licence label: study count}) from the index, for the archive or a query.
+    Studies with no licence label fall in no bucket, so the buckets can sum to less than the total."""
     p = {"pagination.page_size": 1}
     if query:
         p["query"] = query
     url = f"{SEARCH}/search/fts?{urllib.parse.urlencode(p)}"
     d = _json(*_get(url)[:3], url)
+    _, total = _hits(d, url)
     try:
-        return {b["key"]: b["doc_count"] for b in d["facets"]["licence"]["buckets"]}
+        buckets = {b["key"]: b["doc_count"] for b in d["facets"]["licence"]["buckets"]}
     except (KeyError, TypeError) as e:
         raise BIAError(f"{url}: no licence facet") from e
+    if sum(buckets.values()) > total:
+        raise BIAError(f"{url}: licence buckets sum to more than the {total} studies")
+    return total, buckets
 
 
 def search(query=None, licence_label=None):
     """Every study matching `query` (and an index licence label, if given). Pages 100 at a time."""
     if query is not None and (not isinstance(query, str) or not query.strip()):
         raise ValueError("query must be a non-empty string, or None for every study")
-    if licence_label is not None and licence_label not in licence_facets():
+    if licence_label is not None and licence_label not in licence_facets()[1]:
         raise ValueError(f"{licence_label!r} is not a licence label the index uses (an unknown one matches nothing)")
     out, seen, total, page = [], set(), None, 1
     while True:
@@ -347,11 +383,11 @@ def search(query=None, licence_label=None):
 
 
 def images(acc, max_n=100):
-    """Image records for one study (offset paging only: first 10,000), each with its representations."""
-    _check_acc(acc)
-    out, total, page = [], None, 1
-    while len(out) < max_n:
-        p = {"facet.accession_id": acc, "pagination.page": page, "pagination.page_size": min(100, max_n)}
+    """Image records for one released study (offset paging only: first 10,000), each with its representations."""
+    deposit(acc)                       # a withheld study raises Suppressed, a missing one NotFound
+    out, seen, total, page = [], set(), None, 1
+    while True:
+        p = {"facet.accession_id": acc, "pagination.page": page, "pagination.page_size": 100}
         url = f"{SEARCH}/search/fts/image?{urllib.parse.urlencode(p)}"
         hits, t = _hits(_json(*_get(url)[:3], url), url)
         total = t if total is None else total
@@ -364,40 +400,61 @@ def images(acc, max_n=100):
                 raise BIAError(f"{url}: image of {s['accession_id']} in a query for {acc}")
             if not isinstance(s.get("uuid"), str) or not isinstance(s.get("representation"), list):
                 raise BIAError(f"{url}: image record without uuid or representations")
+            if s["uuid"] in seen:
+                raise BIAError(f"{url}: image {s['uuid']} repeated across pages")
+            seen.add(s["uuid"])
             out.append(s)
-        if len(out) >= min(total, max_n) or not hits:
-            break
+        want = min(total, max_n)
+        if len(out) >= want:
+            return out[:max_n], total
+        if not hits:
+            raise BIAError(f"{url}: ran out of images at {len(out)} of {total}")
         page += 1
-    if total and not out:
-        raise BIAError(f"{acc}: index reports {total} images but returned none")
-    return out[:max_n], total
+
+
+SPACE_UNITS = {"angstrom", "nanometer", "micrometer", "millimeter", "centimeter", "meter"}
+TIME_UNITS = {"millisecond", "second", "minute", "hour"}
 
 
 def ome_zarr(uri):
-    """Axes, units, shape and dtype of the full-resolution array of a converted OME-Zarr image (metadata only)."""
+    """Axes with units, scale, shape, dtype and chunks of the full-resolution array of a converted
+    OME-Zarr image (metadata only)."""
     if not uri.startswith("https://"):
         raise BIAError(f"not an https URI: {uri}")
     url = uri.rstrip("/") + "/.zattrs"
     attrs = _json(*_get(url, limit=1_000_000)[:3], url)
     try:
         ms = attrs["multiscales"][0]
-        axes = [(a["name"], a.get("unit")) for a in ms["axes"]]
-        path = ms["datasets"][0]["path"]
+        axes = [(a["name"], a.get("type"), a.get("unit")) for a in ms["axes"]]
+        ds = ms["datasets"][0]
+        path = ds["path"]
+        scale = [t["scale"] for t in ds["coordinateTransformations"] if t.get("type") == "scale"]
     except (KeyError, IndexError, TypeError) as e:
         raise BIAError(f"{url}: no OME multiscales block") from e
+    for name, typ, unit in axes:
+        if typ == "space" and unit not in SPACE_UNITS:
+            raise BIAError(f"{url}: spatial axis {name} has unit {unit!r}")
+        if typ == "time" and unit is not None and unit not in TIME_UNITS:
+            raise BIAError(f"{url}: time axis {name} has unit {unit!r}")
+    if len(scale) != 1 or len(scale[0]) != len(axes) or not all(isinstance(x, (int, float)) and x > 0 for x in scale[0]):
+        raise BIAError(f"{url}: expected one positive scale per axis, got {scale!r}")
     url = uri.rstrip("/") + f"/{path}/.zarray"
     arr = _json(*_get(url, limit=1_000_000)[:3], url)
-    shape = arr.get("shape")
-    if not (isinstance(shape, list) and len(shape) == len(axes) and all(isinstance(n, int) and n > 0 for n in shape)):
-        raise BIAError(f"{url}: shape {shape!r} does not match {len(axes)} axes")
-    return {"axes": axes, "shape": shape, "dtype": arr.get("dtype"), "chunks": arr.get("chunks")}
+    shape, chunks, dtype = arr.get("shape"), arr.get("chunks"), arr.get("dtype")
+    for name, v in (("shape", shape), ("chunks", chunks)):
+        if not (isinstance(v, list) and len(v) == len(axes) and all(isinstance(n, int) and n > 0 for n in v)):
+            raise BIAError(f"{url}: {name} {v!r} does not match {len(axes)} axes")
+    if not isinstance(dtype, str) or not dtype:
+        raise BIAError(f"{url}: no dtype")
+    return {"axes": [(n, u) for n, _, u in axes], "scale": scale[0], "shape": shape, "dtype": dtype, "chunks": chunks}
 
 
 # ---------- files --------------------------------------------------------------------------
 def file_entry(acc, path):
-    """The deposit's own listing entry (size included) for exactly one file path."""
+    """The deposit's own listing entry (size included) for exactly one file path.
+    The listing gives no checksum, so a download is checked by size and by where it came from."""
     deposit(acc)                       # resolves, or raises NotFound / Suppressed
-    offset, limit, total = 0, 100, None
+    offset, limit, total, seen, found = 0, 100, None, set(), []
     while True:
         url = f"{BS}/api/v1/studies/{acc}/files?{urllib.parse.urlencode({'offset': offset, 'limit': limit})}"
         d = _json(*_get(url)[:3], url)
@@ -407,16 +464,25 @@ def file_entry(acc, path):
         total = pag["total"] if total is None else total
         if pag["total"] != total:
             raise BIAError(f"{url}: listing changed while paging; retry")
-        hits = [x for x in items if isinstance(x, dict) and x.get("path") == path]
-        if len(hits) > 1:
-            raise BIAError(f"{acc}: {path} listed twice")
-        if hits:
-            if hits[0].get("file_owner") != acc or not isinstance(hits[0].get("Size"), int):
-                raise BIAError(f"{acc}: listing entry for {path} lacks owner or size")
-            return hits[0]
+        for x in items:
+            if not isinstance(x, dict) or not isinstance(x.get("path"), str):
+                raise BIAError(f"{url}: listing entry without a path")
+            if x["path"] in seen:
+                raise BIAError(f"{url}: {x['path']} listed twice")
+            seen.add(x["path"])
+            if x["path"] == path:
+                found.append(x)
         offset += limit
         if offset >= total or not items:
-            raise NotFound(f"{acc}: no file {path!r} among {total} listed")
+            break
+    if len(seen) != total:
+        raise BIAError(f"{acc}: the listing declared {total} files but gave {len(seen)}")
+    if not found:
+        raise NotFound(f"{acc}: no file {path!r} among {total} listed")
+    e = found[0]
+    if e.get("file_owner") != acc or not isinstance(e.get("Size"), int):
+        raise BIAError(f"{acc}: listing entry for {path} lacks owner or size")
+    return e
 
 
 def download(acc, path, dest_dir="."):
@@ -438,9 +504,10 @@ def download(acc, path, dest_dir="."):
     st, ct, body, final = _get(url)
     if st != 200:
         raise BIAError(f"{url}: HTTP {st}")
-    host = urllib.parse.urlsplit(final).hostname or ""
-    if not host.endswith(".ebi.ac.uk"):
-        raise BIAError(f"{url}: redirected off EBI to {final}")
+    fin = urllib.parse.urlsplit(final)
+    quoted = urllib.parse.quote(path)
+    if not (final == url or (fin.hostname == "ftp.ebi.ac.uk" and fin.path.endswith(f"/{acc}/Files/{quoted}"))):
+        raise BIAError(f"{url}: redirected to {final}, which is not this study's copy of the file")
     if "text/html" in ct.lower():
         raise BIAError(f"{url}: got an HTML page ({ct})")
     if len(body) != size:
@@ -466,15 +533,15 @@ Search, count by licence, and read each study's licence from its deposit:
 ```python
 import bia
 
-facets = bia.licence_facets()
-print(sum(facets.values()), "studies in the index:", facets)
+total, facets = bia.licence_facets()
+print(total, "studies in the index;", sum(facets.values()), "carry a licence label:", facets)
 
 hits = bia.search("mitochondria")
 print(len(hits), "studies match 'mitochondria'")
 for s in hits[:5]:
     r = bia.licence(s["accession_id"])
     flag = "" if r["agree"] else f"   <- the index says {r['index_label']}"
-    print(f"{s['accession_id']:12} {r['class']:12} {r['detail'][:30]:30} commercial_ok={r['commercial_ok']}{flag}")
+    print(f"{s['accession_id']:12} {r['class']:15} {r['detail'][:20]:20} commercial={r['commercial_ok']} adapt={r['adaptations_ok']}{flag}")
 
 for acc in ("S-BIAD3236", "EMPIAR-10148"):
     r = bia.licence(acc)
@@ -487,15 +554,18 @@ for acc in ("S-BIAD1499", "S-BIAD99999999"):
         print(type(e).__name__, "-", e)
 ```
 
-On 2026-12-15 this printed 1,936 indexed studies (CC0 1,418; CC BY 4.0 483; CC BY-SA 3.0 23;
+On 2026-12-15 this printed 1,936 indexed studies, all 1,936 with a licence label (CC0 1,418; CC BY 4.0 483; CC BY-SA 3.0 23;
 CC BY-NC 4.0 7; one each of CC BY 3.0, CC BY-NC-ND 4.0, CC BY-NC-SA 3.0, CC BY-SA 2.1 JP and
-MIT), 29 studies for `mitochondria` whose first five were all `open` (S-BIAD2808, S-BIAD2344
+MIT; studies without a label fall in no bucket, so the two numbers can differ), 29 studies for
+`mitochondria` whose first five were all `open` (S-BIAD2808, S-BIAD2344
 and S-BIAD969 CC0; S-BIAD955 and S-BIAD712 CC BY 4.0), S-BIAD3236 as `unstated` although the
 index says CC0, EMPIAR-10148 as `open` by archive policy, S-BIAD1499 as `Suppressed`, and
 S-BIAD99999999 as `NotFound`.
 
 Points that change the answer:
 
+- **An error inside a 200 reply is an error.** Any reply carrying `errorMessage`, `error` or
+  `detail` raises, so a failed lookup never reads as "no licence" (or as CC0 for EMPIAR).
 - **A suppressed study is not missing.** BioStudies answers 403 with `{"errorMessage":
   "Study not accessible"}` for a study that exists but is withheld, such as S-BIAD1499, and 404
   with `"Study not found"` for one that does not exist. The helper raises `Suppressed` and
@@ -527,20 +597,25 @@ for im in ims:
 
 zarr = [r for r in ims[0]["representation"] if r["image_format"] == ".ome.zarr"][0]
 meta = bia.ome_zarr(zarr["file_uri"][0])
-print("OME-Zarr axes:", meta["axes"])
+print("OME-Zarr axes:", meta["axes"], "scale:", meta["scale"])
 print("shape", meta["shape"], "dtype", meta["dtype"], "chunks", meta["chunks"])
 ```
 
 On 2026-12-15 S-BIAD2808 had 90 image records. The first was a submitted `.nii` of
 100,000,352 bytes with a 131,268,352-byte OME-Zarr conversion of 1000×1000×100 voxels; the
-OME-Zarr axes were `t, c, z, y, x` with shape `[1, 1, 100, 1000, 1000]`, `|u1`, chunked one
-plane at a time.
+OME-Zarr axes were `t, c, z, y, x` (z, y and x in `millimeter`), scale `[1, 1, 30, 8, 8]`, shape
+`[1, 1, 100, 1000, 1000]`, `|u1`, chunked one plane at a time. `ome_zarr()` refuses a spatial
+axis without a length unit, a scale that does not cover every axis, and an array without a
+shape, chunks or dtype matching the axes.
 
 - **Check the voxel units against the paper.** For that image the index's voxel size is 0.008
   with no unit in the API schema, while the OME-Zarr `.zattrs` gives a scale of 8.0 in
   `millimeter`, converted from a NIfTI header. Neither is a reliable physical size on its own.
 - **The licence is on the study, not the image.** Image records carry `licence: null`; take
   the licence from `licence()` for the study.
+- **`images()` checks the study first**, so a withheld study raises `Suppressed` instead of
+  returning no images. It pages until it holds the reported total (or `max_n`), and fails on an
+  early empty page or a repeated image UUID.
 - **`images()` reads at most 10,000 records.** Past that the API switches to cursor paging,
   which the helper does not implement; it raises instead of returning a partial list.
 - `ome_zarr()` reads only the two small metadata files. To read pixels, open the same URI
@@ -549,10 +624,13 @@ plane at a time.
 ## Get the files
 
 Download single files through the deposit's file route. `download()` looks the path up in the
-study's own file listing first, so it knows the expected size, then fetches it (BioStudies
-redirects to the EBI FTP mirror over HTTPS), refuses an HTML page or a size mismatch, writes
-through a temporary file, and keeps a sidecar with the URL, size and SHA-256 so a repeat call
-reuses only a verified copy.
+study's own file listing first (the whole listing, so a short listing is an error rather than
+"no such file"), so it knows the expected size. It then fetches the file; BioStudies redirects to
+the EBI FTP mirror over HTTPS, and the helper requires the final URL to be this study's copy of
+this path. It refuses an HTML page or a size mismatch, writes through a temporary file, and keeps
+a sidecar with the URL, size and SHA-256 so a repeat call reuses only a copy whose bytes still
+hash the same. The listing gives no checksum, so the first download is checked by size and
+source only.
 
 ```python
 import json, bia
@@ -588,7 +666,7 @@ On 2026-12-15 this listed `split.json` at 193 bytes, owned by S-BIAD2808 in sect
 (CC BY-NC 4.0), S-BIAD3236 (no stated licence), EMPIAR-10148, the withheld S-BIAD1499 and the
 non-existent S-BIAD99999999, and the 193-byte file `Dataset008_ME2-Stem/split.json` from
 S-BIAD2808 (CC0). **Run:** the block writes its own copy of the helper in a fresh directory
-and checks it; it takes about 40 seconds. **Expect:** the invariants below hold across
+and checks it; it takes about a minute. **Expect:** the invariants below hold across
 releases; the dated counts are observed values, and a change there is drift to investigate,
 not a failure.
 
@@ -660,6 +738,8 @@ def _json(status, ctype, body, url, want=dict):
         raise BIAError(f"{url}: not JSON ({ctype})") from e
     if not isinstance(data, want):
         raise BIAError(f"{url}: expected a JSON {want.__name__}")
+    if isinstance(data, dict) and any(k in data for k in ("errorMessage", "error", "detail")):
+        raise BIAError(f"{url}: error reply: {str(data)[:200]}")
     return data
 
 
@@ -679,8 +759,12 @@ def _check_acc(acc):
 # Closed lists. Anything else -- an unknown version, an extra qualifier -- is 'check-terms'.
 OPEN = {"CC0", "CC BY 4.0", "CC BY 3.0", "CC BY 2.5", "CC BY 2.0", "MIT"}
 SHARE_ALIKE = {"CC BY-SA 4.0", "CC BY-SA 3.0", "CC BY-SA 2.1 JP"}
-RESTRICTED = re.compile(r"^CC BY-(NC|ND|NC-SA|NC-ND)( \d\.\d)?( [A-Z]{2})?$")
+NO_DERIV = re.compile(r"^CC BY-ND( \d\.\d)?( [A-Z]{2})?$")
+NON_COMM = re.compile(r"^CC BY-NC(-SA|-ND)?( \d\.\d)?( [A-Z]{2})?$")
 _CC_URL = re.compile(r"^https?://creativecommons\.org/(publicdomain/zero/1\.0|licenses/([a-z-]+)/(\d\.\d)(?:/([a-z]{2}))?)/?(legalcode)?$")
+# class -> (commercial use allowed, adapted material may be shared)
+RIGHTS = {"open": (True, True), "share-alike": (True, True), "no-derivatives": (True, False),
+          "non-commercial": (False, True), "non-commercial-no-derivatives": (False, False)}
 
 
 def normalise(label):
@@ -691,14 +775,15 @@ def normalise(label):
         if m.group(1).startswith("publicdomain"):
             return "CC0"
         port = f" {m.group(4).upper()}" if m.group(4) else ""
-        return f"CC {m.group(2).upper()} {m.group(3)}{port}".replace("CC BY-", "CC BY-")
+        return f"CC {m.group(2).upper()} {m.group(3)}{port}"
     s = re.sub(r"(?i)^cc[- ]?0$", "CC0", s)
     s = re.sub(r"(?i)^cc[- ]by", "CC BY", s)
     return s
 
 
 def classify(labels):
-    """('open' | 'share-alike' | 'restricted' | 'check-terms' | 'unstated' | 'conflict', detail)."""
+    """(class, detail). Classes: open, share-alike, no-derivatives, non-commercial,
+    non-commercial-no-derivatives, check-terms, unstated, conflict."""
     found = sorted({normalise(x) for x in labels if str(x).strip()})
     if not found:
         return "unstated", ("the deposit states no licence; the EMBL-EBI Terms of Use add no restriction "
@@ -710,13 +795,17 @@ def classify(labels):
         return "open", lab
     if lab in SHARE_ALIKE:
         return "share-alike", lab
-    if RESTRICTED.match(lab):
-        return "restricted", lab
+    if NO_DERIV.match(lab):
+        return "no-derivatives", lab
+    m = NON_COMM.match(lab)
+    if m:
+        return ("non-commercial-no-derivatives" if m.group(1) == "-ND" else "non-commercial"), lab
     return "check-terms", lab
 
 
-def commercial_ok(cls):
-    return cls in ("open", "share-alike")
+def rights(cls):
+    """(commercial_ok, adaptations_ok); both False for any class that needs a person to read the terms."""
+    return RIGHTS.get(cls, (False, False))
 
 
 def deposit(acc):
@@ -731,23 +820,31 @@ def deposit(acc):
     rec = _json(st, ct, body, url)
     if rec.get("accno") != acc:
         raise BIAError(f"{url}: record is for {rec.get('accno')!r}")
-    licences, title = [], None
-    def walk(o):
+    licences, title = [], None          # (where, value, [urls]); where = "study" or "component"
+    def attrs(attributes, where):
         nonlocal title
-        if isinstance(o, dict):
-            name = o.get("name")
+        for a in attributes or []:
+            if not isinstance(a, dict):
+                continue
+            name = a.get("name")
             if isinstance(name, str) and name.lower() in ("license", "licence"):
-                vq = [q.get("value") for q in o.get("valqual") or [] if isinstance(q, dict) and q.get("name") == "URL"]
-                licences.append((o.get("value"), vq[0] if vq else None))
-            if name == "Title" and title is None and isinstance(o.get("value"), str):
-                title = o["value"]
-            for v in o.values():
+                urls = [q.get("value") for q in a.get("valqual") or [] if isinstance(q, dict) and q.get("name") == "URL"]
+                licences.append((where, a.get("value"), urls))
+            if name == "Title" and title is None and isinstance(a.get("value"), str):
+                title = a["value"]
+    def walk(sec):
+        if isinstance(sec, dict):
+            attrs(sec.get("attributes"), "component")
+            for v in sec.get("subsections") or []:
                 walk(v)
-        elif isinstance(o, list):
-            for v in o:
+        elif isinstance(sec, list):
+            for v in sec:
                 walk(v)
-    walk(rec.get("attributes"))
-    walk(rec.get("section"))
+    attrs(rec.get("attributes"), "study")
+    root = rec.get("section")
+    if isinstance(root, dict):
+        attrs(root.get("attributes"), "study")
+        walk(root.get("subsections") or [])
     return {"accession": acc, "title": title, "licences": licences}
 
 
@@ -768,13 +865,14 @@ def index_record(acc):
 def licence(acc):
     """Licence class from the deposit record (authoritative), with the index's label beside it."""
     dep = deposit(acc)
-    labels = []
-    for value, url in dep["licences"]:
-        if value:
-            labels.append(value)
-        if url and _CC_URL.match(url):
-            labels.append(url)
-    cls, detail = classify(labels)
+    study = [x for x in dep["licences"] if x[0] == "study"]
+    labels = [v for _, v, urls in dep["licences"] for v in [v, *urls] if v]
+    if dep["licences"] and not study:
+        cls, detail = "partial", "licences are stated only on some components, not on the study -- read the study page"
+        if len({normalise(x) for x in labels}) > 1:
+            cls, detail = "conflict", f"components state different licences: {sorted({normalise(x) for x in labels})}"
+    else:
+        cls, detail = classify(labels)
     basis = "deposit record" if dep["licences"] else "none stated"
     if cls == "unstated" and acc.startswith("EMPIAR-"):
         # EMPIAR's own policy covers every EMPIAR entry: "All data in EMPIAR is freely and publicly
@@ -786,9 +884,10 @@ def licence(acc):
         idx = normalise(details["label"]) if isinstance(details, dict) and details.get("label") else None
     except NotFound:
         idx = None
-    agree = idx is None or (cls not in ("unstated", "conflict") and idx == detail)
+    agree = idx is None or (cls in RIGHTS and idx == detail)
+    commercial_ok, adaptations_ok = rights(cls)
     return {"accession": acc, "class": cls, "detail": detail, "basis": basis, "index_label": idx,
-            "agree": agree, "commercial_ok": commercial_ok(cls)}
+            "agree": agree, "commercial_ok": commercial_ok, "adaptations_ok": adaptations_ok}
 
 
 # ---------- search -------------------------------------------------------------------------
@@ -805,27 +904,34 @@ def _hits(d, url):
         if not isinstance(src, dict) or not isinstance(src.get("accession_id"), str) or not ACC.fullmatch(src["accession_id"]):
             raise BIAError(f"{url}: a hit without a valid accession_id")
         out.append(src)
+    if len(out) > tot["value"]:
+        raise BIAError(f"{url}: {len(out)} hits but a total of {tot['value']}")
     return out, tot["value"]
 
 
 def licence_facets(query=None):
-    """{licence label: study count} from the index, for the whole archive or a query."""
+    """(exact study total, {licence label: study count}) from the index, for the archive or a query.
+    Studies with no licence label fall in no bucket, so the buckets can sum to less than the total."""
     p = {"pagination.page_size": 1}
     if query:
         p["query"] = query
     url = f"{SEARCH}/search/fts?{urllib.parse.urlencode(p)}"
     d = _json(*_get(url)[:3], url)
+    _, total = _hits(d, url)
     try:
-        return {b["key"]: b["doc_count"] for b in d["facets"]["licence"]["buckets"]}
+        buckets = {b["key"]: b["doc_count"] for b in d["facets"]["licence"]["buckets"]}
     except (KeyError, TypeError) as e:
         raise BIAError(f"{url}: no licence facet") from e
+    if sum(buckets.values()) > total:
+        raise BIAError(f"{url}: licence buckets sum to more than the {total} studies")
+    return total, buckets
 
 
 def search(query=None, licence_label=None):
     """Every study matching `query` (and an index licence label, if given). Pages 100 at a time."""
     if query is not None and (not isinstance(query, str) or not query.strip()):
         raise ValueError("query must be a non-empty string, or None for every study")
-    if licence_label is not None and licence_label not in licence_facets():
+    if licence_label is not None and licence_label not in licence_facets()[1]:
         raise ValueError(f"{licence_label!r} is not a licence label the index uses (an unknown one matches nothing)")
     out, seen, total, page = [], set(), None, 1
     while True:
@@ -857,11 +963,11 @@ def search(query=None, licence_label=None):
 
 
 def images(acc, max_n=100):
-    """Image records for one study (offset paging only: first 10,000), each with its representations."""
-    _check_acc(acc)
-    out, total, page = [], None, 1
-    while len(out) < max_n:
-        p = {"facet.accession_id": acc, "pagination.page": page, "pagination.page_size": min(100, max_n)}
+    """Image records for one released study (offset paging only: first 10,000), each with its representations."""
+    deposit(acc)                       # a withheld study raises Suppressed, a missing one NotFound
+    out, seen, total, page = [], set(), None, 1
+    while True:
+        p = {"facet.accession_id": acc, "pagination.page": page, "pagination.page_size": 100}
         url = f"{SEARCH}/search/fts/image?{urllib.parse.urlencode(p)}"
         hits, t = _hits(_json(*_get(url)[:3], url), url)
         total = t if total is None else total
@@ -874,40 +980,61 @@ def images(acc, max_n=100):
                 raise BIAError(f"{url}: image of {s['accession_id']} in a query for {acc}")
             if not isinstance(s.get("uuid"), str) or not isinstance(s.get("representation"), list):
                 raise BIAError(f"{url}: image record without uuid or representations")
+            if s["uuid"] in seen:
+                raise BIAError(f"{url}: image {s['uuid']} repeated across pages")
+            seen.add(s["uuid"])
             out.append(s)
-        if len(out) >= min(total, max_n) or not hits:
-            break
+        want = min(total, max_n)
+        if len(out) >= want:
+            return out[:max_n], total
+        if not hits:
+            raise BIAError(f"{url}: ran out of images at {len(out)} of {total}")
         page += 1
-    if total and not out:
-        raise BIAError(f"{acc}: index reports {total} images but returned none")
-    return out[:max_n], total
+
+
+SPACE_UNITS = {"angstrom", "nanometer", "micrometer", "millimeter", "centimeter", "meter"}
+TIME_UNITS = {"millisecond", "second", "minute", "hour"}
 
 
 def ome_zarr(uri):
-    """Axes, units, shape and dtype of the full-resolution array of a converted OME-Zarr image (metadata only)."""
+    """Axes with units, scale, shape, dtype and chunks of the full-resolution array of a converted
+    OME-Zarr image (metadata only)."""
     if not uri.startswith("https://"):
         raise BIAError(f"not an https URI: {uri}")
     url = uri.rstrip("/") + "/.zattrs"
     attrs = _json(*_get(url, limit=1_000_000)[:3], url)
     try:
         ms = attrs["multiscales"][0]
-        axes = [(a["name"], a.get("unit")) for a in ms["axes"]]
-        path = ms["datasets"][0]["path"]
+        axes = [(a["name"], a.get("type"), a.get("unit")) for a in ms["axes"]]
+        ds = ms["datasets"][0]
+        path = ds["path"]
+        scale = [t["scale"] for t in ds["coordinateTransformations"] if t.get("type") == "scale"]
     except (KeyError, IndexError, TypeError) as e:
         raise BIAError(f"{url}: no OME multiscales block") from e
+    for name, typ, unit in axes:
+        if typ == "space" and unit not in SPACE_UNITS:
+            raise BIAError(f"{url}: spatial axis {name} has unit {unit!r}")
+        if typ == "time" and unit is not None and unit not in TIME_UNITS:
+            raise BIAError(f"{url}: time axis {name} has unit {unit!r}")
+    if len(scale) != 1 or len(scale[0]) != len(axes) or not all(isinstance(x, (int, float)) and x > 0 for x in scale[0]):
+        raise BIAError(f"{url}: expected one positive scale per axis, got {scale!r}")
     url = uri.rstrip("/") + f"/{path}/.zarray"
     arr = _json(*_get(url, limit=1_000_000)[:3], url)
-    shape = arr.get("shape")
-    if not (isinstance(shape, list) and len(shape) == len(axes) and all(isinstance(n, int) and n > 0 for n in shape)):
-        raise BIAError(f"{url}: shape {shape!r} does not match {len(axes)} axes")
-    return {"axes": axes, "shape": shape, "dtype": arr.get("dtype"), "chunks": arr.get("chunks")}
+    shape, chunks, dtype = arr.get("shape"), arr.get("chunks"), arr.get("dtype")
+    for name, v in (("shape", shape), ("chunks", chunks)):
+        if not (isinstance(v, list) and len(v) == len(axes) and all(isinstance(n, int) and n > 0 for n in v)):
+            raise BIAError(f"{url}: {name} {v!r} does not match {len(axes)} axes")
+    if not isinstance(dtype, str) or not dtype:
+        raise BIAError(f"{url}: no dtype")
+    return {"axes": [(n, u) for n, _, u in axes], "scale": scale[0], "shape": shape, "dtype": dtype, "chunks": chunks}
 
 
 # ---------- files --------------------------------------------------------------------------
 def file_entry(acc, path):
-    """The deposit's own listing entry (size included) for exactly one file path."""
+    """The deposit's own listing entry (size included) for exactly one file path.
+    The listing gives no checksum, so a download is checked by size and by where it came from."""
     deposit(acc)                       # resolves, or raises NotFound / Suppressed
-    offset, limit, total = 0, 100, None
+    offset, limit, total, seen, found = 0, 100, None, set(), []
     while True:
         url = f"{BS}/api/v1/studies/{acc}/files?{urllib.parse.urlencode({'offset': offset, 'limit': limit})}"
         d = _json(*_get(url)[:3], url)
@@ -917,16 +1044,25 @@ def file_entry(acc, path):
         total = pag["total"] if total is None else total
         if pag["total"] != total:
             raise BIAError(f"{url}: listing changed while paging; retry")
-        hits = [x for x in items if isinstance(x, dict) and x.get("path") == path]
-        if len(hits) > 1:
-            raise BIAError(f"{acc}: {path} listed twice")
-        if hits:
-            if hits[0].get("file_owner") != acc or not isinstance(hits[0].get("Size"), int):
-                raise BIAError(f"{acc}: listing entry for {path} lacks owner or size")
-            return hits[0]
+        for x in items:
+            if not isinstance(x, dict) or not isinstance(x.get("path"), str):
+                raise BIAError(f"{url}: listing entry without a path")
+            if x["path"] in seen:
+                raise BIAError(f"{url}: {x['path']} listed twice")
+            seen.add(x["path"])
+            if x["path"] == path:
+                found.append(x)
         offset += limit
         if offset >= total or not items:
-            raise NotFound(f"{acc}: no file {path!r} among {total} listed")
+            break
+    if len(seen) != total:
+        raise BIAError(f"{acc}: the listing declared {total} files but gave {len(seen)}")
+    if not found:
+        raise NotFound(f"{acc}: no file {path!r} among {total} listed")
+    e = found[0]
+    if e.get("file_owner") != acc or not isinstance(e.get("Size"), int):
+        raise BIAError(f"{acc}: listing entry for {path} lacks owner or size")
+    return e
 
 
 def download(acc, path, dest_dir="."):
@@ -948,9 +1084,10 @@ def download(acc, path, dest_dir="."):
     st, ct, body, final = _get(url)
     if st != 200:
         raise BIAError(f"{url}: HTTP {st}")
-    host = urllib.parse.urlsplit(final).hostname or ""
-    if not host.endswith(".ebi.ac.uk"):
-        raise BIAError(f"{url}: redirected off EBI to {final}")
+    fin = urllib.parse.urlsplit(final)
+    quoted = urllib.parse.quote(path)
+    if not (final == url or (fin.hostname == "ftp.ebi.ac.uk" and fin.path.endswith(f"/{acc}/Files/{quoted}"))):
+        raise BIAError(f"{url}: redirected to {final}, which is not this study's copy of the file")
     if "text/html" in ct.lower():
         raise BIAError(f"{url}: got an HTML page ({ct})")
     if len(body) != size:
@@ -969,7 +1106,7 @@ def download(acc, path, dest_dir="."):
     return out
 PYEOF
 python3 - <<'PYEOF'
-import json, os, tempfile, bia
+import json, os, tempfile, urllib.parse, urllib.request, bia
 
 def ok(msg): print("ok  ", msg)
 def check(cond, msg):
@@ -979,10 +1116,11 @@ def check(cond, msg):
 
 # 1. licences come from each study's own deposit record
 r = bia.licence("S-BIAD2808")
-check(r["class"] == "open" and r["detail"] == "CC0" and r["basis"] == "deposit record"
-      and r["index_label"] == "CC0" and r["agree"] and r["commercial_ok"], "S-BIAD2808: CC0 in the deposit and the index")
+check(r["class"] == "open" and r["detail"] == "CC0" and r["basis"] == "deposit record" and r["index_label"] == "CC0"
+      and r["agree"] and r["commercial_ok"] and r["adaptations_ok"], "S-BIAD2808: CC0 in the deposit and the index")
 r = bia.licence("S-BIAD3975")
-check(r["class"] == "restricted" and r["detail"] == "CC BY-NC 4.0" and not r["commercial_ok"], "S-BIAD3975: CC BY-NC 4.0, not for commercial use")
+check(r["class"] == "non-commercial" and r["detail"] == "CC BY-NC 4.0" and not r["commercial_ok"] and r["adaptations_ok"],
+      "S-BIAD3975: CC BY-NC 4.0, no commercial use")
 r = bia.licence("S-BIAD3236")
 check(r["class"] == "unstated" and r["basis"] == "none stated" and r["index_label"] == "CC0"
       and not r["agree"] and not r["commercial_ok"], "S-BIAD3236: no licence in the deposit although the index shows CC0")
@@ -996,10 +1134,16 @@ for acc, exc in (("S-BIAD1499", bia.Suppressed), ("S-BIAD99999999", bia.NotFound
         raise SystemExit(f"FAIL: {acc} raised nothing")
     except bia.BIAError as e:
         check(type(e) is exc, f"{acc} -> {exc.__name__}")
+try:
+    bia.images("S-BIAD1499")
+    raise SystemExit("FAIL: images() of a withheld study returned")
+except bia.Suppressed:
+    ok("images() of S-BIAD1499 -> Suppressed, not an empty list")
 
 # 3. search by licence: complete, every hit carries the label, an unknown label refused
-facets = bia.licence_facets()
-check(sum(facets.values()) > 1500 and facets.get("CC0", 0) > facets.get("CC BY 4.0", 0) > 0, "licence facet over the whole index")
+total, facets = bia.licence_facets()
+check(total > 1500 and sum(facets.values()) <= total and facets.get("CC0", 0) > facets.get("CC BY 4.0", 0) > 0,
+      f"index: {total} studies, {sum(facets.values())} with a licence label")
 nc = bia.search(licence_label="CC BY-NC 4.0")
 check(len(nc) == facets["CC BY-NC 4.0"] and "S-BIAD3975" in {s["accession_id"] for s in nc}, f"{len(nc)} CC BY-NC 4.0 studies, S-BIAD3975 among them")
 try:
@@ -1010,115 +1154,155 @@ except ValueError:
 mito = bia.search("mitochondria")
 check("S-BIAD2808" in {s["accession_id"] for s in mito}, f"'mitochondria' finds {len(mito)} studies, S-BIAD2808 among them")
 
-# 4. images: the converted OME-Zarr's array shape equals the record's sizes
-ims, total = bia.images("S-BIAD2808", max_n=2)
-check(total >= 1 and all(i["accession_id"] == "S-BIAD2808" for i in ims), f"S-BIAD2808 has {total} image records")
+# 4. images: the converted OME-Zarr's array matches the record, with spatial units and scale
+ims, n = bia.images("S-BIAD2808", max_n=2)
+check(n >= 1 and len(ims) == 2 and all(i["accession_id"] == "S-BIAD2808" for i in ims), f"S-BIAD2808 has {n} image records")
 z = [rep for rep in ims[0]["representation"] if rep["image_format"] == ".ome.zarr"][0]
 meta = bia.ome_zarr(z["file_uri"][0])
-want = [z["size_t"], z["size_c"], z["size_z"], z["size_y"], z["size_x"]]
-check([a for a, _ in meta["axes"]] == ["t", "c", "z", "y", "x"] and meta["shape"] == want, f"OME-Zarr shape {meta['shape']} matches the record")
+check(meta["axes"] == [("t", "second"), ("c", None), ("z", "millimeter"), ("y", "millimeter"), ("x", "millimeter")]
+      and meta["shape"] == [z["size_t"], z["size_c"], z["size_z"], z["size_y"], z["size_x"]]
+      and meta["scale"] == [1.0, 1.0, 30.0, 8.0, 8.0] and meta["dtype"] == "|u1" and meta["chunks"] == [1, 1, 1, 1000, 1000],
+      f"OME-Zarr: axes t,c,z,y,x in millimetres, scale {meta['scale']}, shape {meta['shape']} as the record gives")
 
 # 5. a small file through the deposit's file route, checked against the listed size, then cached
 d = tempfile.mkdtemp()
 p = bia.download("S-BIAD2808", "Dataset008_ME2-Stem/split.json", d)
 data = json.load(open(p))
-check(os.path.getsize(p) == 193 and data[0].keys() == {"train", "val", "test"}, "split.json: 193 bytes, train/val/test")
-real = bia._get
+check(os.path.getsize(p) == 193 and data == [{"train": ["me2-stem_train01"], "val": ["me2-stem_train02"], "test": ["me2-stem_test01"]}],
+      "split.json: 193 bytes, one train, val and test case")
+real, real_dep, real_fe = bia._get, bia.deposit, bia.file_entry
 bia._get = lambda *a, **k: (_ for _ in ()).throw(AssertionError("network used"))
+bia.deposit = lambda acc: {"accession": acc, "title": None, "licences": []}
+bia.file_entry = lambda acc, path: {"Size": 193, "file_owner": acc}
 try:
-    real_dep, bia.deposit = bia.deposit, lambda acc: {"accession": acc, "title": None, "licences": []}
-    real_fe, bia.file_entry = bia.file_entry, lambda acc, path: {"Size": 193, "file_owner": acc}
     check(bia.download("S-BIAD2808", "Dataset008_ME2-Stem/split.json", d) == p, "second call served from the verified cache")
-    open(p, "ab").write(b"x")
+    raw = bytearray(open(p, "rb").read()); raw[5] ^= 1; open(p, "wb").write(bytes(raw))
     try:
         bia.download("S-BIAD2808", "Dataset008_ME2-Stem/split.json", d)
-        raise SystemExit("FAIL: a corrupted cache was reused")
+        raise SystemExit("FAIL: a corrupted cache of the same size was reused")
     except AssertionError:
-        ok("a corrupted cache is not reused (it goes back to the network)")
+        ok("a cache with one byte changed (same size) is not reused")
 finally:
     bia._get, bia.deposit, bia.file_entry = real, real_dep, real_fe
 
-# 6. classification is a closed list
-for labels, want in ((["CC-BY 4.0"], "open"), (["https://creativecommons.org/publicdomain/zero/1.0/legalcode"], "open"),
-                     (["CC BY-SA 3.0"], "share-alike"), (["CC-BY-NC-SA"], "restricted"),
-                     (["CC BY 4.0 - academic use only"], "check-terms"), (["CC BY 9.9"], "check-terms"),
-                     (["CC0", "CC BY 4.0"], "conflict"), ([], "unstated")):
-    check(bia.classify(labels)[0] == want, f"classify({labels}) -> {want}")
+# 6. classification is a closed list, with separate commercial and adaptation rights
+for labels, want, rights in ((["CC-BY 4.0"], "open", (True, True)),
+                             (["https://creativecommons.org/publicdomain/zero/1.0/legalcode"], "open", (True, True)),
+                             (["CC BY-SA 3.0"], "share-alike", (True, True)),
+                             (["CC BY-ND 4.0"], "no-derivatives", (True, False)),
+                             (["CC-BY-NC-SA"], "non-commercial", (False, True)),
+                             (["CC BY-NC-ND 4.0"], "non-commercial-no-derivatives", (False, False)),
+                             (["CC BY 4.0 - academic use only"], "check-terms", (False, False)),
+                             (["CC BY 9.9"], "check-terms", (False, False)),
+                             (["CC0", "CC BY 4.0"], "conflict", (False, False)), ([], "unstated", (False, False))):
+    cls = bia.classify(labels)[0]
+    check(cls == want and bia.rights(cls) == rights, f"classify({labels}) -> {want}, rights {rights}")
 
-# 7. stubbed replies: a malformed or failed reply never reads as a result or as not-found
-def stub(status, ctype, body):
-    bia._get = lambda *a, **k: (status, ctype, body if isinstance(body, bytes) else json.dumps(body).encode(), "https://x")
-hit = lambda acc: {"_source": {"accession_id": acc}}
-cases = [
-    ("deposit: HTML page", lambda: bia.deposit("S-BIAD1"), (200, "text/html", b"<html>")),
-    ("deposit: 404 with another message", lambda: bia.deposit("S-BIAD1"), (404, "application/json", {"errorMessage": "Internal"})),
-    ("deposit: 403 with another message", lambda: bia.deposit("S-BIAD1"), (403, "application/json", {"errorMessage": "Forbidden"})),
-    ("deposit: record for another accession", lambda: bia.deposit("S-BIAD1"), (200, "application/json", {"accno": "S-BIAD2"})),
-    ("index: total not exact", lambda: bia.index_record("S-BIAD1"), (200, "application/json", {"hits": {"total": {"value": 1, "relation": "gte"}, "hits": [hit("S-BIAD1")]}})),
-    ("index: another study returned", lambda: bia.index_record("S-BIAD1"), (200, "application/json", {"hits": {"total": {"value": 1, "relation": "eq"}, "hits": [hit("S-BIAD2")]}})),
-    ("search: hit without an accession", lambda: bia.search("x"), (200, "application/json", {"hits": {"total": {"value": 1, "relation": "eq"}, "hits": [{"_source": {}}]}})),
-    ("search: HTTP 500 with a well-formed body", lambda: bia.search("x"), (500, "application/json", {"hits": {"total": {"value": 1, "relation": "eq"}, "hits": [hit("S-BIAD1")]}})),
-    ("ome_zarr: shape does not match axes", lambda: bia.ome_zarr("https://x/y"), (200, "binary/octet-stream",
-        {"multiscales": [{"axes": [{"name": "y"}, {"name": "x"}], "datasets": [{"path": "0"}]}], "shape": [5]})),
-]
-for name, call, reply in cases:
-    stub(*reply)
+# 7. stubbed replies. Each stub checks the URL it is asked for.
+def J(body, status=200, ctype="application/json"):
+    return (status, ctype, body if isinstance(body, bytes) else json.dumps(body).encode(), "https://x")
+def script(*steps):
+    """steps: (substring the requested URL must contain, reply)."""
+    it = iter(steps)
+    def fake(url, *a, **k):
+        want, reply = next(it)
+        if want not in url:
+            raise SystemExit(f"FAIL: stub expected a request containing {want!r}, got {url}")
+        return reply
+    bia._get = fake
+hit = lambda acc, **kw: {"_source": {"accession_id": acc, **kw}}
+page = lambda total, hits: J({"hits": {"total": {"value": total, "relation": "eq"}, "hits": hits}})
+lic = lambda value, *urls: {"name": "License", "value": value, "valqual": [{"name": "URL", "value": u} for u in urls]}
+rec = lambda acc, root=(), comps=(): J({"accno": acc, "section": {"attributes": list(root),
+                                        "subsections": [{"attributes": list(c)} for c in comps]}})
+no_index = ("search/fts?", page(0, []))
+
+def expect(name, steps, call, want=bia.BIAError, then=None):
+    script(*steps)
     try:
-        call()
-        raise SystemExit(f"FAIL: {name} was accepted")
+        out = call()
+        if then is None:
+            raise SystemExit(f"FAIL: {name} was accepted: {out!r}")
+        check(then(out), name)
     except (bia.NotFound, bia.Suppressed) as e:
-        raise SystemExit(f"FAIL: {name} read as {type(e).__name__}")
+        if want is not type(e):
+            raise SystemExit(f"FAIL: {name} read as {type(e).__name__}")
+        ok(f"{name} -> {type(e).__name__}")
     except bia.BIAError:
-        ok(f"stub: {name} -> BIAError")
+        if then is not None or want is not bia.BIAError:
+            raise
+        ok(f"{name} -> BIAError")
     finally:
         bia._get = real
 
-pages = iter([(200, "application/json", json.dumps({"hits": {"total": {"value": 2, "relation": "eq"}, "hits": [hit("S-BIAD1")]}}).encode(), "https://x"),
-              (200, "application/json", json.dumps({"hits": {"total": {"value": 2, "relation": "eq"}, "hits": [hit("S-BIAD1")]}}).encode(), "https://x")])
-bia._get = lambda *a, **k: next(pages)
+D = "/studies/S-BIAD1"
+expect("deposit: HTML page", [(D, J(b"<html>", ctype="text/html"))], lambda: bia.deposit("S-BIAD1"))
+expect("deposit: 404 with another message", [(D, J({"errorMessage": "Internal"}, 404))], lambda: bia.deposit("S-BIAD1"))
+expect("deposit: 403 with another message", [(D, J({"errorMessage": "Forbidden"}, 403))], lambda: bia.deposit("S-BIAD1"))
+expect("deposit: record for another accession", [(D, J({"accno": "S-BIAD2"}))], lambda: bia.deposit("S-BIAD1"))
+expect("deposit: 200 carrying an errorMessage", [(D, J({"accno": "S-BIAD1", "errorMessage": "upstream failure"}))], lambda: bia.licence("S-BIAD1"))
+expect("EMPIAR: 200 carrying an errorMessage is not CC0", [("/studies/EMPIAR-1", J({"accno": "EMPIAR-1", "errorMessage": "x"}))], lambda: bia.licence("EMPIAR-1"))
+expect("licence: CC0 on one component only -> partial",
+       [(D, rec("S-BIAD1", comps=[[lic("CC0")], []])), no_index], lambda: bia.licence("S-BIAD1"),
+       then=lambda r: r["class"] == "partial" and not r["commercial_ok"])
+expect("licence: study CC0, a component CC BY-NC -> conflict",
+       [(D, rec("S-BIAD1", root=[lic("CC0")], comps=[[lic("CC BY-NC 4.0")]])), no_index], lambda: bia.licence("S-BIAD1"),
+       then=lambda r: r["class"] == "conflict" and not r["commercial_ok"])
+expect("licence: one attribute with a CC0 URL and a CC BY-NC URL -> conflict",
+       [(D, rec("S-BIAD1", root=[lic("CC0", "https://creativecommons.org/publicdomain/zero/1.0/legalcode",
+                                     "https://creativecommons.org/licenses/by-nc/4.0/legalcode")])), no_index],
+       lambda: bia.licence("S-BIAD1"), then=lambda r: r["class"] == "conflict")
+expect("licence: an index reply with total 0 and a hit is not swallowed",
+       [(D, rec("S-BIAD1", root=[lic("CC0")])), ("facet.accession_id=S-BIAD1", page(0, [hit("S-BIAD1")]))], lambda: bia.licence("S-BIAD1"))
+expect("index: total not exact", [("search/fts?", J({"hits": {"total": {"value": 1, "relation": "gte"}, "hits": [hit("S-BIAD1")]}}))], lambda: bia.index_record("S-BIAD1"))
+expect("index: another study returned", [("search/fts?", page(1, [hit("S-BIAD2")]))], lambda: bia.index_record("S-BIAD1"))
+expect("search: hit without an accession", [("pagination.page=1&", J({"hits": {"total": {"value": 1, "relation": "eq"}, "hits": [{"_source": {}}]}}))], lambda: bia.search("x"))
+expect("search: HTTP 500 with a well-formed body", [("pagination.page=1&", page(1, [hit("S-BIAD1")])[:0] + (500,) + page(1, [hit("S-BIAD1")])[1:])], lambda: bia.search("x"))
+expect("search: the same study on pages 1 and 2", [("pagination.page=1&", page(2, [hit("S-BIAD1")])), ("pagination.page=2&", page(2, [hit("S-BIAD1")]))], lambda: bia.search("x"))
+expect("search: results run out before the total", [("pagination.page=1&", page(3, [hit("S-BIAD1")])), ("pagination.page=2&", page(3, []))], lambda: bia.search("x"))
+expect("search: pages 1 and 2 each requested once",
+       [("pagination.page=1&", page(2, [hit("S-BIAD1")])), ("pagination.page=2&", page(2, [hit("S-BIAD2")]))], lambda: bia.search("x"),
+       then=lambda r: [s["accession_id"] for s in r] == ["S-BIAD1", "S-BIAD2"])
+expect("search: a licence-filtered hit carrying another licence",
+       [("pagination.page_size=1", J({"hits": {"total": {"value": 1, "relation": "eq"}, "hits": []},
+                                      "facets": {"licence": {"buckets": [{"key": "CC0", "doc_count": 1}]}}})),
+        ("facet.licence=CC0", page(1, [hit("S-BIAD1", licence_details={"label": "CC BY-NC 4.0"})]))],
+       lambda: bia.search(licence_label="CC0"))
+img = lambda u: {"_source": {"accession_id": "S-BIAD1", "uuid": u, "representation": []}}
+bia.deposit = lambda acc: {"accession": acc, "title": None, "licences": []}
 try:
-    bia.search("x")
-    raise SystemExit("FAIL: a repeated accession was accepted")
-except bia.BIAError:
-    ok("stub: the same study on two pages -> BIAError")
+    expect("images: 102 reported, 100 given then an empty page",
+           [("/image?", page(102, [img(f"u{i}") for i in range(100)])), ("pagination.page=2", page(102, []))], lambda: bia.images("S-BIAD1", 200))
+    expect("images: the same uuid on two pages",
+           [("/image?", page(101, [img(f"u{i}") for i in range(100)])), ("pagination.page=2", page(101, [img("u0")]))], lambda: bia.images("S-BIAD1", 200))
+    expect("images: one image with a total of 0", [("/image?", page(0, [img("u0")]))], lambda: bia.images("S-BIAD1"))
 finally:
-    bia._get = real
-
-def seq(*replies):
-    it = iter(replies)
-    bia._get = lambda *a, **k: next(it)
-page = lambda total, hits: (200, "application/json", json.dumps({"hits": {"total": {"value": total, "relation": "eq"}, "hits": hits}}).encode(), "https://x")
-try:
-    seq(page(3, [hit("S-BIAD1")]), page(3, []))
-    bia.search("x")
-    raise SystemExit("FAIL: a short result set was accepted")
-except bia.BIAError:
-    ok("stub: results run out before the total -> BIAError")
-finally:
-    bia._get = real
-
-facet = (200, "application/json", json.dumps({"facets": {"licence": {"buckets": [{"key": "CC0", "doc_count": 1}]}}}).encode(), "https://x")
-try:
-    seq(facet, page(1, [{"_source": {"accession_id": "S-BIAD1", "licence_details": {"label": "CC BY-NC 4.0"}}}]))
-    bia.search(licence_label="CC0")
-    raise SystemExit("FAIL: a hit with another licence was accepted")
-except bia.BIAError:
-    ok("stub: a licence-filtered hit carrying another licence -> BIAError")
-finally:
-    bia._get = real
-
-real_fe = bia.file_entry
+    bia.deposit = real_dep
+L = "/studies/S-BIAD1/files"
+dep_ok = (D, J({"accno": "S-BIAD1"}))
+expect("files: a listing declaring 100 files that gives 1 is not 'no such file'",
+       [dep_ok, (L, J({"items": [{"path": "other.tif"}], "pagination": {"total": 100}}))], lambda: bia.file_entry("S-BIAD1", "a.json"))
+expect("files: a complete listing without the path -> NotFound",
+       [dep_ok, (L, J({"items": [{"path": "other.tif"}], "pagination": {"total": 1}}))], lambda: bia.file_entry("S-BIAD1", "a.json"), want=bia.NotFound)
 bia.file_entry = lambda acc, path: {"Size": 193, "file_owner": acc}
 try:
-    seq((200, "application/json", b"x" * 192, "https://ftp.ebi.ac.uk/biostudies/x/split.json"))
-    bia.download("S-BIAD2808", "short/split.json", tempfile.mkdtemp())
-    raise SystemExit("FAIL: a file shorter than its listed size was kept")
-except bia.BIAError:
-    ok("stub: a download shorter than the listed size -> BIAError")
+    expect("download: shorter than the listed size",
+           [("/files/S-BIAD1/a.json", (200, "application/json", b"x" * 192, "https://ftp.ebi.ac.uk/biostudies/fire/S-BIAD/001/S-BIAD1/Files/a.json"))],
+           lambda: bia.download("S-BIAD1", "a.json", tempfile.mkdtemp()))
+    expect("download: same size, redirected to another study's file",
+           [("/files/S-BIAD1/a.json", (200, "application/json", b"x" * 193, "https://ftp.ebi.ac.uk/biostudies/fire/S-BIAD/002/S-BIAD2/Files/a.json"))],
+           lambda: bia.download("S-BIAD1", "a.json", tempfile.mkdtemp()))
 finally:
-    bia._get, bia.file_entry = real, real_fe
+    bia.file_entry = real_fe
+za = lambda unit, scale=(1.0, 1.0): J({"multiscales": [{"axes": [{"name": "y", "type": "space", "unit": unit}, {"name": "x", "type": "space", "unit": "micrometer"}],
+                                                         "datasets": [{"path": "0", "coordinateTransformations": [{"type": "scale", "scale": list(scale)}]}]}]})
+zr = lambda **kw: J({"shape": [5, 5], "chunks": [5, 5], "dtype": "|u1", **kw})
+expect("ome_zarr: a spatial axis in seconds", [(".zattrs", za("second")), (".zarray", zr())], lambda: bia.ome_zarr("https://x/y"))
+expect("ome_zarr: a scale with the wrong length", [(".zattrs", za("micrometer", (1.0,))), (".zarray", zr())], lambda: bia.ome_zarr("https://x/y"))
+expect("ome_zarr: shape does not match the axes", [(".zattrs", za("micrometer")), (".zarray", zr(shape=[5]))], lambda: bia.ome_zarr("https://x/y"))
+expect("ome_zarr: no dtype", [(".zattrs", za("micrometer")), (".zarray", zr(dtype=None))], lambda: bia.ome_zarr("https://x/y"))
+expect("ome_zarr: no chunks", [(".zattrs", za("micrometer")), (".zarray", zr(chunks=None))], lambda: bia.ome_zarr("https://x/y"))
 
-import urllib.request
 h = bia._HttpsOnly()
 try:
     h.redirect_request(urllib.request.Request("https://www.ebi.ac.uk/x"), None, 302, "Found", {}, "http://ftp.ebi.ac.uk/x")
@@ -1130,23 +1314,30 @@ print("observed 2026-12-15: 1,936 indexed studies, 7 CC BY-NC 4.0, 29 for 'mitoc
 PYEOF
 ```
 
-Invariants: S-BIAD2808 is CC0 in both its deposit and the index; S-BIAD3975 is CC BY-NC 4.0
-and not for commercial use; S-BIAD3236 states no licence although the index labels it CC0,
-and is reported as `unstated` with `agree` false; EMPIAR-10148 is CC0 by archive policy;
-S-BIAD1499 raises `Suppressed` and S-BIAD99999999 `NotFound`; the CC BY-NC 4.0 search
-returns as many studies as the facet counts, S-BIAD3975 among them; an unknown licence label
-is refused; `mitochondria` finds S-BIAD2808; the first OME-Zarr image of S-BIAD2808 has axes
-`t, c, z, y, x` and the shape its image record gives; `split.json` downloads at 193 bytes with
-`train`, `val` and `test` keys, a second call is served from the verified cache, and a
-corrupted cache is not reused; the licence classes follow the closed list (spelling variants
-and deed URLs normalised, unknown text to `check-terms`, two licences to `conflict`, none to
-`unstated`); stubbed replies (an HTML page, a 404 or 403 with another message, a record for
-another accession, an inexact total, another study's record, a hit without an accession, too
-few results for the total, a study repeated across pages, an OME-Zarr shape that does not
-match its axes, an HTTP 500 with a well-formed body, results that run out before the total,
-a licence-filtered hit carrying another licence, a download shorter than its listed size) raise
-`BIAError` and never read as `NotFound` or `Suppressed`; a redirect to plain HTTP is refused. Each check was confirmed to fail when the helper was broken in the corresponding way
-(twenty-one mutations, 2026-12-15).
+Invariants: S-BIAD2808 is CC0 in both its deposit and the index; S-BIAD3975 is CC BY-NC 4.0,
+`non-commercial`; S-BIAD3236 states no licence although the index labels it CC0, and is reported
+as `unstated` with `agree` false; EMPIAR-10148 is CC0 by archive policy; S-BIAD1499 raises
+`Suppressed` (from `licence()` and from `images()`) and S-BIAD99999999 `NotFound`; the index
+total is at least the sum of its licence buckets; the CC BY-NC 4.0 search returns as many
+studies as the facet counts, S-BIAD3975 among them; an unknown licence label is refused;
+`mitochondria` finds S-BIAD2808; the first OME-Zarr image of S-BIAD2808 has axes `t, c, z, y, x`
+in millimetres, scale `[1, 1, 30, 8, 8]`, `|u1`, and the shape its image record gives;
+`split.json` downloads at 193 bytes with its exact contents, a second call is served from the
+verified cache, and a cache with one byte changed (same size) is not reused; the licence classes
+and rights follow the table (spelling variants and deed URLs normalised, CC BY-ND commercial but
+not adaptable). Stubbed replies, each checked against the URL it answers: an HTML page, a 404
+or 403 with another message, a record for another accession, a 200 carrying `errorMessage` (EMPIAR
+included), an index reply with total 0 and a hit, an inexact total, another study's record, a hit
+without an accession, an HTTP 500 with a well-formed body, a study repeated on pages 1 and 2,
+results that run out, a licence-filtered hit with another licence, image pages that run out or
+repeat a UUID, a file listing shorter than its declared count, a short download, a same-size
+download redirected to another study, and OME-Zarr metadata with a spatial axis in seconds, a
+short scale, a mismatched shape, or no dtype or chunks all raise `BIAError`; a complete listing
+without the path raises `NotFound`; a licence only on a component is `partial`, and a study
+licence with a different component licence, or one attribute with CC0 and CC BY-NC URLs, is
+`conflict`; pages 1 and 2 are each requested once; a redirect to plain HTTP is refused. Each
+check was confirmed to fail when the helper was broken in the corresponding way (thirty-seven
+mutations, 2026-12-15).
 
 ## Sources
 
