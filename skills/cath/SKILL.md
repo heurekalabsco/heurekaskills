@@ -9,7 +9,7 @@ tags: [public-data, protein-structure, protein-domains]
 covers: [cath, cathdb, structural domain, protein domain, domain boundaries, domain chopping, domain classification, structure classification, class, architecture, topology, fold, homologous superfamily, superfamily, funfam, functional family, s35 cluster, pdb chain, author numbering, insertion code, discontinuous domain, multidomain protein, immunoglobulin, protein evolution, protein structure, gene3d]
 papers: [PMID:39565206, PMID:43016063]
 access: [open]
-datasets: [https://download.cathdb.info/cath/releases/all-releases/v4_4_0/cath-classification-data/cath-names-v4_4_0.txt, https://download.cathdb.info/cath/releases/all-releases/v4_4_0/cath-classification-data/cath-domain-list-v4_4_0.txt, https://download.cathdb.info/cath/releases/all-releases/v4_4_0/cath-classification-data/cath-unclassified-list-v4_4_0.txt, https://www.cathdb.info/version/v4_4_0/api/rest/domain_summary/1igtB01, https://www.cathdb.info/version/v4_4_0/api/rest/domain_summary/1bd7A01, https://www.cathdb.info/version/v4_4_0/api/rest/domain_summary/1bd7A02, https://www.cathdb.info/version/v4_4_0/api/rest/domain_summary/1a7lA02, https://www.cathdb.info/version/v4_4_0/api/rest/superfamily/1.10.8.10, https://www.cathdb.info/version/v4_4_0/api/rest/superfamily/1.10.8.10/funfam, https://www.cathdb.info/version/v4_4_0/api/rest/superfamily/1.10.8.10/funfam/1, https://www.cathdb.info/version/v4_4_0/api/rest/superfamily/2.60.40.10/funfam/1129]
+datasets: [https://download.cathdb.info/cath/releases/all-releases/v4_4_0/cath-classification-data/cath-names-v4_4_0.txt, https://download.cathdb.info/cath/releases/all-releases/v4_4_0/cath-classification-data/cath-domain-boundaries-seqreschopping-v4_4_0.txt, https://download.cathdb.info/cath/releases/all-releases/v4_4_0/cath-classification-data/cath-domain-list-v4_4_0.txt, https://download.cathdb.info/cath/releases/all-releases/v4_4_0/cath-classification-data/cath-unclassified-list-v4_4_0.txt, https://www.cathdb.info/version/v4_4_0/api/rest/domain_summary/1igtB01, https://www.cathdb.info/version/v4_4_0/api/rest/domain_summary/1bd7A01, https://www.cathdb.info/version/v4_4_0/api/rest/domain_summary/1bd7A02, https://www.cathdb.info/version/v4_4_0/api/rest/domain_summary/1a7lA02, https://www.cathdb.info/version/v4_4_0/api/rest/superfamily/1.10.8.10, https://www.cathdb.info/version/v4_4_0/api/rest/superfamily/1.10.8.10/funfam, https://www.cathdb.info/version/v4_4_0/api/rest/superfamily/1.10.8.10/funfam/1, https://www.cathdb.info/version/v4_4_0/api/rest/superfamily/2.60.40.10/funfam/1129]
 allowed-tools: Read, Write, Edit, Bash
 verified:
   date: 2026-12-15
@@ -22,7 +22,7 @@ verified:
 
 CATH splits experimentally determined protein structures into domains and classifies each domain
 in a four-level hierarchy: **C**lass, **A**rchitecture, **T**opology and **H**omologous
-superfamily. This skill reads three files of release **v4.4.0**, pinned by size and sha256, and
+superfamily. This skill reads four files of release **v4.4.0**, pinned by size and sha256, and
 the CATH REST API for the same release. It answers four questions: which domains CATH lists for a
 PDB chain, which superfamily each belongs to, exactly which author-numbered residues a classified
 domain covers, and which functional families (FunFams) a superfamily holds. The data is **CC BY
@@ -64,7 +64,7 @@ is 12), so the helper takes cluster numbers from the file only.
 **Domain ids** are seven characters: PDB id, author chain id, then a two-digit domain number,
 for example `1igtB03`. `00` usually means the whole chain is one domain, **but not always**:
 `3u7yG` is a single domain named `3u7yG01`. Never build a domain id from a rule; the helper
-lists the ids the domain and unclassified lists contain.
+lists the ids the domain list, the unclassified list and the seqres chopping file contain.
 
 **Boundaries come from the API, one domain at a time.** No v4.4.0 file names each domain
 together with its author-numbered segments:
@@ -93,10 +93,14 @@ with author number `None` (`1a7lA02` lists 205 residues, 6 of them without coord
 chains). A structure whose author chain ids are longer, as in large ribosomes, cannot appear in
 these files. A chain character `0` means the PDB entry had no chain id.
 
-**Classified and unclassified.** v4.4.0 classifies 601,328 domains and lists 139,030 more as
-unclassified (still being processed). The unclassified list gives every entry the code
+**Classified, unclassified, unlisted.** v4.4.0 classifies 601,328 domains and lists 139,030
+more as unclassified (still being processed). The unclassified list gives every entry the code
 `6.1.1.1`. That is a placeholder, not a superfamily: class 6 exists ("Special"), but node 6.1
-does not. The helper reports these as `status: unclassified` with `cath: None`.
+does not. The helper reports these as `status: unclassified` with `cath: None`. A further 52
+domains are named in the seqres chopping file but in neither list: 36 are whole chains, such as
+`1s1aA00`, and the rest sit beside listed domains, such as `1ohfA01`. The helper returns them as
+`status: unlisted`, `cath: None`, with a note naming the file, so a chain any of the three files
+names is never reported as missing. The chopping file is read for its ids only.
 
 **Resolution.** The domain list writes 999.000 for NMR structures and 1000.000 for obsolete PDB
 entries. The helper turns both into `resolution: None` with a note, and refuses any other value
@@ -117,7 +121,8 @@ retries with backoff and then stops with an error.
 
 | Trap | What the helper does |
 |---|---|
-| Domain `00` is not always the whole-chain domain (`3u7yG01`) | lists ids from CATH's lists, never builds them |
+| Domain `00` is not always the whole-chain domain (`3u7yG01`) | lists ids from CATH's files, never builds them |
+| 52 chopped domains are in neither list (`1s1aA00`) | `status: unlisted`, never `NotFound` |
 | No release file names a domain together with its author boundaries | `domain_boundaries` reads one domain's `pdb_segments` from the API |
 | Author ranges skip and insert residues | `domain_residues` returns CATH's own list, with insertion codes |
 | `6.1.1.1` in the unclassified list | `status: unclassified`, `cath: None` |
@@ -162,6 +167,8 @@ PINS = {
         "2f87544bb8844ff37ad1d9348dfe0a23a7c9e4837e0d207733935148e088cc81", 600000),
     "cath-unclassified-list-v4_4_0.txt": (FILES + "cath-unclassified-list-v4_4_0.txt", 10307584,
         "ebf77aa25c76c3ae2bed3114437ea73f8cae53de62b374547947ebc8022df2f3", 130000),
+    "cath-domain-boundaries-seqreschopping-v4_4_0.txt": (FILES + "cath-domain-boundaries-seqreschopping-v4_4_0.txt",
+        11777229, "4201cfe0252a5d6db144f781e30b90a6c0ba7ad6ec860b64b80ec8b41ef80851", 700000),
 }
 
 
@@ -267,7 +274,9 @@ def _lines(data, name):
         text = data.decode("utf-8")
     except UnicodeDecodeError as e:
         raise CathError(f"{name}: not UTF-8: {e}") from None
-    if f"# CATH VERSION: {RELEASE.replace('_', '.')}" not in text[:2000]:
+    # The seqres chopping file has no header; its sha256 pin is what ties it to the release.
+    if name != "cath-domain-boundaries-seqreschopping-v4_4_0.txt" and \
+            f"# CATH VERSION: {RELEASE.replace('_', '.')}" not in text[:2000]:
         raise CathError(f"{name}: header does not name CATH {RELEASE}")
     rows = [ln for ln in text.splitlines() if ln and not ln.startswith("#")]
     if len(rows) < PINS[name][3]:
@@ -343,6 +352,19 @@ def parse_unclassified(data):
     return out
 
 
+def parse_chopped_ids(data):
+    """Domain ids named in the seqres chopping file (its ranges are CATH's own index, not used)."""
+    out = set()
+    for ln in _lines(data, "cath-domain-boundaries-seqreschopping-v4_4_0.txt"):
+        t = ln.split("\t")
+        if len(t) != 2 or not DOMAIN.match(t[0]) or not re.match(r"^\d+-\d+(,\d+-\d+)*$", t[1]):
+            raise CathError(f"seqres chopping: malformed row {ln!r}")
+        if t[0] in out:
+            raise CathError(f"seqres chopping: {t[0]} listed twice")
+        out.add(t[0])
+    return out
+
+
 def check_consistency(domains, unclassified):
     """An id in both lists is an error, never one or the other."""
     both = unclassified & set(domains)
@@ -351,15 +373,18 @@ def check_consistency(domains, unclassified):
 
 
 class Cath:
-    """The three pinned v4.4.0 files, each verified against its pin, then parsed once."""
+    """The four pinned v4.4.0 files, each verified against its pin, then parsed once."""
 
     def __init__(self, cache_dir="cath_v4_4_0"):
         self.names = parse_names(fetch("cath-names-v4_4_0.txt", cache_dir))
         self.domains = parse_domain_list(fetch("cath-domain-list-v4_4_0.txt", cache_dir))
         self.unclassified = parse_unclassified(fetch("cath-unclassified-list-v4_4_0.txt", cache_dir))
+        self.chopped = parse_chopped_ids(fetch("cath-domain-boundaries-seqreschopping-v4_4_0.txt", cache_dir))
         check_consistency(self.domains, self.unclassified)
+        # 52 v4.4.0 domains (e.g. 1s1aA00, 1ohfA01) are chopped but in neither list.
+        self.unlisted = self.chopped - set(self.domains) - self.unclassified
         self.by_chain = {}
-        for did in list(self.domains) + list(self.unclassified):
+        for did in set(self.domains) | self.unclassified | self.chopped:
             self.by_chain.setdefault(did[:5], []).append(did)
 
     def lineage(self, code):
@@ -375,7 +400,10 @@ class Cath:
         return out
 
     def chain(self, pdb_id, chain_id):
-        """Domain ids and classification CATH v4.4.0 lists for one PDB chain (author chain id).
+        """Domain ids and classification CATH v4.4.0 has for one PDB chain (author chain id).
+
+        Ids come from the domain list, the unclassified list and the seqres chopping file; a domain
+        named only in the chopping file comes back with status 'unlisted' and cath None.
 
         No v4.4.0 file names each domain together with its author-numbered boundaries, so this
         returns ids and classification only; take a classified domain's boundaries from
@@ -388,14 +416,17 @@ class Cath:
                             "multi-character author chain cannot be in these files")
         name = pdb_id.lower() + chain_id
         if name not in self.by_chain:
-            raise NotFound(f"{name} has no domain in the CATH {RELEASE} domain or unclassified lists")
+            raise NotFound(f"{name} has no domain in the CATH {RELEASE} domain list, unclassified list or chopping file")
         out = []
         for did in sorted(self.by_chain[name]):
             if did in self.domains:
                 d = dict(self.domains[did], domain_id=did, status="classified",
                          superfamily_name=self.names.get(self.domains[did]["cath"], (None, None))[1])
-            else:
+            elif did in self.unclassified:
                 d = {"domain_id": did, "status": "unclassified", "cath": None}
+            else:
+                d = {"domain_id": did, "status": "unlisted", "cath": None,
+                     "note": "named only in cath-domain-boundaries-seqreschopping-v4_4_0.txt; in neither list"}
             out.append(d)
         return {"chain": name, "domains": out}
 
@@ -541,8 +572,8 @@ PYEOF
 
 ## Get the files
 
-The three files total about 55 MB. On 2026-12-15 the server delivered about 230 KB/s, so the
-first run took about 5 minutes; later runs verify and read the cache in a few seconds.
+The four files total about 67 MB. On 2026-12-15 the server delivered about 200 KB/s, so the
+first run took about 6 minutes; later runs verify and read the cache in a few seconds.
 
 ```python
 import json, os
@@ -551,18 +582,19 @@ import cath_helper as c
 cath = c.Cath()
 for name in c.PINS:
     meta = json.load(open(os.path.join("cath_v4_4_0", name + ".meta.json")))
-    print(f"{name:36} {meta['size']:>9} bytes  sha256 {meta['sha256'][:16]}")
+    print(f"{name:50} {meta['size']:>9} bytes  sha256 {meta['sha256'][:16]}")
 print(f"{len(cath.names)} named nodes, {len(cath.domains)} classified domains, "
-      f"{len(cath.unclassified)} unclassified, {len(cath.by_chain)} chains")
+      f"{len(cath.unclassified)} unclassified, {len(cath.unlisted)} unlisted, {len(cath.by_chain)} chains")
 ```
 
 Output, 2026-12-15:
 
 ```text
-cath-names-v4_4_0.txt                   402564 bytes  sha256 9a7b68548a4b755c
-cath-domain-list-v4_4_0.txt           44606235 bytes  sha256 2f87544bb8844ff3
-cath-unclassified-list-v4_4_0.txt     10307584 bytes  sha256 ebf77aa25c76c3ae
-8151 named nodes, 601328 classified domains, 139030 unclassified, 494021 chains
+cath-names-v4_4_0.txt                                 402564 bytes  sha256 9a7b68548a4b755c
+cath-domain-list-v4_4_0.txt                         44606235 bytes  sha256 2f87544bb8844ff3
+cath-unclassified-list-v4_4_0.txt                   10307584 bytes  sha256 ebf77aa25c76c3ae
+cath-domain-boundaries-seqreschopping-v4_4_0.txt    11777229 bytes  sha256 4201cfe0252a5d6d
+8151 named nodes, 601328 classified domains, 139030 unclassified, 52 unlisted, 494057 chains
 ```
 
 ## Domains on a PDB chain
@@ -579,7 +611,7 @@ cath = c.Cath()
 def span(s):
     return f"{s['start']}{s['start_icode'] or ''}-{s['end']}{s['end_icode'] or ''}"
 
-for pdb_id, chain_id in [("1bd7", "A"), ("1a7l", "A"), ("1b7t", "A")]:
+for pdb_id, chain_id in [("1bd7", "A"), ("1a7l", "A"), ("1b7t", "A"), ("1s1a", "A")]:
     for d in cath.chain(pdb_id, chain_id)["domains"]:
         if d["status"] == "classified":
             b = c.domain_boundaries(d["domain_id"])
@@ -587,7 +619,7 @@ for pdb_id, chain_id in [("1bd7", "A"), ("1a7l", "A"), ("1b7t", "A")]:
                 raise c.CathError(f"{d['domain_id']}: API and file disagree on the superfamily")
             where = "author " + ", ".join(span(s) for s in b["segments"])
         else:
-            where = "no per-domain boundaries for unclassified domains"
+            where = f"no per-domain boundaries for {d['status']} domains"
         name = d.get("superfamily_name") or ("(no name)" if d["cath"] else "")
         print(f"{d['domain_id']}  {d['status']:12} {d['cath'] or '-':12} {name[:28]:28} {where}")
 
@@ -611,14 +643,16 @@ Output, 2026-12-15:
 1b7tA03  unclassified -                                         no per-domain boundaries for unclassified domains
 1b7tA04  classified   1.20.58.530  (no name)                    author 462-600, 643-662
 1b7tA05  unclassified -                                         no per-domain boundaries for unclassified domains
+1s1aA00  unlisted     -                                         no per-domain boundaries for unlisted domains
 [('2', 'Mainly Beta'), ('2.60', 'Sandwich'), ('2.60.40', 'Immunoglobulin-like'), ('2.60.40.10', 'Immunoglobulins')]
-NotFound 9zzzA has no domain in the CATH v4_4_0 domain or unclassified lists
+NotFound 9zzzA has no domain in the CATH v4_4_0 domain list, unclassified list or chopping file
 CathError chain 'Ad': CATH chain names hold one character, so a multi-character author chain cannot be in these files
 ```
 
 `1bd7A01` is author 88–172 and `1bd7A02` is 1–82: domain numbers do not follow residue order.
 `1a7lA02` is discontinuous and ends at author residue 383I, an insertion code on a domain
-boundary. `1b7tA` has two classified domains among three unclassified ones.
+boundary. `1b7tA` has two classified domains among three unclassified ones. `1s1aA00` is in
+neither list.
 
 ## Residues of a domain
 
@@ -690,8 +724,8 @@ NotFound: CATH v4_4_0 has no record 9.99.99.99
 
 ## Try it
 
-Self-contained: it makes its own directory, writes the helper, downloads the three pinned files
-(about 55 MB), and checks durable facts of release v4.4.0 against them and against the API. It
+Self-contained: it makes its own directory, writes the helper, downloads the four pinned files
+(about 67 MB), and checks durable facts of release v4.4.0 against them and against the API. It
 then feeds each guard a stubbed bad reply, download or row, so a broken guard fails here.
 
 Invariants for release v4.4.0:
@@ -700,7 +734,8 @@ Invariants for release v4.4.0:
   exist;
 - 601,328 classified domains, and the `1igtB01` row parses to its exact values; 139,030
   unclassified ids;
-- `1b7tA` lists five domains, `02` and `04` classified;
+- `1b7tA` lists five domains, `02` and `04` classified; 52 domains are in the chopping file only,
+  and `1s1aA` comes back as one unlisted domain;
 - `1bd7A01` is author 88–172 and `1bd7A02` is 1–82; `1a7lA02` ends at 383I;
 - `1igtB01` holds 119 residues from E1 to A114, including 52A and 82C;
 - the two FunFams checked record CATH v4.3.
@@ -730,6 +765,8 @@ PINS = {
         "2f87544bb8844ff37ad1d9348dfe0a23a7c9e4837e0d207733935148e088cc81", 600000),
     "cath-unclassified-list-v4_4_0.txt": (FILES + "cath-unclassified-list-v4_4_0.txt", 10307584,
         "ebf77aa25c76c3ae2bed3114437ea73f8cae53de62b374547947ebc8022df2f3", 130000),
+    "cath-domain-boundaries-seqreschopping-v4_4_0.txt": (FILES + "cath-domain-boundaries-seqreschopping-v4_4_0.txt",
+        11777229, "4201cfe0252a5d6db144f781e30b90a6c0ba7ad6ec860b64b80ec8b41ef80851", 700000),
 }
 
 
@@ -835,7 +872,9 @@ def _lines(data, name):
         text = data.decode("utf-8")
     except UnicodeDecodeError as e:
         raise CathError(f"{name}: not UTF-8: {e}") from None
-    if f"# CATH VERSION: {RELEASE.replace('_', '.')}" not in text[:2000]:
+    # The seqres chopping file has no header; its sha256 pin is what ties it to the release.
+    if name != "cath-domain-boundaries-seqreschopping-v4_4_0.txt" and \
+            f"# CATH VERSION: {RELEASE.replace('_', '.')}" not in text[:2000]:
         raise CathError(f"{name}: header does not name CATH {RELEASE}")
     rows = [ln for ln in text.splitlines() if ln and not ln.startswith("#")]
     if len(rows) < PINS[name][3]:
@@ -911,6 +950,19 @@ def parse_unclassified(data):
     return out
 
 
+def parse_chopped_ids(data):
+    """Domain ids named in the seqres chopping file (its ranges are CATH's own index, not used)."""
+    out = set()
+    for ln in _lines(data, "cath-domain-boundaries-seqreschopping-v4_4_0.txt"):
+        t = ln.split("\t")
+        if len(t) != 2 or not DOMAIN.match(t[0]) or not re.match(r"^\d+-\d+(,\d+-\d+)*$", t[1]):
+            raise CathError(f"seqres chopping: malformed row {ln!r}")
+        if t[0] in out:
+            raise CathError(f"seqres chopping: {t[0]} listed twice")
+        out.add(t[0])
+    return out
+
+
 def check_consistency(domains, unclassified):
     """An id in both lists is an error, never one or the other."""
     both = unclassified & set(domains)
@@ -919,15 +971,18 @@ def check_consistency(domains, unclassified):
 
 
 class Cath:
-    """The three pinned v4.4.0 files, each verified against its pin, then parsed once."""
+    """The four pinned v4.4.0 files, each verified against its pin, then parsed once."""
 
     def __init__(self, cache_dir="cath_v4_4_0"):
         self.names = parse_names(fetch("cath-names-v4_4_0.txt", cache_dir))
         self.domains = parse_domain_list(fetch("cath-domain-list-v4_4_0.txt", cache_dir))
         self.unclassified = parse_unclassified(fetch("cath-unclassified-list-v4_4_0.txt", cache_dir))
+        self.chopped = parse_chopped_ids(fetch("cath-domain-boundaries-seqreschopping-v4_4_0.txt", cache_dir))
         check_consistency(self.domains, self.unclassified)
+        # 52 v4.4.0 domains (e.g. 1s1aA00, 1ohfA01) are chopped but in neither list.
+        self.unlisted = self.chopped - set(self.domains) - self.unclassified
         self.by_chain = {}
-        for did in list(self.domains) + list(self.unclassified):
+        for did in set(self.domains) | self.unclassified | self.chopped:
             self.by_chain.setdefault(did[:5], []).append(did)
 
     def lineage(self, code):
@@ -943,7 +998,10 @@ class Cath:
         return out
 
     def chain(self, pdb_id, chain_id):
-        """Domain ids and classification CATH v4.4.0 lists for one PDB chain (author chain id).
+        """Domain ids and classification CATH v4.4.0 has for one PDB chain (author chain id).
+
+        Ids come from the domain list, the unclassified list and the seqres chopping file; a domain
+        named only in the chopping file comes back with status 'unlisted' and cath None.
 
         No v4.4.0 file names each domain together with its author-numbered boundaries, so this
         returns ids and classification only; take a classified domain's boundaries from
@@ -956,14 +1014,17 @@ class Cath:
                             "multi-character author chain cannot be in these files")
         name = pdb_id.lower() + chain_id
         if name not in self.by_chain:
-            raise NotFound(f"{name} has no domain in the CATH {RELEASE} domain or unclassified lists")
+            raise NotFound(f"{name} has no domain in the CATH {RELEASE} domain list, unclassified list or chopping file")
         out = []
         for did in sorted(self.by_chain[name]):
             if did in self.domains:
                 d = dict(self.domains[did], domain_id=did, status="classified",
                          superfamily_name=self.names.get(self.domains[did]["cath"], (None, None))[1])
-            else:
+            elif did in self.unclassified:
                 d = {"domain_id": did, "status": "unclassified", "cath": None}
+            else:
+                d = {"domain_id": did, "status": "unlisted", "cath": None,
+                     "note": "named only in cath-domain-boundaries-seqreschopping-v4_4_0.txt; in neither list"}
             out.append(d)
         return {"chain": name, "domains": out}
 
@@ -1128,7 +1189,7 @@ def raises(kind, fn, what):
         raise SystemExit(f"FAIL: {what}: raised {type(e).__name__}: {e}")
     raise SystemExit(f"FAIL: {what}: nothing raised")
 
-# ---- live: the three pinned files (about 55 MB) ----
+# ---- live: the four pinned files (about 67 MB) ----
 cath = c.Cath()
 ok(len(cath.names) == 8151 and cath.names["2.60.40.10"] == ("4unuA00", "Immunoglobulins"), "names: 8151 nodes, 2.60.40.10 is Immunoglobulins")
 ok(cath.names["6"][1] == "Special" and "6.1" not in cath.names, "class 6 is 'Special'; 6.1 (the unclassified placeholder) is not a node")
@@ -1142,7 +1203,17 @@ ok(len(cath.unclassified) == 139030 and "1b7tA01" in cath.unclassified and "7kfr
 ok([(d["domain_id"], d["status"], d["cath"]) for d in cath.chain("1b7t", "A")["domains"]] ==
    [("1b7tA01", "unclassified", None), ("1b7tA02", "classified", "2.30.30.360"), ("1b7tA03", "unclassified", None),
     ("1b7tA04", "classified", "1.20.58.530"), ("1b7tA05", "unclassified", None)], "1b7tA: five domains, two classified")
-raises(c.NotFound, lambda: cath.chain("9zzz", "A"), "a chain in neither list is NotFound")
+def domains_of(pdb_id, chain_id):
+    try:
+        return cath.chain(pdb_id, chain_id)["domains"]
+    except c.CathError as e:
+        raise SystemExit(f"FAIL: {pdb_id}{chain_id} should be listed: {type(e).__name__}: {e}")
+ok(len(cath.unlisted) == 52 and domains_of("1s1a", "A") == [{"domain_id": "1s1aA00", "status": "unlisted", "cath": None,
+   "note": "named only in cath-domain-boundaries-seqreschopping-v4_4_0.txt; in neither list"}],
+   "52 domains are only in the chopping file; 1s1aA is returned as unlisted, not NotFound")
+ok([(d["domain_id"], d["status"]) for d in domains_of("1ohf", "A")] ==
+   [("1ohfA01", "unlisted"), ("1ohfA02", "classified"), ("1ohfA03", "classified")], "1ohfA keeps its unlisted domain 01")
+raises(c.NotFound, lambda: cath.chain("9zzz", "A"), "a chain in none of the three files is NotFound")
 raises(c.CathError, lambda: cath.chain("4v6x", "Ad"), "a two-character chain id is refused")
 meta = json.load(open("cath_v4_4_0/cath-names-v4_4_0.txt.meta.json"))
 ok(meta["sha256"] == c.PINS["cath-names-v4_4_0.txt"][2] and meta["release"] == "v4_4_0", "sidecar records the pinned sha256 and release")
@@ -1279,6 +1350,9 @@ ok(c.parse_unclassified((HDR + "7kfrA00     6     1     1     1     1     1     
    "an unclassified row with run-together columns parses")
 raises(c.CathError, lambda: c.parse_unclassified((HDR + "1apyA00     1    10     8    10     1     1     1     1     1   161 2.000\n").encode()),
        "an unclassified row without the 6.1.1.1 placeholder is refused")
+ok(c.parse_chopped_ids(b"1s1aA00\t1-241\n1ohfA01\t61-116,545-561,1-1\n") == {"1s1aA00", "1ohfA01"}, "chopping-file rows parse to their ids")
+raises(c.CathError, lambda: c.parse_chopped_ids(b"1abcA01\t1-10,5\n"), "a malformed chopping range is refused")
+raises(c.CathError, lambda: c.parse_chopped_ids(b"1abcA01\t1-10\n1abcA01\t1-10\n"), "a chopped domain listed twice is refused")
 raises(c.CathError, lambda: c.check_consistency({"1abcA01": {"cath": "1.10.8.10"}}, {"1abcA01"}), "an id in both lists is refused")
 name = "cath-names-v4_4_0.txt"
 url, size, sha, _ = c.PINS[name]
@@ -1289,7 +1363,7 @@ PYEOF
 python3 -I tryit.py
 ```
 
-Expect 61 `ok` lines ending in `all checks passed`. On 2026-12-15 the run took about 5 minutes, most of it downloading. I broke each of the helper's 35 guards one at a time, and Try it fails for every one at the check written for that guard.
+Expect 66 `ok` lines ending in `all checks passed`. On 2026-12-15 the run took about 5 minutes, most of it downloading. I broke each of the helper's 38 guards one at a time, and Try it fails for every one at the check written for that guard.
 
 ## Sources
 
