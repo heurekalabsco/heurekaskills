@@ -78,7 +78,8 @@ retired ids, and returns all of them. A current id that the history also lists a
 reaches itself and its replacement. More than one result means the history is ambiguous, and
 `gene()` raises `Ambiguous`, listing only current ids. A loop in the history raises
 `ZfinError`. Ids the fish components name (alleles, reporters, constructs, genotypes) are
-known ids, so asking `gene()` for one raises `NotAGene`, not `Unresolved`.
+known ids, so asking `gene()` for one raises `NotAGene`, not `Unresolved`. So are fish that
+appear only in the phenotype file.
 
 Resolve every ZDB id before joining. Never match on symbols: symbols change, the same symbol
 can name a gene and its morpholino target, and the history file records ids only.
@@ -87,13 +88,21 @@ can name a gene and its morpholino target, and the history file records ids only
 genotype (alleles, transgenes, a background strain) plus any morpholinos, CRISPRs or TALENs
 injected into it. A fish carrying alleles of two genes, or a mutant injected with a morpholino
 against another gene, says nothing about either gene alone. `fish_with()` therefore returns
-each fish with all its components and an `only_this_gene` flag. Each component's genes are the
-gene named in the fish file plus every gene the features file records against its allele, so a
-deficiency reaches every gene it removes even when the fish row names only one of them. The
-flag is true only when every component covers the queried gene and nothing else, and any
-component carrying a construct is recorded in the features file as an allele of that gene.
-So an insertional mutant such as tbx16<sup>hi2109Tg</sup> counts, and a reporter line such as
-a `Tg(tbx16:EGFP)` does not, whatever gene the fish file names beside it.
+each fish with all its components and an `only_this_gene` flag. A component's affected genes
+are:
+
+- every gene the features file records against its allele, joined on the allele's current id
+  through the history, so a deficiency reaches every gene it removes even when the fish row
+  names only one of them;
+- the gene the fish file names, for a morpholino, CRISPR or TALEN, or for an allele that
+  carries no construct.
+
+A construct row names the gene whose promoter drives it, and that gene is not affected: a
+`Tg(tbx16:EGFP)` reporter in a tbxta mutant does not put that fish in tbx16's results. An
+insertional mutant such as tbx16<sup>hi2109Tg</sup> is recorded in the features file as an
+allele of tbx16, so it does. A fish is returned for a gene only when a component affects that
+gene, and `only_this_gene` is true only when every component affects that gene and nothing
+else; a reporter affects no gene, so a fish carrying one is never single-gene.
 
 Two things the components do not carry:
 
@@ -278,6 +287,28 @@ def _opt(value, pattern):
     return value == "" or bool(pattern.fullmatch(value))
 
 
+def _walk(start, history, current):
+    """Every id in `current` that `start` reaches through zdb_history. A loop raises ZfinError;
+    a path ending at an id outside `current` and not retired raises Unresolved."""
+    found, done = set(), set()
+
+    def walk(x, path):
+        if x in path:
+            raise ZfinError(f"{start}: zdb_history loops through {x}")
+        if x in done:                                 # converging paths are fine; visit each id once
+            return
+        done.add(x)
+        if x in current:
+            found.add(x)
+        elif x not in history:
+            raise Unresolved(f"{start}: zdb_history leads to {x}, which no {SNAPSHOT} file used here lists")
+        for y in sorted(history.get(x, ())):
+            walk(y, path | {x})
+
+    walk(start, frozenset())
+    return tuple(sorted(found))
+
+
 _tables = {}
 
 
@@ -311,17 +342,37 @@ def tables(dest=DEST):
         rec = fish.setdefault(fid, {"fish": fid, "name": fname, "genotype": genoid, "components": []})
         if (rec["name"], rec["genotype"]) != (fname, genoid):
             raise ZfinError(f"fish: {fid} has two names or genotypes")
-        covered = {gid} if gid else set()            # a deficiency covers every gene the features file lists
-        covered |= {r["gene"] for r in features.get(aid, [])}
+        kind, feature = REAGENT[aid.split("-")[1]], None
+        if kind == "allele":                          # join to the features file on the current allele id
+            if aid in features:
+                feature = aid
+            elif aid in history:
+                try:
+                    found = _walk(aid, history, set(features))
+                except Unresolved:                    # retired to an allele that affects no gene
+                    found = ()
+                if len(found) > 1:
+                    raise Ambiguous(aid, found)
+                feature = found[0] if found else None
+        # The genes a component affects: every gene the features file records against its allele
+        # (a deficiency covers several), plus the named gene for a knockdown reagent or a plain
+        # allele. A construct row names the gene of its promoter, which is not an affected gene.
+        affected = {r["gene"] for r in features.get(feature, [])}
+        if gid and (kind != "allele" or cid == ""):
+            affected.add(gid)
         rec["components"].append({"gene": gid or None, "gene_symbol": gsym or None, "reagent": aid,
-                                  "reagent_symbol": asym, "kind": REAGENT[aid.split("-")[1]],
+                                  "reagent_symbol": asym, "kind": kind, "feature": feature,
                                   "construct": cid or None, "background": bid or None,
-                                  "genes": sorted(covered)})
-    current = set(markers) | set(features) | set(fish)
+                                  "genes": sorted(affected)})
+    phenotype_fish = {}
+    for r in rows("phenotypes", dest):
+        phenotype_fish.setdefault(r[0], r[1])
+    # a fish the phenotype file names is a known id, unless the history retires it (a stale row)
+    current = set(markers) | set(features) | set(fish) | (set(phenotype_fish) - set(history))
     for rec in fish.values():                         # ids the components name are known ids too
         for c in rec["components"]:
             current |= {c["reagent"], rec["genotype"]} | {x for x in (c["construct"], c["background"]) if x}
-    _tables[dest] = (markers, history, features, fish, current)
+    _tables[dest] = (markers, history, features, fish, current, phenotype_fish)
     return _tables[dest]
 
 
@@ -330,26 +381,10 @@ def resolve(zdb_id, dest=DEST):
     More than one id means the history is ambiguous; gene() refuses that."""
     if not isinstance(zdb_id, str) or not ZDB.fullmatch(zdb_id):
         raise ValueError(f"not a ZDB id: {zdb_id!r}")
-    _, history, _, _, current = tables(dest)
+    history, current = tables(dest)[1], tables(dest)[4]
     if zdb_id not in current and zdb_id not in history:
         raise Unresolved(f"{zdb_id}: not in the {SNAPSHOT} files and not in zdb_history")
-    found, done = set(), set()
-
-    def walk(x, path):
-        if x in path:
-            raise ZfinError(f"{zdb_id}: zdb_history loops through {x}")
-        if x in done:                                 # converging paths are fine; visit each id once
-            return
-        done.add(x)
-        if x in current:
-            found.add(x)
-        elif x not in history:
-            raise Unresolved(f"{zdb_id}: zdb_history leads to {x}, which no {SNAPSHOT} file used here lists")
-        for y in sorted(history.get(x, ())):
-            walk(y, path | {x})
-
-    walk(zdb_id, frozenset())
-    return tuple(sorted(found))
+    return _walk(zdb_id, history, current)
 
 
 def gene(zdb_id, dest=DEST):
@@ -374,25 +409,32 @@ def alleles(zdb_id, dest=DEST):
 def fish_with(zdb_id, dest=DEST):
     """Fish (genotype plus reagents) with a component that affects the gene."""
     g = gene(zdb_id, dest)["zdb_id"]
-    features, out = tables(dest)[2], []
-
-    def only_g(c):
-        """The component touches this gene and no other, and is not a construct carried under
-        another label (a reporter): a construct counts only if it is recorded as an allele of g."""
-        allele_of_g = any(r["gene"] == g and r["relationship"] == "is allele of"
-                          for r in features.get(c["reagent"], []))
-        return c["genes"] == [g] and (c["construct"] is None or allele_of_g)
+    out = []
 
     for rec in tables(dest)[3].values():
         if any(g in c["genes"] for c in rec["components"]):
-            out.append(dict(rec, only_this_gene=all(only_g(c) for c in rec["components"])))
+            # single-gene: every component affects this gene and nothing else (a reporter affects
+            # no gene, so a fish carrying one is never single-gene)
+            out.append(dict(rec, only_this_gene=all(c["genes"] == [g] for c in rec["components"])))
     return sorted(out, key=lambda r: r["fish"])
+
+
+def fish_without_components(dest=DEST):
+    """{fish id: name} for fish in the phenotype file that the components file does not list,
+    after following the history. No gene's phenotypes can include them; report them."""
+    _, history, _, fish, current, phenotype_fish = tables(dest)
+    out = {}
+    for fid, name in phenotype_fish.items():
+        target = resolve(fid, dest) if fid in history else (fid,)
+        if not any(t in fish for t in target):
+            out[fid] = name
+    return dict(sorted(out.items()))
 
 
 def phenotypes(zdb_id, dest=DEST):
     """Phenotype statements of every fish with a component that affects the gene."""
     mine = {r["fish"]: r for r in fish_with(zdb_id, dest)}
-    known, history = tables(dest)[3], tables(dest)[1]
+    history = tables(dest)[1]
     out = []
     for r in rows("phenotypes", dest):
         if not (FISH.fullmatch(r[0]) and STAGE.fullmatch(r[2]) and STAGE.fullmatch(r[4]) and TERM.fullmatch(r[10])
@@ -401,14 +443,14 @@ def phenotypes(zdb_id, dest=DEST):
                 and all(_opt(r[i], TERM) for i in (6, 8, 15, 17, 19))):
             raise ZfinError(f"phenotypes: malformed row for {r[0]}")
         fid = r[0]
-        if fid not in known and fid in history:      # a retired fish id: join on where it went
+        if fid in history:                            # retired, or current and retired: follow it
             target = resolve(fid, dest)
             if len(target) != 1:
                 raise Ambiguous(fid, target)
             fid = target[0]
         fish = mine.get(fid)
-        if fish is None:
-            continue
+        if fish is None:                              # another gene's fish, or a fish with no
+            continue                                  # components: fish_without_components()
         if fid == r[0] and fish["name"] != r[1]:
             raise ZfinError(f"phenotypes: {r[0]} is named {r[1]!r} here and {fish['name']!r} in fish components")
         out.append({"fish": fid, "fish_name": fish["name"], "only_this_gene": fish["only_this_gene"],
@@ -529,6 +571,9 @@ ph = z.phenotypes(TBX16)
 print(len(ph), "statements;", dict(Counter(p["tag"] for p in ph)), ";",
       sum(p["only_this_gene"] for p in ph), "from fish that touch no other gene")
 
+wild = z.fish_without_components()
+print(len(wild), "phenotype fish have no components:", ", ".join(sorted(wild.values())[:6]), "…")
+
 # Credit the fish, not the gene: group abnormal statements by fish
 by_fish = Counter((p["fish"], p["fish_name"], p["only_this_gene"]) for p in ph if p["tag"] == "abnormal")
 for (fid, name, alone), n in by_fish.most_common(4):
@@ -545,6 +590,7 @@ Output, 2026-12-15:
 
 ```text
 341 statements; {'abnormal': 327, 'normal': 14} ; 235 from fish that touch no other gene
+17 phenotype fish have no components: AB, AB/EKW, AB/TL, AB/TU, ABO, C32 …
  67  ZDB-FISH-150901-1216  tbx16<sup>b104/b104</sup>  tbx16 only
  40  ZDB-FISH-150901-7003  tbx16<sup>b104/b104</sup> (AB)  tbx16 only
  31  ZDB-FISH-150901-1516  AB + MO3-tbx16  tbx16 only
@@ -555,8 +601,11 @@ Output, 2026-12-15:
   Segmentation:5-9 somites | Kupffer's vesicle | malformed | ZDB-PUB-130927-31
 ```
 
-A phenotype row that names a retired fish id is joined through the history to the current
-fish.
+A phenotype row whose fish id the history lists is joined through it, and an id that reaches
+more than one current fish raises `Ambiguous`. Fish in the phenotype file that the components
+file does not list cannot belong to any gene's results; `fish_without_components()` reports
+them instead of dropping them silently. In 2026.12.14 there are 17, all wild-type strains such
+as AB, TU and WT.
 
 To summarise what a gene does, start from the `only_this_gene` statements, keep mutant and
 morpholino fish apart, and read the fish name for zygosity. Statements from fish that touch
@@ -621,7 +670,8 @@ invariants:
 - `ZDB-GENE-990415-21` is refused as a split into actb1 and actb2;
 - tbx16 has 15 features, 61 fish, 30 of them touching no other gene, and 341 phenotype
   statements, 327 of them abnormal;
-- tbx16<sup>b104/b104</sup> alone has 67 abnormal statements.
+- tbx16<sup>b104/b104</sup> alone has 67 abnormal statements;
+- 17 phenotype fish have no components, all wild-type strains.
 
 ```bash
 d=$(mktemp -d) || exit 1; cd "$d" || exit 1
@@ -768,6 +818,28 @@ def _opt(value, pattern):
     return value == "" or bool(pattern.fullmatch(value))
 
 
+def _walk(start, history, current):
+    """Every id in `current` that `start` reaches through zdb_history. A loop raises ZfinError;
+    a path ending at an id outside `current` and not retired raises Unresolved."""
+    found, done = set(), set()
+
+    def walk(x, path):
+        if x in path:
+            raise ZfinError(f"{start}: zdb_history loops through {x}")
+        if x in done:                                 # converging paths are fine; visit each id once
+            return
+        done.add(x)
+        if x in current:
+            found.add(x)
+        elif x not in history:
+            raise Unresolved(f"{start}: zdb_history leads to {x}, which no {SNAPSHOT} file used here lists")
+        for y in sorted(history.get(x, ())):
+            walk(y, path | {x})
+
+    walk(start, frozenset())
+    return tuple(sorted(found))
+
+
 _tables = {}
 
 
@@ -801,17 +873,37 @@ def tables(dest=DEST):
         rec = fish.setdefault(fid, {"fish": fid, "name": fname, "genotype": genoid, "components": []})
         if (rec["name"], rec["genotype"]) != (fname, genoid):
             raise ZfinError(f"fish: {fid} has two names or genotypes")
-        covered = {gid} if gid else set()            # a deficiency covers every gene the features file lists
-        covered |= {r["gene"] for r in features.get(aid, [])}
+        kind, feature = REAGENT[aid.split("-")[1]], None
+        if kind == "allele":                          # join to the features file on the current allele id
+            if aid in features:
+                feature = aid
+            elif aid in history:
+                try:
+                    found = _walk(aid, history, set(features))
+                except Unresolved:                    # retired to an allele that affects no gene
+                    found = ()
+                if len(found) > 1:
+                    raise Ambiguous(aid, found)
+                feature = found[0] if found else None
+        # The genes a component affects: every gene the features file records against its allele
+        # (a deficiency covers several), plus the named gene for a knockdown reagent or a plain
+        # allele. A construct row names the gene of its promoter, which is not an affected gene.
+        affected = {r["gene"] for r in features.get(feature, [])}
+        if gid and (kind != "allele" or cid == ""):
+            affected.add(gid)
         rec["components"].append({"gene": gid or None, "gene_symbol": gsym or None, "reagent": aid,
-                                  "reagent_symbol": asym, "kind": REAGENT[aid.split("-")[1]],
+                                  "reagent_symbol": asym, "kind": kind, "feature": feature,
                                   "construct": cid or None, "background": bid or None,
-                                  "genes": sorted(covered)})
-    current = set(markers) | set(features) | set(fish)
+                                  "genes": sorted(affected)})
+    phenotype_fish = {}
+    for r in rows("phenotypes", dest):
+        phenotype_fish.setdefault(r[0], r[1])
+    # a fish the phenotype file names is a known id, unless the history retires it (a stale row)
+    current = set(markers) | set(features) | set(fish) | (set(phenotype_fish) - set(history))
     for rec in fish.values():                         # ids the components name are known ids too
         for c in rec["components"]:
             current |= {c["reagent"], rec["genotype"]} | {x for x in (c["construct"], c["background"]) if x}
-    _tables[dest] = (markers, history, features, fish, current)
+    _tables[dest] = (markers, history, features, fish, current, phenotype_fish)
     return _tables[dest]
 
 
@@ -820,26 +912,10 @@ def resolve(zdb_id, dest=DEST):
     More than one id means the history is ambiguous; gene() refuses that."""
     if not isinstance(zdb_id, str) or not ZDB.fullmatch(zdb_id):
         raise ValueError(f"not a ZDB id: {zdb_id!r}")
-    _, history, _, _, current = tables(dest)
+    history, current = tables(dest)[1], tables(dest)[4]
     if zdb_id not in current and zdb_id not in history:
         raise Unresolved(f"{zdb_id}: not in the {SNAPSHOT} files and not in zdb_history")
-    found, done = set(), set()
-
-    def walk(x, path):
-        if x in path:
-            raise ZfinError(f"{zdb_id}: zdb_history loops through {x}")
-        if x in done:                                 # converging paths are fine; visit each id once
-            return
-        done.add(x)
-        if x in current:
-            found.add(x)
-        elif x not in history:
-            raise Unresolved(f"{zdb_id}: zdb_history leads to {x}, which no {SNAPSHOT} file used here lists")
-        for y in sorted(history.get(x, ())):
-            walk(y, path | {x})
-
-    walk(zdb_id, frozenset())
-    return tuple(sorted(found))
+    return _walk(zdb_id, history, current)
 
 
 def gene(zdb_id, dest=DEST):
@@ -864,25 +940,32 @@ def alleles(zdb_id, dest=DEST):
 def fish_with(zdb_id, dest=DEST):
     """Fish (genotype plus reagents) with a component that affects the gene."""
     g = gene(zdb_id, dest)["zdb_id"]
-    features, out = tables(dest)[2], []
-
-    def only_g(c):
-        """The component touches this gene and no other, and is not a construct carried under
-        another label (a reporter): a construct counts only if it is recorded as an allele of g."""
-        allele_of_g = any(r["gene"] == g and r["relationship"] == "is allele of"
-                          for r in features.get(c["reagent"], []))
-        return c["genes"] == [g] and (c["construct"] is None or allele_of_g)
+    out = []
 
     for rec in tables(dest)[3].values():
         if any(g in c["genes"] for c in rec["components"]):
-            out.append(dict(rec, only_this_gene=all(only_g(c) for c in rec["components"])))
+            # single-gene: every component affects this gene and nothing else (a reporter affects
+            # no gene, so a fish carrying one is never single-gene)
+            out.append(dict(rec, only_this_gene=all(c["genes"] == [g] for c in rec["components"])))
     return sorted(out, key=lambda r: r["fish"])
+
+
+def fish_without_components(dest=DEST):
+    """{fish id: name} for fish in the phenotype file that the components file does not list,
+    after following the history. No gene's phenotypes can include them; report them."""
+    _, history, _, fish, current, phenotype_fish = tables(dest)
+    out = {}
+    for fid, name in phenotype_fish.items():
+        target = resolve(fid, dest) if fid in history else (fid,)
+        if not any(t in fish for t in target):
+            out[fid] = name
+    return dict(sorted(out.items()))
 
 
 def phenotypes(zdb_id, dest=DEST):
     """Phenotype statements of every fish with a component that affects the gene."""
     mine = {r["fish"]: r for r in fish_with(zdb_id, dest)}
-    known, history = tables(dest)[3], tables(dest)[1]
+    history = tables(dest)[1]
     out = []
     for r in rows("phenotypes", dest):
         if not (FISH.fullmatch(r[0]) and STAGE.fullmatch(r[2]) and STAGE.fullmatch(r[4]) and TERM.fullmatch(r[10])
@@ -891,14 +974,14 @@ def phenotypes(zdb_id, dest=DEST):
                 and all(_opt(r[i], TERM) for i in (6, 8, 15, 17, 19))):
             raise ZfinError(f"phenotypes: malformed row for {r[0]}")
         fid = r[0]
-        if fid not in known and fid in history:      # a retired fish id: join on where it went
+        if fid in history:                            # retired, or current and retired: follow it
             target = resolve(fid, dest)
             if len(target) != 1:
                 raise Ambiguous(fid, target)
             fid = target[0]
         fish = mine.get(fid)
-        if fish is None:
-            continue
+        if fish is None:                              # another gene's fish, or a fish with no
+            continue                                  # components: fish_without_components()
         if fid == r[0] and fish["name"] != r[1]:
             raise ZfinError(f"phenotypes: {r[0]} is named {r[1]!r} here and {fish['name']!r} in fish components")
         out.append({"fish": fid, "fish_name": fish["name"], "only_this_gene": fish["only_this_gene"],
@@ -931,7 +1014,7 @@ def raises(kind, fn, what):
 
 TBX16 = "ZDB-GENE-990615-5"
 # --- live, against the pinned archive snapshot 2026.12.14 (archived files do not change) ---
-markers, history, features, fish, current = z.tables()
+markers, history, features, fish, current, phenotype_fish = z.tables()
 ok((len(markers), len(history), len(features), len(fish)) == (205859, 39532, 59325, 57218),
    "table sizes for snapshot 2026.12.14")
 g = z.gene(TBX16)
@@ -953,6 +1036,9 @@ ok(len(fw) == 61 and sum(f["only_this_gene"] for f in fw.values()) == 30, "61 fi
 ok(fw["ZDB-FISH-150901-1216"]["only_this_gene"] and not fw["ZDB-FISH-150901-17558"]["only_this_gene"],
    "tbx16 b104/b104 alone is single-gene; with tbxta b160/b160 it is not")
 ok([c["kind"] for c in fw["ZDB-FISH-150901-105"]["components"]] == ["morpholino"], "WT + MO4-tbx16 is a knockdown")
+wt = z.fish_without_components()
+ok(len(wt) == 17 and wt["ZDB-FISH-150901-29105"] == "WT" and "AB/TU" in wt.values(),
+   "17 phenotype fish have no components (wild-type strains such as WT and AB/TU)")
 ph = z.phenotypes(TBX16)
 ok((len(ph), sum(p["tag"] == "abnormal" for p in ph), sum(p["only_this_gene"] for p in ph)) == (341, 327, 235),
    "341 phenotype statements, 327 abnormal, 235 from single-gene fish")
@@ -1115,14 +1201,30 @@ raises(z.ZfinError, lambda: z.tables(snapshot(fish=FC.replace("ZDB-FISH-1-1", "Z
        "a fish components row whose id is not a ZDB-FISH id")
 raises(z.ZfinError, lambda: z.tables(snapshot(fish=FC.replace("ZDB-ALT-980224-16", ""))),
        "a blank reagent is a ZfinError, not an IndexError")
+d = snapshot(features=DF, history=H + "ZDB-ALT-0-9\tZDB-ALT-9-9\n", fish=FC + FD.replace("ZDB-ALT-9-9", "ZDB-ALT-0-9"))
+fd = [f for f in z.fish_with(TBX16, d) if f["fish"] == "ZDB-FISH-3-3"]
+ok(len(fd) == 1 and not fd[0]["only_this_gene"], "a retired deficiency id joins the features file through the history")
+TA = ("ZDB-FISH-4-4\ttbxta<sup>b160/b160</sup>; zf1Tg\tZDB-GENE-980526-437\ttbxta\tZDB-ALT-8-8\tb160"
+      "\t\t\t\t\tZDB-GENO-4-4\ttbxta<sup>b160/b160</sup>; zf1Tg\n"
+      "ZDB-FISH-4-4\ttbxta<sup>b160/b160</sup>; zf1Tg\tZDB-GENE-990615-5\ttbx16\tZDB-ALT-7-7\tzf1Tg"
+      "\tZDB-TGCONSTRCT-7-7\tTg(tbx16:EGFP)\t\t\tZDB-GENO-4-4\ttbxta<sup>b160/b160</sup>; zf1Tg\n")
+d = snapshot(fish=FC + TA, phenotypes=P + P.replace("ZDB-FISH-1-1\ttbx16<sup>b104/b104</sup>",
+             "ZDB-FISH-4-4\ttbxta<sup>b160/b160</sup>; zf1Tg"))
+ok([p["fish"] for p in z.phenotypes(TBX16, d)] == ["ZDB-FISH-1-1"],
+   "a tbx16 reporter in a tbxta mutant does not put that fish in tbx16's phenotypes")
+d = snapshot(fish=FC + FC.replace("ZDB-FISH-1-1", "ZDB-FISH-5-5"), history=H + "ZDB-FISH-1-1\tZDB-FISH-5-5\n")
+raises(z.Ambiguous, lambda: z.phenotypes(TBX16, d), "a phenotype fish id both current and retired elsewhere")
+d = snapshot(phenotypes=P + P.replace("ZDB-FISH-1-1\ttbx16<sup>b104/b104</sup>", "ZDB-FISH-6-6\tmystery"))
+ok(z.fish_without_components(d) == {"ZDB-FISH-6-6": "mystery"} and z.resolve("ZDB-FISH-6-6", d) == ("ZDB-FISH-6-6",),
+   "a fish with phenotypes but no components is reported and is a known id")
 z.FILES.clear(); z.FILES.update(real_files); z._tables.clear()
 print("all checks passed")
 PYEOF
 python3 -I tryit.py
 ```
 
-Expect 63 `ok` lines ending in `all checks passed`. On 2026-12-15 the run took about
-three minutes, almost all of it downloading. Each of 39 single-check mutations of the helper makes it
+Expect 68 `ok` lines ending in `all checks passed`. On 2026-12-15 the run took about
+three minutes, almost all of it downloading. Each of 42 single-check mutations of the helper makes it
 fail.
 
 ## Sources
