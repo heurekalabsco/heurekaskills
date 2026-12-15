@@ -9,7 +9,7 @@ tags: [public-data, rna, non-coding-rna, rna-families, ebi]
 covers: [rfam, rna family, rf accession, non-coding rna, ncrna, riboswitch, trna, snrna, mirna family, covariance model, infernal, cmscan, cmsearch, seed alignment, stockholm, gathering threshold, trusted cutoff, noise cutoff, clan, rfam clan, full region, rfamseq, pdb mapping, rna 3d structure, secondary structure, sam riboswitch, rfam release, embl-ebi, cc0, rfam.cm]
 papers: [PMID:39526405, PMID:33211869, PMID:24008419]
 access: [open]
-datasets: ["https://rfam.org/family/RF00162?content-type=application/json", "https://rfam.org/family/SAM/acc?content-type=text/plain", "https://rfam.org/clan/CL00012?content-type=application/json", "https://rfam.org/family/RF00162/structures?content-type=application/json", "https://rfam.org/family/RF00162/regions?content-type=text/plain", "https://rfam.org/family/RF01725/sequences?content-type=application/json&page=1&page_size=200", https://rfam.org/family/RF00162/cm, https://rfam.org/family/RF00162/alignment/stockholm, https://ftp.ebi.ac.uk/pub/databases/Rfam/15.1/Rfam.pdb.gz]
+datasets: ["https://rfam.org/family/RF00162?content-type=application/json", "https://rfam.org/family/SAM/acc?content-type=text/plain", "https://rfam.org/clan/CL00012?content-type=application/json", "https://rfam.org/family/RF00162/structures?content-type=application/json", "https://rfam.org/family/RF00162/regions?content-type=text/plain", "https://rfam.org/family/RF01725/sequences?content-type=application/json&page=1&page_size=200", "https://rfam.org/family/RF00162/cm?content-type=text/plain", "https://rfam.org/family/RF00162/alignment/stockholm?content-type=text/plain", https://ftp.ebi.ac.uk/pub/databases/Rfam/15.1/Rfam.pdb.gz]
 allowed-tools: Read, Write, Edit, Bash
 verified:
   date: 2026-12-14
@@ -67,15 +67,18 @@ Points that trip people up, all measured on 2026-12-14:
 - **Big families don't fit in one regions table.** tRNA (RF00005) has about 5.3 million regions,
   and `/regions` answers **413**. The helper raises `TooMany`; page through `/sequences` instead.
 - **`/sequences` caps `page_size` at 200** whatever you ask for, and reports `total`, `page` and
-  `page_size`. The helper pages until it has `total` rows and refuses a short, repeating or
-  changing listing.
+  `page_size`. The helper pages until it has `total` rows and refuses a short page before the
+  last, a repeated row, a changing total or page size, and rows without integer coordinates.
 - **`/sequences` and `/regions` count different things.** For RF01725, `/sequences` lists 417
   seed and 567 full rows (984 in all) while the regions table has 579 rows; for RF00162,
   `/sequences` has 10,261 rows against 9,625 regions. Use the endpoint whose rows you need, and
   don't add counts across them.
-- **The regions table states its own release and size** in its header (`# found 9625 regions`).
-  The helper checks the row count against it and returns the release, so you can check it
-  matches the family record's release.
+- **The regions table states its own release, size and columns** in its header
+  (`# found 9625 regions`, `# columns: …`). The helper requires exactly one of each line, reads
+  rows by the named columns (not by position), accepts CRLF, checks the row count and returns the
+  release, so you can check it matches the family record's release.
+- **Ids resolve through the family record.** Every lookup by id (`SAM`) is confirmed against the
+  family record, so a resolution that lands on another family stops with an error.
 - **The FTP `15.2/` directory exists but is incomplete** (it held only `Rfam.clanin` on
   2026-12-14) while the website still serves 15.1. Pin bulk files to the release the API reports.
 
@@ -92,7 +95,7 @@ cat > rfam.py <<'PYEOF'
 Every reply is checked before it is used. NotFound means Rfam's own documented
 not-found reply for the id you asked for; any other failure raises RfamError.
 """
-import gzip, hashlib, http.client, io, json, os, re, tempfile, time
+import gzip, hashlib, http.client, io, json, math, os, re, tempfile, time
 import urllib.error, urllib.parse, urllib.request
 
 BASE = "https://rfam.org"
@@ -112,6 +115,13 @@ class NotFound(RfamError):
     """Rfam's documented not-found reply for the requested id."""
 
 
+def _no_dups(pairs):
+    keys = [k for k, _ in pairs]
+    if len(keys) != len(set(keys)):
+        raise ValueError(f"duplicate JSON key in {keys}")
+    return dict(pairs)
+
+
 class TooMany(RfamError):
     """The family has too many regions for one response (HTTP 413)."""
 
@@ -121,19 +131,23 @@ def _fetch(url, accept):
     req = urllib.request.Request(url, headers={"Accept": accept, "User-Agent": UA})
     try:
         with urllib.request.urlopen(req, timeout=120) as r:
-            return r.status, r.headers.get("Content-Type", ""), r.read(MAX_BYTES + 1)
+            body = r.read(MAX_BYTES + 1)
+            n = r.headers.get("Content-Length")
+            if n is not None and n.isdigit() and len(body) != int(n) and len(body) <= MAX_BYTES:
+                raise http.client.IncompleteRead(body, int(n) - len(body))   # retried by _get
+            return r.status, r.headers.get("Content-Type", ""), body
     except urllib.error.HTTPError as e:
         body = e.read(MAX_BYTES + 1) if e.fp else b""
         return e.code, (e.headers.get("Content-Type", "") if e.headers else ""), body
 
 
-def _get(url, accept, tries=3):
+def _get(url, accept, tries=6):
     for i in range(tries):
         try:
             status, ctype, body = _fetch(url, accept)
         except (urllib.error.URLError, http.client.HTTPException, OSError) as e:
             if i + 1 < tries:
-                time.sleep(2 * (i + 1))
+                time.sleep(3 * (i + 1))      # EBI's FTP host refuses connections now and then
                 continue
             raise RfamError(f"{url}: {e}") from e
         if len(body) > MAX_BYTES:
@@ -152,6 +166,8 @@ def _api(path, kind):
     url = f"{BASE}{path}{sep}content-type={want}"
     # Rfam answers 406 to "Accept: text/plain"; the content-type parameter picks the format.
     status, ctype, body = _get(url, "application/json" if kind == "json" else "*/*")
+    if status == 413:
+        return status, None, url          # too large: the caller decides, whatever the body says
     try:
         text = body.decode("utf-8")
     except UnicodeDecodeError as e:
@@ -160,8 +176,8 @@ def _api(path, kind):
         text = text[1:]
     if ctype == "application/json":
         try:
-            return status, json.loads(text), url
-        except json.JSONDecodeError as e:
+            return status, json.loads(text, object_pairs_hook=_no_dups), url
+        except ValueError as e:
             raise RfamError(f"{url}: HTTP {status}, malformed JSON") from e
     if kind == "text" and ctype == "text/plain" and not text.lstrip().startswith("<"):
         return status, text, url
@@ -193,12 +209,18 @@ def accession(ref):
     return acc
 
 
+def _resolve(ref):
+    """Accession for ref, confirmed by the family record (so an id resolves to that family)."""
+    return family(ref)["acc"]
+
+
 def family(ref):
     """Family record, checked: the reply must describe exactly the family asked for."""
     acc = accession(ref)
     status, data, url = _api(f"/family/{acc}", "json")
     if _not_found(status, data, "Family", acc):
         raise NotFound(f"no Rfam family {acc}")
+    _need(status != 404, url, "HTTP 404 that does not name this family")
     _need(status == 200 and isinstance(data, dict) and isinstance(data.get("rfam"), dict), url, f"HTTP {status} or no 'rfam' object")
     r = data["rfam"]
     _need(r.get("acc") == acc, url, f"asked for {acc}, got {r.get('acc')!r}")
@@ -210,7 +232,7 @@ def family(ref):
     _need(isinstance(cm, dict) and isinstance(cm.get("cutoffs"), dict), url, "missing CM cutoffs")
     cut = cm["cutoffs"]
     for k in ("gathering", "trusted", "noise"):
-        _need(type(cut.get(k)) in (int, float), url, f"cutoff {k} is not a number")
+        _need(type(cut.get(k)) in (int, float) and math.isfinite(cut[k]), url, f"cutoff {k} is not a finite number")
     _need(isinstance(rel, dict) and re.fullmatch(r"\d+\.\d+", str(rel.get("number", ""))) and re.fullmatch(r"\d{4}-\d{2}-\d{2}", str(rel.get("date", ""))), url, "bad release")
     clan = r.get("clan")
     _need(clan is None or (isinstance(clan, dict) and CLAN_RE.match(str(clan.get("acc", "")))), url, "bad clan")
@@ -236,8 +258,10 @@ def clan(acc):
 
 
 def structures(acc):
-    """PDB chains Rfam maps to the family's CM. A well-formed empty list means none."""
-    acc = accession(acc)
+    """PDB chains Rfam maps to the family's CM. A well-formed empty list means none.
+
+    `chain` is the PDB author chain id (auth_asym_id), not the label asym id."""
+    acc = _resolve(acc)
     status, data, url = _api(f"/family/{acc}/structures", "json")
     if _not_found(status, data, "Family", acc):
         raise NotFound(f"no Rfam family {acc}")
@@ -248,7 +272,8 @@ def structures(acc):
         _need(re.fullmatch(r"[0-9][0-9a-z]{3}", str(m.get("pdb_id", ""))) and isinstance(m.get("chain"), str) and m["chain"], url, "bad pdb id or chain")
         for k in ("pdb_start", "pdb_end", "cm_start", "cm_end"):
             _need(type(m.get(k)) is int, url, f"{k} is not an integer")
-        _need(type(m.get("bit_score")) in (int, float), url, "bit_score is not a number")
+        _need(1 <= m["cm_start"] <= m["cm_end"], url, f"bad CM bounds {m['cm_start']}-{m['cm_end']}")
+        _need(type(m.get("bit_score")) in (int, float) and math.isfinite(m["bit_score"]), url, "bit_score is not a finite number")
         key = (m["pdb_id"], m["chain"], m["pdb_start"], m["pdb_end"])
         _need(key not in seen, url, f"repeated mapping {key}")
         seen.add(key)
@@ -264,59 +289,77 @@ def regions(acc):
     The header states the release and the region count; the rows must match it.
     Very large families (tRNA) answer 413: use sequences() instead.
     """
-    acc = accession(acc)
+    acc = _resolve(acc)
     status, data, url = _api(f"/family/{acc}/regions", "text")
     if status == 413:
         raise TooMany(f"{acc} has too many regions for one response; use sequences()")
     if _not_found(status, data, "Family", acc):
         raise NotFound(f"no Rfam family {acc}")
     _need(status == 200 and isinstance(data, str), url, f"HTTP {status}")
-    lines = data.split("\n")
+    lines = data.replace("\r\n", "\n").split("\n")
     head = [l for l in lines if l.startswith("#")]
     rows = [l for l in lines if l and not l.startswith("#")]
-    m_fam = next((re.fullmatch(r"# Rfam regions for family (\S+) \((RF\d{5})\)", h) for h in head if h.startswith("# Rfam regions")), None)
-    m_rel = next((re.fullmatch(r"# file built using Rfam version (\d+\.\d+) \(released (\d{4}-\d{2}-\d{2})\)", h) for h in head if h.startswith("# file built")), None)
-    m_n = next((re.fullmatch(r"# found (\d+) regions", h) for h in head if h.startswith("# found")), None)
-    _need(m_fam and m_fam.group(2) == acc, url, "header does not name this family")
-    _need(m_rel and m_n, url, "header lacks the release or the region count")
+    def one(prefix, pattern, what):
+        hits = [h for h in head if h.startswith(prefix)]
+        _need(len(hits) == 1, url, f"expected exactly one {what} line in the header, found {len(hits)}")
+        m = re.fullmatch(pattern, hits[0])
+        _need(m, url, f"malformed {what} line: {hits[0][:80]!r}")
+        return m
+    m_fam = one("# Rfam regions for family", r"# Rfam regions for family (\S+) \((RF\d{5})\)", "family")
+    m_rel = one("# file built using", r"# file built using Rfam version (\d+\.\d+) \(released (\d{4}-\d{2}-\d{2})\)", "release")
+    m_n = one("# found", r"# found (\d+) regions", "region-count")
+    m_col = one("# columns:", r"# columns: (.+)", "columns")
+    _need(m_fam.group(2) == acc, url, "header does not name this family")
+    names = [c.strip() for c in m_col.group(1).split(",")]
+    col = {n: k for k, n in enumerate(names)}
+    need = {"sequence accession": "seq_acc", "bits score": "bits", "region start": "start", "region end": "end",
+            "sequence description": "description", "species": "species", "NCBI tax ID": "taxid"}
+    _need(set(need) <= set(col) and len(names) == len(set(names)), url, f"unexpected columns: {names}")
     _need(len(rows) == int(m_n.group(1)), url, f"header says {m_n.group(1)} regions, got {len(rows)} rows")
     out = []
     for i, line in enumerate(rows, 1):
         f = line.split("\t")
-        _need(len(f) == 7, url, f"row {i} has {len(f)} fields, expected 7")
+        _need(len(f) == len(names), url, f"row {i} has {len(f)} fields, expected {len(names)}")
+        v = {key: f[col[name]] for name, key in need.items()}
         try:
-            out.append({"seq_acc": f[0], "bits": float(f[1]), "start": int(f[2]), "end": int(f[3]),
-                        "description": f[4], "species": f[5], "taxid": int(f[6]) if f[6] else None})
+            bits = float(v["bits"])
+            _need(math.isfinite(bits), url, f"row {i}: score is not finite")
+            out.append({"seq_acc": v["seq_acc"], "bits": bits, "start": int(v["start"]), "end": int(v["end"]),
+                        "description": v["description"], "species": v["species"], "taxid": int(v["taxid"]) if v["taxid"] else None})
         except ValueError as e:
             raise RfamError(f"{url}: row {i}: {e}") from e
+        _need(out[-1]["seq_acc"] and out[-1]["start"] > 0 and out[-1]["end"] > 0, url, f"row {i}: bad accession or coordinates")
     return m_rel.group(1), out
 
 
 def sequences(acc, page_size=PAGE_SIZE):
     """Every seed and full sequence, paged to completion and checked."""
-    acc = accession(acc)
-    rows, seen, total, page = [], set(), None, 1
+    acc = _resolve(acc)
+    rows, seen, total, page, size = [], set(), None, 1, None
     while True:
         status, data, url = _api(f"/family/{acc}/sequences?page={page}&page_size={page_size}", "json")
         if _not_found(status, data, "Family", acc):
             raise NotFound(f"no Rfam family {acc}")
         _need(status == 200 and isinstance(data, dict) and isinstance(data.get("sequences"), list), url, f"HTTP {status} or no 'sequences' list")
-        _need(type(data.get("total")) is int and data.get("page") == page and type(data.get("page_size")) is int, url, "bad paging fields")
+        _need(type(data.get("total")) is int and data.get("page") == page and type(data.get("page_size")) is int and data["page_size"] > 0, url, "bad paging fields")
         if total is None:
-            total = data["total"]
+            total, size = data["total"], data["page_size"]
         _need(data["total"] == total, url, f"total changed from {total} to {data['total']} while paging")
+        _need(data["page_size"] == size, url, f"page size changed from {size} to {data['page_size']} while paging")
         batch = data["sequences"]
-        _need(len(batch) <= data["page_size"], url, "more rows than the page size")
-        for s in batch:
-            _need(isinstance(s, dict) and s.get("alignment_type") in ("Seed", "Full") and isinstance(s.get("rfamseq_acc"), str) and s["rfamseq_acc"], url, f"bad sequence row: {s!r:.80}")
-            key = (s["rfamseq_acc"], s.get("seq_start"), s.get("seq_end"), s["alignment_type"])
+        last = (page - 1) * size + len(batch) >= total
+        _need(len(batch) == size or (last and len(batch) == total - (page - 1) * size), url,
+              f"page {page} has {len(batch)} rows; every page but the last must be full ({size})")
+        for s_ in batch:
+            _need(isinstance(s_, dict) and s_.get("alignment_type") in ("Seed", "Full") and isinstance(s_.get("rfamseq_acc"), str) and s_["rfamseq_acc"], url, f"bad sequence row: {s_!r:.80}")
+            for k in ("seq_start", "seq_end"):
+                _need(isinstance(s_.get(k), str) and s_[k].isdigit() and int(s_[k]) > 0, url, f"{k} is not a positive integer: {s_.get(k)!r}")
+            key = (s_["rfamseq_acc"], int(s_["seq_start"]), int(s_["seq_end"]), s_["alignment_type"])
             _need(key not in seen, url, f"repeated sequence {key}")
             seen.add(key)
-            rows.append(s)
-        if len(rows) >= total:
+            rows.append(s_)
+        if last:
             break
-        _need(batch, url, f"empty page {page} with {len(rows)} of {total} collected")
-        _need(page <= total // max(data["page_size"], 1) + 1, url, "more pages than the total allows")
         page += 1
     _need(len(rows) == total, f"{BASE}/family/{acc}/sequences", f"collected {len(rows)}, total {total}")
     return rows
@@ -330,16 +373,23 @@ def _check_cm(text, acc):
         return f"CM is not for {acc}"
     if text.rstrip().split("\n")[-1] != "//":
         return "CM is truncated (no closing //)"
+    if not re.search(r"^CM\s*$", text, re.M) or not re.search(r"^HMMER3/f", text, re.M):
+        return "CM has no model body (CM and HMM sections)"
     return None
 
 
 def _check_seed(text, acc):
     if not text.startswith("# STOCKHOLM 1.0"):
         return "not a Stockholm alignment"
-    if not re.search(rf"^#=GF AC\s+{acc}$", text, re.M):
-        return f"alignment is not for {acc}"
-    if text.rstrip().split("\n")[-1] != "//":
-        return "alignment is truncated (no closing //)"
+    records = [r for r in re.split(r"^//\s*$", text.replace("\r\n", "\n"), flags=re.M) if r.strip()]
+    if len(records) != 1 or not text.rstrip().endswith("//"):
+        return f"expected exactly one complete Stockholm record, found {len(records)}"
+    accs = re.findall(r"^#=GF AC\s+(\S+)\s*$", records[0], re.M)
+    if accs != [acc]:
+        return f"alignment is not for {acc} (AC {accs})"
+    seqs = [l for l in records[0].split("\n") if l and not l.startswith("#") and not l.startswith("//")]
+    if not seqs:
+        return "alignment has no sequences"
     return None
 
 
@@ -452,7 +502,16 @@ def bulk_pdb(release, sha256, path):
                 fl = line.rstrip("\n").split("\t")
                 if len(fl) != len(PDB_COLUMNS) or not ACC_RE.match(fl[0]):
                     raise RfamError(f"{path}: line {i} is not a 10-column Rfam row")
-                rows.append(dict(zip(PDB_COLUMNS, fl)))
+                r = dict(zip(PDB_COLUMNS, fl))
+                try:
+                    for k in ("pdb_start", "pdb_end", "cm_start", "cm_end"):
+                        r[k] = int(r[k])
+                    r["bit_score"] = float(r["bit_score"])
+                except ValueError as e:
+                    raise RfamError(f"{path}: line {i}: {e}") from e
+                if not (re.fullmatch(r"[0-9][0-9a-z]{3}", r["pdb_id"]) and r["chain"] and 1 <= r["cm_start"] <= r["cm_end"] and math.isfinite(r["bit_score"])):
+                    raise RfamError(f"{path}: line {i}: bad PDB id, chain, CM bounds or score")
+                rows.append(r)
     except (OSError, EOFError, UnicodeDecodeError) as e:
         raise RfamError(f"{path}: unreadable: {e}") from e
     _need(rows, path, "file has no rows")
@@ -547,8 +606,9 @@ rfam_cache/RF00162.sto | seed GA 44.4 | family GA 44.4 | agree: True
 ```
 
 Both downloads are checked before they are kept: the CM must be an `INFERNAL1/a` model whose
-`ACC` line names the family and which ends with `//`; the seed must be Stockholm with a matching
-`#=GF AC` line and a closing `//`. Each file is written to a temporary file and moved into place,
+`ACC` line names the family, which contains both the `CM` and the `HMMER3/f` model sections and
+ends with `//`; the seed must be exactly one Stockholm record whose `#=GF AC` names the family,
+with at least one aligned sequence and a closing `//`. Each file is written to a temporary file and moved into place,
 next to a sidecar recording its URL, the Rfam release, its size and its SHA-256. A cached copy is
 reused only when all four still match and the file still checks; anything else is fetched again,
 and a refused download leaves the existing file alone.
@@ -592,8 +652,13 @@ The bulk file and the API agree: both give 29 mappings for RF00162 in release 15
 
 - **To proteins and their domains:** [`interpro`](../interpro/SKILL.md) and
   [`uniprot`](../uniprot/SKILL.md); Rfam covers the RNA side.
-- **To 3D structures:** take `pdb_id` and `chain` from `structures()` to
-  [`rcsb-pdb`](../rcsb-pdb/SKILL.md).
+- **To 3D structures:** `structures()` gives `pdb_id` and `chain`, where **`chain` is the PDB
+  author chain id (`auth_asym_id`)**, not the label asym id. Measured 2026-12-14: Rfam's `28uk`
+  chain `Z` is an RNA whose author id is `Z`, while label asym id `Z` in that entry is a protein;
+  `4v51` chain `CY` exists only as an author id. So look the chain up in
+  [`rcsb-pdb`](../rcsb-pdb/SKILL.md) by author id. Rfam does not document which residue numbering
+  `pdb_start`/`pdb_end` use (author `auth_seq_id` or sequential `label_seq_id`); treat them as
+  positions to check against the chain's sequence before joining residues.
 - **To sequences:** the region accessions are INSDC sequence accessions (with version), which
   [`ena`](../ena/SKILL.md) resolves.
 - **To species:** the regions table's last column is an NCBI taxon id; join on that number, not
@@ -617,7 +682,7 @@ cat > rfam.py <<'PYEOF'
 Every reply is checked before it is used. NotFound means Rfam's own documented
 not-found reply for the id you asked for; any other failure raises RfamError.
 """
-import gzip, hashlib, http.client, io, json, os, re, tempfile, time
+import gzip, hashlib, http.client, io, json, math, os, re, tempfile, time
 import urllib.error, urllib.parse, urllib.request
 
 BASE = "https://rfam.org"
@@ -637,6 +702,13 @@ class NotFound(RfamError):
     """Rfam's documented not-found reply for the requested id."""
 
 
+def _no_dups(pairs):
+    keys = [k for k, _ in pairs]
+    if len(keys) != len(set(keys)):
+        raise ValueError(f"duplicate JSON key in {keys}")
+    return dict(pairs)
+
+
 class TooMany(RfamError):
     """The family has too many regions for one response (HTTP 413)."""
 
@@ -646,19 +718,23 @@ def _fetch(url, accept):
     req = urllib.request.Request(url, headers={"Accept": accept, "User-Agent": UA})
     try:
         with urllib.request.urlopen(req, timeout=120) as r:
-            return r.status, r.headers.get("Content-Type", ""), r.read(MAX_BYTES + 1)
+            body = r.read(MAX_BYTES + 1)
+            n = r.headers.get("Content-Length")
+            if n is not None and n.isdigit() and len(body) != int(n) and len(body) <= MAX_BYTES:
+                raise http.client.IncompleteRead(body, int(n) - len(body))   # retried by _get
+            return r.status, r.headers.get("Content-Type", ""), body
     except urllib.error.HTTPError as e:
         body = e.read(MAX_BYTES + 1) if e.fp else b""
         return e.code, (e.headers.get("Content-Type", "") if e.headers else ""), body
 
 
-def _get(url, accept, tries=3):
+def _get(url, accept, tries=6):
     for i in range(tries):
         try:
             status, ctype, body = _fetch(url, accept)
         except (urllib.error.URLError, http.client.HTTPException, OSError) as e:
             if i + 1 < tries:
-                time.sleep(2 * (i + 1))
+                time.sleep(3 * (i + 1))      # EBI's FTP host refuses connections now and then
                 continue
             raise RfamError(f"{url}: {e}") from e
         if len(body) > MAX_BYTES:
@@ -677,6 +753,8 @@ def _api(path, kind):
     url = f"{BASE}{path}{sep}content-type={want}"
     # Rfam answers 406 to "Accept: text/plain"; the content-type parameter picks the format.
     status, ctype, body = _get(url, "application/json" if kind == "json" else "*/*")
+    if status == 413:
+        return status, None, url          # too large: the caller decides, whatever the body says
     try:
         text = body.decode("utf-8")
     except UnicodeDecodeError as e:
@@ -685,8 +763,8 @@ def _api(path, kind):
         text = text[1:]
     if ctype == "application/json":
         try:
-            return status, json.loads(text), url
-        except json.JSONDecodeError as e:
+            return status, json.loads(text, object_pairs_hook=_no_dups), url
+        except ValueError as e:
             raise RfamError(f"{url}: HTTP {status}, malformed JSON") from e
     if kind == "text" and ctype == "text/plain" and not text.lstrip().startswith("<"):
         return status, text, url
@@ -718,12 +796,18 @@ def accession(ref):
     return acc
 
 
+def _resolve(ref):
+    """Accession for ref, confirmed by the family record (so an id resolves to that family)."""
+    return family(ref)["acc"]
+
+
 def family(ref):
     """Family record, checked: the reply must describe exactly the family asked for."""
     acc = accession(ref)
     status, data, url = _api(f"/family/{acc}", "json")
     if _not_found(status, data, "Family", acc):
         raise NotFound(f"no Rfam family {acc}")
+    _need(status != 404, url, "HTTP 404 that does not name this family")
     _need(status == 200 and isinstance(data, dict) and isinstance(data.get("rfam"), dict), url, f"HTTP {status} or no 'rfam' object")
     r = data["rfam"]
     _need(r.get("acc") == acc, url, f"asked for {acc}, got {r.get('acc')!r}")
@@ -735,7 +819,7 @@ def family(ref):
     _need(isinstance(cm, dict) and isinstance(cm.get("cutoffs"), dict), url, "missing CM cutoffs")
     cut = cm["cutoffs"]
     for k in ("gathering", "trusted", "noise"):
-        _need(type(cut.get(k)) in (int, float), url, f"cutoff {k} is not a number")
+        _need(type(cut.get(k)) in (int, float) and math.isfinite(cut[k]), url, f"cutoff {k} is not a finite number")
     _need(isinstance(rel, dict) and re.fullmatch(r"\d+\.\d+", str(rel.get("number", ""))) and re.fullmatch(r"\d{4}-\d{2}-\d{2}", str(rel.get("date", ""))), url, "bad release")
     clan = r.get("clan")
     _need(clan is None or (isinstance(clan, dict) and CLAN_RE.match(str(clan.get("acc", "")))), url, "bad clan")
@@ -761,8 +845,10 @@ def clan(acc):
 
 
 def structures(acc):
-    """PDB chains Rfam maps to the family's CM. A well-formed empty list means none."""
-    acc = accession(acc)
+    """PDB chains Rfam maps to the family's CM. A well-formed empty list means none.
+
+    `chain` is the PDB author chain id (auth_asym_id), not the label asym id."""
+    acc = _resolve(acc)
     status, data, url = _api(f"/family/{acc}/structures", "json")
     if _not_found(status, data, "Family", acc):
         raise NotFound(f"no Rfam family {acc}")
@@ -773,7 +859,8 @@ def structures(acc):
         _need(re.fullmatch(r"[0-9][0-9a-z]{3}", str(m.get("pdb_id", ""))) and isinstance(m.get("chain"), str) and m["chain"], url, "bad pdb id or chain")
         for k in ("pdb_start", "pdb_end", "cm_start", "cm_end"):
             _need(type(m.get(k)) is int, url, f"{k} is not an integer")
-        _need(type(m.get("bit_score")) in (int, float), url, "bit_score is not a number")
+        _need(1 <= m["cm_start"] <= m["cm_end"], url, f"bad CM bounds {m['cm_start']}-{m['cm_end']}")
+        _need(type(m.get("bit_score")) in (int, float) and math.isfinite(m["bit_score"]), url, "bit_score is not a finite number")
         key = (m["pdb_id"], m["chain"], m["pdb_start"], m["pdb_end"])
         _need(key not in seen, url, f"repeated mapping {key}")
         seen.add(key)
@@ -789,59 +876,77 @@ def regions(acc):
     The header states the release and the region count; the rows must match it.
     Very large families (tRNA) answer 413: use sequences() instead.
     """
-    acc = accession(acc)
+    acc = _resolve(acc)
     status, data, url = _api(f"/family/{acc}/regions", "text")
     if status == 413:
         raise TooMany(f"{acc} has too many regions for one response; use sequences()")
     if _not_found(status, data, "Family", acc):
         raise NotFound(f"no Rfam family {acc}")
     _need(status == 200 and isinstance(data, str), url, f"HTTP {status}")
-    lines = data.split("\n")
+    lines = data.replace("\r\n", "\n").split("\n")
     head = [l for l in lines if l.startswith("#")]
     rows = [l for l in lines if l and not l.startswith("#")]
-    m_fam = next((re.fullmatch(r"# Rfam regions for family (\S+) \((RF\d{5})\)", h) for h in head if h.startswith("# Rfam regions")), None)
-    m_rel = next((re.fullmatch(r"# file built using Rfam version (\d+\.\d+) \(released (\d{4}-\d{2}-\d{2})\)", h) for h in head if h.startswith("# file built")), None)
-    m_n = next((re.fullmatch(r"# found (\d+) regions", h) for h in head if h.startswith("# found")), None)
-    _need(m_fam and m_fam.group(2) == acc, url, "header does not name this family")
-    _need(m_rel and m_n, url, "header lacks the release or the region count")
+    def one(prefix, pattern, what):
+        hits = [h for h in head if h.startswith(prefix)]
+        _need(len(hits) == 1, url, f"expected exactly one {what} line in the header, found {len(hits)}")
+        m = re.fullmatch(pattern, hits[0])
+        _need(m, url, f"malformed {what} line: {hits[0][:80]!r}")
+        return m
+    m_fam = one("# Rfam regions for family", r"# Rfam regions for family (\S+) \((RF\d{5})\)", "family")
+    m_rel = one("# file built using", r"# file built using Rfam version (\d+\.\d+) \(released (\d{4}-\d{2}-\d{2})\)", "release")
+    m_n = one("# found", r"# found (\d+) regions", "region-count")
+    m_col = one("# columns:", r"# columns: (.+)", "columns")
+    _need(m_fam.group(2) == acc, url, "header does not name this family")
+    names = [c.strip() for c in m_col.group(1).split(",")]
+    col = {n: k for k, n in enumerate(names)}
+    need = {"sequence accession": "seq_acc", "bits score": "bits", "region start": "start", "region end": "end",
+            "sequence description": "description", "species": "species", "NCBI tax ID": "taxid"}
+    _need(set(need) <= set(col) and len(names) == len(set(names)), url, f"unexpected columns: {names}")
     _need(len(rows) == int(m_n.group(1)), url, f"header says {m_n.group(1)} regions, got {len(rows)} rows")
     out = []
     for i, line in enumerate(rows, 1):
         f = line.split("\t")
-        _need(len(f) == 7, url, f"row {i} has {len(f)} fields, expected 7")
+        _need(len(f) == len(names), url, f"row {i} has {len(f)} fields, expected {len(names)}")
+        v = {key: f[col[name]] for name, key in need.items()}
         try:
-            out.append({"seq_acc": f[0], "bits": float(f[1]), "start": int(f[2]), "end": int(f[3]),
-                        "description": f[4], "species": f[5], "taxid": int(f[6]) if f[6] else None})
+            bits = float(v["bits"])
+            _need(math.isfinite(bits), url, f"row {i}: score is not finite")
+            out.append({"seq_acc": v["seq_acc"], "bits": bits, "start": int(v["start"]), "end": int(v["end"]),
+                        "description": v["description"], "species": v["species"], "taxid": int(v["taxid"]) if v["taxid"] else None})
         except ValueError as e:
             raise RfamError(f"{url}: row {i}: {e}") from e
+        _need(out[-1]["seq_acc"] and out[-1]["start"] > 0 and out[-1]["end"] > 0, url, f"row {i}: bad accession or coordinates")
     return m_rel.group(1), out
 
 
 def sequences(acc, page_size=PAGE_SIZE):
     """Every seed and full sequence, paged to completion and checked."""
-    acc = accession(acc)
-    rows, seen, total, page = [], set(), None, 1
+    acc = _resolve(acc)
+    rows, seen, total, page, size = [], set(), None, 1, None
     while True:
         status, data, url = _api(f"/family/{acc}/sequences?page={page}&page_size={page_size}", "json")
         if _not_found(status, data, "Family", acc):
             raise NotFound(f"no Rfam family {acc}")
         _need(status == 200 and isinstance(data, dict) and isinstance(data.get("sequences"), list), url, f"HTTP {status} or no 'sequences' list")
-        _need(type(data.get("total")) is int and data.get("page") == page and type(data.get("page_size")) is int, url, "bad paging fields")
+        _need(type(data.get("total")) is int and data.get("page") == page and type(data.get("page_size")) is int and data["page_size"] > 0, url, "bad paging fields")
         if total is None:
-            total = data["total"]
+            total, size = data["total"], data["page_size"]
         _need(data["total"] == total, url, f"total changed from {total} to {data['total']} while paging")
+        _need(data["page_size"] == size, url, f"page size changed from {size} to {data['page_size']} while paging")
         batch = data["sequences"]
-        _need(len(batch) <= data["page_size"], url, "more rows than the page size")
-        for s in batch:
-            _need(isinstance(s, dict) and s.get("alignment_type") in ("Seed", "Full") and isinstance(s.get("rfamseq_acc"), str) and s["rfamseq_acc"], url, f"bad sequence row: {s!r:.80}")
-            key = (s["rfamseq_acc"], s.get("seq_start"), s.get("seq_end"), s["alignment_type"])
+        last = (page - 1) * size + len(batch) >= total
+        _need(len(batch) == size or (last and len(batch) == total - (page - 1) * size), url,
+              f"page {page} has {len(batch)} rows; every page but the last must be full ({size})")
+        for s_ in batch:
+            _need(isinstance(s_, dict) and s_.get("alignment_type") in ("Seed", "Full") and isinstance(s_.get("rfamseq_acc"), str) and s_["rfamseq_acc"], url, f"bad sequence row: {s_!r:.80}")
+            for k in ("seq_start", "seq_end"):
+                _need(isinstance(s_.get(k), str) and s_[k].isdigit() and int(s_[k]) > 0, url, f"{k} is not a positive integer: {s_.get(k)!r}")
+            key = (s_["rfamseq_acc"], int(s_["seq_start"]), int(s_["seq_end"]), s_["alignment_type"])
             _need(key not in seen, url, f"repeated sequence {key}")
             seen.add(key)
-            rows.append(s)
-        if len(rows) >= total:
+            rows.append(s_)
+        if last:
             break
-        _need(batch, url, f"empty page {page} with {len(rows)} of {total} collected")
-        _need(page <= total // max(data["page_size"], 1) + 1, url, "more pages than the total allows")
         page += 1
     _need(len(rows) == total, f"{BASE}/family/{acc}/sequences", f"collected {len(rows)}, total {total}")
     return rows
@@ -855,16 +960,23 @@ def _check_cm(text, acc):
         return f"CM is not for {acc}"
     if text.rstrip().split("\n")[-1] != "//":
         return "CM is truncated (no closing //)"
+    if not re.search(r"^CM\s*$", text, re.M) or not re.search(r"^HMMER3/f", text, re.M):
+        return "CM has no model body (CM and HMM sections)"
     return None
 
 
 def _check_seed(text, acc):
     if not text.startswith("# STOCKHOLM 1.0"):
         return "not a Stockholm alignment"
-    if not re.search(rf"^#=GF AC\s+{acc}$", text, re.M):
-        return f"alignment is not for {acc}"
-    if text.rstrip().split("\n")[-1] != "//":
-        return "alignment is truncated (no closing //)"
+    records = [r for r in re.split(r"^//\s*$", text.replace("\r\n", "\n"), flags=re.M) if r.strip()]
+    if len(records) != 1 or not text.rstrip().endswith("//"):
+        return f"expected exactly one complete Stockholm record, found {len(records)}"
+    accs = re.findall(r"^#=GF AC\s+(\S+)\s*$", records[0], re.M)
+    if accs != [acc]:
+        return f"alignment is not for {acc} (AC {accs})"
+    seqs = [l for l in records[0].split("\n") if l and not l.startswith("#") and not l.startswith("//")]
+    if not seqs:
+        return "alignment has no sequences"
     return None
 
 
@@ -977,7 +1089,16 @@ def bulk_pdb(release, sha256, path):
                 fl = line.rstrip("\n").split("\t")
                 if len(fl) != len(PDB_COLUMNS) or not ACC_RE.match(fl[0]):
                     raise RfamError(f"{path}: line {i} is not a 10-column Rfam row")
-                rows.append(dict(zip(PDB_COLUMNS, fl)))
+                r = dict(zip(PDB_COLUMNS, fl))
+                try:
+                    for k in ("pdb_start", "pdb_end", "cm_start", "cm_end"):
+                        r[k] = int(r[k])
+                    r["bit_score"] = float(r["bit_score"])
+                except ValueError as e:
+                    raise RfamError(f"{path}: line {i}: {e}") from e
+                if not (re.fullmatch(r"[0-9][0-9a-z]{3}", r["pdb_id"]) and r["chain"] and 1 <= r["cm_start"] <= r["cm_end"] and math.isfinite(r["bit_score"])):
+                    raise RfamError(f"{path}: line {i}: bad PDB id, chain, CM bounds or score")
+                rows.append(r)
     except (OSError, EOFError, UnicodeDecodeError) as e:
         raise RfamError(f"{path}: unreadable: {e}") from e
     _need(rows, path, "file has no rows")
@@ -1003,6 +1124,15 @@ def raises(exc, fn, msg, text=None):
         return
     raise SystemExit(f"FAIL: {msg}: no {exc.__name__} raised")
 
+real = rfam._fetch
+def stub(routes):
+    def fake(url, accept):
+        for key, reply in routes.items():
+            if key in url:
+                return reply
+        return real(url, accept)
+    rfam._fetch = fake
+
 # ---- live: identity, cross-endpoint agreement, completeness -------------------------------
 fam = rfam.family("SAM")
 ok(fam["acc"] == "RF00162" and fam["id"] == "SAM" and fam["clan"] == "CL00012", "SAM resolves to RF00162 in clan CL00012")
@@ -1027,6 +1157,12 @@ raises(rfam.TooMany, lambda: rfam.regions("RF00005"), "tRNA regions answer 413 -
 bulk = rfam.bulk_pdb("15.1", "4eac9865f671325b0d09e50b7db49a0608e82a0f7de33ad7ee220bbb38290155", "cache/Rfam-15.1.pdb.gz")
 ok(sum(r["rfam_acc"] == "RF00162" for r in bulk) == len(pdb), "bulk Rfam.pdb.gz agrees with the API on RF00162's mappings")
 
+hdr = "# Rfam regions for family SAM (RF00162)\r\n# file built using Rfam version 15.1 (released 2026-01-16)\r\n# found 1 regions\r\n# columns: sequence accession, region end, region start, bits score, sequence description, species, NCBI tax ID\r\nA.1\t20\t10\t5.0\td\ts\t7\r\n"
+stub({"/regions": (200, "text/plain", hdr.encode())})
+_, crlf = rfam.regions("RF00162")
+ok(crlf == [{"seq_acc": "A.1", "bits": 5.0, "start": 10, "end": 20, "description": "d", "species": "s", "taxid": 7}], "a CRLF regions table with reordered columns parses by column name")
+rfam._fetch = real
+
 # ---- cache: a same-size corrupted copy is refetched; a bad download leaves the good file --
 with open(cm_path, "r+b") as f:
     f.seek(200); b = f.read(1); f.seek(200); f.write(b"#" if b != b"#" else b"!")
@@ -1036,14 +1172,6 @@ with open(cm_path) as f, open(cm_path + ".json") as g:
 good = open(cm_path, "rb").read()
 
 # ---- stubbed replies: every failure is RfamError, never NotFound or an empty result -----
-real = rfam._fetch
-def stub(routes):
-    def fake(url, accept):
-        for key, reply in routes.items():
-            if key in url:
-                return reply
-        return real(url, accept)
-    rfam._fetch = fake
 
 J = "application/json"
 fam_ok = json.dumps({"rfam": {"acc": "RF00162", "id": "SAM", "curation": {"num_seed": 1, "num_full": 2, "type": "x"},
@@ -1054,24 +1182,50 @@ cases = [
     ("JSON for another family", {"/family/RF00162?": (200, J, fam_ok.replace(b"RF00162", b"RF00163"))}, lambda: rfam.family("RF00162"), "asked for RF00162"),
     ("HTTP 500 is not NotFound", {"/family/RF00162?": (500, "text/html", b"<html>")}, lambda: rfam.family("RF00162"), "HTTP 500"),
     ("404 naming another id", {"/family/RF00162?": (404, J, b'{"detail":"Family \'RF00163\' not found"}')}, lambda: rfam.family("RF00162"), "HTTP 404"),
-    ("cutoff that is a string", {"/family/RF00162?": (200, J, fam_ok.replace(b'"gathering": 1.0', b'"gathering": "1.0"'))}, lambda: rfam.family("RF00162"), "not a number"),
+    ("cutoff that is a string", {"/family/RF00162?": (200, J, fam_ok.replace(b'"gathering": 1.0', b'"gathering": "1.0"'))}, lambda: rfam.family("RF00162"), "not a finite number"),
     ("structures row for another family", {"/structures": (200, J, json.dumps({"mapping": [{"rfam_acc": "RF00001", "pdb_id": "2gis", "chain": "A", "pdb_start": 1, "pdb_end": 2, "cm_start": 1, "cm_end": 2, "bit_score": 1.0}]}).encode())}, lambda: rfam.structures("RF00162"), "another family"),
-    ("regions header count mismatch", {"/regions": (200, "text/plain", b"# Rfam regions for family SAM (RF00162)\n# file built using Rfam version 15.1 (released 2026-01-16)\n# found 2 regions\n# columns: x\nA.1\t1.0\t1\t2\td\ts\t1\n")}, lambda: rfam.regions("RF00162"), "header says 2"),
-    ("regions without a header", {"/regions": (200, "text/plain", b"A.1\t1.0\t1\t2\td\ts\t1\n")}, lambda: rfam.regions("RF00162"), "header"),
-    ("regions header for another family", {"/regions": (200, "text/plain", b"# Rfam regions for family X (RF00001)\n# file built using Rfam version 15.1 (released 2026-01-16)\n# found 1 regions\nA.1\t1.0\t1\t2\td\ts\t1\n")}, lambda: rfam.regions("RF00162"), "does not name this family"),
-    ("regions header without release or count", {"/regions": (200, "text/plain", b"# Rfam regions for family SAM (RF00162)\nA.1\t1.0\t1\t2\td\ts\t1\n")}, lambda: rfam.regions("RF00162"), "lacks the release"),
-    ("sequences: early empty page", {"page=1&": (200, J, json.dumps({"sequences": [], "total": 5, "page": 1, "page_size": 200}).encode())}, lambda: rfam.sequences("RF01725"), "empty page"),
+    ("regions header count mismatch", {"/regions": (200, "text/plain", b"# Rfam regions for family SAM (RF00162)\n# file built using Rfam version 15.1 (released 2026-01-16)\n# found 2 regions\n# columns: sequence accession, bits score, region start, region end, sequence description, species, NCBI tax ID\nA.1\t1.0\t1\t2\td\ts\t1\n")}, lambda: rfam.regions("RF00162"), "header says 2"),
+    ("regions without a header", {"/regions": (200, "text/plain", b"A.1\t1.0\t1\t2\td\ts\t1\n")}, lambda: rfam.regions("RF00162"), "exactly one family"),
+    ("regions header for another family", {"/regions": (200, "text/plain", b"# Rfam regions for family X (RF00001)\n# file built using Rfam version 15.1 (released 2026-01-16)\n# found 1 regions\n# columns: sequence accession, bits score, region start, region end, sequence description, species, NCBI tax ID\nA.1\t1.0\t1\t2\td\ts\t1\n")}, lambda: rfam.regions("RF00162"), "does not name this family"),
+    ("regions header without release or count", {"/regions": (200, "text/plain", b"# Rfam regions for family SAM (RF00162)\nA.1\t1.0\t1\t2\td\ts\t1\n")}, lambda: rfam.regions("RF00162"), "exactly one release"),
+    ("sequences: early empty page", {"page=1&": (200, J, json.dumps({"sequences": [], "total": 5, "page": 1, "page_size": 200}).encode())}, lambda: rfam.sequences("RF01725"), "must be full"),
     ("sequences: total changes", {"page=1&": (200, J, json.dumps({"sequences": [{"rfamseq_acc": "A", "seq_start": "1", "seq_end": "2", "alignment_type": "Seed"}], "total": 2, "page": 1, "page_size": 1}).encode()),
                                   "page=2&": (200, J, json.dumps({"sequences": [{"rfamseq_acc": "B", "seq_start": "1", "seq_end": "2", "alignment_type": "Seed"}], "total": 3, "page": 2, "page_size": 1}).encode())}, lambda: rfam.sequences("RF01725"), "total changed"),
     ("sequences: repeated row", {"page=1&": (200, J, json.dumps({"sequences": [{"rfamseq_acc": "A", "seq_start": "1", "seq_end": "2", "alignment_type": "Seed"}], "total": 2, "page": 1, "page_size": 1}).encode()),
                                  "page=2&": (200, J, json.dumps({"sequences": [{"rfamseq_acc": "A", "seq_start": "1", "seq_end": "2", "alignment_type": "Seed"}], "total": 2, "page": 2, "page_size": 1}).encode())}, lambda: rfam.sequences("RF01725"), "repeated"),
-    ("CM for another family", {"/cm?": (200, "text/plain", b"INFERNAL1/a [1.1.4]\nNAME x\nACC      RF00001\n//\n")}, lambda: rfam.download_cm("RF00162", "cache/other.cm"), "not for RF00162"),
-    ("truncated CM", {"/cm?": (200, "text/plain", b"INFERNAL1/a [1.1.4]\nNAME x\nACC      RF00162\nCLEN 108\n")}, lambda: rfam.download_cm("RF00162", "cache/trunc.cm"), "truncated"),
+    ("CM for another family", {"/cm?": (200, "text/plain", b"INFERNAL1/a [1.1.4]\nNAME x\nACC      RF00001\nCM\nHMMER3/f\n//\n")}, lambda: rfam.download_cm("RF00162", "cache/other.cm"), "not for RF00162"),
+    ("truncated CM", {"/cm?": (200, "text/plain", b"INFERNAL1/a [1.1.4]\nNAME x\nACC      RF00162\nCLEN 108\nCM\nHMMER3/f\n")}, lambda: rfam.download_cm("RF00162", "cache/trunc.cm"), "truncated"),
+    ("id resolving to another family", {"/family/SAM/acc": (200, "text/plain", b"RF00163"),
+                                        "/family/RF00163?": (200, J, fam_ok.replace(b"RF00162", b"RF00163").replace(b'"id": "SAM"', b'"id": "SAM-II"'))}, lambda: rfam.structures("SAM"), "asked for id 'SAM'"),
+    ("404 with duplicate detail keys", {"/family/RF00162?": (404, J, b'{"detail":"Family \'RF00163\' not found","detail":"Family \'RF00162\' not found"}')}, lambda: rfam.family("RF00162"), "malformed JSON"),
+    ("gathering threshold NaN", {"/family/RF00162?": (200, J, fam_ok.replace(b'"gathering": 1.0', b'"gathering": NaN'))}, lambda: rfam.family("RF00162"), "finite"),
+    ("structures with CM bounds 0..-3", {"/structures": (200, J, json.dumps({"mapping": [{"rfam_acc": "RF00162", "pdb_id": "2gis", "chain": "A", "pdb_start": 1, "pdb_end": 2, "cm_start": 0, "cm_end": -3, "bit_score": 1.0}]}).encode())}, lambda: rfam.structures("RF00162"), "CM bounds"),
+    ("regions: two count lines", {"/regions": (200, "text/plain", b"# Rfam regions for family SAM (RF00162)\n# file built using Rfam version 15.1 (released 2026-01-16)\n# found 0 regions\n# found 1 regions\n# columns: sequence accession, bits score, region start, region end, sequence description, species, NCBI tax ID\nA.1\t1.0\t1\t2\td\ts\t1\n")}, lambda: rfam.regions("RF00162"), "exactly one region-count"),
+    ("sequences: short first page", {"page=1&": (200, J, json.dumps({"sequences": [{"rfamseq_acc": "A", "seq_start": "1", "seq_end": "2", "alignment_type": "Seed"}], "total": 3, "page": 1, "page_size": 2}).encode())}, lambda: rfam.sequences("RF01725"), "must be full"),
+    ("sequences: page size changes", {"page=1&": (200, J, json.dumps({"sequences": [{"rfamseq_acc": "A", "seq_start": "1", "seq_end": "2", "alignment_type": "Seed"}, {"rfamseq_acc": "B", "seq_start": "1", "seq_end": "2", "alignment_type": "Seed"}], "total": 4, "page": 1, "page_size": 2}).encode()),
+                                      "page=2&": (200, J, json.dumps({"sequences": [{"rfamseq_acc": "D", "seq_start": "1", "seq_end": "2", "alignment_type": "Seed"}, {"rfamseq_acc": "E", "seq_start": "1", "seq_end": "2", "alignment_type": "Seed"}], "total": 4, "page": 2, "page_size": 3}).encode())}, lambda: rfam.sequences("RF01725"), "page size changed"),
+    ("sequences: missing coordinate", {"page=1&": (200, J, json.dumps({"sequences": [{"rfamseq_acc": "A", "seq_end": "2", "alignment_type": "Seed"}], "total": 1, "page": 1, "page_size": 200}).encode())}, lambda: rfam.sequences("RF01725"), "seq_start"),
+    ("seed with no sequences", {"/alignment/stockholm": (200, "text/plain", b"# STOCKHOLM 1.0\n#=GF AC   RF00162\n#=GF GA   44.4\n//\n")}, lambda: rfam.download_seed("RF00162", "cache/seed-a.sto"), "no sequences"),
+    ("seed whose second record is the family", {"/alignment/stockholm": (200, "text/plain", b"# STOCKHOLM 1.0\n#=GF AC   RF00001\nx ACGU\n//\n# STOCKHOLM 1.0\n#=GF AC   RF00162\ny ACGU\n//\n")}, lambda: rfam.download_seed("RF00162", "cache/seed-b.sto"), "exactly one"),
     ("bulk file with the wrong hash", {"Rfam.pdb.gz": (200, "application/x-gzip", b"\x1f\x8b junk")}, lambda: rfam.bulk_pdb("15.1", "0" * 64, "cache/bad.pdb.gz"), "sha256"),
 ]
 for name, routes, fn, why in cases:
     stub(routes)
     raises(rfam.RfamError, fn, name, why)
+rfam._fetch = real
+
+# a rejected download aimed at the SAME path as a good file leaves that file alone
+with open(cm_path + ".json") as g:
+    meta = json.load(g)
+meta["release"] = "0.0"                      # forces a refetch past the cache
+with open(cm_path + ".json", "w") as g:
+    json.dump(meta, g)
+stub({"/cm?": (200, "text/plain", b"INFERNAL1/a [1.1.4]\nNAME SAM\nACC      RF00162\n//\n")})
+raises(rfam.RfamError, lambda: rfam.download_cm("RF00162", cm_path), "CM without a model body", "model body")
+ok(open(cm_path, "rb").read() == good, "a rejected download to the same path leaves the existing good CM untouched")
+rfam._fetch = real
+stub({"/regions": (413, "text/html", b"<html>too big</html>")})
+raises(rfam.TooMany, lambda: rfam.regions("RF00162"), "a 413 with an HTML body is still TooMany")
 rfam._fetch = real
 
 # ---- a transient 503 is retried, then the good reply is used --------------------------
@@ -1085,14 +1239,14 @@ rfam._fetch = flaky
 ok(rfam.clan("CL00012")["acc"] == "CL00012" and len(calls) == 1, "a transient 503 is retried and the next reply used")
 rfam._fetch = real
 ok(not os.path.exists("cache/other.cm") and not os.path.exists("cache/trunc.cm") and not os.path.exists("cache/bad.pdb.gz"), "refused downloads leave no file behind")
-ok(open(cm_path, "rb").read() == good, "the good cached CM is untouched")
+ok(open(cm_path, "rb").read() == good, "the good cached CM is still untouched")
 ok(all(not n.startswith(".rfam-") for n in os.listdir("cache")), "no temporary files left in the cache")
 print("all checks passed")
 PYEOF
 python3 checks.py
 ```
 
-Each check in the helper was removed in turn (17 mutations, run 2026-12-14), and the block failed
+Each check in the helper was removed in turn (28 mutations, run 2026-12-14), and the block failed
 for every one.
 
 ## Sources
