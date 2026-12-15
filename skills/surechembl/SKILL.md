@@ -1,6 +1,6 @@
 ---
 name: surechembl
-description: Find which patents disclose a compound with SureChEMBL (EMBL-EBI, CC BY 4.0, no key) — exact structure lookup, every publication whose machine-extracted chemistry includes a SureChEMBL id in one stable request, and from the pinned 2026-11-03 bulk snapshot the patent field (claims, description, title, image) each compound came from. Extraction is automated, so read the source.
+description: Find which patents disclose a compound with SureChEMBL (EMBL-EBI, CC BY 4.0, no key) — exact structure lookup, up to 5,000 publications whose machine-extracted chemistry includes a compound in one request, and from the pinned 2026-11-03 bulk snapshot the patent field (claims, description, title, image) each compound came from. Extraction is automated, so read the source.
 category: data
 license: CC-BY-4.0
 author: Heureka Labs
@@ -66,7 +66,6 @@ Checked at source on 2026-12-15.
 |---|---|---|
 | Compound | SureChEMBL id, `SCHEMBL1065` (the API takes the number, `1065`) | API and `compounds.parquet` |
 | Publication | `CC-NUMBER-KIND`, e.g. `US-4681893-A`, `EP-0330172-B1` | API (`ucid`) and `patents.parquet` (`patent_number`) |
-| Application | the publication id without its kind code, `EP-0330172` | `application()` |
 | Patent family | DOCDB family id (`-1` when SureChEMBL received none) | `patents.parquet` only |
 | Field | 1 description, 2 claims, 3 abstract, 4 title, 5 image, 6 MOL attachment | `fields.parquet`, `patent_compound_map.parquet` |
 
@@ -77,11 +76,11 @@ whose meaning SureChEMBL does not document; it does not track the publication co
 SCHEMBL29310393, has `global_frequency` 1 and is in 15,575 publications), so this helper does
 not return it.
 
-**Count applications or families, not publications.** One invention is published many times:
-an EP application (`A1`, `A2`) and its grant (`B1`), a WO publication, and national filings in
-other offices. SCHEMBL1065 is in 21 publications from 19 applications, and most of them belong
-to a few Warner-Lambert families. `application()` merges kinds of one application. For whole
-families, read `family_id` from `patents.parquet`.
+**Count families, not publications.** One invention is published many times: an EP
+application (`A2`) and its grant (`B1`), a WO publication, and national filings in other
+offices. Stripping the kind code does not merge them reliably (a US pre-grant `A1` and its `B2`
+grant have different numbers), so this helper does not try. The family is the DOCDB `family_id`
+in `patents.parquet`; `-1` means SureChEMBL received none.
 
 **Two routes, and what each can answer:**
 
@@ -106,7 +105,8 @@ the block installs into a local virtual environment. The helper:
 - raises `NotFound` only for SureChEMBL's exact not-found reply for the requested id. Anything
   else that goes wrong raises `SureChemblError`, so a failure never reads as "no patents";
 - refuses duplicate JSON keys, non-JSON numbers, and bodies shorter than their `Content-Length`;
-- fetches a range reply again when EBI's FTP host cuts it short, which it did during testing;
+- fetches a range reply again when EBI's FTP host cuts it short, which it did during testing,
+  and refuses a range reply without the pinned ETag or with a `Content-Length` other than asked;
 - reads the bulk files over HTTP range requests sent with `If-Match` and the pinned ETag, checks
   every reply is a 206 with exactly the requested `Content-Range`, and checks each file's size,
   ETag and Parquet row count against the pins for snapshot 2026-11-03.
@@ -299,14 +299,27 @@ def _doc_page(n, per_page):
     if not isinstance(j, dict) or type(j.get("numFound")) is not int \
             or not isinstance(j.get("docs"), list):
         raise SureChemblError("malformed documents reply")
+    if j.get("start") != 0:
+        raise SureChemblError(f"reply starts at {j.get('start')!r}, not 0")
+    if j["numFound"] == 0 and j["docs"]:
+        raise SureChemblError("numFound 0 but documents returned")
     return j
 
 
+def _str_list(v, what):
+    if v is None:
+        return []
+    if not isinstance(v, list) or any(not isinstance(x, str) for x in v):
+        raise SureChemblError(f"malformed {what}: {v!r}")
+    return v
+
+
 def documents(x, limit=5000):
-    """Patent publications whose extracted chemistry includes this compound.
+    """Patent publications whose extracted chemistry includes this compound, up to `limit`.
 
     One request for the whole list: paging this endpoint is not stable (see the page).
-    Raises NotFound for an unknown compound and TooMany above `limit`.
+    Raises NotFound for an unknown compound and TooMany above `limit`. `complete` is True
+    only when the reply starts at 0 and holds exactly numFound distinct publications.
     """
     n = compound(x)["id"]          # the endpoint answers an unknown id with an empty 200
     found = _doc_page(n, 1)["numFound"]
@@ -320,7 +333,7 @@ def documents(x, limit=5000):
         seen = set()
         for d in j["docs"]:
             u = d.get("ucid") if isinstance(d, dict) else None
-            if not isinstance(u, str) or not UCID.match(u):
+            if not isinstance(u, str) or not UCID.fullmatch(u):
                 raise SureChemblError(f"malformed publication id {u!r}")
             if u in seen:
                 raise SureChemblError(f"publication {u} listed twice")
@@ -328,9 +341,9 @@ def documents(x, limit=5000):
             pd = d.get("pd")
             if type(pd) is not int or not 10000101 <= pd <= 99991231:
                 raise SureChemblError(f"{u}: malformed publication date {pd!r}")
-            titles = d.get("ttl_en") or []
+            titles = _str_list(d.get("ttl_en"), f"{u} title")
             docs.append({"ucid": u, "published": str(pd),
-                         "assignees": list(dict.fromkeys(d.get("pa") or [])),
+                         "assignees": list(dict.fromkeys(_str_list(d.get("pa"), f"{u} assignees"))),
                          "title": titles[0] if titles else None})
         if len(docs) > found:
             raise SureChemblError(f"{len(docs)} publications returned for numFound {found}")
@@ -338,14 +351,9 @@ def documents(x, limit=5000):
             "complete": len(docs) == found, "docs": docs}
 
 
-def application(ucid):
-    """'EP-0330172-B1' -> 'EP-0330172': publications of one application share it."""
-    return ucid.rsplit("-", 1)[0]
-
-
 def patent(ucid):
     """Bibliographic record and full text of one publication, e.g. 'US-4681893-A'."""
-    if not isinstance(ucid, str) or not UCID.match(ucid):
+    if not isinstance(ucid, str) or not UCID.fullmatch(ucid):
         raise ValueError(f"not a publication id like 'US-4681893-A': {ucid!r}")
     status, ctype, raw = _request(f"{API}/patent/get_patent/{urllib.parse.quote(ucid)}")
     j = _json(ctype, raw)
@@ -353,6 +361,8 @@ def patent(ucid):
         raise NotFound(ucid)
     if status != 200 or not isinstance(j, dict):
         raise SureChemblError(f"{ucid}: HTTP {status}: {str(j)[:200]}")
+    if "error" in j or "detail" in j:
+        raise SureChemblError(f"{ucid}: error in a 200 reply: {str(j)[:200]}")
     if j.get("ucid") != ucid:
         raise SureChemblError(f"asked for {ucid}, got {j.get('ucid')!r}")
     pdate = j.get("published_date")
@@ -360,14 +370,65 @@ def patent(ucid):
         raise SureChemblError(f"{ucid}: malformed published_date {pdate!r}")
 
     def texts(key):
-        v = j.get(key) or []
-        if not isinstance(v, list) or any(not isinstance(t, dict) or "text" not in t for t in v):
+        v = j.get(key)
+        v = [] if v is None else v
+        if not isinstance(v, list) or any(not isinstance(t, dict) or not isinstance(t.get("text"), str)
+                                          for t in v):
             raise SureChemblError(f"{ucid}: malformed {key}")
         return [{"language": t.get("language"), "text": t["text"]} for t in v]
 
     return {"ucid": ucid, "published": pdate, "title": texts("title"),
             "abstract": texts("abstract_text"), "claims": texts("claims"),
             "description": texts("description")}
+
+
+def export(x, out="surechembl_publications.tsv", limit=5000):
+    """Write the publications of a compound to a TSV and a sidecar that names its sha256.
+
+    The TSV is moved into place first, then the sidecar, so an interrupted run leaves a
+    sidecar whose sha256 does not match: check_export() refuses that pair.
+    """
+    import csv, datetime, hashlib, os, tempfile
+    d = documents(x, limit)
+    folder = os.path.dirname(os.path.abspath(out))
+    buf = io.StringIO()
+    w = csv.writer(buf, delimiter="\t", lineterminator="\n")
+    w.writerow(["ucid", "published", "assignees", "title"])
+    for doc in sorted(d["docs"], key=lambda r: (r["published"], r["ucid"])):
+        w.writerow([doc["ucid"], doc["published"], "|".join(doc["assignees"]), doc["title"] or ""])
+    data = buf.getvalue().encode()
+    meta = {"compound": d["schembl_id"], "num_found": d["num_found"], "returned": d["returned"],
+            "complete": d["complete"], "retrieved": datetime.date.today().isoformat(),
+            "source": API, "tsv": os.path.basename(out),
+            "tsv_sha256": hashlib.sha256(data).hexdigest(), "tsv_bytes": len(data),
+            "licence": "CC BY 4.0 (https://creativecommons.org/licenses/by/4.0/)",
+            "attribution": "SureChEMBL (https://www.surechembl.org), EMBL-EBI, CC BY 4.0"}
+    for target, payload in ((out, data), (out + ".json", json.dumps(meta, indent=2).encode())):
+        fd, tmp = tempfile.mkstemp(dir=folder, suffix=".part")
+        try:
+            with os.fdopen(fd, "wb") as fh:
+                fh.write(payload)
+            os.replace(tmp, target)
+        finally:
+            if os.path.exists(tmp):
+                os.remove(tmp)
+    return meta
+
+
+def check_export(out="surechembl_publications.tsv"):
+    """The sidecar of an export, after checking it describes the TSV beside it."""
+    import hashlib, os
+    try:
+        with open(out + ".json") as fh:
+            meta = json.load(fh)
+        with open(out, "rb") as fh:
+            data = fh.read()
+    except (OSError, ValueError) as e:
+        raise SureChemblError(f"unreadable export {out}: {e}") from None
+    if meta.get("tsv") != os.path.basename(out) or meta.get("tsv_bytes") != len(data) \
+            or meta.get("tsv_sha256") != hashlib.sha256(data).hexdigest():
+        raise SureChemblError(f"{out} and its sidecar do not match")
+    return meta
 
 
 # ---------- bulk snapshot (needs pyarrow) ----------
@@ -430,8 +491,8 @@ class _Remote(io.RawIOBase):
             raise SureChemblError(f"range read answered HTTP {status}, not 206")
         if headers.get("Content-Range") != f"bytes {self.pos}-{end}/{self.size}":
             raise SureChemblError(f"wrong Content-Range {headers.get('Content-Range')!r}")
-        if headers.get("ETag") not in (None, self.etag):
-            raise NotPinned(f"{self.url}: ETag changed to {headers.get('ETag')}")
+        if headers.get("ETag") != self.etag:
+            raise NotPinned(f"{self.url}: range reply ETag {headers.get('ETag')!r}, not the pin")
         b[:n] = data
         self.pos += n
         return n
@@ -442,6 +503,9 @@ class _Short(Exception):
 
 
 def _read_exact(resp, n):
+    length = resp.headers.get("Content-Length")
+    if length is not None and int(length) != n:
+        raise SureChemblError(f"range reply declares {length} bytes, asked for {n}")
     data = resp.read(n + 1)
     if len(data) != n:
         raise _Short(f"range read returned {len(data)} of {n} bytes")
@@ -551,7 +615,8 @@ not in SureChEMBL: SCHEMBL999999999999
 
 ## Which publications contain a compound
 
-`documents()` lists every publication whose extracted chemistry includes the compound. Three
+`documents()` lists the publications whose extracted chemistry includes the compound, up to
+`limit`. Three
 traps in the endpoint shape it:
 
 1. **It answers an unknown compound with an empty 200,** the same as a compound in no patent.
@@ -572,15 +637,11 @@ rather than hiding the gap.
 ```python
 import surechembl as sc
 
+import collections
+
 d = sc.documents("SCHEMBL1065")
 print(d["num_found"], "found,", d["returned"], "returned, complete:", d["complete"])
-apps = {}
-for doc in d["docs"]:
-    apps.setdefault(sc.application(doc["ucid"]), []).append(doc["ucid"])
-print(len(apps), "applications")
-for app, pubs in sorted(apps.items()):
-    if len(pubs) > 1:
-        print(" ", app, "->", sorted(pubs))
+print(dict(sorted(collections.Counter(doc["ucid"][:2] for doc in d["docs"]).items())))
 first = min(d["docs"], key=lambda doc: doc["published"])
 print("earliest:", first["ucid"], first["published"], first["assignees"][0])
 ```
@@ -589,9 +650,7 @@ Output on 2026-12-15:
 
 ```
 21 found, 21 returned, complete: True
-19 applications
-  EP-0330172 -> ['EP-0330172-A2', 'EP-0330172-B1']
-  EP-0687263 -> ['EP-0687263-A1', 'EP-0687263-B1']
+{'EP': 6, 'US': 13, 'WO': 2}
 earliest: US-4681893-A 19870721 WARNER LAMBERT CO
 ```
 
@@ -634,55 +693,32 @@ row 5 family 25352470 searched all row groups: False
 SCHEMBL2156 fields: ['description', 'claims', 'abstract', 'title'] -> HVYWMOMLDIMFJA-DPAQBDIFSA-N
 ```
 
-SCHEMBL2156 is cholesterol. It appears in every text field of this patent, more often than any
-of the claimed compounds, because the patent is about inhibiting cholesterol synthesis. This is
-what automated extraction looks like: the field tells you where a name occurred, not what the
-patent claims.
+SCHEMBL2156 is cholesterol. It was extracted from every text field of this patent, title and
+claims included, because the patent is about inhibiting cholesterol synthesis. This is what
+automated extraction looks like: the field tells you where a name occurred, not what the patent
+claims.
 
 ## Get the files
 
-Writes the publications for a compound to a TSV, with a provenance file beside it: the compound,
-the API's `numFound` and the number returned, the date, the licence and the attribution line.
-Both files are written to temporary names and moved into place together, so an interrupted run
-never leaves one without the other.
+`export()` writes the publications for a compound to a TSV, with a sidecar beside it: the
+compound, the API's `numFound` and the number returned, the date, the licence, the attribution
+line, and the TSV's size and sha256. The TSV is moved into place first and the sidecar second,
+so after an interrupted run the sidecar describes a different TSV, and `check_export()` refuses
+the pair instead of reporting stale completeness.
 
 ```python
-import csv, datetime, json, os, tempfile
 import surechembl as sc
 
-def export(chem, out="surechembl_publications.tsv"):
-    d = sc.documents(chem)
-    folder = os.path.dirname(os.path.abspath(out))
-    meta = {"compound": d["schembl_id"], "num_found": d["num_found"], "returned": d["returned"],
-            "complete": d["complete"], "retrieved": datetime.date.today().isoformat(),
-            "source": sc.API, "licence": "CC BY 4.0 (https://creativecommons.org/licenses/by/4.0/)",
-            "attribution": "SureChEMBL (https://www.surechembl.org), EMBL-EBI, CC BY 4.0"}
-    fd, tmp = tempfile.mkstemp(dir=folder, suffix=".tsv.part")
-    fd2, tmp2 = tempfile.mkstemp(dir=folder, suffix=".json.part")
-    try:
-        with os.fdopen(fd, "w", newline="") as fh:
-            w = csv.writer(fh, delimiter="\t", lineterminator="\n")
-            w.writerow(["ucid", "application", "published", "assignees", "title"])
-            for doc in sorted(d["docs"], key=lambda x: (x["published"], x["ucid"])):
-                w.writerow([doc["ucid"], sc.application(doc["ucid"]), doc["published"],
-                            "|".join(doc["assignees"]), doc["title"] or ""])
-        with os.fdopen(fd2, "w") as fh:
-            json.dump(meta, fh, indent=2)
-        os.replace(tmp2, out + ".json")
-        os.replace(tmp, out)
-    finally:
-        for t in (tmp, tmp2):
-            if os.path.exists(t):
-                os.remove(t)
-    return meta
-
-print(export("SCHEMBL1065"))
+meta = sc.export("SCHEMBL1065", "surechembl_publications.tsv")
+checked = sc.check_export("surechembl_publications.tsv")
+print(checked["compound"], checked["num_found"], checked["returned"], checked["complete"],
+      checked["tsv_bytes"], "bytes")
 ```
 
-Output on 2026-12-15 (the date changes with the run):
+Output on 2026-12-15:
 
 ```
-{'compound': 'SCHEMBL1065', 'num_found': 21, 'returned': 21, 'complete': True, 'retrieved': '2026-12-15', 'source': 'https://www.surechembl.org/api', 'licence': 'CC BY 4.0 (https://creativecommons.org/licenses/by/4.0/)', 'attribution': 'SureChEMBL (https://www.surechembl.org), EMBL-EBI, CC BY 4.0'}
+SCHEMBL1065 21 21 True 3622 bytes
 ```
 
 ## Joining to other skills
@@ -909,14 +945,27 @@ def _doc_page(n, per_page):
     if not isinstance(j, dict) or type(j.get("numFound")) is not int \
             or not isinstance(j.get("docs"), list):
         raise SureChemblError("malformed documents reply")
+    if j.get("start") != 0:
+        raise SureChemblError(f"reply starts at {j.get('start')!r}, not 0")
+    if j["numFound"] == 0 and j["docs"]:
+        raise SureChemblError("numFound 0 but documents returned")
     return j
 
 
+def _str_list(v, what):
+    if v is None:
+        return []
+    if not isinstance(v, list) or any(not isinstance(x, str) for x in v):
+        raise SureChemblError(f"malformed {what}: {v!r}")
+    return v
+
+
 def documents(x, limit=5000):
-    """Patent publications whose extracted chemistry includes this compound.
+    """Patent publications whose extracted chemistry includes this compound, up to `limit`.
 
     One request for the whole list: paging this endpoint is not stable (see the page).
-    Raises NotFound for an unknown compound and TooMany above `limit`.
+    Raises NotFound for an unknown compound and TooMany above `limit`. `complete` is True
+    only when the reply starts at 0 and holds exactly numFound distinct publications.
     """
     n = compound(x)["id"]          # the endpoint answers an unknown id with an empty 200
     found = _doc_page(n, 1)["numFound"]
@@ -930,7 +979,7 @@ def documents(x, limit=5000):
         seen = set()
         for d in j["docs"]:
             u = d.get("ucid") if isinstance(d, dict) else None
-            if not isinstance(u, str) or not UCID.match(u):
+            if not isinstance(u, str) or not UCID.fullmatch(u):
                 raise SureChemblError(f"malformed publication id {u!r}")
             if u in seen:
                 raise SureChemblError(f"publication {u} listed twice")
@@ -938,9 +987,9 @@ def documents(x, limit=5000):
             pd = d.get("pd")
             if type(pd) is not int or not 10000101 <= pd <= 99991231:
                 raise SureChemblError(f"{u}: malformed publication date {pd!r}")
-            titles = d.get("ttl_en") or []
+            titles = _str_list(d.get("ttl_en"), f"{u} title")
             docs.append({"ucid": u, "published": str(pd),
-                         "assignees": list(dict.fromkeys(d.get("pa") or [])),
+                         "assignees": list(dict.fromkeys(_str_list(d.get("pa"), f"{u} assignees"))),
                          "title": titles[0] if titles else None})
         if len(docs) > found:
             raise SureChemblError(f"{len(docs)} publications returned for numFound {found}")
@@ -948,14 +997,9 @@ def documents(x, limit=5000):
             "complete": len(docs) == found, "docs": docs}
 
 
-def application(ucid):
-    """'EP-0330172-B1' -> 'EP-0330172': publications of one application share it."""
-    return ucid.rsplit("-", 1)[0]
-
-
 def patent(ucid):
     """Bibliographic record and full text of one publication, e.g. 'US-4681893-A'."""
-    if not isinstance(ucid, str) or not UCID.match(ucid):
+    if not isinstance(ucid, str) or not UCID.fullmatch(ucid):
         raise ValueError(f"not a publication id like 'US-4681893-A': {ucid!r}")
     status, ctype, raw = _request(f"{API}/patent/get_patent/{urllib.parse.quote(ucid)}")
     j = _json(ctype, raw)
@@ -963,6 +1007,8 @@ def patent(ucid):
         raise NotFound(ucid)
     if status != 200 or not isinstance(j, dict):
         raise SureChemblError(f"{ucid}: HTTP {status}: {str(j)[:200]}")
+    if "error" in j or "detail" in j:
+        raise SureChemblError(f"{ucid}: error in a 200 reply: {str(j)[:200]}")
     if j.get("ucid") != ucid:
         raise SureChemblError(f"asked for {ucid}, got {j.get('ucid')!r}")
     pdate = j.get("published_date")
@@ -970,14 +1016,65 @@ def patent(ucid):
         raise SureChemblError(f"{ucid}: malformed published_date {pdate!r}")
 
     def texts(key):
-        v = j.get(key) or []
-        if not isinstance(v, list) or any(not isinstance(t, dict) or "text" not in t for t in v):
+        v = j.get(key)
+        v = [] if v is None else v
+        if not isinstance(v, list) or any(not isinstance(t, dict) or not isinstance(t.get("text"), str)
+                                          for t in v):
             raise SureChemblError(f"{ucid}: malformed {key}")
         return [{"language": t.get("language"), "text": t["text"]} for t in v]
 
     return {"ucid": ucid, "published": pdate, "title": texts("title"),
             "abstract": texts("abstract_text"), "claims": texts("claims"),
             "description": texts("description")}
+
+
+def export(x, out="surechembl_publications.tsv", limit=5000):
+    """Write the publications of a compound to a TSV and a sidecar that names its sha256.
+
+    The TSV is moved into place first, then the sidecar, so an interrupted run leaves a
+    sidecar whose sha256 does not match: check_export() refuses that pair.
+    """
+    import csv, datetime, hashlib, os, tempfile
+    d = documents(x, limit)
+    folder = os.path.dirname(os.path.abspath(out))
+    buf = io.StringIO()
+    w = csv.writer(buf, delimiter="\t", lineterminator="\n")
+    w.writerow(["ucid", "published", "assignees", "title"])
+    for doc in sorted(d["docs"], key=lambda r: (r["published"], r["ucid"])):
+        w.writerow([doc["ucid"], doc["published"], "|".join(doc["assignees"]), doc["title"] or ""])
+    data = buf.getvalue().encode()
+    meta = {"compound": d["schembl_id"], "num_found": d["num_found"], "returned": d["returned"],
+            "complete": d["complete"], "retrieved": datetime.date.today().isoformat(),
+            "source": API, "tsv": os.path.basename(out),
+            "tsv_sha256": hashlib.sha256(data).hexdigest(), "tsv_bytes": len(data),
+            "licence": "CC BY 4.0 (https://creativecommons.org/licenses/by/4.0/)",
+            "attribution": "SureChEMBL (https://www.surechembl.org), EMBL-EBI, CC BY 4.0"}
+    for target, payload in ((out, data), (out + ".json", json.dumps(meta, indent=2).encode())):
+        fd, tmp = tempfile.mkstemp(dir=folder, suffix=".part")
+        try:
+            with os.fdopen(fd, "wb") as fh:
+                fh.write(payload)
+            os.replace(tmp, target)
+        finally:
+            if os.path.exists(tmp):
+                os.remove(tmp)
+    return meta
+
+
+def check_export(out="surechembl_publications.tsv"):
+    """The sidecar of an export, after checking it describes the TSV beside it."""
+    import hashlib, os
+    try:
+        with open(out + ".json") as fh:
+            meta = json.load(fh)
+        with open(out, "rb") as fh:
+            data = fh.read()
+    except (OSError, ValueError) as e:
+        raise SureChemblError(f"unreadable export {out}: {e}") from None
+    if meta.get("tsv") != os.path.basename(out) or meta.get("tsv_bytes") != len(data) \
+            or meta.get("tsv_sha256") != hashlib.sha256(data).hexdigest():
+        raise SureChemblError(f"{out} and its sidecar do not match")
+    return meta
 
 
 # ---------- bulk snapshot (needs pyarrow) ----------
@@ -1040,8 +1137,8 @@ class _Remote(io.RawIOBase):
             raise SureChemblError(f"range read answered HTTP {status}, not 206")
         if headers.get("Content-Range") != f"bytes {self.pos}-{end}/{self.size}":
             raise SureChemblError(f"wrong Content-Range {headers.get('Content-Range')!r}")
-        if headers.get("ETag") not in (None, self.etag):
-            raise NotPinned(f"{self.url}: ETag changed to {headers.get('ETag')}")
+        if headers.get("ETag") != self.etag:
+            raise NotPinned(f"{self.url}: range reply ETag {headers.get('ETag')!r}, not the pin")
         b[:n] = data
         self.pos += n
         return n
@@ -1052,6 +1149,9 @@ class _Short(Exception):
 
 
 def _read_exact(resp, n):
+    length = resp.headers.get("Content-Length")
+    if length is not None and int(length) != n:
+        raise SureChemblError(f"range reply declares {length} bytes, asked for {n}")
     data = resp.read(n + 1)
     if len(data) != n:
         raise _Short(f"range read returned {len(data)} of {n} bytes")
@@ -1164,14 +1264,13 @@ check(c["inchi_key"] == "NBRUYSABHAXNLL-ZEQRLZLVSA-N" and c["mol_formula"] == "C
       "SCHEMBL1065 is the CF3 analogue of the atorvastatin lactone")
 check(sc.find(EZETIMIBE) == [2871], "ezetimibe SMILES -> SCHEMBL2871 (identical)")
 check(sc.find(ATORVASTATIN) == [3831], "atorvastatin SMILES -> SCHEMBL3831 (identical)")
-check(3831 in sc.find(ATORVASTATIN, "connectivity"), "connectivity search keeps the exact match")
+conn = sc.find(ATORVASTATIN, "connectivity")
+check(3831 in conn and len(conn) >= 2, f"connectivity search: the exact match plus {len(conn) - 1} more")
 d = sc.documents(1065)
 ucids = {x["ucid"] for x in d["docs"]}
 check(d["complete"] and d["num_found"] >= 21 and
       {"US-4681893-A", "EP-0330172-A2", "EP-0330172-B1"} <= ucids,
       f"SCHEMBL1065 in {d['num_found']} publications, incl. US-4681893-A and both EP-0330172 kinds")
-check(len({sc.application(u) for u in ucids}) < len(ucids),
-      "publications collapse to fewer applications (A2 and B1 of EP-0330172 are one)")
 raises(sc.TooMany, sc.documents, 2156, limit=5000)
 ok("SCHEMBL2156 (cholesterol) is in too many publications for one request: TooMany")
 raises(sc.NotFound, sc.compound, 999999999999)
@@ -1233,10 +1332,14 @@ def http_error(code, body, ctype="application/json", headers=None):
     return urllib.error.HTTPError("https://stub", code, "stub", m, io.BytesIO(body.encode()))
 
 
+SENT = []
+
+
 def serve(*replies):
     queue = list(replies)
 
     def fake(req, timeout=None):
+        SENT.append(req)
         r = queue.pop(0)
         if isinstance(r, BaseException):
             raise r
@@ -1324,6 +1427,17 @@ check(r["complete"] is False and r["num_found"] == 2 and r["returned"] == 1
       and r["docs"][0]["assignees"] == ["ACME"], "fewer publications than numFound: complete=False")
 serve(Resp(200, rec()), dreply(0, []))
 check(sc.documents(7)["docs"] == [], "a known compound in no publication: empty, complete")
+serve(Resp(200, rec()), dreply(0, [DOC]))
+raises(sc.SureChemblError, sc.documents, 7, text="numFound 0 but documents")
+serve(Resp(200, rec()), dreply(1, [DOC]), Resp(200, json.dumps({"numFound": 1, "start": 1, "docs": [DOC]})))
+raises(sc.SureChemblError, sc.documents, 7, text="not 0")
+serve(Resp(200, rec()), dreply(1, [DOC]), dreply(1, [dict(DOC, ucid="US-1234567-A\n")]))
+raises(sc.SureChemblError, sc.documents, 7, text="malformed publication id")
+serve(Resp(200, rec()), dreply(1, [DOC]), dreply(1, [dict(DOC, ttl_en="Title")]))
+raises(sc.SureChemblError, sc.documents, 7, text="title")
+serve(Resp(200, rec()), dreply(1, [DOC]), dreply(1, [dict(DOC, pa="ACME")]))
+raises(sc.SureChemblError, sc.documents, 7, text="assignees")
+ok("documents(): a reply not starting at 0, a trailing newline, and string titles or assignees refused")
 ok("documents(): changed totals, bad ids, repeats and bad dates refused")
 serve(http_error(404, json.dumps({"detail": "Patent not found: US-1234567-A"})))
 raises(sc.NotFound, sc.patent, "US-1234567-A")
@@ -1337,6 +1451,16 @@ serve(Resp(200, json.dumps(dict(PREC, published_date="1990"))))
 raises(sc.SureChemblError, sc.patent, "US-1234567-A", text="published_date")
 serve(Resp(200, json.dumps(dict(PREC, claims=[{"language": "EN"}]))))
 raises(sc.SureChemblError, sc.patent, "US-1234567-A", text="malformed claims")
+serve(Resp(200, json.dumps(dict(PREC, claims=[{"language": "EN", "text": None}]))))
+raises(sc.SureChemblError, sc.patent, "US-1234567-A", text="malformed claims")
+serve(Resp(200, json.dumps(dict(PREC, claims=False))))
+raises(sc.SureChemblError, sc.patent, "US-1234567-A", text="malformed claims")
+serve(Resp(200, json.dumps(dict(PREC, error="backend failure"))))
+raises(sc.SureChemblError, sc.patent, "US-1234567-A", text="error in a 200 reply")
+SENT.clear()
+raises(ValueError, sc.patent, "US-1234567-A\n")
+raises(ValueError, sc.patent, "US-1234567")
+check(not SENT, "malformed publication ids are refused before any request")
 ok("patent(): exact NotFound, wrong publication, bad date and bad text refused")
 
 # remote range reader
@@ -1363,8 +1487,18 @@ serve(Resp(200, b"", headers=H), *[short() for _ in range(6)])
 raises(sc.SureChemblError, lambda: sc._Remote(N).readinto(bytearray(10)), text="9 of 10")
 serve(Resp(200, b"", headers=H), Resp(206, body, headers={"ETag": '"other"',
                                                           "Content-Range": "bytes 0-9/1718"}))
-raises(sc.NotPinned, lambda: sc._Remote(N).readinto(bytearray(10)), text="ETag changed")
-ok("range reads: a 200, a wrong Content-Range, a 412, a body short six times and a new ETag refused")
+raises(sc.NotPinned, lambda: sc._Remote(N).readinto(bytearray(10)), text="not the pin")
+serve(Resp(200, b"", headers=H), Resp(206, body, headers={"Content-Range": "bytes 0-9/1718"}))
+raises(sc.NotPinned, lambda: sc._Remote(N).readinto(bytearray(10)), text="not the pin")
+serve(Resp(200, b"", headers=H), Resp(206, body, headers={"ETag": ETAG, "Content-Length": "11",
+                                                          "Content-Range": "bytes 0-9/1718"}))
+raises(sc.SureChemblError, lambda: sc._Remote(N).readinto(bytearray(10)), text="declares 11")
+SENT.clear()
+serve(Resp(200, b"", headers=H), Resp(206, body, headers={"ETag": ETAG, "Content-Range": "bytes 0-9/1718"}))
+sc._Remote(N).readinto(bytearray(10))
+check(SENT[-1].get_header("If-match") == ETAG and SENT[-1].get_header("Range") == "bytes=0-9",
+      "range requests carry If-Match with the pinned ETag")
+ok("range reads: a 200, a wrong Content-Range, a 412, a short body, a missing or new ETag refused")
 
 
 class Stat:
@@ -1422,14 +1556,38 @@ sc._parquet = lambda name: FakeMap([[{"id": 1, "field_name": "desc", "patent_id"
 raises(sc.SureChemblError, sc.fields, text="field table changed")
 sc._parquet = real_parquet
 ok("map and patent lookups: unsorted map, unknown field, duplicate rows and changed fields refused")
+import os, tempfile
+real_documents, real_replace = sc.documents, os.replace
+work = tempfile.mkdtemp()
+out = os.path.join(work, "pubs.tsv")
+sc.documents = lambda x, limit=5000: {"schembl_id": "SCHEMBL7", "num_found": 1, "returned": 1,
+                                       "complete": True, "docs": [dict(DOC, published="19900101",
+                                                                       assignees=["ACME"], title="T")]}
+meta = sc.export(7, out)
+check(sc.check_export(out)["tsv_sha256"] == meta["tsv_sha256"], "an export and its sidecar match")
+sc.documents = lambda x, limit=5000: {"schembl_id": "SCHEMBL7", "num_found": 1, "returned": 1,
+                                       "complete": True, "docs": [dict(DOC, published="19900101",
+                                                                       assignees=["ACME"], title="U")]}
+calls = []
+def failing_replace(a, b):
+    calls.append(b)
+    if b.endswith(".json"):
+        raise OSError("disk full")
+    real_replace(a, b)
+os.replace = failing_replace
+raises(OSError, sc.export, 7, out)
+os.replace = real_replace
+raises(sc.SureChemblError, sc.check_export, out, text="do not match")
+check(not [f for f in os.listdir(work) if f.endswith(".part")], "an export interrupted before its sidecar (same size, new content) is refused on read, no temp files left")
+sc.documents = real_documents
 print(f"all checks passed ({n_ok})")
 PYEOF
 python -I test_surechembl.py
 ```
 
-Expected: 32 `ok` lines, then `all checks passed (32)`.
+Expected: 36 `ok` lines, then `all checks passed (36)`.
 
-Each of the helper's 41 guards was removed in turn, and Try it failed every time.
+Each of the helper's 52 guards was removed or weakened in turn, and Try it failed every time.
 
 ## Sources
 
