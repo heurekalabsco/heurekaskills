@@ -9,11 +9,11 @@ tags: [public-data, transcriptomics, rna-seq, differential-expression, microarra
 covers: [expression atlas, gxa, embl-ebi, arrayexpress, baseline expression, differential expression, contrast, log2 fold change, adjusted p-value, deseq2, limma, tpm, fpkm, tissue expression, cell type expression, illumina body map, e-mtab, e-geod, e-prot, bulk rna-seq, microarray, affymetrix, irap, gene expression, condition comparison, knockdown, sirna, plants, animals, fungi]
 papers: [PMID:41370097, PMID:37992296]
 access: [open]
-datasets: [https://www.ebi.ac.uk/gxa/json/experiments, https://ftp.ebi.ac.uk/pub/databases/microarray/data/atlas/experiments/E-MTAB-5577/E-MTAB-5577-configuration.xml, https://ftp.ebi.ac.uk/pub/databases/microarray/data/atlas/experiments/E-MTAB-5577/E-MTAB-5577-analytics.tsv, https://ftp.ebi.ac.uk/pub/databases/microarray/data/atlas/experiments/E-MTAB-5577/E-MTAB-5577-analysis-methods.tsv, https://ftp.ebi.ac.uk/pub/databases/microarray/data/atlas/experiments/E-GEOD-1009/E-GEOD-1009-configuration.xml, https://ftp.ebi.ac.uk/pub/databases/microarray/data/atlas/experiments/E-GEOD-1009/E-GEOD-1009_A-AFFY-1-analytics.tsv, https://ftp.ebi.ac.uk/pub/databases/microarray/data/atlas/experiments/E-MTAB-513/E-MTAB-513-configuration.xml, https://ftp.ebi.ac.uk/pub/databases/microarray/data/atlas/experiments/E-MTAB-513/E-MTAB-513-tpms.tsv]
+datasets: [https://www.ebi.ac.uk/gxa/json/experiments, https://ftp.ebi.ac.uk/pub/databases/microarray/data/atlas/experiments/E-MTAB-5577/E-MTAB-5577-configuration.xml, https://ftp.ebi.ac.uk/pub/databases/microarray/data/atlas/experiments/E-MTAB-5577/E-MTAB-5577-analytics.tsv, https://ftp.ebi.ac.uk/pub/databases/microarray/data/atlas/experiments/E-MTAB-5577/E-MTAB-5577-analysis-methods.tsv, https://ftp.ebi.ac.uk/pub/databases/microarray/data/atlas/experiments/E-GEOD-1009/E-GEOD-1009-configuration.xml, https://ftp.ebi.ac.uk/pub/databases/microarray/data/atlas/experiments/E-GEOD-1009/E-GEOD-1009_A-AFFY-1-analytics.tsv, https://ftp.ebi.ac.uk/pub/databases/microarray/data/atlas/experiments/E-MTAB-513/E-MTAB-513-configuration.xml, https://ftp.ebi.ac.uk/pub/databases/microarray/data/atlas/experiments/E-MTAB-513/E-MTAB-513-tpms.tsv, https://ftp.ebi.ac.uk/pub/databases/microarray/data/atlas/experiments/E-GEOD-74322/E-GEOD-74322-configuration.xml, https://ftp.ebi.ac.uk/pub/databases/microarray/data/atlas/experiments/E-GEOD-74322/E-GEOD-74322-tpms.tsv]
 allowed-tools: Read, Write, Edit, Bash
 verified:
   date: 2026-12-15
-  against: Expression Atlas catalogue of 4,562 bulk experiments (fetched 2026-12-15) / E-MTAB-5577 analytics.tsv Last-Modified 2021-12-14, DESeq2 1.10.1, Ensembl 95 / E-GEOD-1009 A-AFFY-1 analytics.tsv Last-Modified 2021-12-14 / E-MTAB-513 tpms.tsv 12,909,800 bytes / Python 3.14.6 standard library / macOS
+  against: Expression Atlas catalogue of 4,562 bulk experiments (fetched 2026-12-15) / E-MTAB-5577 analytics.tsv Last-Modified 2021-12-14, DESeq2 1.10.1, Ensembl 95 / E-GEOD-1009 A-AFFY-1 analytics.tsv Last-Modified 2021-12-14 / E-MTAB-513 tpms.tsv 12,909,800 bytes / E-GEOD-74322 tpms.tsv 2,964,969 bytes / Python 3.14.6 standard library / macOS
   executed: 6
   unverified: 0
 ---
@@ -53,9 +53,13 @@ it does not read rather than guessing at their columns.
 
 The Atlas licence page (checked 2026-12-15) applies the **Creative Commons Attribution 4.0
 International** licence to all copyrightable material on the site, commercial use included,
-provided you credit the Atlas by citing *Expression Atlas in 2026: enabling FAIR and open
+under the licence's attribution terms. When you share Atlas material or work derived from it:
+credit the Atlas, which asks you to cite *Expression Atlas in 2026: enabling FAIR and open
 expression data through community collaboration and integration* (Nucleic Acids Research, 2026;
-PMID 41370097). The Atlas source code is Apache-2.0. No account or key. Fetch what you need and cache it;
+PMID 41370097); give the licence or a link to it
+(https://creativecommons.org/licenses/by/4.0/); and say whether you changed the material, for
+example re-filtered or re-thresholded a results table. The citation alone does not meet the
+licence. The Atlas source code is Apache-2.0. No account or key. Fetch what you need and cache it;
 there is no bulk endpoint, so a survey of many experiments means one request per file.
 
 ## The data model
@@ -77,7 +81,7 @@ host name). The ones this skill reads:
 | `<ACC>-analytics.tsv` (RNA-seq) / `<ACC>_<ARRAY>-analytics.tsv` (microarray) | Differential results. Columns `Gene ID`, `Gene Name`, (`Design Element` on microarrays), then per contrast `<cid>.p-value`, (`<cid>.t-statistic`), `<cid>.log2foldchange`. |
 | `<ACC>-tpms.tsv`, `<ACC>-fpkms.tsv` | Baseline levels. Columns `GeneID`, `Gene Name`, then one per assay group (`g1`, `g10`, … in file order, not numeric order). |
 | `<ACC>-analysis-methods.tsv` | The pipeline steps and versions: iRAP, the aligner, the Ensembl release, DESeq2 or limma. |
-| `<ACC>.condensed-sdrf.tsv`, `<ACC>-raw-counts.tsv` | Sample annotations and raw counts, if you need to redo an analysis. |
+| `<ACC>.condensed-sdrf.tsv`, `<ACC>-raw-counts.tsv` | Sample annotations and raw counts. This skill does not read them; fetch them directly if you need to redo an analysis. |
 
 **What the statistics are.** Read from the Atlas's own pipeline code (`atlas-analysis`,
 `differential/`), not inferred from the column names:
@@ -92,10 +96,14 @@ host name). The ones this skill reads:
   `analytics.tsv.unrounded` exists for some experiments, but for E-GEOD-38400 it was dated
   2016 with different p-values from the 2021 `analytics.tsv`, so it is a stale earlier
   analysis, not an unrounded copy of the current one. This skill does not read it.
-- **Baseline cells** hold either one number or five comma-separated numbers: minimum, lower
-  quartile, median, upper quartile and maximum across the biological replicates of that group
-  (the Atlas web code splits each cell into exactly these five). The Atlas displays the
-  **median**. A group with one replicate shows the same value five times. The values were
+- **Baseline cells** come in two formats, which the Atlas web code both accepts. Five
+  comma-separated numbers are the minimum, lower quartile, median, upper quartile and maximum
+  across the group's biological replicates, and the Atlas displays the median. A single number
+  carries no spread. `baseline()` returns the first as `{'value': median, 'min': …,
+  'lower_quartile': …, 'median': …, 'upper_quartile': …, 'max': …}` and the second as
+  `{'value': …}` alone, so a missing spread is never presented as a measured one. Every cell in
+  the two files read here (E-MTAB-513, E-GEOD-74322) had five numbers; in E-MTAB-513, with one
+  sample per tissue, all five are equal. The values were
   averaged over technical replicates and quantile-normalised within each set of biological
   replicates before summarising (`analysis-methods.tsv` states this per experiment).
 
@@ -112,13 +120,23 @@ Three traps decide how the helper is written:
 2. **The file host drops connections.** `ftp.ebi.ac.uk` intermittently refuses connections or
    ends a transfer early: one 12.9 MB TPM file arrived as 1.4 MB and then 2.8 MB before a full
    copy, each time with HTTP 200. A truncated TSV parses cleanly up to its last line, so the
-   helper compares every body against `Content-Length`, resumes a short one with a `Range`
-   request (checking the `Content-Range` it gets back), and retries refused connections.
+   helper compares every body against `Content-Length` and, when it is short or the read is
+   interrupted, throws it away and downloads the whole file again (up to six times). A large
+   file can fail all six: during testing the 12.9 MB E-MTAB-513 TPM file did once, and the
+   error names the byte count it stopped at. Run it again later. It never
+   joins pieces of two replies. If the server sends an `ETag`, every attempt must carry the
+   same one, so a file replaced between attempts is refused rather than mixed. The catalogue has
+   no `Content-Length`; an interrupted read of it raises, and only a complete, parsed catalogue
+   is kept.
 3. **Nothing is published with a checksum.** There are no md5 or sha256 files. Completeness is
    checked by length, and correctness by parsing the whole file against the experiment's own
    configuration: every contrast column the design defines must be present, nothing else, every
-   row the header's width, no gene twice. `save()` records the size, sha256, `Last-Modified`
-   and `ETag` of what you downloaded, which is the only fingerprint of the version you used.
+   row the header's width, no gene twice. The configuration is checked against the catalogue:
+   the number of contrasts must match exactly, and it must name at least as many assays as the
+   catalogue counts (in a sample of 48 experiments the counts matched in 46; E-CURD-76 and
+   E-MTAB-7520 list more assay ids than the catalogue's count, so "more" is allowed). `save()`
+   records the size, sha256, `Last-Modified` and `ETag` of what you downloaded, which is the only
+   fingerprint of the version you used.
 
 The catalogue (`/gxa/json/experiments`) is the authority for whether an accession exists. A
 well-formed accession absent from a complete catalogue raises `NotFound`; a failed or malformed
@@ -185,57 +203,43 @@ def _request(url, method="GET", headers=None):
 
 
 def fetch(url, kind, tries=6):
-    """Return (bytes, headers) for a complete 200 reply of the expected kind.
+    """Return (bytes, headers) for one complete 200 reply of the expected kind.
 
-    kind is "json", "tsv" or "xml". The FTP host drops connections mid-transfer; a short body is
-    resumed with a Range request (206 with a Content-Range starting where it stopped) or retried,
-    and the result must equal Content-Length exactly before anything is returned.
+    kind is "json", "tsv" or "xml". The file host drops connections mid-transfer. A short or
+    interrupted body is thrown away and the whole file is fetched again, up to `tries` times;
+    pieces of different replies are never joined. If the server sends an ETag, every attempt
+    must carry the same one, so a file replaced between attempts is refused, not mixed.
     """
-    last = None
-    body, total, headers = b"", None, None
+    last, etag = None, None
     for attempt in range(tries):
         try:
-            extra = {"Range": f"bytes={len(body)}-"} if body else {}
-            with _request(url, headers=extra) as r:
-                status = r.status
-                if body and status == 206:
-                    cr = r.headers.get("Content-Range", "")
-                    m = re.fullmatch(r"bytes (\d+)-(\d+)/(\d+)", cr)
-                    if not m or int(m.group(1)) != len(body) or int(m.group(3)) != total:
-                        raise RequestFailed(f"{url}: resume answered {cr!r}, wanted bytes {len(body)}-/{total}")
-                    want = int(m.group(2)) - int(m.group(1)) + 1
-                elif status == 200:
-                    headers = r.headers
-                    cl = r.headers.get("Content-Length")
-                    total = int(cl) if cl and cl.isdigit() else None
-                    if total is not None and total > MAX_BYTES:
-                        raise RequestFailed(f"{url}: {total} bytes is over the {MAX_BYTES} limit")
-                    body, want = b"", total
-                else:
-                    raise RequestFailed(f"{url}: HTTP {status}")
-                try:
-                    chunk = r.read() if want is None else r.read(want)
-                except http.client.IncompleteRead as e:
-                    chunk = e.partial
-                body += chunk
-            if total is None:
-                if kind != "json":
+            with _request(url) as r:
+                if r.status != 200:
+                    raise RequestFailed(f"{url}: HTTP {r.status}")
+                headers = r.headers
+                tag = headers.get("ETag")
+                if tag:
+                    if etag is not None and tag != etag:
+                        raise RequestFailed(f"{url}: the file changed between attempts (ETag {etag}, then {tag})")
+                    etag = tag
+                cl = headers.get("Content-Length")
+                total = int(cl) if cl and cl.isdigit() else None
+                if total is None and kind != "json":
                     raise RequestFailed(f"{url}: no Content-Length, so completeness cannot be checked")
+                if total is not None and total > MAX_BYTES:
+                    raise RequestFailed(f"{url}: {total} bytes is over the {MAX_BYTES} limit")
+                body = r.read() if total is None else r.read(total)
+            if total is None or len(body) == total:
                 break
-            if len(body) == total:
-                break
-            if len(body) > total:
-                raise RequestFailed(f"{url}: received {len(body)} bytes, more than Content-Length {total}")
             last = RequestFailed(f"{url}: connection dropped at {len(body)} of {total} bytes")
         except urllib.error.HTTPError as e:
-            if e.code in (429, 500, 502, 503, 504):
-                last = RequestFailed(f"{url}: HTTP {e.code}")
-                body = b""
-            else:
+            if e.code not in (429, 500, 502, 503, 504):
                 raise RequestFailed(f"{url}: HTTP {e.code}") from None
+            last = RequestFailed(f"{url}: HTTP {e.code}")
         except RequestFailed:
             raise
         except (urllib.error.URLError, http.client.HTTPException, OSError) as e:
+            # http.client.IncompleteRead (a dropped connection or a missing final chunk) lands here.
             last = RequestFailed(f"{url}: {type(e).__name__}: {e}")
         time.sleep(min(2 ** attempt, 30))
     else:
@@ -271,6 +275,8 @@ def catalogue(refresh=False):
         for k, t in FIELDS.items():
             if not isinstance(rec.get(k), t) or isinstance(rec.get(k), bool):
                 raise RequestFailed(f"catalogue: entry {rec.get('experimentAccession')!r} has bad {k!r}")
+        if "numberOfContrasts" in rec and (not isinstance(rec["numberOfContrasts"], int) or isinstance(rec["numberOfContrasts"], bool)):
+            raise RequestFailed(f"catalogue: entry {rec['experimentAccession']!r} has bad 'numberOfContrasts'")
         acc = rec["experimentAccession"]
         if not ACCESSION.match(acc):
             raise RequestFailed(f"catalogue: malformed accession {acc!r}")
@@ -298,8 +304,11 @@ def configuration(acc):
     Each block: {'array_design': str|None, 'groups': {gid: {'label', 'assays'}},
                  'contrasts': {cid: {'name', 'reference', 'test'}}}.
     """
+    return _parse_configuration(acc, fetch(f"{FTP}/{acc}/{acc}-configuration.xml", "xml")[0])
+
+
+def _parse_configuration(acc, body):
     rec = experiment(acc)
-    body, _ = fetch(f"{FTP}/{acc}/{acc}-configuration.xml", "xml")
     try:
         root = ET.fromstring(body)
     except ET.ParseError as e:
@@ -338,9 +347,24 @@ def configuration(acc):
         raise RequestFailed(f"{acc} configuration: no <analytics> block")
     if rec["rawExperimentType"].startswith("MICROARRAY"):
         ads = [b["array_design"] for b in blocks]
-        if None in ads or sorted(ads) != sorted(rec.get("arrayDesigns") or []):
+        if None in ads or sorted(ads) != _array_designs(rec):
             raise RequestFailed(f"{acc}: array designs {ads} do not match the catalogue's {rec.get('arrayDesigns')}")
+    # The catalogue gives counts, not ids. Contrasts must match exactly. Assays may exceed the
+    # catalogue's count (2 of 48 sampled experiments list more, e.g. one id per run), never fall short.
+    n_contrasts = sum(len(b["contrasts"]) for b in blocks)
+    if "numberOfContrasts" in rec and n_contrasts != rec["numberOfContrasts"]:
+        raise RequestFailed(f"{acc}: configuration has {n_contrasts} contrasts, catalogue says {rec['numberOfContrasts']}")
+    n_assays = len({a for b in blocks for g in b["groups"].values() for a in g["assays"]})
+    if n_assays < rec["numberOfAssays"]:
+        raise RequestFailed(f"{acc}: configuration names {n_assays} assays, catalogue says {rec['numberOfAssays']}")
     return blocks
+
+
+def _array_designs(rec):
+    ads = rec.get("arrayDesigns")
+    if not isinstance(ads, list) or not ads or not all(isinstance(a, str) and a for a in ads):
+        raise RequestFailed(f"{rec['experimentAccession']}: catalogue arrayDesigns {ads!r} is not a list of names")
+    return sorted(ads)
 
 
 def _tsv(body, where):
@@ -384,64 +408,85 @@ def differential(acc):
                           f"{', '.join(sorted(DIFFERENTIAL))} for differential results")
     out = []
     for block in configuration(acc):
-        ad = block["array_design"]
-        name = f"{acc}_{ad}-analytics.tsv" if tech == "microarray" else f"{acc}-analytics.tsv"
-        header, rows = _tsv(fetch(f"{FTP}/{acc}/{name}", "tsv")[0], name)
-        fixed = ["Gene ID", "Gene Name"] + (["Design Element"] if tech == "microarray" else [])
-        if header[:len(fixed)] != fixed:
-            raise RequestFailed(f"{name}: header starts {header[:len(fixed)]}, expected {fixed}")
-        stats = ("p-value", "t-statistic", "log2foldchange") if tech == "microarray" else ("p-value", "log2foldchange")
-        expected = {f"{c}.{s}" for c in block["contrasts"] for s in stats}
-        cols = header[len(fixed):]
-        if len(cols) != len(set(cols)) or set(cols) != expected:
-            raise RequestFailed(f"{name}: contrast columns {sorted(cols)} do not match the configuration's "
-                                f"{sorted(expected)}")
-        idx = {c: i + len(fixed) for i, c in enumerate(cols)}
-        seen, table = set(), []
-        for n, r in enumerate(rows, 2):
-            where = f"{name} line {n}"
-            if len(r) != len(header):
-                raise RequestFailed(f"{where}: {len(r)} fields, header has {len(header)}")
-            gid = r[0]
-            if not gid or gid != gid.strip():
-                raise RequestFailed(f"{where}: empty or padded gene id {gid!r}")
-            if gid in seen:
-                raise RequestFailed(f"{where}: gene {gid} listed twice")
-            seen.add(gid)
-            row = {"gene_id": gid, "gene_name": r[1] or None}
-            if tech == "microarray":
-                row["design_element"] = r[2]
-            for c in block["contrasts"]:
-                padj = _num(r[idx[f"{c}.p-value"]], where)
-                if padj is not None and not 0 <= padj <= 1:
-                    raise RequestFailed(f"{where}: {c} p-value {padj} outside [0, 1]")
-                v = {"padj": padj, "log2fc": _num(r[idx[f"{c}.log2foldchange"]], where)}
-                if tech == "microarray":
-                    v["t"] = _num(r[idx[f"{c}.t-statistic"]], where)
-                row[c] = v
-            table.append(row)
-        out.append({"array_design": ad, "contrasts": block["contrasts"], "rows": table})
+        name = _analytics_name(acc, tech, block["array_design"])
+        out.append(_parse_analytics(name, fetch(f"{FTP}/{acc}/{name}", "tsv")[0], block, tech))
     return out
+
+
+def _analytics_name(acc, tech, ad):
+    return f"{acc}_{ad}-analytics.tsv" if tech == "microarray" else f"{acc}-analytics.tsv"
+
+
+def _parse_analytics(name, body, block, tech):
+    ad = block["array_design"]
+    header, rows = _tsv(body, name)
+    fixed = ["Gene ID", "Gene Name"] + (["Design Element"] if tech == "microarray" else [])
+    if header[:len(fixed)] != fixed:
+        raise RequestFailed(f"{name}: header starts {header[:len(fixed)]}, expected {fixed}")
+    stats = ("p-value", "t-statistic", "log2foldchange") if tech == "microarray" else ("p-value", "log2foldchange")
+    expected = {f"{c}.{s}" for c in block["contrasts"] for s in stats}
+    cols = header[len(fixed):]
+    if len(cols) != len(set(cols)) or set(cols) != expected:
+        raise RequestFailed(f"{name}: contrast columns {sorted(cols)} do not match the configuration's "
+                            f"{sorted(expected)}")
+    idx = {c: i + len(fixed) for i, c in enumerate(cols)}
+    seen, table = set(), []
+    for n, r in enumerate(rows, 2):
+        where = f"{name} line {n}"
+        if len(r) != len(header):
+            raise RequestFailed(f"{where}: {len(r)} fields, header has {len(header)}")
+        gid = r[0]
+        if not gid or gid != gid.strip():
+            raise RequestFailed(f"{where}: empty or padded gene id {gid!r}")
+        if gid in seen:
+            raise RequestFailed(f"{where}: gene {gid} listed twice")
+        seen.add(gid)
+        row = {"gene_id": gid, "gene_name": r[1] or None}
+        if tech == "microarray":
+            row["design_element"] = r[2]
+        for c in block["contrasts"]:
+            padj = _num(r[idx[f"{c}.p-value"]], where)
+            if padj is not None and not 0 <= padj <= 1:
+                raise RequestFailed(f"{where}: {c} p-value {padj} outside [0, 1]")
+            v = {"padj": padj, "log2fc": _num(r[idx[f"{c}.log2foldchange"]], where)}
+            if tech == "microarray":
+                v["t"] = _num(r[idx[f"{c}.t-statistic"]], where)
+            row[c] = v
+        table.append(row)
+    return {"array_design": ad, "contrasts": block["contrasts"], "rows": table}
 
 
 def baseline(acc, unit="tpms"):
     """Baseline expression per gene per assay group, for an RNA-seq baseline experiment.
 
     unit is "tpms" or "fpkms". Returns {'unit', 'groups' (from the configuration), 'genes':
-    {gene_id: {'gene_name', 'levels': {gid: (min, lower_quartile, median, upper_quartile, max)}}}}.
-    The five numbers summarise the biological replicates; a group with one replicate repeats one value.
+    {gene_id: {'gene_name', 'levels': {gid: cell}}}}. The file has two cell formats:
+    five numbers over the biological replicates become {'value' (the median, what the Atlas
+    displays), 'min', 'lower_quartile', 'median', 'upper_quartile', 'max'}; a single number
+    becomes {'value'} alone, with no spread, because the file gives none.
     """
     if unit not in UNITS:
         raise ValueError(f"unit must be one of {UNITS}, not {unit!r}")
+    groups = _baseline_groups(acc)
+    name = f"{acc}-{unit}.tsv"
+    return {"unit": unit, "groups": groups, "genes": _parse_baseline(name, fetch(f"{FTP}/{acc}/{name}", "tsv")[0], groups)}
+
+
+def _baseline_groups(acc):
     rec = experiment(acc)
     if rec["rawExperimentType"] not in BASELINE:
         raise Unsupported(f"{acc} is {rec['rawExperimentType']}; baseline() reads RNASEQ_MRNA_BASELINE")
     blocks = configuration(acc)
     if len(blocks) != 1:
         raise RequestFailed(f"{acc}: expected one analytics block, found {len(blocks)}")
-    groups = blocks[0]["groups"]
-    name = f"{acc}-{unit}.tsv"
-    header, rows = _tsv(fetch(f"{FTP}/{acc}/{name}", "tsv")[0], name)
+    return blocks[0]["groups"]
+
+
+STATS = ("min", "lower_quartile", "median", "upper_quartile", "max")
+
+
+def _parse_baseline(name, body, groups):
+    header, rows = _tsv(body, name)
     if header[:2] != ["GeneID", "Gene Name"]:
         raise RequestFailed(f"{name}: header starts {header[:2]}, expected ['GeneID', 'Gene Name']")
     gids = header[2:]
@@ -465,20 +510,21 @@ def baseline(acc, unit="tpms"):
             vals = [_num(p, where) for p in parts]
             if any(v is None or v < 0 for v in vals):
                 raise RequestFailed(f"{where}: cell {cell!r} has a missing or negative value")
-            if len(vals) == 1:
-                vals = vals * 5
             if vals != sorted(vals):
                 raise RequestFailed(f"{where}: cell {cell!r} is not min <= quartiles <= max")
-            levels[g] = tuple(vals)
+            levels[g] = {"value": vals[0]} if len(vals) == 1 else {"value": vals[2], **dict(zip(STATS, vals))}
         genes[gid] = {"gene_name": r[1] or None, "levels": levels}
-    return {"unit": unit, "groups": groups, "genes": genes}
+    return genes
 
 
 def methods(acc):
     """The analysis-methods table as [(step, text)], HTML tags removed. Records pipeline versions."""
     experiment(acc)
     name = f"{acc}-analysis-methods.tsv"
-    body, _ = fetch(f"{FTP}/{acc}/{name}", "tsv")
+    return _parse_methods(name, fetch(f"{FTP}/{acc}/{name}", "tsv")[0])
+
+
+def _parse_methods(name, body):
     try:
         text = body.decode("utf-8")
     except UnicodeDecodeError as e:
@@ -498,53 +544,76 @@ def methods(acc):
     return out
 
 
-FILES = {"configuration": ("{acc}-configuration.xml", "xml"),
-         "analytics": ("{acc}-analytics.tsv", "tsv"),
-         "tpms": ("{acc}-tpms.tsv", "tsv"),
-         "fpkms": ("{acc}-fpkms.tsv", "tsv"),
-         "methods": ("{acc}-analysis-methods.tsv", "tsv"),
-         "sdrf": ("{acc}.condensed-sdrf.tsv", "tsv"),
-         "raw-counts": ("{acc}-raw-counts.tsv", "tsv")}
+FILES = ("configuration", "analytics", "tpms", "fpkms", "methods")
 
 
 def save(acc, what, dest, array_design=None):
-    """Download one published file to dest/ and return its path and a provenance record.
+    """Download one published file to dest/, parse it in full, and record its provenance.
 
-    The bytes are complete (equal to Content-Length) before they are written; they go to a
-    temporary file in dest/ and are renamed into place, so a failure never leaves a partial file
-    and never replaces an existing good one. A sidecar <file>.json records the source URL, size,
-    sha256, Last-Modified and ETag the server sent: the Atlas publishes no checksums, so that is
-    the only fingerprint of the version you used.
+    what is one of FILES. The bytes are complete (equal to Content-Length) and parse with the
+    same checks the readers use before anything is written. Payload and sidecar are written to
+    temporary files in dest/; the sidecar <file>.json (URL, size, sha256, Last-Modified, ETag)
+    is renamed into place first, then the payload. A failure never leaves a partial file, and
+    check_saved() refuses a payload whose sidecar does not describe it.
     """
     rec = experiment(acc)
     if what not in FILES:
-        raise ValueError(f"what must be one of {sorted(FILES)}")
-    pattern, kind = FILES[what]
-    name = pattern.format(acc=acc)
-    if what == "analytics" and rec["rawExperimentType"].startswith("MICROARRAY"):
-        if array_design not in (rec.get("arrayDesigns") or []):
-            raise ValueError(f"{acc} is a microarray experiment: pass array_design= one of {rec.get('arrayDesigns')}")
-        name = f"{acc}_{array_design}-analytics.tsv"
+        raise ValueError(f"what must be one of {FILES}")
+    if what == "configuration":
+        name = f"{acc}-configuration.xml"
+        body, headers = fetch(f"{FTP}/{acc}/{name}", "xml")
+        _parse_configuration(acc, body)
+    elif what == "methods":
+        name = f"{acc}-analysis-methods.tsv"
+        body, headers = fetch(f"{FTP}/{acc}/{name}", "tsv")
+        _parse_methods(name, body)
+    elif what in UNITS:
+        groups = _baseline_groups(acc)
+        name = f"{acc}-{what}.tsv"
+        body, headers = fetch(f"{FTP}/{acc}/{name}", "tsv")
+        _parse_baseline(name, body, groups)
+    else:
+        tech = DIFFERENTIAL.get(rec["rawExperimentType"])
+        if tech is None:
+            raise Unsupported(f"{acc} is {rec['rawExperimentType']}; it has no analytics file this helper reads")
+        blocks = {b["array_design"]: b for b in configuration(acc)}
+        if tech == "microarray" and array_design not in blocks:
+            raise ValueError(f"{acc} is a microarray experiment: pass array_design= one of {sorted(blocks)}")
+        block = blocks[array_design if tech == "microarray" else None]
+        name = _analytics_name(acc, tech, block["array_design"])
+        body, headers = fetch(f"{FTP}/{acc}/{name}", "tsv")
+        _parse_analytics(name, body, block, tech)
     url = f"{FTP}/{acc}/{name}"
-    body, headers = fetch(url, kind)
     os.makedirs(dest, exist_ok=True)
     path = os.path.join(dest, name)
     side = {"url": url, "bytes": len(body), "sha256": hashlib.sha256(body).hexdigest(),
             "last_modified": headers.get("Last-Modified"), "etag": headers.get("ETag")}
-    tmp_paths = []
+    tmps = {}
     try:
-        for target, data in ((path, body), (path + ".json", json.dumps(side, indent=1).encode())):
-            fd, tmp = tempfile.mkstemp(dir=dest, prefix=".part-")
-            tmp_paths.append((tmp, target))
+        for target, data in ((path + ".json", json.dumps(side, indent=1).encode()), (path, body)):
+            fd, tmps[target] = tempfile.mkstemp(dir=dest, prefix=".part-")
             with os.fdopen(fd, "wb") as f:
                 f.write(data)
-        for tmp, target in tmp_paths:
-            os.replace(tmp, target)
+        for target in (path + ".json", path):
+            os.replace(tmps[target], target)
+            del tmps[target]
     finally:
-        for tmp, _ in tmp_paths:
+        for tmp in tmps.values():
             if os.path.exists(tmp):
                 os.unlink(tmp)
     return path, side
+
+
+def check_saved(path):
+    """Return the sidecar of a saved file if its size and sha256 match the file; raise otherwise."""
+    try:
+        side = json.load(open(path + ".json"))
+        data = open(path, "rb").read()
+    except (OSError, ValueError) as e:
+        raise RequestFailed(f"{path}: cannot read the file or its sidecar ({e})") from None
+    if not isinstance(side, dict) or side.get("bytes") != len(data) or side.get("sha256") != hashlib.sha256(data).hexdigest():
+        raise RequestFailed(f"{path}: the file does not match its sidecar; save it again")
+    return side
 PYEOF
 python3 -c "import gxa; print('ok', gxa.UA)"
 ```
@@ -635,22 +704,28 @@ import gxa
 b = gxa.baseline("E-MTAB-513", "tpms")
 print(b["unit"], len(b["genes"]), "genes in", len(b["groups"]), "tissues")
 g = b["genes"]["ENSG00000000003"]
-median = {b["groups"][gid]["label"]: lv[2] for gid, lv in g["levels"].items()}
-print(g["gene_name"], dict(sorted(median.items(), key=lambda kv: -kv[1])[:5]))
-print("replicates in 'heart':", len(b["groups"][[k for k, v in b["groups"].items() if v["label"] == "heart"][0]]["assays"]),
-      "| cell:", g["levels"][[k for k, v in b["groups"].items() if v["label"] == "heart"][0]])
+value = {b["groups"][gid]["label"]: cell["value"] for gid, cell in g["levels"].items()}
+print(g["gene_name"], dict(sorted(value.items(), key=lambda kv: -kv[1])[:5]))
+
+r = gxa.baseline("E-GEOD-74322", "tpms")
+for gid, grp in r["groups"].items():
+    print(gid, grp["label"], "| replicates:", len(set(grp["assays"])),
+          "| GAPDH:", r["genes"]["ENSG00000111640"]["levels"][gid])
 ```
 
 ```text
 tpms 58735 genes in 16 tissues
 TSPAN6 {'ovary': 97.0, 'liver': 92.0, 'adipose': 74.0, 'testis': 70.0, 'thyroid': 65.0}
-replicates in 'heart': 1 | cell: (6.0, 6.0, 6.0, 6.0, 6.0)
+g1 blood vessel endothelial cell | replicates: 3 | GAPDH: {'value': 2753.0, 'min': 2214.0, 'lower_quartile': 2484.0, 'median': 2753.0, 'upper_quartile': 2921.0, 'max': 3088.0}
+g2 endothelial cell of lymphatic vessel | replicates: 3 | GAPDH: {'value': 2564.0, 'min': 1809.0, 'lower_quartile': 2187.0, 'median': 2564.0, 'upper_quartile': 2726.0, 'max': 2888.0}
 ```
 
-E-MTAB-513 is the Illumina Body Map: one sample per tissue, so every cell's five numbers are
-equal and there is no replicate spread to report. Check `len(groups[gid]["assays"])` before
-describing a spread. Pass `"fpkms"` for FPKM. The TPM file for this experiment is 12.9 MB;
-`baseline()` reads it into memory, which is fine for one experiment and wasteful for hundreds.
+E-MTAB-513 is the Illumina Body Map: one sample per tissue, so each cell's five numbers are
+equal and there is no replicate spread to report. E-GEOD-74322 has three replicates per group,
+and the cell carries their spread. Check `len(set(groups[gid]["assays"]))` before describing a
+spread, and use `cell["value"]` when you want the number the Atlas displays. Pass `"fpkms"` for
+FPKM. The TPM file for E-MTAB-513 is 12.9 MB; `baseline()` reads it into memory, which is fine
+for one experiment and wasteful for hundreds.
 
 ## Get the files
 
@@ -671,8 +746,12 @@ atlas-files/E-MTAB-5577-analysis-methods.tsv 794 8c892dc08f4f5f5b Mon, 13 May 20
 atlas-files/E-GEOD-1009_A-AFFY-1-analytics.tsv 539511 Tue, 14 Dec 2021 17:41:08 GMT
 ```
 
-Each file gets a `<file>.json` sidecar with the URL, size, sha256, `Last-Modified` and `ETag`.
-A failed download leaves any existing copy untouched. The sizes and dates above are observed
+`save()` reads `configuration`, `analytics`, `tpms`, `fpkms` and `methods`. It parses the whole
+file with the same checks the readers use before writing anything, so an error page of the right
+length is never saved. Each file gets a `<file>.json` sidecar with the URL, size, sha256,
+`Last-Modified` and `ETag`. A failed download leaves any existing copy untouched. Before you
+reuse a saved file, `gxa.check_saved(path)` returns its sidecar if the file's size and sha256
+match it, and raises if they do not (for example after an interrupted save). The sizes and dates above are observed
 values from 2026-12-15. The files are replaced in place when an experiment is updated, with no
 version in the path, so a later download may differ, and the sidecar is how you tell.
 
@@ -683,8 +762,8 @@ version in the path, so a later download may differ, and the sidecar is how you 
 - **`biostudies`:** `E-MTAB-…` and other ArrayExpress accessions resolve in BioStudies, which
   now hosts ArrayExpress; use it for the original submission's SDRF and raw-data links.
 - **`recount3`:** for re-quantified human or mouse counts on SRA studies with no curated
-  contrast. To compare an Atlas result with your own analysis, use the raw counts from
-  `save(acc, "raw-counts", …)` or recount3, not the rounded log2 fold changes.
+  contrast. To compare an Atlas result with your own analysis, use the experiment's
+  `<ACC>-raw-counts.tsv` or recount3, not the rounded log2 fold changes.
 - **`gtex`:** human tissue TPMs from one consortium with donor metadata and eQTLs. Atlas baseline
   values come from different experiments and a different pipeline; do not mix the two scales.
 - **`cellxgene-census`:** single-cell expression, which this skill does not cover.
@@ -699,14 +778,18 @@ Self-contained: it makes its own directory, writes the helper and a check script
 facts live, then feeds every guard a stubbed bad reply so a broken guard fails here.
 
 - **Data:** the live catalogue; E-MTAB-5577 (RNA-seq differential, PATL1 siRNA in HEK293T);
-  E-GEOD-1009 (Affymetrix differential, diabetic nephropathy glomeruli); E-MTAB-513 (Illumina
-  Body Map baseline TPMs, 12.9 MB). All CC BY 4.0.
-- **Run:** the block below. It took 1.5 to 3 minutes here; most of that is the 12.9 MB TPM file.
+  E-GEOD-1009 (Affymetrix differential, diabetic nephropathy glomeruli); E-MTAB-513 (catalogue
+  record only); E-GEOD-74322 (baseline TPMs, 3.0 MB, three replicates per group). All CC BY 4.0.
+  The 12.9 MB E-MTAB-513 TPM file is left to the walkthrough: with whole-file retries, a file
+  that size failed all six attempts once during testing.
+- **Run:** the block below, about a minute.
 - **Expect:** `all checks passed`. Invariants (a failure means the skill is wrong): the
-  accessions, experiment types, contrast `g1_g2` with reference `g1` and test `g2`, 16 tissue
-  groups with `g1` = leukocyte, every guard raising on its stubbed reply. Observed values, printed
+  accessions, experiment types, contrast `g1_g2` with reference `g1` and test `g2`, E-GEOD-74322
+  group `g1` = blood vessel endothelial cell with its three runs, every guard raising on its stubbed reply, and every request
+  carrying the helper's User-Agent and no `Range` header. Exact published values (a failure means
+  the file changed, so investigate): GAPDH in E-GEOD-74322 g1 2214 / 2484 / 2753 / 2921 / 3088. Observed values, printed
   in the `ok` lines rather than asserted (a change means drift to investigate; dated 2026-12-15): 4,562 experiments, 58,735 genes in
-  E-MTAB-5577 and E-MTAB-513, 8,211 in E-GEOD-1009, PATL1 log2 fold change −0.8 at padj 0.0024.
+  E-MTAB-5577, 8,211 in E-GEOD-1009, PATL1 log2 fold change −0.8 at padj 0.0024.
 
 ```bash
 d=$(mktemp -d) || exit 1; cd "$d" || exit 1
@@ -767,57 +850,43 @@ def _request(url, method="GET", headers=None):
 
 
 def fetch(url, kind, tries=6):
-    """Return (bytes, headers) for a complete 200 reply of the expected kind.
+    """Return (bytes, headers) for one complete 200 reply of the expected kind.
 
-    kind is "json", "tsv" or "xml". The FTP host drops connections mid-transfer; a short body is
-    resumed with a Range request (206 with a Content-Range starting where it stopped) or retried,
-    and the result must equal Content-Length exactly before anything is returned.
+    kind is "json", "tsv" or "xml". The file host drops connections mid-transfer. A short or
+    interrupted body is thrown away and the whole file is fetched again, up to `tries` times;
+    pieces of different replies are never joined. If the server sends an ETag, every attempt
+    must carry the same one, so a file replaced between attempts is refused, not mixed.
     """
-    last = None
-    body, total, headers = b"", None, None
+    last, etag = None, None
     for attempt in range(tries):
         try:
-            extra = {"Range": f"bytes={len(body)}-"} if body else {}
-            with _request(url, headers=extra) as r:
-                status = r.status
-                if body and status == 206:
-                    cr = r.headers.get("Content-Range", "")
-                    m = re.fullmatch(r"bytes (\d+)-(\d+)/(\d+)", cr)
-                    if not m or int(m.group(1)) != len(body) or int(m.group(3)) != total:
-                        raise RequestFailed(f"{url}: resume answered {cr!r}, wanted bytes {len(body)}-/{total}")
-                    want = int(m.group(2)) - int(m.group(1)) + 1
-                elif status == 200:
-                    headers = r.headers
-                    cl = r.headers.get("Content-Length")
-                    total = int(cl) if cl and cl.isdigit() else None
-                    if total is not None and total > MAX_BYTES:
-                        raise RequestFailed(f"{url}: {total} bytes is over the {MAX_BYTES} limit")
-                    body, want = b"", total
-                else:
-                    raise RequestFailed(f"{url}: HTTP {status}")
-                try:
-                    chunk = r.read() if want is None else r.read(want)
-                except http.client.IncompleteRead as e:
-                    chunk = e.partial
-                body += chunk
-            if total is None:
-                if kind != "json":
+            with _request(url) as r:
+                if r.status != 200:
+                    raise RequestFailed(f"{url}: HTTP {r.status}")
+                headers = r.headers
+                tag = headers.get("ETag")
+                if tag:
+                    if etag is not None and tag != etag:
+                        raise RequestFailed(f"{url}: the file changed between attempts (ETag {etag}, then {tag})")
+                    etag = tag
+                cl = headers.get("Content-Length")
+                total = int(cl) if cl and cl.isdigit() else None
+                if total is None and kind != "json":
                     raise RequestFailed(f"{url}: no Content-Length, so completeness cannot be checked")
+                if total is not None and total > MAX_BYTES:
+                    raise RequestFailed(f"{url}: {total} bytes is over the {MAX_BYTES} limit")
+                body = r.read() if total is None else r.read(total)
+            if total is None or len(body) == total:
                 break
-            if len(body) == total:
-                break
-            if len(body) > total:
-                raise RequestFailed(f"{url}: received {len(body)} bytes, more than Content-Length {total}")
             last = RequestFailed(f"{url}: connection dropped at {len(body)} of {total} bytes")
         except urllib.error.HTTPError as e:
-            if e.code in (429, 500, 502, 503, 504):
-                last = RequestFailed(f"{url}: HTTP {e.code}")
-                body = b""
-            else:
+            if e.code not in (429, 500, 502, 503, 504):
                 raise RequestFailed(f"{url}: HTTP {e.code}") from None
+            last = RequestFailed(f"{url}: HTTP {e.code}")
         except RequestFailed:
             raise
         except (urllib.error.URLError, http.client.HTTPException, OSError) as e:
+            # http.client.IncompleteRead (a dropped connection or a missing final chunk) lands here.
             last = RequestFailed(f"{url}: {type(e).__name__}: {e}")
         time.sleep(min(2 ** attempt, 30))
     else:
@@ -853,6 +922,8 @@ def catalogue(refresh=False):
         for k, t in FIELDS.items():
             if not isinstance(rec.get(k), t) or isinstance(rec.get(k), bool):
                 raise RequestFailed(f"catalogue: entry {rec.get('experimentAccession')!r} has bad {k!r}")
+        if "numberOfContrasts" in rec and (not isinstance(rec["numberOfContrasts"], int) or isinstance(rec["numberOfContrasts"], bool)):
+            raise RequestFailed(f"catalogue: entry {rec['experimentAccession']!r} has bad 'numberOfContrasts'")
         acc = rec["experimentAccession"]
         if not ACCESSION.match(acc):
             raise RequestFailed(f"catalogue: malformed accession {acc!r}")
@@ -880,8 +951,11 @@ def configuration(acc):
     Each block: {'array_design': str|None, 'groups': {gid: {'label', 'assays'}},
                  'contrasts': {cid: {'name', 'reference', 'test'}}}.
     """
+    return _parse_configuration(acc, fetch(f"{FTP}/{acc}/{acc}-configuration.xml", "xml")[0])
+
+
+def _parse_configuration(acc, body):
     rec = experiment(acc)
-    body, _ = fetch(f"{FTP}/{acc}/{acc}-configuration.xml", "xml")
     try:
         root = ET.fromstring(body)
     except ET.ParseError as e:
@@ -920,9 +994,24 @@ def configuration(acc):
         raise RequestFailed(f"{acc} configuration: no <analytics> block")
     if rec["rawExperimentType"].startswith("MICROARRAY"):
         ads = [b["array_design"] for b in blocks]
-        if None in ads or sorted(ads) != sorted(rec.get("arrayDesigns") or []):
+        if None in ads or sorted(ads) != _array_designs(rec):
             raise RequestFailed(f"{acc}: array designs {ads} do not match the catalogue's {rec.get('arrayDesigns')}")
+    # The catalogue gives counts, not ids. Contrasts must match exactly. Assays may exceed the
+    # catalogue's count (2 of 48 sampled experiments list more, e.g. one id per run), never fall short.
+    n_contrasts = sum(len(b["contrasts"]) for b in blocks)
+    if "numberOfContrasts" in rec and n_contrasts != rec["numberOfContrasts"]:
+        raise RequestFailed(f"{acc}: configuration has {n_contrasts} contrasts, catalogue says {rec['numberOfContrasts']}")
+    n_assays = len({a for b in blocks for g in b["groups"].values() for a in g["assays"]})
+    if n_assays < rec["numberOfAssays"]:
+        raise RequestFailed(f"{acc}: configuration names {n_assays} assays, catalogue says {rec['numberOfAssays']}")
     return blocks
+
+
+def _array_designs(rec):
+    ads = rec.get("arrayDesigns")
+    if not isinstance(ads, list) or not ads or not all(isinstance(a, str) and a for a in ads):
+        raise RequestFailed(f"{rec['experimentAccession']}: catalogue arrayDesigns {ads!r} is not a list of names")
+    return sorted(ads)
 
 
 def _tsv(body, where):
@@ -966,64 +1055,85 @@ def differential(acc):
                           f"{', '.join(sorted(DIFFERENTIAL))} for differential results")
     out = []
     for block in configuration(acc):
-        ad = block["array_design"]
-        name = f"{acc}_{ad}-analytics.tsv" if tech == "microarray" else f"{acc}-analytics.tsv"
-        header, rows = _tsv(fetch(f"{FTP}/{acc}/{name}", "tsv")[0], name)
-        fixed = ["Gene ID", "Gene Name"] + (["Design Element"] if tech == "microarray" else [])
-        if header[:len(fixed)] != fixed:
-            raise RequestFailed(f"{name}: header starts {header[:len(fixed)]}, expected {fixed}")
-        stats = ("p-value", "t-statistic", "log2foldchange") if tech == "microarray" else ("p-value", "log2foldchange")
-        expected = {f"{c}.{s}" for c in block["contrasts"] for s in stats}
-        cols = header[len(fixed):]
-        if len(cols) != len(set(cols)) or set(cols) != expected:
-            raise RequestFailed(f"{name}: contrast columns {sorted(cols)} do not match the configuration's "
-                                f"{sorted(expected)}")
-        idx = {c: i + len(fixed) for i, c in enumerate(cols)}
-        seen, table = set(), []
-        for n, r in enumerate(rows, 2):
-            where = f"{name} line {n}"
-            if len(r) != len(header):
-                raise RequestFailed(f"{where}: {len(r)} fields, header has {len(header)}")
-            gid = r[0]
-            if not gid or gid != gid.strip():
-                raise RequestFailed(f"{where}: empty or padded gene id {gid!r}")
-            if gid in seen:
-                raise RequestFailed(f"{where}: gene {gid} listed twice")
-            seen.add(gid)
-            row = {"gene_id": gid, "gene_name": r[1] or None}
-            if tech == "microarray":
-                row["design_element"] = r[2]
-            for c in block["contrasts"]:
-                padj = _num(r[idx[f"{c}.p-value"]], where)
-                if padj is not None and not 0 <= padj <= 1:
-                    raise RequestFailed(f"{where}: {c} p-value {padj} outside [0, 1]")
-                v = {"padj": padj, "log2fc": _num(r[idx[f"{c}.log2foldchange"]], where)}
-                if tech == "microarray":
-                    v["t"] = _num(r[idx[f"{c}.t-statistic"]], where)
-                row[c] = v
-            table.append(row)
-        out.append({"array_design": ad, "contrasts": block["contrasts"], "rows": table})
+        name = _analytics_name(acc, tech, block["array_design"])
+        out.append(_parse_analytics(name, fetch(f"{FTP}/{acc}/{name}", "tsv")[0], block, tech))
     return out
+
+
+def _analytics_name(acc, tech, ad):
+    return f"{acc}_{ad}-analytics.tsv" if tech == "microarray" else f"{acc}-analytics.tsv"
+
+
+def _parse_analytics(name, body, block, tech):
+    ad = block["array_design"]
+    header, rows = _tsv(body, name)
+    fixed = ["Gene ID", "Gene Name"] + (["Design Element"] if tech == "microarray" else [])
+    if header[:len(fixed)] != fixed:
+        raise RequestFailed(f"{name}: header starts {header[:len(fixed)]}, expected {fixed}")
+    stats = ("p-value", "t-statistic", "log2foldchange") if tech == "microarray" else ("p-value", "log2foldchange")
+    expected = {f"{c}.{s}" for c in block["contrasts"] for s in stats}
+    cols = header[len(fixed):]
+    if len(cols) != len(set(cols)) or set(cols) != expected:
+        raise RequestFailed(f"{name}: contrast columns {sorted(cols)} do not match the configuration's "
+                            f"{sorted(expected)}")
+    idx = {c: i + len(fixed) for i, c in enumerate(cols)}
+    seen, table = set(), []
+    for n, r in enumerate(rows, 2):
+        where = f"{name} line {n}"
+        if len(r) != len(header):
+            raise RequestFailed(f"{where}: {len(r)} fields, header has {len(header)}")
+        gid = r[0]
+        if not gid or gid != gid.strip():
+            raise RequestFailed(f"{where}: empty or padded gene id {gid!r}")
+        if gid in seen:
+            raise RequestFailed(f"{where}: gene {gid} listed twice")
+        seen.add(gid)
+        row = {"gene_id": gid, "gene_name": r[1] or None}
+        if tech == "microarray":
+            row["design_element"] = r[2]
+        for c in block["contrasts"]:
+            padj = _num(r[idx[f"{c}.p-value"]], where)
+            if padj is not None and not 0 <= padj <= 1:
+                raise RequestFailed(f"{where}: {c} p-value {padj} outside [0, 1]")
+            v = {"padj": padj, "log2fc": _num(r[idx[f"{c}.log2foldchange"]], where)}
+            if tech == "microarray":
+                v["t"] = _num(r[idx[f"{c}.t-statistic"]], where)
+            row[c] = v
+        table.append(row)
+    return {"array_design": ad, "contrasts": block["contrasts"], "rows": table}
 
 
 def baseline(acc, unit="tpms"):
     """Baseline expression per gene per assay group, for an RNA-seq baseline experiment.
 
     unit is "tpms" or "fpkms". Returns {'unit', 'groups' (from the configuration), 'genes':
-    {gene_id: {'gene_name', 'levels': {gid: (min, lower_quartile, median, upper_quartile, max)}}}}.
-    The five numbers summarise the biological replicates; a group with one replicate repeats one value.
+    {gene_id: {'gene_name', 'levels': {gid: cell}}}}. The file has two cell formats:
+    five numbers over the biological replicates become {'value' (the median, what the Atlas
+    displays), 'min', 'lower_quartile', 'median', 'upper_quartile', 'max'}; a single number
+    becomes {'value'} alone, with no spread, because the file gives none.
     """
     if unit not in UNITS:
         raise ValueError(f"unit must be one of {UNITS}, not {unit!r}")
+    groups = _baseline_groups(acc)
+    name = f"{acc}-{unit}.tsv"
+    return {"unit": unit, "groups": groups, "genes": _parse_baseline(name, fetch(f"{FTP}/{acc}/{name}", "tsv")[0], groups)}
+
+
+def _baseline_groups(acc):
     rec = experiment(acc)
     if rec["rawExperimentType"] not in BASELINE:
         raise Unsupported(f"{acc} is {rec['rawExperimentType']}; baseline() reads RNASEQ_MRNA_BASELINE")
     blocks = configuration(acc)
     if len(blocks) != 1:
         raise RequestFailed(f"{acc}: expected one analytics block, found {len(blocks)}")
-    groups = blocks[0]["groups"]
-    name = f"{acc}-{unit}.tsv"
-    header, rows = _tsv(fetch(f"{FTP}/{acc}/{name}", "tsv")[0], name)
+    return blocks[0]["groups"]
+
+
+STATS = ("min", "lower_quartile", "median", "upper_quartile", "max")
+
+
+def _parse_baseline(name, body, groups):
+    header, rows = _tsv(body, name)
     if header[:2] != ["GeneID", "Gene Name"]:
         raise RequestFailed(f"{name}: header starts {header[:2]}, expected ['GeneID', 'Gene Name']")
     gids = header[2:]
@@ -1047,20 +1157,21 @@ def baseline(acc, unit="tpms"):
             vals = [_num(p, where) for p in parts]
             if any(v is None or v < 0 for v in vals):
                 raise RequestFailed(f"{where}: cell {cell!r} has a missing or negative value")
-            if len(vals) == 1:
-                vals = vals * 5
             if vals != sorted(vals):
                 raise RequestFailed(f"{where}: cell {cell!r} is not min <= quartiles <= max")
-            levels[g] = tuple(vals)
+            levels[g] = {"value": vals[0]} if len(vals) == 1 else {"value": vals[2], **dict(zip(STATS, vals))}
         genes[gid] = {"gene_name": r[1] or None, "levels": levels}
-    return {"unit": unit, "groups": groups, "genes": genes}
+    return genes
 
 
 def methods(acc):
     """The analysis-methods table as [(step, text)], HTML tags removed. Records pipeline versions."""
     experiment(acc)
     name = f"{acc}-analysis-methods.tsv"
-    body, _ = fetch(f"{FTP}/{acc}/{name}", "tsv")
+    return _parse_methods(name, fetch(f"{FTP}/{acc}/{name}", "tsv")[0])
+
+
+def _parse_methods(name, body):
     try:
         text = body.decode("utf-8")
     except UnicodeDecodeError as e:
@@ -1080,59 +1191,80 @@ def methods(acc):
     return out
 
 
-FILES = {"configuration": ("{acc}-configuration.xml", "xml"),
-         "analytics": ("{acc}-analytics.tsv", "tsv"),
-         "tpms": ("{acc}-tpms.tsv", "tsv"),
-         "fpkms": ("{acc}-fpkms.tsv", "tsv"),
-         "methods": ("{acc}-analysis-methods.tsv", "tsv"),
-         "sdrf": ("{acc}.condensed-sdrf.tsv", "tsv"),
-         "raw-counts": ("{acc}-raw-counts.tsv", "tsv")}
+FILES = ("configuration", "analytics", "tpms", "fpkms", "methods")
 
 
 def save(acc, what, dest, array_design=None):
-    """Download one published file to dest/ and return its path and a provenance record.
+    """Download one published file to dest/, parse it in full, and record its provenance.
 
-    The bytes are complete (equal to Content-Length) before they are written; they go to a
-    temporary file in dest/ and are renamed into place, so a failure never leaves a partial file
-    and never replaces an existing good one. A sidecar <file>.json records the source URL, size,
-    sha256, Last-Modified and ETag the server sent: the Atlas publishes no checksums, so that is
-    the only fingerprint of the version you used.
+    what is one of FILES. The bytes are complete (equal to Content-Length) and parse with the
+    same checks the readers use before anything is written. Payload and sidecar are written to
+    temporary files in dest/; the sidecar <file>.json (URL, size, sha256, Last-Modified, ETag)
+    is renamed into place first, then the payload. A failure never leaves a partial file, and
+    check_saved() refuses a payload whose sidecar does not describe it.
     """
     rec = experiment(acc)
     if what not in FILES:
-        raise ValueError(f"what must be one of {sorted(FILES)}")
-    pattern, kind = FILES[what]
-    name = pattern.format(acc=acc)
-    if what == "analytics" and rec["rawExperimentType"].startswith("MICROARRAY"):
-        if array_design not in (rec.get("arrayDesigns") or []):
-            raise ValueError(f"{acc} is a microarray experiment: pass array_design= one of {rec.get('arrayDesigns')}")
-        name = f"{acc}_{array_design}-analytics.tsv"
+        raise ValueError(f"what must be one of {FILES}")
+    if what == "configuration":
+        name = f"{acc}-configuration.xml"
+        body, headers = fetch(f"{FTP}/{acc}/{name}", "xml")
+        _parse_configuration(acc, body)
+    elif what == "methods":
+        name = f"{acc}-analysis-methods.tsv"
+        body, headers = fetch(f"{FTP}/{acc}/{name}", "tsv")
+        _parse_methods(name, body)
+    elif what in UNITS:
+        groups = _baseline_groups(acc)
+        name = f"{acc}-{what}.tsv"
+        body, headers = fetch(f"{FTP}/{acc}/{name}", "tsv")
+        _parse_baseline(name, body, groups)
+    else:
+        tech = DIFFERENTIAL.get(rec["rawExperimentType"])
+        if tech is None:
+            raise Unsupported(f"{acc} is {rec['rawExperimentType']}; it has no analytics file this helper reads")
+        blocks = {b["array_design"]: b for b in configuration(acc)}
+        if tech == "microarray" and array_design not in blocks:
+            raise ValueError(f"{acc} is a microarray experiment: pass array_design= one of {sorted(blocks)}")
+        block = blocks[array_design if tech == "microarray" else None]
+        name = _analytics_name(acc, tech, block["array_design"])
+        body, headers = fetch(f"{FTP}/{acc}/{name}", "tsv")
+        _parse_analytics(name, body, block, tech)
     url = f"{FTP}/{acc}/{name}"
-    body, headers = fetch(url, kind)
     os.makedirs(dest, exist_ok=True)
     path = os.path.join(dest, name)
     side = {"url": url, "bytes": len(body), "sha256": hashlib.sha256(body).hexdigest(),
             "last_modified": headers.get("Last-Modified"), "etag": headers.get("ETag")}
-    tmp_paths = []
+    tmps = {}
     try:
-        for target, data in ((path, body), (path + ".json", json.dumps(side, indent=1).encode())):
-            fd, tmp = tempfile.mkstemp(dir=dest, prefix=".part-")
-            tmp_paths.append((tmp, target))
+        for target, data in ((path + ".json", json.dumps(side, indent=1).encode()), (path, body)):
+            fd, tmps[target] = tempfile.mkstemp(dir=dest, prefix=".part-")
             with os.fdopen(fd, "wb") as f:
                 f.write(data)
-        for tmp, target in tmp_paths:
-            os.replace(tmp, target)
+        for target in (path + ".json", path):
+            os.replace(tmps[target], target)
+            del tmps[target]
     finally:
-        for tmp, _ in tmp_paths:
+        for tmp in tmps.values():
             if os.path.exists(tmp):
                 os.unlink(tmp)
     return path, side
+
+
+def check_saved(path):
+    """Return the sidecar of a saved file if its size and sha256 match the file; raise otherwise."""
+    try:
+        side = json.load(open(path + ".json"))
+        data = open(path, "rb").read()
+    except (OSError, ValueError) as e:
+        raise RequestFailed(f"{path}: cannot read the file or its sidecar ({e})") from None
+    if not isinstance(side, dict) or side.get("bytes") != len(data) or side.get("sha256") != hashlib.sha256(data).hexdigest():
+        raise RequestFailed(f"{path}: the file does not match its sidecar; save it again")
+    return side
 PYEOF
 cat > checks.py <<'PYEOF'
-import email.message, hashlib, json, os, tempfile, urllib.error
+import email.message, hashlib, http.client, json, os, tempfile, urllib.error, urllib.request
 import gxa
-
-ok = lambda m: print("ok  ", m)
 
 
 class CheckFailed(Exception):
@@ -1142,6 +1274,10 @@ class CheckFailed(Exception):
 def check(cond, what):
     if not cond:
         raise CheckFailed(what)
+
+
+def ok(m):
+    print("ok  ", m)
 
 
 def expect(exc, fn, *a, **k):
@@ -1154,9 +1290,10 @@ def expect(exc, fn, *a, **k):
 
 # ---- live: durable facts ------------------------------------------------------------------
 cat = gxa.catalogue()
-check(len(cat) >= 4000, 'catalogue has fewer than 4000 experiments')
+check(len(cat) >= 4000, "catalogue has fewer than 4000 experiments")
 e513 = gxa.experiment("E-MTAB-513")
-check((e513["rawExperimentType"], e513["species"]) == ("RNASEQ_MRNA_BASELINE", "Homo sapiens"), 'E-MTAB-513 is not a human RNA-seq baseline experiment')
+check((e513["rawExperimentType"], e513["species"]) == ("RNASEQ_MRNA_BASELINE", "Homo sapiens"),
+      "E-MTAB-513 is not a human RNA-seq baseline experiment")
 ok(f"catalogue: {len(cat)} experiments, unique accessions; E-MTAB-513 is a human RNA-seq baseline")
 
 expect(gxa.NotFound, gxa.experiment, "E-MTAB-99999999")
@@ -1165,30 +1302,34 @@ expect(ValueError, gxa.experiment, "GSE12345")
 ok("an accession absent from the catalogue is NotFound; a malformed one is ValueError")
 
 d = gxa.differential("E-MTAB-5577")
-check(len(d) == 1 and d[0]["array_design"] is None, 'E-MTAB-5577 should have one RNA-seq analytics block')
-c = d[0]["contrasts"]
-check(c == {"g1_g2": {"name": "'PATL1 siRNA' vs 'HBB siRNA (control)'", "reference": "g1", "test": "g2"}}, 'E-MTAB-5577 contrast g1_g2 changed')
+check(len(d) == 1 and d[0]["array_design"] is None, "E-MTAB-5577 should have one RNA-seq analytics block")
+check(d[0]["contrasts"] == {"g1_g2": {"name": "'PATL1 siRNA' vs 'HBB siRNA (control)'", "reference": "g1", "test": "g2"}},
+      "E-MTAB-5577 contrast g1_g2 changed")
 rows = {r["gene_id"]: r for r in d[0]["rows"]}
-check(len(rows) >= 50000, 'E-MTAB-5577 has fewer than 50000 genes')
-asns = rows["ENSG00000070669"]["g1_g2"]
-check(asns["padj"] < 1e-6 and asns["log2fc"] < 0, 'ASNS should be strongly down in E-MTAB-5577')
+check(len(rows) >= 50000, "E-MTAB-5577 has fewer than 50000 genes")
+check(rows["ENSG00000070669"]["g1_g2"]["padj"] < 1e-6 and rows["ENSG00000070669"]["g1_g2"]["log2fc"] < 0,
+      "ASNS should be strongly down in E-MTAB-5577")
 patl1 = rows["ENSG00000166889"]
-check(patl1["gene_name"] == "PATL1" and patl1["g1_g2"]["log2fc"] < -0.5 and patl1["g1_g2"]["padj"] < 0.01, 'PATL1 (the knocked-down gene) should be down at padj < 0.01')
+check(patl1["gene_name"] == "PATL1" and patl1["g1_g2"]["log2fc"] < -0.5 and patl1["g1_g2"]["padj"] < 0.01,
+      "PATL1 (the knocked-down gene) should be down at padj < 0.01")
 ok(f"E-MTAB-5577: contrast g1_g2 = PATL1 siRNA vs control, {len(rows)} genes; "
    f"PATL1 log2fc {patl1['g1_g2']['log2fc']}, padj {patl1['g1_g2']['padj']:.2g}")
 
 m = gxa.differential("E-GEOD-1009")
-check([b["array_design"] for b in m] == ["A-AFFY-1"], 'E-GEOD-1009 should have one array design, A-AFFY-1')
-check(len(m[0]["rows"]) >= 5000 and all(r["design_element"] for r in m[0]["rows"]), 'E-GEOD-1009 rows should carry probe ids')
-check(all("t" in r["g2_g1"] for r in m[0]["rows"]), 'E-GEOD-1009 rows should carry t-statistics')
+check([b["array_design"] for b in m] == ["A-AFFY-1"], "E-GEOD-1009 should have one array design, A-AFFY-1")
+check(len(m[0]["rows"]) >= 5000 and all(r["design_element"] for r in m[0]["rows"]), "E-GEOD-1009 rows should carry probe ids")
+check(all("t" in r["g2_g1"] for r in m[0]["rows"]), "E-GEOD-1009 rows should carry t-statistics")
 ok(f"E-GEOD-1009 (microarray): array design A-AFFY-1, {len(m[0]['rows'])} genes with probe and t-statistic")
 
-b = gxa.baseline("E-MTAB-513")
-check(len(b["groups"]) == 16 and b["groups"]["g1"]["label"] == "leukocyte", 'E-MTAB-513 should have 16 tissues, g1 = leukocyte')
-check(len(b["genes"]) >= 50000, 'E-MTAB-513 should cover 50000+ genes')
-tspan6 = b["genes"]["ENSG00000000003"]
-check(tspan6["gene_name"] == "TSPAN6" and set(tspan6["levels"]) == set(b["groups"]), 'TSPAN6 should have a level in every tissue')
-ok(f"E-MTAB-513 TPMs: 16 tissues, {len(b['genes'])} genes, five-number cells in order")
+r = gxa.baseline("E-GEOD-74322")
+check(r["groups"]["g1"] == {"label": "blood vessel endothelial cell", "assays": ["SRR2776478", "SRR2776477", "SRR2776479"]},
+      "E-GEOD-74322 group g1 changed")
+gapdh = r["genes"]["ENSG00000111640"]["levels"]["g1"]
+check(gapdh == {"value": 2753.0, "min": 2214.0, "lower_quartile": 2484.0, "median": 2753.0, "upper_quartile": 2921.0, "max": 3088.0},
+      f"GAPDH in E-GEOD-74322 g1 should read 2214,2484,2753,2921,3088, got {gapdh}")
+check(len(r["genes"]) >= 50000 and all(len(cell) == 6 for g in r["genes"].values() for cell in g["levels"].values()),
+      "E-GEOD-74322 should cover 50000+ genes, every cell with five statistics")
+ok("E-GEOD-74322: three replicates per group; GAPDH in blood vessel endothelial cells has min 2214, quartiles 2484-2921, max 3088")
 
 expect(gxa.Unsupported, gxa.differential, "E-PROT-86")
 expect(gxa.Unsupported, gxa.baseline, "E-MTAB-5577")
@@ -1196,23 +1337,27 @@ ok("proteomics and wrong-kind requests raise Unsupported")
 
 out = tempfile.mkdtemp()
 path, side = gxa.save("E-MTAB-5577", "configuration", out)
-check(os.path.getsize(path) == side["bytes"] and hashlib.sha256(open(path, "rb").read()).hexdigest() == json.load(open(path + ".json"))["sha256"] == side["sha256"], 'saved file and sidecar disagree')
-check(not [f for f in os.listdir(out) if f.startswith(".part-")], 'save() left a temporary file')
+check(gxa.check_saved(path) == side and os.path.getsize(path) == side["bytes"], "saved file and sidecar disagree")
+check(not [f for f in os.listdir(out) if f.startswith(".part-")], "save() left a temporary file")
 expect(ValueError, gxa.save, "E-GEOD-1009", "analytics", out)
-ok("save(): complete file plus sidecar, no temporary files; a microarray file needs its array design")
+ok("save(): file plus matching sidecar, no temporary files; a microarray file needs its array design")
 
 # ---- stubs: each guard must fire ------------------------------------------------------------
-real_request, real_cat = gxa._request, gxa._CATALOGUE
+real_urlopen, real_cat = urllib.request.urlopen, gxa._CATALOGUE
+gxa.time.sleep = lambda s: None
+seen = []
 
 
 class Resp:
-    def __init__(self, status, body, headers=None, short=None):
-        self.status, self._body, self._short = status, body, short
+    def __init__(self, status, body, headers=None, short=None, broken=False):
+        self.status, self._body, self._short, self._broken = status, body, short, broken
         self.headers = email.message.Message()
         for k, v in (headers or {}).items():
             self.headers[k] = v
 
     def read(self, n=None):
+        if self._broken:
+            raise http.client.IncompleteRead(self._body)  # the stream ends without its final chunk
         data = self._body if self._short is None else self._body[:self._short]
         return data if n is None else data[:n]
 
@@ -1226,88 +1371,142 @@ class Resp:
 def serve(*replies):
     queue = list(replies)
 
-    def fake(url, method="GET", headers=None):
+    def fake(req, timeout=None):
+        hdrs = {k.lower(): v for k, v in req.header_items()}
+        check(hdrs.get("user-agent") == gxa.UA, f"request to {req.full_url} did not send the helper's User-Agent")
+        check("range" not in hdrs, f"request to {req.full_url} sent a Range header")
+        seen.append(req.full_url)
         r = queue.pop(0)
         if isinstance(r, Exception):
             raise r
         return r
-    gxa._request = fake
+    seen.clear()
+    urllib.request.urlopen = fake
 
 
-def tsv(text, ctype="text/tab-separated-values"):
+def reply(text, ctype="text/tab-separated-values", **kw):
     body = text.encode()
-    return Resp(200, body, {"Content-Type": ctype, "Content-Length": str(len(body))})
+    h = {"Content-Type": ctype, "Content-Length": str(len(body))}
+    h.update(kw.pop("headers", {}))
+    return Resp(200, body, h, **kw)
 
 
-gxa.time.sleep = lambda s: None
 cfg_xml = ('<configuration experimentType="rnaseq_mrna_differential"><analytics><assay_groups>'
            '<assay_group id="g1" label="a"><assay>R1</assay></assay_group>'
            '<assay_group id="g2" label="b"><assay>R2</assay></assay_group></assay_groups>'
            '<contrasts><contrast id="g1_g2"><name>b vs a</name><reference_assay_group>g1</reference_assay_group>'
            '<test_assay_group>g2</test_assay_group></contrast></contrasts></analytics></configuration>')
-gxa._CATALOGUE = {"E-MTAB-1": {"experimentAccession": "E-MTAB-1", "rawExperimentType": "RNASEQ_MRNA_DIFFERENTIAL"}}
+xml = lambda t: reply(t, "text/xml")
+gxa._CATALOGUE = {
+    "E-MTAB-1": {"experimentAccession": "E-MTAB-1", "rawExperimentType": "RNASEQ_MRNA_DIFFERENTIAL",
+                 "numberOfAssays": 2, "numberOfContrasts": 1},
+    "E-MTAB-2": {"experimentAccession": "E-MTAB-2", "rawExperimentType": "RNASEQ_MRNA_BASELINE", "numberOfAssays": 2},
+    "E-MTAB-3": {"experimentAccession": "E-MTAB-3", "rawExperimentType": "MICROARRAY_1COLOUR_MRNA_DIFFERENTIAL",
+                 "numberOfAssays": 2, "numberOfContrasts": 1, "arrayDesigns": [1, "A-AFFY-1"]},
+}
 good = "Gene ID\tGene Name\tg1_g2.p-value\tg1_g2.log2foldchange\nG1\tA\t0.01\t1.5\n"
+short = lambda: reply(good, short=10)
 cases = [
-    ("HTML page instead of TSV", [tsv(cfg_xml, "text/xml"), tsv("<!DOCTYPE html><html>error</html>", "text/html")]),
-    ("missing contrast column", [tsv(cfg_xml, "text/xml"), tsv("Gene ID\tGene Name\tg1_g2.p-value\nG1\tA\t0.01\n")]),
-    ("gene listed twice", [tsv(cfg_xml, "text/xml"), tsv(good + "G1\tA\t0.02\t1.0\n")]),
-    ("p-value above 1", [tsv(cfg_xml, "text/xml"), tsv(good.replace("0.01", "1.5"))]),
-    ("non-finite value", [tsv(cfg_xml, "text/xml"), tsv(good.replace("1.5", "inf"))]),
-    ("short row", [tsv(cfg_xml, "text/xml"), tsv(good + "G2\tB\t0.3\n")]),
-    ("byte-order mark before the header", [tsv(cfg_xml, "text/xml"), tsv("\ufeff" + good)]),
-    ("header only", [tsv(cfg_xml, "text/xml"), tsv("Gene ID\tGene Name\tg1_g2.p-value\tg1_g2.log2foldchange\n")]),
-    ("configuration type mismatch", [tsv(cfg_xml.replace("rnaseq_mrna_differential", "rnaseq_mrna_baseline"), "text/xml")]),
-    ("contrast naming an undefined group", [tsv(cfg_xml.replace("<test_assay_group>g2", "<test_assay_group>g9"), "text/xml")]),
-    ("file missing (404)", [tsv(cfg_xml, "text/xml"), urllib.error.HTTPError("u", 404, "Not Found", {}, None)]),
-    ("connection drops and never resumes", [tsv(cfg_xml, "text/xml")] + [
-        Resp(200, good.encode(), {"Content-Type": "text/tab-separated-values", "Content-Length": str(len(good))}, short=10)] * 6),
-    ("resume answers the wrong range", [tsv(cfg_xml, "text/xml"),
-        Resp(200, good.encode(), {"Content-Type": "text/tab-separated-values", "Content-Length": str(len(good))}, short=10),
-        Resp(206, good[10:].encode(), {"Content-Range": f"bytes 10-{len(good) - 1}/{len(good) + 7}"})]),
+    ("HTML page instead of TSV", [xml(cfg_xml), reply("<!DOCTYPE html><html>error</html>", "text/html")]),
+    ("missing contrast column", [xml(cfg_xml), reply("Gene ID\tGene Name\tg1_g2.p-value\nG1\tA\t0.01\n")]),
+    ("gene listed twice", [xml(cfg_xml), reply(good + "G1\tA\t0.02\t1.0\n")]),
+    ("p-value above 1", [xml(cfg_xml), reply(good.replace("0.01", "1.5"))]),
+    ("non-finite value", [xml(cfg_xml), reply(good.replace("1.5", "inf"))]),
+    ("short row", [xml(cfg_xml), reply(good + "G2\tB\t0.3\n")]),
+    ("byte-order mark before the header", [xml(cfg_xml), reply("﻿" + good)]),
+    ("header only", [xml(cfg_xml), reply("Gene ID\tGene Name\tg1_g2.p-value\tg1_g2.log2foldchange\n")]),
+    ("configuration type mismatch", [xml(cfg_xml.replace("rnaseq_mrna_differential", "rnaseq_mrna_baseline"))]),
+    ("contrast naming an undefined group", [xml(cfg_xml.replace("<test_assay_group>g2", "<test_assay_group>g9"))]),
+    ("no contrasts where the catalogue lists one", [xml(cfg_xml.split("<contrasts>")[0] + "</analytics></configuration>")]),
+    ("fewer assays than the catalogue lists", [xml(cfg_xml.replace("<assay>R2</assay>", "<assay>R1</assay>"))]),
+    ("file missing (404)", [xml(cfg_xml), urllib.error.HTTPError("u", 404, "Not Found", {}, None)]),
+    ("connection drops on every attempt", [xml(cfg_xml)] + [short() for _ in range(6)]),
+    ("file changes between attempts", [xml(cfg_xml), reply(good, short=10, headers={"ETag": '"old"'}),
+                                       reply(good, headers={"ETag": '"new"'})]),
 ]
 for label, replies in cases:
     serve(*replies)
     expect(gxa.RequestFailed, gxa.differential, "E-MTAB-1")
 ok(f"{len(cases)} malformed or failed replies raise RequestFailed, never an empty result or NotFound")
 
-serve(tsv("<!DOCTYPE html><html><body>maintenance</body></html>", "text/plain"))
+serve(xml(cfg_xml.replace("rnaseq_mrna_differential", "microarray_1colour_mrna_differential")
+                 .replace("<analytics>", "<analytics><array_design>A-AFFY-1</array_design>")))
+expect(gxa.RequestFailed, gxa.configuration, "E-MTAB-3")
+ok("a malformed arrayDesigns list in the catalogue raises RequestFailed")
+
+serve(reply("<!DOCTYPE html><html><body>maintenance</body></html>", "text/plain"))
 expect(gxa.RequestFailed, gxa.fetch, f"{gxa.FTP}/E-MTAB-1/E-MTAB-1-analytics.tsv", "tsv")
-serve(tsv("Gene ID\tGene Name\n", "text/html; charset=utf-8"))
+serve(reply("Gene ID\tGene Name\n", "text/html; charset=utf-8"))
 expect(gxa.RequestFailed, gxa.fetch, f"{gxa.FTP}/E-MTAB-1/E-MTAB-1-analytics.tsv", "tsv")
 ok("fetch() refuses an HTML page, by its body or by its Content-Type")
 
-serve(tsv(cfg_xml, "text/xml"),
-      Resp(200, good.encode(), {"Content-Type": "text/tab-separated-values", "Content-Length": str(len(good))}, short=10),
-      Resp(206, good[10:].encode(), {"Content-Range": f"bytes 10-{len(good) - 1}/{len(good)}"}))
+serve(xml(cfg_xml), reply(good, short=10, headers={"ETag": '"v1"'}), reply(good, headers={"ETag": '"v1"'}))
 r = gxa.differential("E-MTAB-1")[0]["rows"]
-check(r == [{"gene_id": "G1", "gene_name": "A", "g1_g2": {"padj": 0.01, "log2fc": 1.5}}], 'resumed download parsed wrong')
-ok("a dropped connection is resumed with a Range request and the result is exact")
+check(r == [{"gene_id": "G1", "gene_name": "A", "g1_g2": {"padj": 0.01, "log2fc": 1.5}}], "re-downloaded file parsed wrong")
+check(seen[1] == seen[2] and seen[2].endswith("/E-MTAB-1-analytics.tsv"), "the retry did not re-request the same file")
+ok("a dropped connection is retried as a whole new download with the same ETag, never a Range splice")
 
-gxa._CATALOGUE = {"E-MTAB-2": {"experimentAccession": "E-MTAB-2", "rawExperimentType": "RNASEQ_MRNA_BASELINE"}}
 bcfg = cfg_xml.replace("rnaseq_mrna_differential", "rnaseq_mrna_baseline")
+serve(xml(bcfg), reply("GeneID\tGene Name\tg1\tg2\nG1\tA\t7\t1,2,3,4,5\n"))
+cells = gxa.baseline("E-MTAB-2", "fpkms")["genes"]["G1"]["levels"]
+check(seen[-1].endswith("/E-MTAB-2-fpkms.tsv"), "baseline(..., 'fpkms') did not request the FPKM file")
+check(cells["g1"] == {"value": 7.0}, "a one-number cell must be returned as a value with no spread")
+check(cells["g2"] == {"value": 3.0, "min": 1.0, "lower_quartile": 2.0, "median": 3.0, "upper_quartile": 4.0, "max": 5.0},
+      "a five-number cell must keep all five statistics, value = median")
+ok("FPKM reads the FPKM file; a one-number cell is a bare value, a five-number cell keeps its spread")
+
 for label, cell in [("quartiles out of order", "1,3,2,4,5"), ("three values", "1,2,3"), ("negative", "-1")]:
-    serve(tsv(bcfg, "text/xml"), tsv(f"GeneID\tGene Name\tg1\tg2\nG1\tA\t{cell}\t1\n"))
+    serve(xml(bcfg), reply(f"GeneID\tGene Name\tg1\tg2\nG1\tA\t{cell}\t1\n"))
     expect(gxa.RequestFailed, gxa.baseline, "E-MTAB-2")
-serve(tsv(bcfg, "text/xml"), tsv("GeneID\tGene Name\tg1\nG1\tA\t1\n"))
+serve(xml(bcfg), reply("GeneID\tGene Name\tg1\nG1\tA\t1\n"))
 expect(gxa.RequestFailed, gxa.baseline, "E-MTAB-2")
 ok("baseline cells out of order, of the wrong length or negative, and missing groups, raise")
 
 for label, payload in [("truncated catalogue", {"experiments": [real_cat["E-MTAB-513"]]}),
                        ("duplicate accession", {"experiments": list(real_cat.values()) + [real_cat["E-MTAB-513"]]}),
                        ("no experiments list", {"data": []})]:
-    body = json.dumps(payload).encode()
-    serve(Resp(200, body, {"Content-Type": "application/json", "Content-Length": str(len(body))}))
+    serve(reply(json.dumps(payload), "application/json"))
     expect(gxa.RequestFailed, gxa.catalogue, True)
-ok("a truncated, duplicated or reshaped catalogue raises")
+gxa._CATALOGUE = None
+serve(*[reply(json.dumps({"experiments": list(real_cat.values())}), "application/json", broken=True) for _ in range(6)])
+expect(gxa.RequestFailed, gxa.experiment, "E-MTAB-99999999")
+check(gxa._CATALOGUE is None, "an interrupted catalogue read was cached")
+ok("a truncated, duplicated, reshaped or interrupted catalogue raises, is not cached, and never yields NotFound")
 
-gxa._CATALOGUE = real_cat
+gxa._CATALOGUE = dict(real_cat)
+gxa._CATALOGUE["E-MTAB-1"] = {"experimentAccession": "E-MTAB-1", "rawExperimentType": "RNASEQ_MRNA_DIFFERENTIAL",
+                              "numberOfAssays": 2, "numberOfContrasts": 1}
+bad = tempfile.mkdtemp()
+serve(xml(cfg_xml), reply("Service temporarily unavailable, please retry\n"))
+expect(gxa.RequestFailed, gxa.save, "E-MTAB-1", "analytics", bad)
+check(os.listdir(bad) == [], "a refused save wrote something")
+ok("save() parses the file before writing, so an error page of the right length is never saved")
+
 keep = os.path.join(out, "E-MTAB-5577-configuration.xml")
 before = open(keep, "rb").read()
-gxa._request = lambda *a, **k: (_ for _ in ()).throw(urllib.error.HTTPError("u", 503, "busy", {}, None))
-expect(gxa.RequestFailed, gxa.save, "E-MTAB-5577", "configuration", out)
-check(open(keep, "rb").read() == before and not [f for f in os.listdir(out) if f.startswith(".part-")], 'failed save touched the existing file')
-ok("a failed save leaves the existing file untouched and no temporary files")
-gxa._request = real_request
+urllib.request.urlopen = real_urlopen
+real_replace = os.replace
+
+
+def failing_replace(src, dst):
+    if dst == keep:
+        raise OSError("disk full")
+    real_replace(src, dst)
+
+
+os.replace = failing_replace
+gxa._CATALOGUE = real_cat
+try:
+    expect(OSError, gxa.save, "E-MTAB-5577", "configuration", out)
+finally:
+    os.replace = real_replace
+check(open(keep, "rb").read() == before and not [f for f in os.listdir(out) if f.startswith(".part-")],
+      "a failed save touched the existing file or left a temporary file")
+side = json.load(open(keep + ".json"))
+side["sha256"] = "0" * 64
+json.dump(side, open(keep + ".json", "w"))
+expect(gxa.RequestFailed, gxa.check_saved, keep)
+ok("a failed save leaves the old file, and check_saved() refuses a file its sidecar does not describe")
 print("all checks passed")
 PYEOF
 python3 checks.py
