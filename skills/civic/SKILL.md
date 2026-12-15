@@ -82,6 +82,7 @@ variation id, not on a coordinate you assume is GRCh38.
 | `evidenceRating` | 1–5 | The curator's confidence in the source, not the strength of the effect. |
 | `status` | ACCEPTED, SUBMITTED, REJECTED | Whether an editor has reviewed and accepted it. |
 | `therapyInteractionType` | COMBINATION, SEQUENTIAL, SUBSTITUTES, or null | How multiple therapies on one item relate. A combination is not evidence for each drug alone. |
+| `flagged` | true, false | A curator has flagged the item for an inaccuracy or inconsistency, and editors have not yet resolved it. CIViC asks curators to flag such entities "to assist editors in rectifying curation issues". A flagged item can be accepted; report the flag with it. The release TSVs carry the same thing as `is_flagged`. |
 
 ## The status trap
 
@@ -283,6 +284,8 @@ def _evidence_record(n, wanted, filters):
         raise CivicError(f"EID{n['id']}: status {n.get('status')!r} is outside the filter {sorted(wanted)}")
     if not isinstance(n.get("significance"), str) or not n["significance"]:
         raise CivicError(f"EID{n['id']}: no significance")
+    if type(n.get("flagged")) is not bool:
+        raise CivicError(f"EID{n['id']}: flagged is not a boolean")
     prof, src, ther = n.get("molecularProfile"), n.get("source"), n.get("therapies")
     if not isinstance(prof, dict) or type(prof.get("id")) is not int:
         raise CivicError(f"EID{n['id']}: no molecular profile")
@@ -425,7 +428,12 @@ def _cached_ok(path, url, kind, pin):
         return False
     # A pinned monthly file never changes. An unpinned one (nightly) must still be what the
     # server serves now: compare the validators recorded at download with a fresh HEAD.
-    return bool(pin) or _remote(url) == side.get("remote")
+    # Content-Length alone proves nothing (a same-size edit keeps it), so without an ETag or a
+    # Last-Modified the cached copy is never reused.
+    if pin:
+        return True
+    remote = _remote(url)
+    return bool(remote[0] or remote[1]) and remote == side.get("remote")
 
 
 def download(release, kind, dest="."):
@@ -507,7 +515,8 @@ def therapies(r):
 
 for r in sorted(acc, key=lambda r: r["eid"]):
     if (r["type"], r["level"], r["direction"], r["significance"]) == ("PREDICTIVE", "A", "SUPPORTS", "SENSITIVITYRESPONSE"):
-        print(f"  EID{r['eid']} {r['significance']} ({r['direction']}) to {therapies(r)} in {r['disease']} "
+        flag = " [FLAGGED]" if r["flagged"] else ""
+        print(f"  EID{r['eid']}{flag} {r['significance']} ({r['direction']}) to {therapies(r)} in {r['disease']} "
               f"(DOID:{r['doid']}, {r['origin']}, {r['source']})")
 ```
 
@@ -589,7 +598,9 @@ Content-Length. A cached copy is reused only when the sidecar, the file and the 
 A pinned monthly file is never re-checked against the server, because a monthly release does
 not change. An unpinned file, such as a nightly one, is re-checked with a HEAD request on every
 call and downloaded again when any of those three validators has changed; if the HEAD request
-fails, the call raises rather than serving a copy whose freshness is unknown. The TSVs use
+fails, the call raises rather than serving a copy whose freshness is unknown. A HEAD reply carrying only Content-Length is not enough, because a
+same-size edit keeps the length: without an ETag or a Last-Modified, the file is downloaded
+again every time. The TSVs use
 CIViC's labels (`Predictive`, `Supports`, `accepted`) rather than the API's enum names.
 
 On 2026-12-14 this printed:
@@ -797,6 +808,8 @@ def _evidence_record(n, wanted, filters):
         raise CivicError(f"EID{n['id']}: status {n.get('status')!r} is outside the filter {sorted(wanted)}")
     if not isinstance(n.get("significance"), str) or not n["significance"]:
         raise CivicError(f"EID{n['id']}: no significance")
+    if type(n.get("flagged")) is not bool:
+        raise CivicError(f"EID{n['id']}: flagged is not a boolean")
     prof, src, ther = n.get("molecularProfile"), n.get("source"), n.get("therapies")
     if not isinstance(prof, dict) or type(prof.get("id")) is not int:
         raise CivicError(f"EID{n['id']}: no molecular profile")
@@ -939,7 +952,12 @@ def _cached_ok(path, url, kind, pin):
         return False
     # A pinned monthly file never changes. An unpinned one (nightly) must still be what the
     # server serves now: compare the validators recorded at download with a fresh HEAD.
-    return bool(pin) or _remote(url) == side.get("remote")
+    # Content-Length alone proves nothing (a same-size edit keeps it), so without an ETag or a
+    # Last-Modified the cached copy is never reused.
+    if pin:
+        return True
+    remote = _remote(url)
+    return bool(remote[0] or remote[1]) and remote == side.get("remote")
 
 
 def download(release, kind, dest="."):
@@ -1101,10 +1119,10 @@ def stub(*replies):
     it = iter(replies)
     civic.OPEN = lambda req, timeout=None: next(it)
 
-def page(ids, total, more, cursor="c1", status="ACCEPTED", mp=12):
+def page(ids, total, more, cursor="c1", status="ACCEPTED", mp=12, flagged=False):
     nodes = [{"id": i, "status": status, "evidenceLevel": "B", "evidenceType": "PREDICTIVE",
               "evidenceDirection": "SUPPORTS", "significance": "RESISTANCE", "variantOrigin": "SOMATIC",
-              "molecularProfile": {"id": mp, "name": "x"}, "source": {}, "therapies": []} for i in ids]
+              "molecularProfile": {"id": mp, "name": "x"}, "source": {}, "therapies": [], "flagged": flagged} for i in ids]
     return Reply(json.dumps({"data": {"evidenceItems": {"totalCount": total, "nodes": nodes,
                  "pageInfo": {"hasNextPage": more, "endCursor": cursor}}}}).encode())
 
@@ -1178,6 +1196,10 @@ try:
         check(True, "a search hit without a name raises CivicError, not NotFound")
     stub(Reply(json.dumps({"data": {"molecularProfile": {"id": 12, "name": "BRAF V600E", "variants": [{"id": 12}]}}}).encode()))
     raises(civic.CivicError, lambda: civic.profile(12), "a profile variant without a name raises")
+    stub(page([1], 1, False, flagged="yes"))
+    raises(civic.CivicError, lambda: civic.evidence(molecularProfileId=12), "a non-boolean flagged value raises")
+    stub(page([1], 1, False, flagged=True))
+    check(civic.evidence(molecularProfileId=12)[0]["flagged"] is True, "a flagged item is returned with flagged=True")
     stub(page([1], 1, False))
     raises(civic.CivicError, lambda: civic.evidence(molecularProfileId=12, evidenceType="DIAGNOSTIC"),
            "an item that does not match a requested filter raises")
@@ -1194,6 +1216,14 @@ try:
     f3 = civic.download("nightly", "acceptedEvidenceTsv", dest="fresh")
     check([r["evidence_id"] for r in civic.read_tsv(f3, "acceptedEvidenceTsv")] == ["8"],
           "a changed nightly ETag triggers a fresh download")
+    same = ("\t".join(hdr) + "\n" + row(9) + "\n").encode()                    # same size as `newer`
+    assert len(same) == len(newer) and same != newer
+    stub(ls(), Reply(b"", ctype="text/plain", length=len(newer)), Reply(newer, ctype="text/plain"))
+    civic.download("nightly", "acceptedEvidenceTsv", dest="fresh")             # cached with no ETag or Last-Modified
+    stub(ls(), Reply(b"", ctype="text/plain", length=len(newer)), Reply(same, ctype="text/plain"))
+    f4 = civic.download("nightly", "acceptedEvidenceTsv", dest="fresh")
+    check([r["evidence_id"] for r in civic.read_tsv(f4, "acceptedEvidenceTsv")] == ["9"],
+          "a HEAD with only Content-Length is not trusted: a same-size change is downloaded")
     def head_fails(req, timeout=None):
         if req.get_method() == "HEAD":
             raise OSError("no route")
@@ -1209,7 +1239,7 @@ raise SystemExit(1 if fails else 0)
 PY
 ```
 
-**Expect.** Forty-eight `ok` lines, then `all checks passed`, and exit status 0. On
+**Expect.** Fifty-one `ok` lines, then `all checks passed`, and exit status 0. On
 2026-12-14 the live counts printed were `97 items` accepted and `227 in all`. Those two
 numbers will grow as curation continues; every other line is an invariant.
 
