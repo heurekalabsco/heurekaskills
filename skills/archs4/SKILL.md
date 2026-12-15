@@ -15,14 +15,17 @@ verified:
   date: 2026-12-14
   against: ARCHS4 human gene-level release 2.6 (human_gene_v2.6.h5, ETag 2b056308b0986f1a26d5dca4d85d9045-5963, 50,012,896,427 bytes, created 12/19/2024) read remotely from s3.amazonaws.com/mssm-data / archs4.org/api/versionfile and maayanlab.cloud/sigpy quicksearch on 2026-12-14 / Python 3.14 with h5py 3.16, fsspec 2026.9, aiohttp, numpy 2.5 / macOS
   executed: 7
-  unverified: 0
+  unverified: 2
+  unverified_reason: The whole-file download and its local check (Get the files) were not run, because the file is 50 GB and S3 served it at about 0.1 MB/s on 2026-12-14. Run both once the file is downloaded; the check asserts the same values Try it asserts remotely.
 ---
 
 # ARCHS4 — uniformly aligned GEO RNA-seq, read by sample
 
 ARCHS4 realigns the human and mouse bulk RNA-seq samples deposited in GEO/SRA with one
 pipeline (kallisto against Ensembl 107) and publishes the gene and transcript counts as
-large HDF5 files, one per species and level, together with each sample's GEO metadata. The
+large HDF5 files, one per species and level, together with each sample's GEO metadata.
+**The data are CC BY-NC-SA 4.0: non-commercial use only, with attribution and share-alike;
+commercial use needs a licence from Mount Sinai.** Details under *Data terms* below. The
 value is the same as recount3's: counts from a 2012 study and a 2026 study come out of the
 same aligner and annotation, so they can sit in one matrix.
 
@@ -86,9 +89,11 @@ across all samples is 922,906 chunks.** Read by sample, never by gene, over the 
 
 ## Read counts for GEO samples
 
-The helper is standard Python plus `h5py`, `fsspec`, `aiohttp` and `numpy`.
+The helper is standard Python plus `h5py`, `fsspec`, `aiohttp` and `numpy`. Run the blocks below
+with the venv's `python3` (activate it in each new shell).
 
 ```bash
+python3 -m venv .venv && . .venv/bin/activate     # a venv; Homebrew and Debian Pythons refuse system-wide pip
 python3 -m pip install --quiet "h5py>=3.10" "fsspec>=2024.1" aiohttp "numpy>=1.24"
 python3 -c "import h5py, fsspec, aiohttp, numpy; print('h5py', h5py.__version__, '| fsspec', fsspec.__version__)"
 ```
@@ -102,8 +107,8 @@ import http.client, json, re, socket, time, urllib.error, urllib.parse, urllib.r
 
 VERSIONS = "https://archs4.org/api/versionfile"
 SEARCH = "https://maayanlab.cloud/sigpy/meta/quicksearch"
-UA = {"User-Agent": "heurekaskills-archs4/1.0 (python urllib)"}
-GSM = re.compile(r"GSM\d+\Z")
+UA = {"User-Agent": "heurekaskills-archs4/1.1 (python urllib)"}
+GSM = re.compile(r"GSM[0-9]+\Z", re.ASCII)
 
 # The pinned release. Change all four together, or not at all.
 HUMAN_V26 = dict(url="https://s3.amazonaws.com/mssm-data/human_gene_v2.6.h5",
@@ -111,7 +116,18 @@ HUMAN_V26 = dict(url="https://s3.amazonaws.com/mssm-data/human_gene_v2.6.h5",
 
 
 class RequestFailed(Exception):
-    """No usable answer: HTTP error, timeout, truncated or malformed body, or a file that is not the pinned one."""
+    """No usable answer: HTTP error, timeout, truncated or malformed body."""
+
+
+class NotPinned(RequestFailed):
+    """The server holds a different file from the one pinned (ETag, size or internal version differs)."""
+
+
+class NotInRelease(KeyError):
+    """One or more GSM ids are not samples of this release; .missing lists them."""
+    def __init__(self, missing):
+        super().__init__(f"not in this release: {missing}")
+        self.missing = missing
 
 
 def _open(req, tries=3):
@@ -144,12 +160,20 @@ def get_json(url):
             raise RequestFailed(f"bad JSON from {url}: {e}") from None
 
 
+def _int(x):
+    return isinstance(x, int) and not isinstance(x, bool)
+
+
 def versions():
     """Every published file: species, level, version, sample count, size, sha1, date."""
     d = get_json(VERSIONS)
     rows = d.get("versionfiles") if isinstance(d, dict) else None
-    need = {"species", "data_level", "version_major", "version_minor", "samples", "file_size", "checksum", "timestamp"}
-    if not isinstance(rows, list) or not rows or not all(isinstance(x, dict) and need <= x.keys() for x in rows):
+    ok = isinstance(rows, list) and rows and all(
+        isinstance(x, dict) and all(isinstance(x.get(k), str) for k in
+            ("species", "data_level", "version_major", "version_minor", "checksum", "timestamp"))
+        and _int(x.get("samples")) and _int(x.get("file_size")) and x["samples"] >= 0 and x["file_size"] > 0
+        for x in rows)
+    if not ok:
         raise RequestFailed("versionfile: unexpected shape")
     return rows
 
@@ -161,70 +185,88 @@ def search(query, species):
         raise ValueError("species must be 'human' or 'mouse'")
     d = get_json(SEARCH + "?" + urllib.parse.urlencode({"query": query, "species": species}))
     s = d.get("samples") if isinstance(d, dict) else None
+    n = d.get("series_count") if isinstance(d, dict) else None
     if (not isinstance(s, list) or not all(isinstance(x, str) and GSM.match(x) for x in s)
-            or not isinstance(d.get("series_count"), int) or d.get("species") != species):
+            or not _int(n) or n < 0 or d.get("species") != species):
         raise RequestFailed("quicksearch: unexpected shape")
     if len(set(s)) != len(s):
         raise RequestFailed("quicksearch: duplicate GSM ids")
-    if bool(s) != (d["series_count"] > 0):
+    if bool(s) != (n > 0):
         raise RequestFailed("quicksearch: samples and series_count disagree")
-    return s, d["series_count"]
+    return s, n
 
 
 class Matrix:
-    """A pinned ARCHS4 gene-level file, read remotely. Two file handles: large blocks for the
-    metadata arrays, 64 KB blocks for expression columns (one column is ~34 small chunks)."""
+    """A pinned ARCHS4 gene-level file, read remotely. Every range request carries If-Match with
+    the pinned ETag, so a replaced file fails (HTTP 412) instead of mixing releases. Two handles:
+    8 MB blocks for the metadata arrays, 64 KB blocks for expression columns. The version and each
+    column's GSM are re-read on the handle that reads the counts."""
 
     def __init__(self, pin=HUMAN_V26):
-        import aiohttp, fsspec, h5py
+        import aiohttp, fsspec, h5py, numpy as np
         head = _open(urllib.request.Request(pin["url"], method="HEAD", headers=UA))
         etag, size = head.headers.get("ETag"), head.headers.get("Content-Length")
         head.close()
         if etag != pin["etag"] or size is None or int(size) != pin["size"]:
-            raise RequestFailed(f"not the pinned file: ETag {etag}, size {size}")
-        fs = fsspec.filesystem("http", client_kwargs={"timeout": aiohttp.ClientTimeout(total=180)})
+            raise NotPinned(f"not the pinned file: ETag {etag}, size {size}")
+        fs = fsspec.filesystem("http", headers={**UA, "If-Match": pin["etag"]},
+                               client_kwargs={"timeout": aiohttp.ClientTimeout(total=180)})
+        self._errors = (OSError, KeyError, ValueError, http.client.HTTPException, aiohttp.ClientError)
         try:
             self._mh = fs.open(pin["url"], "rb", block_size=8 * 2**20, cache_type="blockcache")
             self._dh = fs.open(pin["url"], "rb", block_size=64 * 2**10, cache_type="blockcache")
             self.meta, self.data = h5py.File(self._mh, "r"), h5py.File(self._dh, "r")
-            v = self.meta["meta/info/version"][()]
-            v = v.decode() if isinstance(v, bytes) else str(v)
-            if v != pin["version"]:
-                raise RequestFailed(f"file says version {v}, pinned {pin['version']}")
+            for f in (self.meta, self.data):
+                v = f["meta/info/version"][()]
+                v = v.decode() if isinstance(v, bytes) else str(v)
+                if v != pin["version"]:
+                    raise NotPinned(f"file says version {v}, pinned {pin['version']}")
+            x = self.data["data/expression"]
             self.genes = [g.decode() for g in self.meta["meta/genes/ensembl_gene"][:]]
             self.symbols = [g.decode() for g in self.meta["meta/genes/symbol"][:]]
             gsm = [g.decode() for g in self.meta["meta/samples/geo_accession"][:]]
-        except (OSError, KeyError, http.client.HTTPException, ValueError) as e:
+        except NotPinned:
+            raise
+        except self._errors as e:
             raise RequestFailed(f"reading {pin['url']}: {type(e).__name__}: {e}") from None
-        n_genes, n_samples = self.data["data/expression"].shape
+        if not np.issubdtype(x.dtype, np.unsignedinteger):
+            raise RequestFailed(f"data/expression is {x.dtype}, not unsigned integer counts")
+        if x.chunks is None or x.chunks[1] != 1:
+            raise RequestFailed(f"data/expression chunks are {x.chunks}; per-sample reads assume (n, 1)")
+        n_genes, n_samples = x.shape
         if len(self.genes) != n_genes or len(self.symbols) != n_genes or len(gsm) != n_samples:
             raise RequestFailed("gene or sample axis does not match data/expression")
+        if len(set(self.genes)) != n_genes:
+            raise RequestFailed("ensembl_gene ids are not unique")
         self.index = {g: i for i, g in enumerate(gsm)}
         if len(self.index) != n_samples:
             raise RequestFailed("geo_accession is not unique")
 
     def locate(self, gsms):
         """Split GSM ids into {gsm: column} found in this release and a list not in it."""
-        found = {g: self.index[g] for g in gsms if g in self.index}
-        return found, [g for g in gsms if g not in self.index]
+        gsms = list(gsms)
+        return ({g: self.index[g] for g in gsms if g in self.index},
+                [g for g in gsms if g not in self.index])
 
     def counts(self, gsms):
-        """Counts for GSMs that are in the release: {gsm: numpy uint32 vector over self.genes}.
-        Raises on any GSM not in this release (call locate() first to split them)."""
+        """{gsm: numpy uint32 vector over self.genes} for GSMs in this release.
+        Raises NotInRelease listing every requested GSM that is not a sample of this release."""
         import numpy as np
         found, missing = self.locate(gsms)
         if missing:
-            raise KeyError(f"not in this release: {missing}")
+            raise NotInRelease(missing)
+        if not found:
+            raise ValueError("no GSM ids given")
         out = {}
         for g, i in found.items():
             try:
                 col = self.data["data/expression"][:, i]
-                check = self.meta["meta/samples/geo_accession"][i].decode()
-            except (OSError, http.client.HTTPException, ValueError) as e:
-                raise RequestFailed(f"reading column {i} ({g}): {e}") from None
-            if check != g or col.shape != (len(self.genes),):
+                check = self.data["meta/samples/geo_accession"][i].decode()
+            except self._errors as e:
+                raise RequestFailed(f"reading column {i} ({g}): {type(e).__name__}: {e}") from None
+            if check != g or col.shape != (len(self.genes),) or not np.issubdtype(col.dtype, np.unsignedinteger):
                 raise RequestFailed(f"column {i} is not {g}")
-            out[g] = np.asarray(col, dtype=np.uint32)
+            out[g] = col
         return out
 
     def field(self, gsm, name):
@@ -304,8 +346,9 @@ is its top nuclear gene. **These are raw kallisto read counts** (summed per gene
 before comparing samples (CPM, or TPM from the separate TPM files), and drop samples with
 high `singlecellprobability` if you want bulk tissue only.
 
-Joins: genes by `ensembl_gene` (to `ensembl`, `gtex`, `recount3`), samples by GSM/GSE (to
-`geo`). Gene symbols repeat in this file; never join on them.
+Joins: genes by `ensembl_gene` (unique in 2.6; to `ensembl`, `gtex`, `recount3`), samples by
+GSM (to `geo`). GSE is the series a sample belongs to (`series_id`), not a sample key. Gene
+symbols repeat in this file; never join on them.
 
 ## Get the files
 
@@ -318,10 +361,7 @@ import os, tempfile
 import archs4
 want = ["GSM1076108", "GSM1206234"]
 m = archs4.Matrix()
-found, missing = m.locate(want)
-if missing:
-    print("not in release 2.6, left out:", missing)
-cols = m.counts(list(found))
+cols = m.counts(want)        # raises NotInRelease naming any GSM not in 2.6, so nothing is dropped silently
 out = "archs4_human_gene_v2.6_counts.tsv"
 fd, tmp = tempfile.mkstemp(dir=".", suffix=".part")
 try:
@@ -341,19 +381,39 @@ On 2026-12-14: `archs4_human_gene_v2.6_counts.tsv 2141131 bytes, 67186 genes x 2
 
 **The whole file**, for work across many thousands of samples. It is 50,012,896,427 bytes
 for release 2.6 (64.4 GB for the current human `latest`), and it arrived at about 0.1 MB/s
-from `s3.amazonaws.com/mssm-data` on 2026-12-14. The mirror `s3.k8s.maayanlab.cloud/archs4/files/`
-serves the same names. Download with resume, then check the size and the ETag you pinned
-(the ETag of a multipart upload is not an MD5 of the file, so compare it to the server's
-`HEAD`, not to a hash). This was not run here:
+from `s3.amazonaws.com/mssm-data` on 2026-12-14, so allow days. These two blocks were **not
+run** for this page (declared unverified). The download sends `If-Match` with the pinned
+ETag, so a replaced file fails with HTTP 412 instead of downloading. It does not resume: a
+partial file kept with `curl -C -` would join bytes from two requests, and a multipart ETag is
+not a checksum of the bytes. If you resume anyway, the check below must pass on the finished
+file.
 
-```text
-curl -C - -fL -o human_gene_v2.6.h5 https://s3.amazonaws.com/mssm-data/human_gene_v2.6.h5
-stat -f %z human_gene_v2.6.h5        # macOS; expect 50012896427
+```bash
+curl -fL -H 'If-Match: "2b056308b0986f1a26d5dca4d85d9045-5963"' \
+     -o human_gene_v2.6.h5.part https://s3.amazonaws.com/mssm-data/human_gene_v2.6.h5 \
+  && mv human_gene_v2.6.h5.part human_gene_v2.6.h5
 ```
 
-A local copy opens with `h5py.File("human_gene_v2.6.h5", "r")` and has the same layout as
-above. For the named releases 2.2–2.5 and the current `latest`, the version list gives a SHA-1
-checksum (`checksum`) to verify against.
+Then check the complete file: its size, the version it records, and a known sample's values
+(the same values Try it asserts against the remote copy).
+
+```python
+import os, h5py
+p = "human_gene_v2.6.h5"
+if os.path.getsize(p) != 50012896427:
+    raise SystemExit(f"size {os.path.getsize(p)}, expected 50012896427: incomplete or not release 2.6")
+with h5py.File(p, "r") as f:
+    v = f["meta/info/version"][()]
+    v = v.decode() if isinstance(v, bytes) else str(v)
+    col = f["data/expression"][:, 147]
+    gsm = f["meta/samples/geo_accession"][147].decode()
+if v != "2.6" or gsm != "GSM1076108" or int(col.sum()) != 16255185:
+    raise SystemExit(f"content check failed: version {v}, column 147 = {gsm}, total {int(col.sum())}")
+print("human_gene_v2.6.h5 verified: size, version 2.6, GSM1076108 total 16255185")
+```
+
+The named releases 2.2–2.5 and the current `latest` also have a SHA-1 (`checksum`) in the
+version list; compute it over the finished file and compare.
 
 ## Try it
 
@@ -366,6 +426,7 @@ because the file is pinned; a different value means the file changed.
 
 ```bash
 d=$(mktemp -d) || exit 1; cd "$d" || exit 1
+python3 -m venv .venv && . .venv/bin/activate || exit 1
 python3 -m pip install --quiet "h5py>=3.10" "fsspec>=2024.1" aiohttp "numpy>=1.24" || exit 1
 cat > archs4.py <<'PYEOF'
 """ARCHS4: the version list, the metadata search API, and remote reads of a pinned gene-level HDF5 file."""
@@ -373,8 +434,8 @@ import http.client, json, re, socket, time, urllib.error, urllib.parse, urllib.r
 
 VERSIONS = "https://archs4.org/api/versionfile"
 SEARCH = "https://maayanlab.cloud/sigpy/meta/quicksearch"
-UA = {"User-Agent": "heurekaskills-archs4/1.0 (python urllib)"}
-GSM = re.compile(r"GSM\d+\Z")
+UA = {"User-Agent": "heurekaskills-archs4/1.1 (python urllib)"}
+GSM = re.compile(r"GSM[0-9]+\Z", re.ASCII)
 
 # The pinned release. Change all four together, or not at all.
 HUMAN_V26 = dict(url="https://s3.amazonaws.com/mssm-data/human_gene_v2.6.h5",
@@ -382,7 +443,18 @@ HUMAN_V26 = dict(url="https://s3.amazonaws.com/mssm-data/human_gene_v2.6.h5",
 
 
 class RequestFailed(Exception):
-    """No usable answer: HTTP error, timeout, truncated or malformed body, or a file that is not the pinned one."""
+    """No usable answer: HTTP error, timeout, truncated or malformed body."""
+
+
+class NotPinned(RequestFailed):
+    """The server holds a different file from the one pinned (ETag, size or internal version differs)."""
+
+
+class NotInRelease(KeyError):
+    """One or more GSM ids are not samples of this release; .missing lists them."""
+    def __init__(self, missing):
+        super().__init__(f"not in this release: {missing}")
+        self.missing = missing
 
 
 def _open(req, tries=3):
@@ -415,12 +487,20 @@ def get_json(url):
             raise RequestFailed(f"bad JSON from {url}: {e}") from None
 
 
+def _int(x):
+    return isinstance(x, int) and not isinstance(x, bool)
+
+
 def versions():
     """Every published file: species, level, version, sample count, size, sha1, date."""
     d = get_json(VERSIONS)
     rows = d.get("versionfiles") if isinstance(d, dict) else None
-    need = {"species", "data_level", "version_major", "version_minor", "samples", "file_size", "checksum", "timestamp"}
-    if not isinstance(rows, list) or not rows or not all(isinstance(x, dict) and need <= x.keys() for x in rows):
+    ok = isinstance(rows, list) and rows and all(
+        isinstance(x, dict) and all(isinstance(x.get(k), str) for k in
+            ("species", "data_level", "version_major", "version_minor", "checksum", "timestamp"))
+        and _int(x.get("samples")) and _int(x.get("file_size")) and x["samples"] >= 0 and x["file_size"] > 0
+        for x in rows)
+    if not ok:
         raise RequestFailed("versionfile: unexpected shape")
     return rows
 
@@ -432,70 +512,88 @@ def search(query, species):
         raise ValueError("species must be 'human' or 'mouse'")
     d = get_json(SEARCH + "?" + urllib.parse.urlencode({"query": query, "species": species}))
     s = d.get("samples") if isinstance(d, dict) else None
+    n = d.get("series_count") if isinstance(d, dict) else None
     if (not isinstance(s, list) or not all(isinstance(x, str) and GSM.match(x) for x in s)
-            or not isinstance(d.get("series_count"), int) or d.get("species") != species):
+            or not _int(n) or n < 0 or d.get("species") != species):
         raise RequestFailed("quicksearch: unexpected shape")
     if len(set(s)) != len(s):
         raise RequestFailed("quicksearch: duplicate GSM ids")
-    if bool(s) != (d["series_count"] > 0):
+    if bool(s) != (n > 0):
         raise RequestFailed("quicksearch: samples and series_count disagree")
-    return s, d["series_count"]
+    return s, n
 
 
 class Matrix:
-    """A pinned ARCHS4 gene-level file, read remotely. Two file handles: large blocks for the
-    metadata arrays, 64 KB blocks for expression columns (one column is ~34 small chunks)."""
+    """A pinned ARCHS4 gene-level file, read remotely. Every range request carries If-Match with
+    the pinned ETag, so a replaced file fails (HTTP 412) instead of mixing releases. Two handles:
+    8 MB blocks for the metadata arrays, 64 KB blocks for expression columns. The version and each
+    column's GSM are re-read on the handle that reads the counts."""
 
     def __init__(self, pin=HUMAN_V26):
-        import aiohttp, fsspec, h5py
+        import aiohttp, fsspec, h5py, numpy as np
         head = _open(urllib.request.Request(pin["url"], method="HEAD", headers=UA))
         etag, size = head.headers.get("ETag"), head.headers.get("Content-Length")
         head.close()
         if etag != pin["etag"] or size is None or int(size) != pin["size"]:
-            raise RequestFailed(f"not the pinned file: ETag {etag}, size {size}")
-        fs = fsspec.filesystem("http", client_kwargs={"timeout": aiohttp.ClientTimeout(total=180)})
+            raise NotPinned(f"not the pinned file: ETag {etag}, size {size}")
+        fs = fsspec.filesystem("http", headers={**UA, "If-Match": pin["etag"]},
+                               client_kwargs={"timeout": aiohttp.ClientTimeout(total=180)})
+        self._errors = (OSError, KeyError, ValueError, http.client.HTTPException, aiohttp.ClientError)
         try:
             self._mh = fs.open(pin["url"], "rb", block_size=8 * 2**20, cache_type="blockcache")
             self._dh = fs.open(pin["url"], "rb", block_size=64 * 2**10, cache_type="blockcache")
             self.meta, self.data = h5py.File(self._mh, "r"), h5py.File(self._dh, "r")
-            v = self.meta["meta/info/version"][()]
-            v = v.decode() if isinstance(v, bytes) else str(v)
-            if v != pin["version"]:
-                raise RequestFailed(f"file says version {v}, pinned {pin['version']}")
+            for f in (self.meta, self.data):
+                v = f["meta/info/version"][()]
+                v = v.decode() if isinstance(v, bytes) else str(v)
+                if v != pin["version"]:
+                    raise NotPinned(f"file says version {v}, pinned {pin['version']}")
+            x = self.data["data/expression"]
             self.genes = [g.decode() for g in self.meta["meta/genes/ensembl_gene"][:]]
             self.symbols = [g.decode() for g in self.meta["meta/genes/symbol"][:]]
             gsm = [g.decode() for g in self.meta["meta/samples/geo_accession"][:]]
-        except (OSError, KeyError, http.client.HTTPException, ValueError) as e:
+        except NotPinned:
+            raise
+        except self._errors as e:
             raise RequestFailed(f"reading {pin['url']}: {type(e).__name__}: {e}") from None
-        n_genes, n_samples = self.data["data/expression"].shape
+        if not np.issubdtype(x.dtype, np.unsignedinteger):
+            raise RequestFailed(f"data/expression is {x.dtype}, not unsigned integer counts")
+        if x.chunks is None or x.chunks[1] != 1:
+            raise RequestFailed(f"data/expression chunks are {x.chunks}; per-sample reads assume (n, 1)")
+        n_genes, n_samples = x.shape
         if len(self.genes) != n_genes or len(self.symbols) != n_genes or len(gsm) != n_samples:
             raise RequestFailed("gene or sample axis does not match data/expression")
+        if len(set(self.genes)) != n_genes:
+            raise RequestFailed("ensembl_gene ids are not unique")
         self.index = {g: i for i, g in enumerate(gsm)}
         if len(self.index) != n_samples:
             raise RequestFailed("geo_accession is not unique")
 
     def locate(self, gsms):
         """Split GSM ids into {gsm: column} found in this release and a list not in it."""
-        found = {g: self.index[g] for g in gsms if g in self.index}
-        return found, [g for g in gsms if g not in self.index]
+        gsms = list(gsms)
+        return ({g: self.index[g] for g in gsms if g in self.index},
+                [g for g in gsms if g not in self.index])
 
     def counts(self, gsms):
-        """Counts for GSMs that are in the release: {gsm: numpy uint32 vector over self.genes}.
-        Raises on any GSM not in this release (call locate() first to split them)."""
+        """{gsm: numpy uint32 vector over self.genes} for GSMs in this release.
+        Raises NotInRelease listing every requested GSM that is not a sample of this release."""
         import numpy as np
         found, missing = self.locate(gsms)
         if missing:
-            raise KeyError(f"not in this release: {missing}")
+            raise NotInRelease(missing)
+        if not found:
+            raise ValueError("no GSM ids given")
         out = {}
         for g, i in found.items():
             try:
                 col = self.data["data/expression"][:, i]
-                check = self.meta["meta/samples/geo_accession"][i].decode()
-            except (OSError, http.client.HTTPException, ValueError) as e:
-                raise RequestFailed(f"reading column {i} ({g}): {e}") from None
-            if check != g or col.shape != (len(self.genes),):
+                check = self.data["meta/samples/geo_accession"][i].decode()
+            except self._errors as e:
+                raise RequestFailed(f"reading column {i} ({g}): {type(e).__name__}: {e}") from None
+            if check != g or col.shape != (len(self.genes),) or not np.issubdtype(col.dtype, np.unsignedinteger):
                 raise RequestFailed(f"column {i} is not {g}")
-            out[g] = np.asarray(col, dtype=np.uint32)
+            out[g] = col
         return out
 
     def field(self, gsm, name):
@@ -531,6 +629,9 @@ cases = [
     ("wrong species echoed", dict(body=b'{"samples": [], "series_count": 0, "species": "mouse"}')),
     ("duplicate GSM", dict(body=b'{"samples": ["GSM1","GSM1"], "series_count": 1, "species": "human"}')),
     ("hits without series", dict(body=b'{"samples": ["GSM1"], "series_count": 0, "species": "human"}')),
+    ("series_count is a bool", dict(body=b'{"samples": [], "series_count": false, "species": "human"}')),
+    ("negative series_count", dict(body=b'{"samples": [], "series_count": -1, "species": "human"}')),
+    ("non-ASCII digits in a GSM", dict(body=b'{"samples": ["GSM\\uff11\\uff12"], "series_count": 1, "species": "human"}')),
     ("short body", dict(body=b'{"samples": [], "series_count": 0, "species": "human"}', headers={"Content-Length": "999"})),
     ("HTTP 206", dict(body=b'{"samples": [], "series_count": 0, "species": "human"}', status=206)),
     ("HTTP 500", dict(body=b"", exc=urllib.error.HTTPError("u", 500, "x", {}, None))),
@@ -544,13 +645,17 @@ for name, kw in cases:
     except archs4.RequestFailed:
         pass
 stub(b'{"samples": [], "series_count": 0, "species": "human"}')
-if archs4.search("x", "human") != ([], 0):
+r = archs4.search("x", "human")
+if r[0] != [] or type(r[1]) is not int or r[1] != 0:
     fail("a well-formed empty answer was not returned as ([], 0)")
-stub(b'{"versionfiles": [{"species": "human"}]}')
-try:
-    archs4.versions(); fail("a version row missing fields was accepted")
-except archs4.RequestFailed:
-    pass
+for bad in (b'{"versionfiles": [{"species": "human"}]}',
+            b'{"versionfiles": [{"species": "human", "data_level": "gene", "version_major": "2", "version_minor": "5", '
+            b'"checksum": "x", "timestamp": "t", "samples": 1, "file_size": null}]}'):
+    stub(bad)
+    try:
+        archs4.versions(); fail("a malformed version row was accepted")
+    except archs4.RequestFailed:
+        pass
 try:
     archs4.search("liver", "zebrafish"); fail("an unsupported species was sent")
 except ValueError:
@@ -568,7 +673,8 @@ ok("version list: human gene 2.5 is 47,865,298,452 bytes, 888,821 samples")
 gsms, n = archs4.search("liver", "human")
 if not gsms or n < 1 or "GSM1076108" not in gsms:
     fail("search 'liver' should list GSM1076108 (liver sinusoidal endothelial cells)")
-if archs4.search("zzqqx-no-such-term", "human") != ([], 0):
+r = archs4.search("zzqqx-no-such-term", "human")
+if r[0] != [] or type(r[1]) is not int or r[1] != 0:
     fail("a nonsense term should give ([], 0)")
 ok(f"search: 'liver' -> {len(gsms)} samples in {n} series, including GSM1076108")
 
@@ -576,8 +682,10 @@ ok(f"search: 'liver' -> {len(gsms)} samples in {n} series, including GSM1076108"
 try:
     archs4.Matrix(dict(archs4.HUMAN_V26, etag='"0-0"'))
     fail("a file with the wrong ETag was opened")
-except archs4.RequestFailed:
-    ok("a file that is not the pinned one is refused")
+except archs4.NotPinned as e:
+    if "ETag" not in str(e):
+        fail(f"wrong-ETag refusal for another reason: {e}")
+    ok("a file that is not the pinned one is refused (ETag mismatch)")
 
 # --- live: the pinned 2.6 file, two samples ---
 m = archs4.Matrix()
@@ -589,9 +697,10 @@ found, missing = m.locate(["GSM1076108", "GSM1206234", "GSM99999999"])
 if found != {"GSM1076108": 147, "GSM1206234": 3636} or missing != ["GSM99999999"]:
     fail(f"locate gave {found} / {missing}")
 try:
-    m.counts(["GSM99999999"]); fail("counts() accepted a GSM not in the release")
-except KeyError:
-    pass
+    m.counts(iter(["GSM1076108", "GSM99999999"])); fail("counts() dropped a GSM not in the release")
+except archs4.NotInRelease as e:
+    if e.missing != ["GSM99999999"]:
+        fail(f"NotInRelease listed {e.missing}")
 ok("2.6 axes: 67,186 genes x 922,906 samples; GSM1076108 -> column 147, GSM1206234 -> 3636")
 cols = m.counts(["GSM1076108", "GSM1206234"])
 lsec, uhrr = cols["GSM1076108"], cols["GSM1206234"]
