@@ -55,12 +55,15 @@ Save this as `rnacentral.py`. It uses only the standard library.
   RNAcentral's two JSON not-found replies (`{"detail": "Not found."}` or
   `{"detail": "No Rna matches the given query."}`). An HTML page, a non-JSON reply, a missing
   field or a network error raises `RNAcentralError`.
-- **Identity.** Every record must name the id that was asked for; the sequence must match its
-  length and md5.
+- **Identity.** Every record must name the id that was asked for, and the sequence must match
+  its length and the md5 computed from it. A URS stands for one sequence, so pass the md5 you
+  expect (`rna(urs, md5=...)`) to pin it; the species view must carry its parent's sequence.
+- **Search.** `hitCount` must agree with the entries returned.
 - **Paging.** Cross-references are paged to the reported `count`; a repeated or foreign
   record, a count that changes mid-way, or a short total raises.
-- **Downloads.** Mapping files must arrive whole (`Content-Length`), parse row by row, then
-  go to a temporary file renamed into place. A cached copy is reused only if its size,
+- **Downloads.** Mapping files must arrive whole (`Content-Length`), parse row by row (every
+  field present, RNA type included), and be read within one release (checked before and after),
+  then go to a temporary file renamed into place. A cached copy is reused only if its size,
   sha256, URL and release match and it still parses.
 
 ```python
@@ -102,13 +105,17 @@ def _open(url, accept="application/json", tries=4, not_found_ok=False):
                 return r.read(), r.headers
         except urllib.error.HTTPError as e:
             if e.code == 404:
+                body = None
                 try:
-                    detail = json.loads(e.read().decode("utf-8")).get("detail")
-                except (ValueError, AttributeError, OSError, http.client.HTTPException):
-                    detail = None
-                if not_found_ok and detail in NOT_FOUND_DETAILS:
+                    if (e.headers.get("Content-Type") or "").startswith("application/json"):
+                        body = json.loads(e.read().decode("utf-8"))
+                except (ValueError, OSError, http.client.HTTPException):
+                    body = None
+                detail = body.get("detail") if isinstance(body, dict) else None
+                if (not_found_ok and isinstance(body, dict) and set(body) == {"detail"}
+                        and isinstance(detail, str) and detail in NOT_FOUND_DETAILS):
                     raise NotFound(f"{url}: {detail}") from None
-                raise RNAcentralError(f"{url}: HTTP 404 ({detail or 'not the documented reply'})") from None
+                raise RNAcentralError(f"{url}: HTTP 404, not the documented not-found reply") from None
             if e.code != 429 and e.code < 500:
                 raise RNAcentralError(f"{url}: HTTP {e.code}") from None
             last = f"HTTP {e.code}"
@@ -139,8 +146,15 @@ def _need(d, key, kind, where):
     return v
 
 
-def rna(urs):
-    """One unique sequence (all species). Checks the id and the sequence's md5."""
+def _md5(seq):
+    """RNAcentral's md5: of the sequence written with T instead of U."""
+    return hashlib.md5(seq.replace("U", "T").encode()).hexdigest()
+
+
+def rna(urs, md5=None):
+    """One unique sequence (all species). Checks the id, and the md5 computed from the
+    returned sequence against the reply's md5 and against `md5` if you pass the one you
+    expect. A URS stands for one sequence, so the expected md5 is what pins its identity."""
     if not isinstance(urs, str) or not URS.fullmatch(urs):
         raise ValueError(f"not an RNAcentral URS id: {urs!r}")
     d = get_json(f"{API}/rna/{urs}", not_found_ok=True)
@@ -149,23 +163,30 @@ def rna(urs):
     seq = _need(d, "sequence", str, urs)
     if _need(d, "length", int, urs) != len(seq):
         raise RNAcentralError(f"{urs}: length {d['length']} != {len(seq)} bases")
-    if hashlib.md5(seq.replace("U", "T").encode()).hexdigest() != _need(d, "md5", str, urs):
+    got = _md5(seq)
+    if got != _need(d, "md5", str, urs):
         raise RNAcentralError(f"{urs}: sequence does not match its md5")
+    if md5 is not None and got != md5:
+        raise RNAcentralError(f"{urs}: sequence md5 {got} is not the expected {md5}")
     _need(d, "is_active", bool, urs)
     return d
 
 
-def rna_in_species(urs_taxid):
-    """The species-specific view (URS..._taxid): description, genes, databases."""
+def rna_in_species(urs_taxid, md5=None):
+    """The species-specific view (URS..._taxid): description, genes, databases. Fetches the
+    parent URS too and requires the species view to carry the same sequence."""
     m = URS_TAXID.fullmatch(urs_taxid) if isinstance(urs_taxid, str) else None
     if not m:
         raise ValueError(f"not a URS_taxid id: {urs_taxid!r}")
+    parent = rna(m.group(1), md5)
     d = get_json(f"{API}/rna/{urs_taxid}", not_found_ok=True)
     if d.get("rnacentral_id") != urs_taxid or d.get("taxid") != int(m.group(2)):
         raise RNAcentralError(f"asked for {urs_taxid}, got {d.get('rnacentral_id')!r} taxid {d.get('taxid')!r}")
     seq = _need(d, "sequence", str, urs_taxid)
     if _need(d, "length", int, urs_taxid) != len(seq):
         raise RNAcentralError(f"{urs_taxid}: length does not match the sequence")
+    if seq != parent["sequence"]:
+        raise RNAcentralError(f"{urs_taxid}: sequence differs from its parent {m.group(1)}")
     _need(d, "description", str, urs_taxid)
     return d
 
@@ -193,6 +214,8 @@ def xrefs(urs, taxid=None, page_size=100):
             acc = r.get("accession") if isinstance(r, dict) else None
             if not isinstance(acc, dict) or not isinstance(acc.get("id"), str) or r.get("upi") != urs:
                 raise RNAcentralError(f"{urs}: malformed or foreign xref {r!r:.120}")
+            if type(r.get("taxid")) is not int:
+                raise RNAcentralError(f"{urs}: xref {acc['id']} has no integer taxid")
             key = (r.get("database"), acc["id"])
             if key in seen:
                 raise RNAcentralError(f"{urs}: repeated xref {key}")
@@ -218,6 +241,9 @@ def search(query, size=20):
     entries = d.get("entries")
     if not isinstance(entries, list):
         raise RNAcentralError("search: 'entries' is not a list")
+    if hits < 0 or len(entries) > min(hits, size) or (hits > 0 and not entries) \
+            or (hits <= size and len(entries) != hits):
+        raise RNAcentralError(f"search: hitCount {hits} disagrees with {len(entries)} entries")
     seqs, other = [], []
     for e in entries:
         if not isinstance(e, dict) or not isinstance(e.get("id"), str):
@@ -242,7 +268,7 @@ def _parse_mapping(raw, db):
         if line == "":
             continue
         f = line.split("\t")
-        if len(f) != 6 or not URS.fullmatch(f[0]) or f[1] != db.upper() or not f[3].isdigit() or not f[2]:
+        if len(f) != 6 or not URS.fullmatch(f[0]) or f[1] != db.upper() or not f[3].isdigit() or not f[2] or not f[4]:
             raise RNAcentralError(f"{db}.tsv line {n}: unexpected row {line[:120]!r}")
         rows.append({"urs": f[0], "database": f[1], "external_id": f[2],
                      "taxid": int(f[3]), "rna_type": f[4], "gene": f[5]})
@@ -275,6 +301,8 @@ def mapping(db, cache=".rnacentral"):
     if want is None or int(want) != len(raw):
         raise RNAcentralError(f"{url}: got {len(raw)} bytes, Content-Length {want}")
     rows = _parse_mapping(raw, db)  # refuse to cache a file that does not parse
+    if release()[0] != rel:
+        raise RNAcentralError(f"{db}.tsv: the release changed during the download; run again")
     for target, data in ((path, raw), (side, json.dumps({"url": url, "release": rel, "size": len(raw),
                           "sha256": hashlib.sha256(raw).hexdigest(),
                           "last_modified": headers.get("Last-Modified")}).encode())):
@@ -294,7 +322,7 @@ def mapping(db, cache=".rnacentral"):
 ```python
 from rnacentral import rna, rna_in_species
 
-d = rna("URS000075A546")
+d = rna("URS000075A546", md5="08036e5a2a91e75299436501f4182050")
 print(d["rna_type"], d["length"], d["md5"], "active" if d["is_active"] else "inactive")
 print(d["distinct_organisms"])
 
@@ -461,13 +489,17 @@ def _open(url, accept="application/json", tries=4, not_found_ok=False):
                 return r.read(), r.headers
         except urllib.error.HTTPError as e:
             if e.code == 404:
+                body = None
                 try:
-                    detail = json.loads(e.read().decode("utf-8")).get("detail")
-                except (ValueError, AttributeError, OSError, http.client.HTTPException):
-                    detail = None
-                if not_found_ok and detail in NOT_FOUND_DETAILS:
+                    if (e.headers.get("Content-Type") or "").startswith("application/json"):
+                        body = json.loads(e.read().decode("utf-8"))
+                except (ValueError, OSError, http.client.HTTPException):
+                    body = None
+                detail = body.get("detail") if isinstance(body, dict) else None
+                if (not_found_ok and isinstance(body, dict) and set(body) == {"detail"}
+                        and isinstance(detail, str) and detail in NOT_FOUND_DETAILS):
                     raise NotFound(f"{url}: {detail}") from None
-                raise RNAcentralError(f"{url}: HTTP 404 ({detail or 'not the documented reply'})") from None
+                raise RNAcentralError(f"{url}: HTTP 404, not the documented not-found reply") from None
             if e.code != 429 and e.code < 500:
                 raise RNAcentralError(f"{url}: HTTP {e.code}") from None
             last = f"HTTP {e.code}"
@@ -498,8 +530,15 @@ def _need(d, key, kind, where):
     return v
 
 
-def rna(urs):
-    """One unique sequence (all species). Checks the id and the sequence's md5."""
+def _md5(seq):
+    """RNAcentral's md5: of the sequence written with T instead of U."""
+    return hashlib.md5(seq.replace("U", "T").encode()).hexdigest()
+
+
+def rna(urs, md5=None):
+    """One unique sequence (all species). Checks the id, and the md5 computed from the
+    returned sequence against the reply's md5 and against `md5` if you pass the one you
+    expect. A URS stands for one sequence, so the expected md5 is what pins its identity."""
     if not isinstance(urs, str) or not URS.fullmatch(urs):
         raise ValueError(f"not an RNAcentral URS id: {urs!r}")
     d = get_json(f"{API}/rna/{urs}", not_found_ok=True)
@@ -508,23 +547,30 @@ def rna(urs):
     seq = _need(d, "sequence", str, urs)
     if _need(d, "length", int, urs) != len(seq):
         raise RNAcentralError(f"{urs}: length {d['length']} != {len(seq)} bases")
-    if hashlib.md5(seq.replace("U", "T").encode()).hexdigest() != _need(d, "md5", str, urs):
+    got = _md5(seq)
+    if got != _need(d, "md5", str, urs):
         raise RNAcentralError(f"{urs}: sequence does not match its md5")
+    if md5 is not None and got != md5:
+        raise RNAcentralError(f"{urs}: sequence md5 {got} is not the expected {md5}")
     _need(d, "is_active", bool, urs)
     return d
 
 
-def rna_in_species(urs_taxid):
-    """The species-specific view (URS..._taxid): description, genes, databases."""
+def rna_in_species(urs_taxid, md5=None):
+    """The species-specific view (URS..._taxid): description, genes, databases. Fetches the
+    parent URS too and requires the species view to carry the same sequence."""
     m = URS_TAXID.fullmatch(urs_taxid) if isinstance(urs_taxid, str) else None
     if not m:
         raise ValueError(f"not a URS_taxid id: {urs_taxid!r}")
+    parent = rna(m.group(1), md5)
     d = get_json(f"{API}/rna/{urs_taxid}", not_found_ok=True)
     if d.get("rnacentral_id") != urs_taxid or d.get("taxid") != int(m.group(2)):
         raise RNAcentralError(f"asked for {urs_taxid}, got {d.get('rnacentral_id')!r} taxid {d.get('taxid')!r}")
     seq = _need(d, "sequence", str, urs_taxid)
     if _need(d, "length", int, urs_taxid) != len(seq):
         raise RNAcentralError(f"{urs_taxid}: length does not match the sequence")
+    if seq != parent["sequence"]:
+        raise RNAcentralError(f"{urs_taxid}: sequence differs from its parent {m.group(1)}")
     _need(d, "description", str, urs_taxid)
     return d
 
@@ -552,6 +598,8 @@ def xrefs(urs, taxid=None, page_size=100):
             acc = r.get("accession") if isinstance(r, dict) else None
             if not isinstance(acc, dict) or not isinstance(acc.get("id"), str) or r.get("upi") != urs:
                 raise RNAcentralError(f"{urs}: malformed or foreign xref {r!r:.120}")
+            if type(r.get("taxid")) is not int:
+                raise RNAcentralError(f"{urs}: xref {acc['id']} has no integer taxid")
             key = (r.get("database"), acc["id"])
             if key in seen:
                 raise RNAcentralError(f"{urs}: repeated xref {key}")
@@ -577,6 +625,9 @@ def search(query, size=20):
     entries = d.get("entries")
     if not isinstance(entries, list):
         raise RNAcentralError("search: 'entries' is not a list")
+    if hits < 0 or len(entries) > min(hits, size) or (hits > 0 and not entries) \
+            or (hits <= size and len(entries) != hits):
+        raise RNAcentralError(f"search: hitCount {hits} disagrees with {len(entries)} entries")
     seqs, other = [], []
     for e in entries:
         if not isinstance(e, dict) or not isinstance(e.get("id"), str):
@@ -601,7 +652,7 @@ def _parse_mapping(raw, db):
         if line == "":
             continue
         f = line.split("\t")
-        if len(f) != 6 or not URS.fullmatch(f[0]) or f[1] != db.upper() or not f[3].isdigit() or not f[2]:
+        if len(f) != 6 or not URS.fullmatch(f[0]) or f[1] != db.upper() or not f[3].isdigit() or not f[2] or not f[4]:
             raise RNAcentralError(f"{db}.tsv line {n}: unexpected row {line[:120]!r}")
         rows.append({"urs": f[0], "database": f[1], "external_id": f[2],
                      "taxid": int(f[3]), "rna_type": f[4], "gene": f[5]})
@@ -634,6 +685,8 @@ def mapping(db, cache=".rnacentral"):
     if want is None or int(want) != len(raw):
         raise RNAcentralError(f"{url}: got {len(raw)} bytes, Content-Length {want}")
     rows = _parse_mapping(raw, db)  # refuse to cache a file that does not parse
+    if release()[0] != rel:
+        raise RNAcentralError(f"{db}.tsv: the release changed during the download; run again")
     for target, data in ((path, raw), (side, json.dumps({"url": url, "release": rel, "size": len(raw),
                           "sha256": hashlib.sha256(raw).hexdigest(),
                           "last_modified": headers.get("Last-Modified")}).encode())):
@@ -657,11 +710,11 @@ ok = lambda m: print("ok  ", m)
 rel, date = r.release()
 if rel < 28 or len(date) != 10: raise SystemExit(f"release {rel} {date}")
 ok(f"release {rel} ({date})")
-d = r.rna("URS000075A546")
+d = r.rna("URS000075A546", md5="08036e5a2a91e75299436501f4182050")
 if (d["rna_type"], d["length"], d["md5"], d["is_active"]) != ("pre_miRNA", 180, "08036e5a2a91e75299436501f4182050", True):
     raise SystemExit(f"record changed: {d['rna_type']} {d['length']} {d['md5']}")
 ok("URS000075A546: pre_miRNA, 180 nt, md5 matches")
-s = r.rna_in_species("URS000075A546_9606")
+s = r.rna_in_species("URS000075A546_9606", md5="08036e5a2a91e75299436501f4182050")
 genes = {g.split(".")[0] for g in s["genes"]}
 if s["taxid"] != 9606 or not {"ENSG00000264462", "ENSG00000275708"} <= genes:
     raise SystemExit(f"species view: {s['taxid']} {genes}")
@@ -694,19 +747,22 @@ ok("malformed ids refused before any request")
 
 # live: search
 hits, seqs, other = r.search("MI0016048")
-if ("URS000075A546_9606" not in [e["id"] for e in seqs] or not other
-        or not all(r.URS_TAXID.fullmatch(e["id"]) for e in seqs)
-        or any(r.URS_TAXID.fullmatch(e["id"]) for e in other)):
+if ([e["id"] for e in seqs] != ["URS000075A546_9606"]
+        or sorted(e["id"] for e in other) != ["RNACG40922512349.1", "RNACG91566487790.3"]):
     raise SystemExit(f"search: {hits} {seqs} {other}")
-if r.search("zzqqxxnotathing")[0] != 0:
-    raise SystemExit("empty search did not return hitCount 0")
+if r.search("zzqqxxnotathing") != (0, [], []):
+    raise SystemExit("empty search did not return hitCount 0 and no entries")
 ok("search finds the hairpin and separates gene records")
 
 # live: mapping file and its cache
 rows = r.mapping("mirbase")
 by_id = {x["external_id"]: x for x in rows}
-if (by_id["MI0016048"]["urs"], by_id["MI0000077"]["urs"], by_id["MI0000077"]["gene"]) != ("URS000075A546", "URS00000AF93C", "hsa-mir-21"):
-    raise SystemExit("mapping rows changed")
+want = {"MI0016048": ("URS000075A546", 9606, "pre_miRNA", "hsa-mir-3648-1"),
+        "MI0000077": ("URS00000AF93C", 9606, "pre_miRNA", "hsa-mir-21")}
+for mi, w in want.items():
+    x = by_id[mi]
+    if (x["urs"], x["taxid"], x["rna_type"], x["gene"]) != w:
+        raise SystemExit(f"mapping row {mi} changed: {x}")
 if len(rows) < 50000 or any(x["database"] != "MIRBASE" or x["gene"].endswith("\r") for x in rows):
     raise SystemExit("mapping table malformed")
 ok(f"mirbase.tsv: {len(rows)} rows, MI0016048 -> URS000075A546")
@@ -745,8 +801,8 @@ def with_replies(replies, fn):
     finally:
         urllib.request.urlopen = real
 
-def err404(body):
-    return urllib.error.HTTPError("u", 404, "nf", {}, io.BytesIO(body))
+def err404(body, ctype="application/json"):
+    return urllib.error.HTTPError("u", 404, "nf", {"Content-Type": ctype}, io.BytesIO(body))
 
 good = {"rnacentral_id": "URS000075A546", "sequence": "ACGU", "length": 4,
         "md5": hashlib.md5(b"ACGT").hexdigest(), "is_active": True}
@@ -758,7 +814,14 @@ cases = [
     ("wrong id", [Resp(json.dumps(dict(good, rnacentral_id="URS00000AF93C")).encode())], lambda: r.rna("URS000075A546"), r.RNAcentralError),
     ("md5 mismatch", [Resp(json.dumps(dict(good, md5="0" * 32)).encode())], lambda: r.rna("URS000075A546"), r.RNAcentralError),
     ("length mismatch", [Resp(json.dumps(dict(good, length=5)).encode())], lambda: r.rna("URS000075A546"), r.RNAcentralError),
-    ("species taxid mismatch", [Resp(json.dumps({"rnacentral_id": "URS000075A546_9606", "taxid": 10090, "sequence": "A", "length": 1, "description": "x"}).encode())],
+    ("other sequence, own md5", [Resp(json.dumps(dict(good, sequence="CCCC", md5=hashlib.md5(b"CCCC").hexdigest())).encode())],
+     lambda: r.rna("URS000075A546", md5=good["md5"]), r.RNAcentralError),
+    ("species sequence differs", [Resp(json.dumps(good).encode()), Resp(json.dumps({"rnacentral_id": "URS000075A546_9606", "taxid": 9606, "sequence": "CCCC", "length": 4, "description": "x"}).encode())],
+     lambda: r.rna_in_species("URS000075A546_9606"), r.RNAcentralError),
+    ("HTML 404 with the not-found text", [err404(b'{"detail": "Not found."}', "text/html")], lambda: r.rna("URS000075A546"), r.RNAcentralError),
+    ("not-found plus another field", [err404(b'{"detail": "Not found.", "error": "upstream"}')], lambda: r.rna("URS000075A546"), r.RNAcentralError),
+    ("non-string detail", [err404(b'{"detail": []}')], lambda: r.rna("URS000075A546"), r.RNAcentralError),
+    ("species taxid mismatch", [Resp(json.dumps(good).encode()), Resp(json.dumps({"rnacentral_id": "URS000075A546_9606", "taxid": 10090, "sequence": "ACGU", "length": 4, "description": "x"}).encode())],
      lambda: r.rna_in_species("URS000075A546_9606"), r.RNAcentralError),
 ]
 x1 = {"upi": "URS000075A546", "database": "HGNC", "taxid": 9606, "accession": {"id": "HGNC:1"}}
@@ -766,6 +829,10 @@ x2 = dict(x1, accession={"id": "HGNC:2"})
 nxt = r.API + "/rna/URS000075A546/xrefs?page=2"
 page = lambda c, res, n=None: Resp(json.dumps({"count": c, "next": n, "results": res}).encode())
 cases += [
+    ("xref without taxid", [page(1, [{k: v for k, v in x1.items() if k != "taxid"}])], lambda: r.xrefs("URS000075A546", taxid=9606), r.RNAcentralError),
+    ("xref with string taxid", [page(1, [dict(x1, taxid="9606")])], lambda: r.xrefs("URS000075A546", taxid=9606), r.RNAcentralError),
+    ("search hitCount without entries", [Resp(b'{"hitCount": 4, "entries": []}')], lambda: r.search("x"), r.RNAcentralError),
+    ("search hits on a zero count", [Resp(b'{"hitCount": 0, "entries": [{"id": "URS000075A546_9606"}]}')], lambda: r.search("x"), r.RNAcentralError),
     ("short xrefs", [page(2, [x1])], lambda: r.xrefs("URS000075A546"), r.RNAcentralError),
     ("repeated xref", [page(2, [x1], nxt), page(2, [x1])], lambda: r.xrefs("URS000075A546"), r.RNAcentralError),
     ("count changed", [page(2, [x1], nxt), page(3, [x2])], lambda: r.xrefs("URS000075A546"), r.RNAcentralError),
@@ -782,6 +849,9 @@ cases += [
     ("bad mapping row", [notes, Resp(row + b"oops\r\n", "text/plain", length=len(row) + 6)], lambda: r.mapping("mirbase"), r.RNAcentralError),
     ("wrong database column", [notes, Resp(row.replace(b"MIRBASE", b"RFAM"), "text/plain", length=len(row) - 3)], lambda: r.mapping("mirbase"), r.RNAcentralError),
     ("no release line", [Resp(b"hello\n", "text/plain")], lambda: r.mapping("mirbase"), r.RNAcentralError),
+    ("empty RNA type", [notes, Resp(row.replace(b"pre_miRNA", b""), "text/plain", length=len(row) - 9)], lambda: r.mapping("mirbase"), r.RNAcentralError),
+    ("release changed mid-download", [notes, Resp(row, "text/plain", length=len(row)), Resp(b"RNAcentral Release 29, 01/01/2027\n", "text/plain")],
+     lambda: r.mapping("mirbase"), r.RNAcentralError),
 ]
 for name, replies, fn, exc in cases:
     try:
@@ -793,6 +863,10 @@ for name, replies, fn, exc in cases:
 if os.path.isdir(".rnacentral") and os.listdir(".rnacentral"):
     raise SystemExit("a refused download left files in the cache")
 ok(f"{len(cases)} stubbed failures raise RNAcentralError, none read as NotFound")
+two = with_replies([page(2, [x1], nxt), page(2, [x2])], lambda: r.xrefs("URS000075A546"))
+if [x["accession"]["id"] for x in two] != ["HGNC:1", "HGNC:2"]:
+    raise SystemExit(f"two-page xrefs not followed: {two}")
+ok("a two-page cross-reference reply is followed to the end")
 print("all checks passed")
 CHECK
 python3 -B check.py
@@ -810,7 +884,8 @@ ok   malformed ids refused before any request
 ok   search finds the hairpin and separates gene records
 ok   mirbase.tsv: 87467 rows, MI0016048 -> URS000075A546
 ok   a corrupted cache is fetched again
-ok   19 stubbed failures raise RNAcentralError, none read as NotFound
+ok   30 stubbed failures raise RNAcentralError, none read as NotFound
+ok   a two-page cross-reference reply is followed to the end
 all checks passed
 ```
 
