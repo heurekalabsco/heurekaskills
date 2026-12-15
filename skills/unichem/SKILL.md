@@ -75,7 +75,8 @@ What it adds next to the registry's chemistry skills:
   `SA` marks a standard key) before asking.
 - **The key and its InChI are checked against each other.** The helper can't recompute an InChIKey
   without an InChI library, so after the key lookup it asks UniChem again with the reply's InChI
-  and requires the same UCI and key back. Each exact lookup is therefore two requests.
+  and requires the same UCI and key back; if UniChem then says the InChI is not found, that is
+  an error ("replies disagree"), not NotFound. Each exact lookup is therefore two requests.
 - **The service fails intermittently.** During the build, several requests got an HTTP 500 with
   an HTML error page, or an empty body, and the same request succeeded seconds later. The
   helper retries 5xx, empty and non-JSON replies four times, then raises; it never turns a failure
@@ -286,7 +287,10 @@ def by_inchikey(key, known=None):
     inchi = c["inchi"]["inchi"]
     # The key and the InChI sit in one record, but nothing here can recompute a key from an InChI.
     # Ask UniChem the other way: the InChI must come back as the same UCI and key.
-    back = _one(_compounds({"type": "inchi", "compound": inchi}), key)
+    try:
+        back = _one(_compounds({"type": "inchi", "compound": inchi}), key)
+    except NotFound:
+        raise UniChemError(f"UniChem replies disagree: {key} was found, its own InChI was not") from None
     if back["uci"] != c["uci"] or back["inchi"]["inchi"] != inchi:
         raise UniChemError(f"the InChI in the reply for {key} does not map back to it")
     return {"uci": c["uci"], "inchikey": key, "inchi": inchi,
@@ -596,7 +600,7 @@ damaged cache) and checks each is refused with its reason, and that a good file 
 The live part checks durable facts: the aspirin and L-alanine ids above, that CHEMBL66693 carries
 D-alanine's key and comes back from L-alanine's connectivity search as not exact, an unused key is
 NotFound, and CHEMBL165 maps to CHEBI:45713 in the Rhea file. The checks use explicit tests, not
-`assert`, so they also run under `python3 -O`. On 2026-12-15 each of 55 single-check mutations of
+`assert`, so they also run under `python3 -O`. On 2026-12-15 each of 56 single-check mutations of
 the helper (every guard listed in the dev harness, including the UCI type check and the InChI
 round trip) was applied in turn, and the stubbed part failed every time.
 
@@ -775,7 +779,10 @@ def by_inchikey(key, known=None):
     inchi = c["inchi"]["inchi"]
     # The key and the InChI sit in one record, but nothing here can recompute a key from an InChI.
     # Ask UniChem the other way: the InChI must come back as the same UCI and key.
-    back = _one(_compounds({"type": "inchi", "compound": inchi}), key)
+    try:
+        back = _one(_compounds({"type": "inchi", "compound": inchi}), key)
+    except NotFound:
+        raise UniChemError(f"UniChem replies disagree: {key} was found, its own InChI was not") from None
     if back["uci"] != c["uci"] or back["inchi"]["inchi"] != inchi:
         raise UniChemError(f"the InChI in the reply for {key} does not map back to it")
     return {"uci": c["uci"], "inchikey": key, "inchi": inchi,
@@ -1133,6 +1140,11 @@ def _stubs():
     back = comp(); back["compounds"][0]["uci"] = 5
     use(Resp(comp()), Resp(back))
     raises(u.UniChemError, u.by_inchikey, ASPIRIN, dict(KNOWN), text="does not map back"); ok("an InChI that maps to another UCI is refused")
+    use(Resp(comp()), Resp({"compounds": [], "response": "Not found"}))
+    raises(u.UniChemError, u.by_inchikey, ASPIRIN, dict(KNOWN), text="replies disagree")
+    use(Resp(comp()), Resp({"compounds": [], "response": "Not found"}))
+    raises(u.UniChemError, u.connectivity, ASPIRIN, dict(KNOWN), text="replies disagree")
+    ok("a key that is found while its own InChI is not is an error, not NotFound")
     use(Resp(comp()), Resp(comp(key=D_ALA)))
     raises(u.UniChemError, u.by_inchikey, ASPIRIN, dict(KNOWN), text="reply is for"); ok("an InChI that maps to another key is refused")
     use(Resp(comp(key="BSYNRYMUTXBXSQ-UHFFFAOYSA-M")))
