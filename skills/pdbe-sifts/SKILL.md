@@ -78,7 +78,9 @@ The traps, each checked on 2026-12-14:
 - **Author numbers are not a coordinate system.** Antibody chains use Kabat-style numbering
   with insertion codes and gaps: in `1IGT` chain B, author residue 52 is label 52 and author
   52A is label 53. The constant-region segment runs over 326 label residues but from author
-  114 to author 474. Only label numbering can be interpolated across a segment.
+  114 to author 474. Do not count along a segment in either numbering: an insertion and a
+  deletion inside one range leave its lengths equal and shift every residue after them. Read
+  each residue's own mapping with `residues()`.
 - **Unobserved residues have no author number but can still map.** A segment end can carry
   `author_residue_number: null` (both ends of `1TUP` chains B and C, the end of chain A), and
   the chain table leaves `PDB_BEG` or `PDB_END` empty. Label residue 1 of `1TUP` chain D is
@@ -207,7 +209,7 @@ def _end(d, where):
     if (type(idx) is not int or idx < 1 or (num is not None and type(num) is not int)
             or (ins not in (None, "") and not (isinstance(ins, str) and len(ins) == 1))):
         raise PDBeError(f"{where}: bad segment end {d}")
-    return idx, num, ins or ""
+    return idx, num, (ins or "").strip()  # a blank code means no insertion code
 
 
 def segments(pid):
@@ -290,6 +292,8 @@ def residues(pid):
         label, auth_chains = ent.get("entityId"), set()  # entityId is the LABEL chain
         for res in ent.iter(NS + "residue"):
             refs = res.findall(NS + "crossRefDb")
+            if any(not c.get("dbSource") for c in refs):
+                raise PDBeError(f"{url}: a cross-reference without dbSource in chain {label}: {res.attrib}")
             pdb = [c for c in refs if c.get("dbSource") == "PDB"]
             unp = [c for c in refs if c.get("dbSource") == "UniProt"]
             if (not label or res.get("dbCoordSys") != "PDBe" or len(pdb) != 1 or len(unp) > 1
@@ -327,6 +331,7 @@ def by_label(rows, struct_asym_id, label_seq_id):
 
 def author_to_uniprot(rows, auth_asym_id, auth_seq_id, ins_code=""):
     """The residues() row for an AUTHOR chain, number and insertion code, or None."""
+    ins_code = (ins_code or "").strip()  # a blank code means no insertion code
     hits = [r for r in rows if r["auth_asym_id"] == auth_asym_id
             and r["auth_seq_id"] == auth_seq_id and r["ins_code"] == ins_code]
     if len(hits) > 1:
@@ -388,13 +393,15 @@ def download_chain_table(dest="pdb_chain_uniprot.tsv.gz"):
 def _row(line, where):
     p = line.rstrip("\r\n").split("\t")
     if (len(p) != 9 or not re.fullmatch(r"[1-9][a-z0-9]{3}", p[0]) or not p[1] or not p[2]
-            or not all(re.fullmatch(r"-?\d+", p[i]) for i in (3, 4, 7, 8))
+            or not all(re.fullmatch(r"[1-9]\d*", p[i]) for i in (3, 4, 7, 8))
+            or int(p[3]) > int(p[4])
             or not all(re.fullmatch(r"(-?\d+[A-Za-z]?)?", p[i]) for i in (5, 6))):
         raise PDBeError(f"{where}: bad row {line!r}")
     return {"pdb_id": p[0], "auth_asym_id": p[1], "accession": p[2],
             "label_seq_start": int(p[3]), "label_seq_end": int(p[4]),
             "auth_start": p[5], "auth_end": p[6],  # author number + insertion code, '' if unobserved
-            "unp_start": int(p[7]), "unp_end": int(p[8])}
+            "unp_start": int(p[7]), "unp_end": int(p[8]),
+            "unp_reversed": int(p[7]) > int(p[8])}  # SIFTS lists a few UniProt ranges backwards
 
 
 def chain_table(path="pdb_chain_uniprot.tsv.gz"):
@@ -413,9 +420,10 @@ def chain_table(path="pdb_chain_uniprot.tsv.gz"):
 def chains_covering(accession, position, path="pdb_chain_uniprot.tsv.gz"):
     """Chain-table rows for this accession whose UniProt range contains position.
 
-    Each row names a chain to map with residues(); its range does not locate the residue."""
-    return [r for r in chain_table(path)
-            if r["accession"] == accession and r["unp_start"] <= position <= r["unp_end"]]
+    Each row names a chain to map with residues(); its range does not locate the residue.
+    A backwards range (unp_reversed) is read between its two ends."""
+    return [r for r in chain_table(path) if r["accession"] == accession
+            and min(r["unp_start"], r["unp_end"]) <= position <= max(r["unp_start"], r["unp_end"])]
 PY
 fi
 ```
@@ -512,8 +520,10 @@ SIFTS publishes its mappings as files every week, alongside the PDB release:
   chain. The first line states the release, e.g.
   `# 2026/12/06 - 23:05 | PDB: 49.26 | UniProt: 2026.04`. Lines end in CRLF, so split on
   line breaks rather than on `\n` alone. A chain can have several rows (24,307 chains did in
-  that release: chimeras and split segments), so never index the table by entry and chain
-  alone. **The table gives ranges, not residues**: use it to find chains, and `residues()` to
+  that release), so never index the table by entry and chain
+  alone. 92 rows list a UniProt range backwards (`1CU1` chain A, P26663 1678 to 1657); the
+  helper keeps them, marks them `unp_reversed`, and reads them between their two ends. **The
+  table gives ranges, not residues**: use it to find chains, and `residues()` to
   map any single residue.
 - **`xml/{pdb_id}.xml.gz`**: one file per entry with every residue in every numbering, the
   source `residues()` reads. `split_xml/` holds the same files in subfolders named by the middle
@@ -568,7 +578,9 @@ missing field, an extra record, an undocumented 404 or 403, a short read (also o
 gzip cut short with no `Content-Length`, a residue whose PDB reference names another entry, a
 missing chain id, a UniProt reference with no accession or a non-numeric position, a label
 residue listed twice, a label chain with two author chains, overlapping segments, a wrong
-header, an empty or malformed table, and repeated 502s all raise. Two table rows for one chain
+header, an empty or malformed table, a table row with a position below 1 or a backwards
+label range, a UniProt cross-reference without `dbSource`, and repeated 502s all raise. A
+blank insertion code reads as no code, and a backwards UniProt range is kept and flagged. Two table rows for one chain
 with different accessions are both kept, and only the requested accession is returned. Each of those checks was removed in turn on 2026-12-14, and the block failed
 every time.
 
@@ -687,7 +699,7 @@ def _end(d, where):
     if (type(idx) is not int or idx < 1 or (num is not None and type(num) is not int)
             or (ins not in (None, "") and not (isinstance(ins, str) and len(ins) == 1))):
         raise PDBeError(f"{where}: bad segment end {d}")
-    return idx, num, ins or ""
+    return idx, num, (ins or "").strip()  # a blank code means no insertion code
 
 
 def segments(pid):
@@ -770,6 +782,8 @@ def residues(pid):
         label, auth_chains = ent.get("entityId"), set()  # entityId is the LABEL chain
         for res in ent.iter(NS + "residue"):
             refs = res.findall(NS + "crossRefDb")
+            if any(not c.get("dbSource") for c in refs):
+                raise PDBeError(f"{url}: a cross-reference without dbSource in chain {label}: {res.attrib}")
             pdb = [c for c in refs if c.get("dbSource") == "PDB"]
             unp = [c for c in refs if c.get("dbSource") == "UniProt"]
             if (not label or res.get("dbCoordSys") != "PDBe" or len(pdb) != 1 or len(unp) > 1
@@ -807,6 +821,7 @@ def by_label(rows, struct_asym_id, label_seq_id):
 
 def author_to_uniprot(rows, auth_asym_id, auth_seq_id, ins_code=""):
     """The residues() row for an AUTHOR chain, number and insertion code, or None."""
+    ins_code = (ins_code or "").strip()  # a blank code means no insertion code
     hits = [r for r in rows if r["auth_asym_id"] == auth_asym_id
             and r["auth_seq_id"] == auth_seq_id and r["ins_code"] == ins_code]
     if len(hits) > 1:
@@ -868,13 +883,15 @@ def download_chain_table(dest="pdb_chain_uniprot.tsv.gz"):
 def _row(line, where):
     p = line.rstrip("\r\n").split("\t")
     if (len(p) != 9 or not re.fullmatch(r"[1-9][a-z0-9]{3}", p[0]) or not p[1] or not p[2]
-            or not all(re.fullmatch(r"-?\d+", p[i]) for i in (3, 4, 7, 8))
+            or not all(re.fullmatch(r"[1-9]\d*", p[i]) for i in (3, 4, 7, 8))
+            or int(p[3]) > int(p[4])
             or not all(re.fullmatch(r"(-?\d+[A-Za-z]?)?", p[i]) for i in (5, 6))):
         raise PDBeError(f"{where}: bad row {line!r}")
     return {"pdb_id": p[0], "auth_asym_id": p[1], "accession": p[2],
             "label_seq_start": int(p[3]), "label_seq_end": int(p[4]),
             "auth_start": p[5], "auth_end": p[6],  # author number + insertion code, '' if unobserved
-            "unp_start": int(p[7]), "unp_end": int(p[8])}
+            "unp_start": int(p[7]), "unp_end": int(p[8]),
+            "unp_reversed": int(p[7]) > int(p[8])}  # SIFTS lists a few UniProt ranges backwards
 
 
 def chain_table(path="pdb_chain_uniprot.tsv.gz"):
@@ -893,9 +910,10 @@ def chain_table(path="pdb_chain_uniprot.tsv.gz"):
 def chains_covering(accession, position, path="pdb_chain_uniprot.tsv.gz"):
     """Chain-table rows for this accession whose UniProt range contains position.
 
-    Each row names a chain to map with residues(); its range does not locate the residue."""
-    return [r for r in chain_table(path)
-            if r["accession"] == accession and r["unp_start"] <= position <= r["unp_end"]]
+    Each row names a chain to map with residues(); its range does not locate the residue.
+    A backwards range (unp_reversed) is read between its two ends."""
+    return [r for r in chain_table(path) if r["accession"] == accession
+            and min(r["unp_start"], r["unp_end"]) <= position <= max(r["unp_start"], r["unp_end"])]
 PY
 cat > check.py <<'PY'
 import gzip, io, json, os, urllib.error, urllib.request
@@ -917,7 +935,7 @@ assert by_auth["A"]["auth_start"] == (94, "") and by_auth["B"]["auth_start"] == 
 g = [x for x in sifts.segments("1igt") if x["struct_asym_id"] == "B"]
 assert [(x["accession"], x["label_seq_start"], x["label_seq_end"], x["unp_start"], x["unp_end"],
          x["auth_start"], x["auth_end"]) for x in g] == [("P01863", 119, 444, 1, 326, (114, ""), (474, ""))], g
-assert 474 - 114 != 444 - 119   # author numbers cannot be interpolated
+assert 474 - 114 != 444 - 119   # author numbers do not run in step with label numbers
 
 assert sifts.segments("1bna") == []                            # entry exists, nothing maps
 e = sifts.summary("1cbs")
@@ -928,6 +946,7 @@ assert e["title"].startswith("CRYSTAL STRUCTURE OF CELLULAR RETINOIC-ACID-BINDIN
 k = sifts.residues("1cbs")
 first, last = sifts.by_label(k, "A", 1), sifts.by_label(k, "A", 137)
 assert (first["accession"], first["unp_pos"], last["accession"], last["unp_pos"]) == ("P29373", 2, "P29373", 138)
+assert sifts.author_to_uniprot(k, "A", 1, " ") == sifts.author_to_uniprot(k, "A", 1) == first   # blank code = none
 assert sifts.by_label(k, "A", 138) is None and len([x for x in k if x["struct_asym_id"] == "A"]) == 137
 r = sifts.residues("1igt")
 pick = lambda n, i="": sifts.author_to_uniprot(r, "B", n, i)
@@ -949,7 +968,8 @@ for x in sifts.chain_table():
     if x["pdb_id"] in ("1cbs", "1tup", "1igt"):
         rows.setdefault((x["pdb_id"], x["auth_asym_id"]), []).append(x)   # a chain can have several rows
 assert rows[("1cbs", "A")] == [{"pdb_id": "1cbs", "auth_asym_id": "A", "accession": "P29373", "label_seq_start": 1,
-                                "label_seq_end": 137, "auth_start": "1", "auth_end": "137", "unp_start": 2, "unp_end": 138}]
+                                "label_seq_end": 137, "auth_start": "1", "auth_end": "137", "unp_start": 2, "unp_end": 138,
+                                "unp_reversed": False}]
 assert [(x["auth_start"], x["auth_end"]) for x in rows[("1tup", "A")] + rows[("1tup", "B")]] == [("94", ""), ("", "")]
 assert [(x["accession"], x["label_seq_start"], x["auth_end"]) for x in rows[("1igt", "B")]] == [("P01863", 119, "474")]
 cov = sifts.chains_covering("P04637", 175)
@@ -1003,6 +1023,8 @@ stub(200, J, segs_reply(ok_seg, dict(ok_seg, **later))); assert len(sifts.segmen
 stub(200, J, segs_reply(ok_seg, dict(ok_seg, entity_id=2, chain_id="B", struct_asym_id="B"))); assert len(sifts.segments("1cbs")) == 2
 stub(200, J, segs_reply(ok_seg, dict(ok_seg, unp_start=200, unp_end=210))); must(sifts.PDBeError, sifts.segments, "1cbs")  # overlap
 stub(200, J, seg_reply(dict(ok_seg, unp_end=1))); must(sifts.PDBeError, sifts.segments, "1cbs")   # reversed
+stub(200, J, seg_reply(dict(ok_seg, start=dict(ok_seg["start"], author_insertion_code=" "))))
+assert sifts.segments("1cbs")[0]["auth_start"] == (1, "")       # a blank insertion code is no code
 stub(200, J, seg_reply(dict(ok_seg, end={"author_residue_number": 137, "residue_number": 137})))
 must(sifts.PDBeError, sifts.segments, "1cbs")   # a missing key is not an unobserved end
 stub(200, J, seg_reply({k: v for k, v in ok_seg.items() if k != "struct_asym_id"})); must(sifts.PDBeError, sifts.segments, "1cbs")
@@ -1043,7 +1065,8 @@ for bad in [(b'dbAccessionId="1abc" dbResNum="7A"', b'dbAccessionId="2abc" dbRes
             (b' dbChainId="A"', b''),                                                            # no chain id
             (b'dbAccessionId="P12345" dbResNum="10"', b'dbResNum="10"'),                         # UniProt ref, no accession
             (b'dbAccessionId="P12345" dbResNum="10"', b'dbAccessionId="P12345" dbResNum="x"'),   # non-numeric position
-            (b'dbResNum="2" dbResName="GLY"', b'dbResNum="1" dbResName="GLY"')]:                 # label residue twice
+            (b'dbResNum="2" dbResName="GLY"', b'dbResNum="1" dbResName="GLY"'),                  # label residue twice
+            (b'<crossRefDb dbSource="UniProt"', b'<crossRefDb dbCoordSys="UniProt"')]:            # UniProt ref, no dbSource
     stub(200, "application/x-gzip", gzip.compress(xml.replace(*bad))); must(sifts.PDBeError, sifts.residues, "1abc")
 stub(404, "text/html", b"not found"); must(sifts.PDBeError, sifts.residues, "1abc")
 
@@ -1058,7 +1081,10 @@ stub(200, "application/x-gzip", gzip.compress(b"# x\n" + swapped.encode() + b"\n
 must(sifts.PDBeError, sifts.download_chain_table)
 os.chdir(".."); os.mkdir("t2"); os.chdir("t2")
 head = b"# 2026/12/06\n" + "\t".join(sifts.TSV_HEADER).encode() + b"\n"
-for bad in [b"", head, head + b"\r\n\r\n", head + b"1abc\tA\tP12345\t1\tx\t\t\t10\t11\n", head + b"1abc\tA\tP12345\t1\n"]:
+for bad in [head + b"1abc\tA\tP04637\t219\t1\t\t\t94\t312\n",    # reversed label range
+            head + b"1abc\tA\tP04637\t0\t219\t\t\t94\t312\n",    # label position 0
+            head + b"1abc\tA\tP04637\t1\t219\t\t\t0\t218\n",     # UniProt position 0
+            b"", head, head + b"\r\n\r\n", head + b"1abc\tA\tP12345\t1\tx\t\t\t10\t11\n", head + b"1abc\tA\tP12345\t1\n"]:
     stub(200, "application/x-gzip", gzip.compress(bad)); must(sifts.PDBeError, sifts.download_chain_table)
     assert not os.path.exists("pdb_chain_uniprot.tsv.gz"), "an unusable table was cached"
 two = gzip.compress(head + b"1abc\tA\tP12345\t1\t50\t\t\t1\t50\r\n1abc\tA\tQ99999\t51\t90\t\t\t1\t40\r\n")
@@ -1066,6 +1092,10 @@ stub(200, "application/x-gzip", two); assert sifts.download_chain_table()["rows"
 assert [x["accession"] for x in sifts.chains_covering("Q99999", 20)] == ["Q99999"]
 assert [x["accession"] for x in sifts.chains_covering("P12345", 20)] == ["P12345"]
 assert [x["accession"] for x in sifts.chain_table()] == ["P12345", "Q99999"]   # both rows kept
+os.chdir(".."); os.mkdir("t3"); os.chdir("t3")
+stub(200, "application/x-gzip", gzip.compress(head + b"1abc\tA\tP04637\t1\t219\t\t\t312\t94\n"))
+assert sifts.download_chain_table()["rows"] == 1
+assert [(x["unp_start"], x["unp_end"], x["unp_reversed"]) for x in sifts.chains_covering("P04637", 175)] == [(312, 94, True)]
 os.chdir("..")
 
 # 5. Transport: retries, then fails; never NotFound
