@@ -27,12 +27,14 @@ the prior knowledge behind footprint and cell-communication methods such as deco
 LIANA.
 
 **The data carries one licence per source resource, not one licence overall**, and this skill
-keeps only part of it. OmniPath's `/resources` table names each resource's licence. The
-helper keeps evidence only from resources whose licence is on a short allowlist (CC BY of any
-version, CC0, MIT, BSD, Apache 2.0, ODbL) and drops everything else: non-commercial (CC BY-NC,
-PhosphoSitePlus), no-derivatives (CC BY-ND, DIP), share-alike (CC BY-SA, GPLv3, LGPLv3),
-custom terms (HPRD, DSL, MPPI, "NAR Open Access", "Informal"), and any resource with no licence
-name. On 2026-12-15 that left 65 of 228 resources. "Usable" on this page means exactly that
+keeps only part of it. The helper keeps evidence only from a named list of primary resources
+(`PRIMARY`, written into the helper from the 2026-12-15 licence table), and only while
+OmniPath's live `/resources` table still gives each one a licence from an exact allowlist:
+CC BY 2.0, 2.5, 3.0 or 4.0, CC0 1.0, MIT, BSD or Apache 2.0. Everything else is dropped:
+non-commercial (CC BY-NC, PhosphoSitePlus), no-derivatives (CC BY-ND, DIP), share-alike
+(CC BY-SA, ODbL, GPLv3, LGPLv3), custom terms (HPRD, DSL, MPPI, "NAR Open Access",
+"Informal"), resources with no licence name, and any resource not on the list, including ones
+OmniPath adds later. On 2026-12-15 that left 54 of 228 resources. "Usable" on this page means exactly that
 allowlist; the licence names are OmniPath's, and the sidecar every export writes lists each
 resource's licence and URL so you can check them.
 
@@ -60,7 +62,8 @@ cat > omnipath_api.py <<'EOF'
 
 The server accepts `license=commercial` but, measured 2026-12-15 on omnipath-server
 0.1.5, returns identical results for every licence value. So the filtering is done
-here: an allowlist of licences, primary resources only, no aggregators.
+here: a named list of primary resources, each also required to carry an allowlisted
+licence in the live licence table.
 """
 import hashlib
 import http.client
@@ -75,8 +78,23 @@ UNIPROT = "https://rest.uniprot.org/uniprotkb"
 UA = "heurekaskills-omnipath/2.0"
 MAX_BYTES = 100_000_000
 ACC = re.compile(r"[OPQ][0-9][A-Z0-9]{3}[0-9]|[A-NR-Z][0-9](?:[A-Z][A-Z0-9]{2}[0-9]){1,2}")
-ALLOWED = re.compile(r"CC BY \d(?:\.\d)?|CC0 1\.0|MIT|BSD|Apache 2\.0|ODbL(?: \d\.\d)?")
-PMID = re.compile(r"[0-9]+")
+COMPLEX = re.compile(rf"COMPLEX:(?:{ACC.pattern})(?:_(?:{ACC.pattern}))+")
+ALLOWED = {"CC BY 2.0", "CC BY 2.5", "CC BY 3.0", "CC BY 4.0", "CC0 1.0", "MIT", "BSD", "Apache 2.0"}
+# Primary resources (their own curation, not re-mined from others) whose licence was on
+# ALLOWED in the 2026-12-15 table. Composites (X_Y), aggregators (ProtMapper, MIMP, KEA,
+# talklr, LRdb...), OmniPath's own consensus and annotation subsets are deliberately absent.
+PRIMARY = {
+    "ACSN", "Adhesome", "Almen2009", "AlzPathway", "BioGRID", "CA1", "CFinder", "CSPA",
+    "CancerCellMap", "CellPhoneDB", "CellTypist", "ComplexPortal", "ConnectomeDB2025", "Cui2007",
+    "DGIdb", "DOMINO", "EMBRACE", "ENCODE-distal", "ENCODE-proximal", "ENCODE_tf-mirna",
+    "Exocarta", "GPCRdb", "Havugimana2012", "HuRI", "HumanCellMap", "IntAct", "IntOGen",
+    "Integrins", "InterPro", "Lit-BM-17", "MSigDB", "Macrophage", "MatrixDB", "Membranome",
+    "NetPath", "NetworkBlast", "OPM", "PROGENy", "Phobius", "Phosphatome", "Ramilowski2015",
+    "SIGNOR", "SPIKE", "SPIKE_LC", "Surfaceome", "TFcensus", "Vesiclepedia", "Wojtowicz2020",
+    "Zhong2015", "connectomeDB2020", "hu.MAP", "hu.MAP2", "hu.MAP3", "scConnect",
+}
+PMID = re.compile(r"[1-9][0-9]*")
+ACTIVE = {"UniProtKB reviewed (Swiss-Prot)", "UniProtKB unreviewed (TrEMBL)"}
 KINDS = ("directed", "positive", "negative", "undirected")
 
 
@@ -108,9 +126,21 @@ def _fetch(url):
     if ctype != "application/json":
         raise OmniPathError(f"expected application/json, got {ctype} for {url}")
     try:
-        return json.loads(body.decode("utf-8"))
+        return json.loads(body.decode("utf-8"), object_pairs_hook=_no_duplicates,
+                          parse_constant=_no_constant)
     except (UnicodeDecodeError, ValueError) as e:
-        raise OmniPathError(f"invalid or truncated JSON from {url}") from e
+        raise OmniPathError(f"invalid, truncated or ambiguous JSON from {url}: {e}") from e
+
+
+def _no_duplicates(pairs):
+    keys = [k for k, _ in pairs]
+    if len(keys) != len(set(keys)):
+        raise ValueError(f"duplicate keys {sorted(k for k in set(keys) if keys.count(k) > 1)}")
+    return dict(pairs)
+
+
+def _no_constant(name):
+    raise ValueError(f"non-standard JSON constant {name}")
 
 
 def get(path, params):
@@ -135,19 +165,13 @@ def resources():
         if not isinstance(lic, dict):
             raise OmniPathError(f"resources: {name!r} has no licence record")
         lname, url = lic.get("name"), lic.get("url")
-        out[name] = {"license": lname, "url": url,
-                     "allowed": isinstance(lname, str) and bool(ALLOWED.fullmatch(lname))}
-    # An aggregator re-distributes other resources: it is the Y of some X_Y entry.
-    for name in data:
-        if "_" in name and name.rsplit("_", 1)[1] in out:
-            out[name.rsplit("_", 1)[1]]["allowed"] = False
-            out[name]["allowed"] = False
+        out[name] = {"license": lname, "url": url, "allowed": name in PRIMARY and lname in ALLOWED}
     digest = hashlib.sha256(json.dumps(data, sort_keys=True).encode()).hexdigest()
     return out, digest
 
 
 def allowed(res):
-    """Names of primary resources under an allowlisted licence."""
+    """Names on PRIMARY whose live licence entry is on ALLOWED."""
     return {name for name, v in res.items() if v["allowed"]}
 
 
@@ -164,17 +188,26 @@ def uniprot_status(acc):
         raise OmniPathError(f"UniProt answered for something other than {acc}")
     if data.get("entryType") == "Inactive":
         raise UnknownAccession(f"{acc}: inactive in UniProt ({data.get('inactiveReason')})")
+    if data.get("entryType") not in ACTIVE:
+        raise OmniPathError(f"{acc}: unexpected UniProt entryType {data.get('entryType')!r}")
     return "active"
 
 
 def _accessions(ids):
+    """Check format, then check each accession is active in UniProt (UnknownAccession if not)."""
     ids = list(dict.fromkeys(ids))
     if not ids:
         raise ValueError("give at least one UniProt accession")
     for a in ids:
         if not isinstance(a, str) or not ACC.fullmatch(a):
             raise ValueError(f"not a UniProt accession: {a!r}")
+    for a in ids:
+        uniprot_status(a)
     return ids
+
+
+def _endpoint(x):
+    return isinstance(x, str) and bool(ACC.fullmatch(x) or COMPLEX.fullmatch(x))
 
 
 def _evidence(r):
@@ -221,6 +254,8 @@ def interactions(partners, res, datasets=("omnipath",)):
             items = [(k, e) for k, e in items if e["dataset"] in ds]
         except (KeyError, TypeError) as e:
             raise OmniPathError(f"interactions: malformed record {str(r)[:200]}") from e
+        if not (_endpoint(src) and _endpoint(tgt)):
+            raise OmniPathError(f"interactions: endpoint is not a UniProt accession or complex: {src}->{tgt}")
         if src not in want and tgt not in want:
             raise OmniPathError(f"interactions: {src}->{tgt} involves none of {ids}")
         if taxa != (9606, 9606):
@@ -284,8 +319,12 @@ def enzsub(res, enzymes=(), substrates=()):
         if not isinstance(refs, str):
             raise OmniPathError(f"enzsub: references are not a string for {key}")
         reflist = [x for x in refs.split(";") if x]
-        if not all(":" in x and PMID.fullmatch(x.split(":", 1)[1]) for x in reflist):
+        if not all(":" in x and x.split(":", 1)[0] and PMID.fullmatch(x.split(":", 1)[1]) for x in reflist):
             raise OmniPathError(f"enzsub: malformed references for {key}: {refs[:200]}")
+        if not (ACC.fullmatch(str(key[0])) and ACC.fullmatch(str(key[1]))):
+            raise OmniPathError(f"enzsub: endpoint is not a UniProt accession: {key}")
+        if not (isinstance(key[2], str) and re.fullmatch(r"[A-Z]", key[2]) and type(key[3]) is int and key[3] > 0):
+            raise OmniPathError(f"enzsub: residue is not [A-Z][0-9]+: {key[2]!r}{key[3]!r}")
         if (enz and key[0] not in enz) or (sub and key[1] not in sub):
             raise OmniPathError(f"enzsub: {key[0]}->{key[1]} is outside the query")
         if key in seen:
@@ -312,36 +351,42 @@ What it does that a plain request does not:
 - **Errors arrive as HTTP 200.** A bad parameter returns `[["Something is not entirely good: ..."]]`
   with status 200 and `application/json`. `get()` raises `OmniPathError` for that, for any list
   that is not a list of records, and for a JSON object with an `error` key.
-- **Only a complete 200 reply counts.** A 206, a body shorter than its `Content-Length`, a
-  non-JSON type, invalid JSON or a body over 100 MB raises. The server streams long replies
+- **Only a complete, unambiguous 200 reply counts.** A 206, a body shorter than its
+  `Content-Length`, a non-JSON type, invalid JSON, a duplicated key, `NaN` or `Infinity`, or a
+  body over 100 MB raises. A duplicated key matters here: a second `"via": null` would
+  otherwise silently erase `"via": "ProtMapper"`. The server streams long replies
   without a length and has ended a full dataset dump at 13.8 MB mid-string; that arrives as
   invalid JSON and raises rather than parsing as a short result.
-- **Primary resources only.** OmniPath also carries composites, named `X_Y`, where resource `Y`
+- **Named primary resources only.** OmniPath also carries composites, named `X_Y`, where resource `Y`
   re-mined resource `X` (`PhosphoSite_ProtMapper`), and aggregators, the `Y`s themselves
   (ProtMapper, MIMP, KEA, talklr, LRdb, SignaLink3, CollecTRI, DoRothEA, Baccin2019, Cellinker).
-  Their direction, sign and references cannot be separated by contributor, so the helper drops
-  all of them, whatever their licence label: `hprd_ProtMapper` is labelled CC BY 4.0 but is a
-  re-mining of HPRD. On TP53 this costs 2 records (324 would survive the licence allowlist
-  alone; 322 survive both).
+  Their direction, sign and references cannot be separated by contributor, so none of them is
+  on `PRIMARY`, whatever its licence label: `hprd_ProtMapper` is labelled CC BY 4.0 but is a
+  re-mining of HPRD. OmniPath's own consensus entries and annotation subsets are left off too.
+  On TP53 this costs 2 records (324 would survive the licence allowlist alone; 322 survive
+  both).
 - **Each row is rebuilt from the kept evidence items' own fields.** The `evidences` field lists
   every supporting resource with its own sign, dataset and PMIDs. `directed`, `stimulation`,
   `inhibition`, `sources` and `references` come only from kept items, and a row with no kept
   directed or signed item is undirected. Each source counts once per sign. Only evidence from
   the datasets you asked for is used: a record in the `omnipath` dataset can carry items that
   belong to `pathwayextra`.
-- **References are checked.** Each evidence item's references must be a list of PMID strings;
-  anything else raises rather than turning into made-up citations.
+- **Records are checked.** References must be lists of positive-integer PMIDs (enzyme–substrate
+  references `resource:PMID` with a non-empty resource); endpoints must be UniProt accessions or
+  complexes written `COMPLEX:acc_acc`; residues must be one capital letter and a positive
+  position. Anything else raises rather than turning into made-up citations or rows.
 
 What it leaves out: the server's `consensus_direction`, `consensus_stimulation` and
 `consensus_inhibition`. They are votes over all resources, excluded ones included, so the
 helper reports `n_stimulation` and `n_inhibition`, the number of kept resources behind each
 sign, and leaves the call to you.
 
-An empty result does not mean the protein is unknown. OmniPath does not validate identifiers,
-so an accession it has never seen returns `[]`, the same as a protein with no interactions.
-`uniprot_status()` tells them apart: it raises `UnknownAccession` for an accession UniProt has
-never assigned (HTTP 404) or has made inactive (deleted or demerged). The export below runs it
-on every queried accession that comes back with nothing.
+OmniPath does not validate identifiers: an accession it has never seen returns `[]`, the same
+as a protein with no interactions. So both query functions first check every accession with
+UniProt. `uniprot_status()` raises `UnknownAccession` for an accession UniProt has never
+assigned (HTTP 404) or has made inactive (deleted or demerged), and `OmniPathError` for any
+`entryType` other than the two active ones. An empty result therefore means an active protein
+with no kept evidence.
 
 ## The licence table
 
@@ -367,7 +412,7 @@ print(f"license=commercial and license=academic identical over {len(a)} rows:", 
 Output on 2026-12-15:
 
 ```text
-228 resources, 65 allowlisted primaries (licence table sha256 b28279401bfe)
+228 resources, 54 allowlisted primaries (licence table sha256 b28279401bfe)
   SIGNOR           CC BY 4.0        allowed=True
   IntAct           CC BY 4.0        allowed=True
   DIP              CC BY-ND 3.0     allowed=False
@@ -452,7 +497,8 @@ References are kept only when their prefix is a kept source.
 ## Ligand–receptor pairs
 
 Pass `datasets=("ligrecextra",)`. Receptors that are complexes come back with ids such as
-`COMPLEX:P00533_P04626`.
+`COMPLEX:P00533_P04626`. The example prints a direction only for rows that are still directed
+after filtering.
 
 ```python
 from omnipath_api import resources, interactions
@@ -460,14 +506,17 @@ from omnipath_api import resources, interactions
 res, _ = resources()
 rows, dropped, url = interactions(["P01133"], res, datasets=("ligrecextra",))
 for r in rows:
-    if r["source"] == "P01133":
-        print(f"EGF -> {r['target_genesymbol']}: {len(r['sources'])} allowlisted resources")
+    if "P01133" in (r["source"], r["target"]):
+        a, b = r["source_genesymbol"], r["target_genesymbol"]
+        link = f"{a} -> {b}" if r["directed"] else f"{a} -- {b} (undirected after filtering)"
+        print(f"{link}: {len(r['sources'])} allowlisted resources")
 print("dropped:", dict(sorted(dropped.items())))
 ```
 
 Output on 2026-12-15:
 
 ```text
+EGFR -- EGF (undirected after filtering): 1 allowlisted resources
 EGF -> EGFR: 4 allowlisted resources
 EGF -> ERBB2: 2 allowlisted resources
 EGF -> ERBB3: 2 allowlisted resources
@@ -479,7 +528,8 @@ dropped: {'Baccin2019': 5, 'CellCall': 8, 'CellChatDB': 2, 'DLRP_talklr': 1, 'Fa
 The ligand–receptor resources are hit hardest by the allowlist: CellChatDB is GPLv3,
 Guide to Pharmacology's entry is CC BY-SA 3.0, CellCall is Artistic-2.0, and talklr, LRdb and
 Baccin2019 are aggregators.
-On 2026-12-15 EGF kept 5 receptors.
+On 2026-12-15 EGF kept 5 receptors, and the EGFR → EGF row survived only as undirected
+binding evidence.
 
 `pathwayextra` and `kinaseextra` go through the same function. The transcription-factor
 datasets (`collectri`, `dorothea`, `tf_target`) were not tested here, and CollecTRI and
@@ -488,21 +538,19 @@ DoRothEA are aggregators, so the allowlist would drop their own evidence.
 ## Get the files
 
 A filtered table plus a sidecar recording the query, the date, the hash of the licence table
-it was filtered against, which queried accessions had no interactions (each checked active in
-UniProt first), what was dropped, and the licence and URL of every resource in the file. Both
+it was filtered against, which queried accessions had no kept interactions (each already
+checked active in UniProt), what was dropped, and the licence and URL of every resource in the file. Both
 are written to a temporary file and moved into place only when complete.
 
 ```python
 import csv, datetime, hashlib, json, os, tempfile
-from omnipath_api import resources, interactions, uniprot_status
+from omnipath_api import resources, interactions
 
 genes = ["P04637", "Q00987", "P38936"]          # TP53, MDM2, CDKN1A
 res, digest = resources()
-rows, dropped, url = interactions(genes, res)
+rows, dropped, url = interactions(genes, res)  # raises UnknownAccession for an id UniProt lacks
 touched = {r["source"] for r in rows} | {r["target"] for r in rows}
-none = [g for g in genes if g not in touched]
-for g in none:
-    uniprot_status(g)                          # raises UnknownAccession for an unknown id
+none = [g for g in genes if g not in touched]   # active in UniProt, no kept interactions
 
 def write_atomic(path, write):
     fd, tmp = tempfile.mkstemp(dir=os.path.dirname(os.path.abspath(path)), suffix=".part")
@@ -540,7 +588,7 @@ side = {
 write_atomic("omnipath_interactions.json", lambda fh: json.dump(side, fh, indent=1))
 print(f"wrote {len(rows)} rows from {len(used)} resources to omnipath_interactions.tsv")
 print("licences in this file:", sorted({v['license'] for v in side['licences'].values()}))
-print("queried accessions with no interactions (checked active in UniProt):", none)
+print("queried accessions with no kept interactions:", none)
 ```
 
 Output on 2026-12-15:
@@ -548,7 +596,7 @@ Output on 2026-12-15:
 ```text
 wrote 644 rows from 11 resources to omnipath_interactions.tsv
 licences in this file: ['CC BY 2.5', 'CC BY 4.0', 'MIT']
-queried accessions with no interactions (checked active in UniProt): []
+queried accessions with no kept interactions: []
 ```
 
 OmniPath has no numbered releases. The web service is rebuilt in place, and its README at
@@ -573,7 +621,8 @@ cat > omnipath_api.py <<'EOF'
 
 The server accepts `license=commercial` but, measured 2026-12-15 on omnipath-server
 0.1.5, returns identical results for every licence value. So the filtering is done
-here: an allowlist of licences, primary resources only, no aggregators.
+here: a named list of primary resources, each also required to carry an allowlisted
+licence in the live licence table.
 """
 import hashlib
 import http.client
@@ -588,8 +637,23 @@ UNIPROT = "https://rest.uniprot.org/uniprotkb"
 UA = "heurekaskills-omnipath/2.0"
 MAX_BYTES = 100_000_000
 ACC = re.compile(r"[OPQ][0-9][A-Z0-9]{3}[0-9]|[A-NR-Z][0-9](?:[A-Z][A-Z0-9]{2}[0-9]){1,2}")
-ALLOWED = re.compile(r"CC BY \d(?:\.\d)?|CC0 1\.0|MIT|BSD|Apache 2\.0|ODbL(?: \d\.\d)?")
-PMID = re.compile(r"[0-9]+")
+COMPLEX = re.compile(rf"COMPLEX:(?:{ACC.pattern})(?:_(?:{ACC.pattern}))+")
+ALLOWED = {"CC BY 2.0", "CC BY 2.5", "CC BY 3.0", "CC BY 4.0", "CC0 1.0", "MIT", "BSD", "Apache 2.0"}
+# Primary resources (their own curation, not re-mined from others) whose licence was on
+# ALLOWED in the 2026-12-15 table. Composites (X_Y), aggregators (ProtMapper, MIMP, KEA,
+# talklr, LRdb...), OmniPath's own consensus and annotation subsets are deliberately absent.
+PRIMARY = {
+    "ACSN", "Adhesome", "Almen2009", "AlzPathway", "BioGRID", "CA1", "CFinder", "CSPA",
+    "CancerCellMap", "CellPhoneDB", "CellTypist", "ComplexPortal", "ConnectomeDB2025", "Cui2007",
+    "DGIdb", "DOMINO", "EMBRACE", "ENCODE-distal", "ENCODE-proximal", "ENCODE_tf-mirna",
+    "Exocarta", "GPCRdb", "Havugimana2012", "HuRI", "HumanCellMap", "IntAct", "IntOGen",
+    "Integrins", "InterPro", "Lit-BM-17", "MSigDB", "Macrophage", "MatrixDB", "Membranome",
+    "NetPath", "NetworkBlast", "OPM", "PROGENy", "Phobius", "Phosphatome", "Ramilowski2015",
+    "SIGNOR", "SPIKE", "SPIKE_LC", "Surfaceome", "TFcensus", "Vesiclepedia", "Wojtowicz2020",
+    "Zhong2015", "connectomeDB2020", "hu.MAP", "hu.MAP2", "hu.MAP3", "scConnect",
+}
+PMID = re.compile(r"[1-9][0-9]*")
+ACTIVE = {"UniProtKB reviewed (Swiss-Prot)", "UniProtKB unreviewed (TrEMBL)"}
 KINDS = ("directed", "positive", "negative", "undirected")
 
 
@@ -621,9 +685,21 @@ def _fetch(url):
     if ctype != "application/json":
         raise OmniPathError(f"expected application/json, got {ctype} for {url}")
     try:
-        return json.loads(body.decode("utf-8"))
+        return json.loads(body.decode("utf-8"), object_pairs_hook=_no_duplicates,
+                          parse_constant=_no_constant)
     except (UnicodeDecodeError, ValueError) as e:
-        raise OmniPathError(f"invalid or truncated JSON from {url}") from e
+        raise OmniPathError(f"invalid, truncated or ambiguous JSON from {url}: {e}") from e
+
+
+def _no_duplicates(pairs):
+    keys = [k for k, _ in pairs]
+    if len(keys) != len(set(keys)):
+        raise ValueError(f"duplicate keys {sorted(k for k in set(keys) if keys.count(k) > 1)}")
+    return dict(pairs)
+
+
+def _no_constant(name):
+    raise ValueError(f"non-standard JSON constant {name}")
 
 
 def get(path, params):
@@ -648,19 +724,13 @@ def resources():
         if not isinstance(lic, dict):
             raise OmniPathError(f"resources: {name!r} has no licence record")
         lname, url = lic.get("name"), lic.get("url")
-        out[name] = {"license": lname, "url": url,
-                     "allowed": isinstance(lname, str) and bool(ALLOWED.fullmatch(lname))}
-    # An aggregator re-distributes other resources: it is the Y of some X_Y entry.
-    for name in data:
-        if "_" in name and name.rsplit("_", 1)[1] in out:
-            out[name.rsplit("_", 1)[1]]["allowed"] = False
-            out[name]["allowed"] = False
+        out[name] = {"license": lname, "url": url, "allowed": name in PRIMARY and lname in ALLOWED}
     digest = hashlib.sha256(json.dumps(data, sort_keys=True).encode()).hexdigest()
     return out, digest
 
 
 def allowed(res):
-    """Names of primary resources under an allowlisted licence."""
+    """Names on PRIMARY whose live licence entry is on ALLOWED."""
     return {name for name, v in res.items() if v["allowed"]}
 
 
@@ -677,17 +747,26 @@ def uniprot_status(acc):
         raise OmniPathError(f"UniProt answered for something other than {acc}")
     if data.get("entryType") == "Inactive":
         raise UnknownAccession(f"{acc}: inactive in UniProt ({data.get('inactiveReason')})")
+    if data.get("entryType") not in ACTIVE:
+        raise OmniPathError(f"{acc}: unexpected UniProt entryType {data.get('entryType')!r}")
     return "active"
 
 
 def _accessions(ids):
+    """Check format, then check each accession is active in UniProt (UnknownAccession if not)."""
     ids = list(dict.fromkeys(ids))
     if not ids:
         raise ValueError("give at least one UniProt accession")
     for a in ids:
         if not isinstance(a, str) or not ACC.fullmatch(a):
             raise ValueError(f"not a UniProt accession: {a!r}")
+    for a in ids:
+        uniprot_status(a)
     return ids
+
+
+def _endpoint(x):
+    return isinstance(x, str) and bool(ACC.fullmatch(x) or COMPLEX.fullmatch(x))
 
 
 def _evidence(r):
@@ -734,6 +813,8 @@ def interactions(partners, res, datasets=("omnipath",)):
             items = [(k, e) for k, e in items if e["dataset"] in ds]
         except (KeyError, TypeError) as e:
             raise OmniPathError(f"interactions: malformed record {str(r)[:200]}") from e
+        if not (_endpoint(src) and _endpoint(tgt)):
+            raise OmniPathError(f"interactions: endpoint is not a UniProt accession or complex: {src}->{tgt}")
         if src not in want and tgt not in want:
             raise OmniPathError(f"interactions: {src}->{tgt} involves none of {ids}")
         if taxa != (9606, 9606):
@@ -797,8 +878,12 @@ def enzsub(res, enzymes=(), substrates=()):
         if not isinstance(refs, str):
             raise OmniPathError(f"enzsub: references are not a string for {key}")
         reflist = [x for x in refs.split(";") if x]
-        if not all(":" in x and PMID.fullmatch(x.split(":", 1)[1]) for x in reflist):
+        if not all(":" in x and x.split(":", 1)[0] and PMID.fullmatch(x.split(":", 1)[1]) for x in reflist):
             raise OmniPathError(f"enzsub: malformed references for {key}: {refs[:200]}")
+        if not (ACC.fullmatch(str(key[0])) and ACC.fullmatch(str(key[1]))):
+            raise OmniPathError(f"enzsub: endpoint is not a UniProt accession: {key}")
+        if not (isinstance(key[2], str) and re.fullmatch(r"[A-Z]", key[2]) and type(key[3]) is int and key[3] > 0):
+            raise OmniPathError(f"enzsub: residue is not [A-Z][0-9]+: {key[2]!r}{key[3]!r}")
         if (enz and key[0] not in enz) or (sub and key[1] not in sub):
             raise OmniPathError(f"enzsub: {key[0]}->{key[1]} is outside the query")
         if key in seen:
@@ -826,11 +911,11 @@ import omnipath_api as op
 res, digest = op.resources()
 ok = op.allowed(res)
 assert len(res) >= 200, len(res)
-assert {"SIGNOR", "IntAct"} <= ok
+assert {"SIGNOR", "IntAct"} <= ok <= op.PRIMARY
 for name in ("PhosphoSite", "HPRD", "DIP", "hprd_ProtMapper", "ProtMapper", "MIMP", "REACH_ProtMapper"):
     assert name in res and name not in ok, name
 aggregators = {n.rsplit("_", 1)[1] for n in res if "_" in n and n.rsplit("_", 1)[1] in res}
-print(f"ok   licence table: {len(res)} resources, {len(ok)} allowlisted primaries; NC, ND, composites and aggregators excluded")
+print(f"ok   licence table: {len(res)} resources, {len(ok)} named primaries on allowlisted licences; NC, ND, composites and aggregators excluded")
 
 # ---- live: rows carry only allowlisted primaries, and MDM2 -> TP53 is rebuilt from kept evidence alone
 params = {"partners": "P04637", "datasets": "omnipath", "organisms": "9606", "genesymbols": "1",
@@ -913,6 +998,8 @@ try:
         (b"[]", {"length": "50"}),
         (b"[]", {"status": 206}),
         (b"[]", {"ctype": "text/plain"}),
+        (b'[{"resource": "SIGNOR", "via": "ProtMapper", "via": null}]', {}),
+        (b'[{"n": NaN}]', {}),
     ]:
         serve(body, **kw)
         raises(op.OmniPathError, op.get, "interactions", {})
@@ -924,25 +1011,30 @@ try:
     raises(op.OmniPathError, op.uniprot_status, "P99990")
     serve(b'{"entryType": "Inactive", "primaryAccession": "V9ZZZ9"}')
     raises(op.UnknownAccession, op.uniprot_status, "V9ZZZ9")
+    serve(b'{"entryType": "Something new", "primaryAccession": "P04637"}')
+    raises(op.OmniPathError, op.uniprot_status, "P04637")
+    serve(b'{"entryType": "UniProtKB reviewed (Swiss-Prot)", "primaryAccession": "Q00987"}')
+    raises(op.OmniPathError, op.uniprot_status, "P04637")
     table = {f"R{i}": {"license": {"name": "CC BY 4.0", "purpose": "commercial"}} for i in range(150)}
     table.update({
         "SIGNOR": {"license": {"name": "CC BY 4.0"}}, "PhosphoSite": {"license": {"name": "CC BY-NC-SA 3.0"}},
         "NamedNC": {"license": {"name": "CC BY-NC-SA 3.0", "purpose": "commercial"}},
         "NoName": {"license": {"name": None}}, "Custom": {"license": {"name": "DSL"}},
         "ProtMapper": {"license": {"name": "CC BY 4.0"}}, "REACH_ProtMapper": {"license": {"name": "CC BY 4.0"}},
-        "Private_DB_ProtMapper": {"license": {"name": "CC BY 4.0"}}})
+        "Private_DB_ProtMapper": {"license": {"name": "CC BY 4.0"}},
+        "IntAct": {"license": {"name": "ODbL 1.0"}}, "BioGRID": {"license": {"name": "CC BY 9.9"}},
+        "SPIKE": {"license": {"name": "CC BY \uff14.\uff10"}}, "HuRI": {"license": {"name": "CC0 1.0"}}})
     serve(json.dumps(table).encode())
     fres, _ = op.resources()
     fok = op.allowed(fres)
-    assert "SIGNOR" in fok and not fok & {"PhosphoSite", "NamedNC", "NoName", "Custom", "ProtMapper",
-                                             "REACH_ProtMapper", "Private_DB_ProtMapper"}, fok
+    assert fok == {"SIGNOR", "HuRI"}, fok
     table["R7"] = {"name": "no licence record"}
     serve(json.dumps(table).encode())
     raises(op.OmniPathError, op.resources)
 finally:
     op.urllib.request.urlopen = real_urlopen
-print("ok   stub: error list, [[]], error object, truncated, short, 206, non-JSON, oversize, unknown UniProt reply, "
-      "licence-less table all raise; NC, unnamed, custom, composite and aggregator resources excluded")
+print("ok   stub: error list, [[]], error object, duplicate keys, NaN, truncated, short, 206, non-JSON, oversize, "
+      "unexpected UniProt replies, licence-less table all raise; only named primaries under exact allowlisted licences kept")
 
 def ev(resource, via=None, dataset="omnipath", refs=("1",)):
     return {"resource": resource, "via": via, "dataset": dataset, "references": list(refs), "attrs": {}}
@@ -974,7 +1066,9 @@ try:
                  [rec("Q00987", "P04637", negative=[ev("SIGNOR")], tax=(10090, 10090))],
                  [{"source": "Q00987", "target": "P04637"}],
                  [rec("Q00987", "P04637", negative=[{"resource": "SIGNOR", "references": []}])],
-                 [bad], [bad2]):
+                 [bad], [bad2],
+                 [rec("not-a-protein", "P04637", negative=[ev("SIGNOR")])],
+                 [rec("Q00987", "P04637", negative=[ev("SIGNOR", refs=["0"])])]):
         answer(data)
         raises(op.OmniPathError, op.interactions, ["P04637"], fres)
     site = {"enzyme": "P06493", "substrate": "P04637", "residue_type": "S", "residue_offset": 315,
@@ -984,14 +1078,20 @@ try:
     answer([site])
     rows, dropped, _ = op.enzsub(fres, enzymes=["P06493"], substrates=["P04637"])
     assert rows[0]["sources"] == ["SIGNOR"] and rows[0]["references"] == ["SIGNOR:24173284"], rows[0]
-    for patch in ({"substrate": "O15392"}, {"references": ["SIGNOR:1"]}, {"references": "SIGNOR:x"}):
+    for patch in ({"substrate": "O15392"}, {"references": ["SIGNOR:1"]}, {"references": "SIGNOR:x"},
+                  {"references": ":24173284"}, {"references": "SIGNOR:0"},
+                  {"residue_type": "???", "residue_offset": -7}, {"residue_offset": "315"}, {"enzyme": "CDK1"}):
         answer([{**site, **patch}])
         raises(op.OmniPathError, op.enzsub, fres, enzymes=["P06493"], substrates=["P04637"])
+    answer([{**site, "enzyme": "not-a-kinase"}])
+    raises(op.OmniPathError, op.enzsub, fres, substrates=["P04637"])
+    answer([])
+    raises(op.UnknownAccession, op.interactions, ["P99990"], fres)
 finally:
     op.get = real_get
 raises(ValueError, op.interactions, ["TP53"], fres)
 print("ok   stub: composite, aggregator and other-dataset evidence never shapes a row; foreign, duplicate, "
-      "mismatched, mouse, malformed and scalar-reference rows raise")
+      "mismatched, mouse, malformed, bad-endpoint, bad-residue and bad-reference rows raise")
 print("all checks passed")
 EOF
 python3 tryit_test.py
@@ -1004,36 +1104,39 @@ python3 tryit_test.py
   in the test from the raw record's kept evidence and must match the helper's row; every
   enzyme–substrate row is the requested pair. The stubbed part shows that an HTTP-200 error
   list, `[[]]`, an error object, a truncated, short, 206, non-JSON or oversized reply, an
-  unexpected UniProt reply and a licence-less table all raise; that NC, unnamed, custom,
-  composite and aggregator resources are excluded; that composite, aggregator and
+  duplicate key, `NaN`, an unexpected UniProt reply and a licence-less table all raise; that
+  only named primaries under exactly matching allowlisted licences are kept (ODbL, `CC BY 9.9`
+  and full-width digits are not); that composite, aggregator and
   other-dataset evidence never sets direction, sign, sources or references; and that foreign,
-  duplicate, mismatched, mouse, malformed and scalar-reference rows raise.
-- Observed values (2026-12-15, omnipath-server 0.1.5): 228 resources, 65 allowlisted
-  primaries; 344 TP53 records, 322 kept; MDM2 inhibits TP53 with SIGNOR among the signed
+  duplicate, mismatched, mouse, malformed, bad-endpoint, bad-residue and bad-reference rows
+  raise.
+- Observed values (2026-12-15, omnipath-server 0.1.5): 228 resources, 54 named primaries on
+  allowlisted licences; 344 TP53 records, 322 kept; MDM2 inhibits TP53 with SIGNOR among the signed
   sources; TP53 stimulates BAX; CDK1 phosphorylates TP53 S315 per SIGNOR:24173284; P99990 is
   unknown to UniProt; and the server returns identical rows for `license=commercial` and
   `license=academic`.
 
 ```text
-ok   licence table: 228 resources, 65 allowlisted primaries; NC, ND, composites and aggregators excluded
+ok   licence table: 228 resources, 54 named primaries on allowlisted licences; NC, ND, composites and aggregators excluded
 ok   TP53: 344 records, 322 kept; MDM2 -| TP53 rebuilt from kept evidence (SIGNOR); TP53 -> BAX
 ok   CDK1 phosphorylates TP53 S315 per SIGNOR:24173284; no aggregator source
 ok   UniProt: P04637 active, P99990 unknown
 note server license=commercial vs academic identical over 344 rows: True (True on 2026-12-15)
-ok   stub: error list, [[]], error object, truncated, short, 206, non-JSON, oversize, unknown UniProt reply, licence-less table all raise; NC, unnamed, custom, composite and aggregator resources excluded
-ok   stub: composite, aggregator and other-dataset evidence never shapes a row; foreign, duplicate, mismatched, mouse, malformed and scalar-reference rows raise
+ok   stub: error list, [[]], error object, duplicate keys, NaN, truncated, short, 206, non-JSON, oversize, unexpected UniProt replies, licence-less table all raise; only named primaries under exact allowlisted licences kept
+ok   stub: composite, aggregator and other-dataset evidence never shapes a row; foreign, duplicate, mismatched, mouse, malformed, bad-endpoint, bad-residue and bad-reference rows raise
 all checks passed
 ```
 
-Each of the helper's checks was removed in turn (30 mutations, including the allowlist, the
-composite and aggregator rules, the primary-only evidence rule, the dataset filter, the AND
-switch, the reference checks and the UniProt checks), and this block failed every time.
+Each of the helper's checks was removed in turn (37 mutations, including the primary list,
+the licence allowlist, the primary-only evidence rule, duplicate keys and `NaN`, the dataset
+filter, the AND switch, the reference, endpoint and residue checks and the UniProt checks),
+and this block failed every time.
 
 ## What this does not cover
 
-- Share-alike, no-derivatives and custom-licence resources. If your use allows them, change
-  `ALLOWED` in the helper deliberately and record that in your sidecar; the skill does not
-  offer it as an option.
+- Share-alike, no-derivatives and custom-licence resources, and resources OmniPath adds after
+  2026-12-15. If your use allows them, change `ALLOWED` or `PRIMARY` in the helper deliberately
+  and record that in your sidecar; the skill does not offer it as an option.
 - Composite and aggregator evidence, including all of ProtMapper, MIMP and KEA.
 - Complexes, intercell role annotations and the annotations query. The filter here was built
   and tested for interactions and enzyme–substrate records only.
