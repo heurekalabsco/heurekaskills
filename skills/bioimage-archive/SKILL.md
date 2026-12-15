@@ -249,7 +249,10 @@ def deposit(acc):
             name = a.get("name")
             if isinstance(name, str) and name.lower() in ("license", "licence"):
                 urls = [q.get("value") for q in a.get("valqual") or [] if isinstance(q, dict) and q.get("name") == "URL"]
-                licences.append((where, a.get("value"), urls))
+                value = a.get("value") if isinstance(a.get("value"), str) and a["value"].strip() else None
+                urls = [u for u in urls if isinstance(u, str) and u.strip()]
+                if value or urls:          # a blank License attribute states nothing
+                    licences.append((where, value, urls))
             if name == "Title" and title is None and isinstance(a.get("value"), str):
                 title = a["value"]
     def walk(sec):
@@ -477,6 +480,10 @@ def file_entry(acc, path):
             break
     if len(seen) != total:
         raise BIAError(f"{acc}: the listing declared {total} files but gave {len(seen)}")
+    url = f"{BS}/api/v1/studies/{acc}/info"
+    info = _json(*_get(url)[:3], url)
+    if info.get("files") != total:
+        raise BIAError(f"{acc}: /info counts {info.get('files')!r} files but the listing has {total}")
     if not found:
         raise NotFound(f"{acc}: no file {path!r} among {total} listed")
     e = found[0]
@@ -485,15 +492,19 @@ def file_entry(acc, path):
     return e
 
 
-def download(acc, path, dest_dir="."):
-    """Fetch one file through the deposit's file route; verify its size; cache with a sidecar."""
+def download(acc, path, dest_dir=".", refresh=False):
+    """Fetch one file through the deposit's file route; verify its size; cache with a sidecar.
+    The cache is checked against its own sidecar, not against the server: a file replaced upstream
+    by one of the same size is not noticed. Pass refresh=True to download again regardless."""
     if path.startswith("/") or ".." in path.split("/"):
         raise ValueError(f"refusing path {path!r}")
     size = file_entry(acc, path)["Size"]
     url = f"{BS}/files/{acc}/{urllib.parse.quote(path)}"
-    out = os.path.join(dest_dir, acc, *path.split("/"))
+    # one directory per exact path, so paths differing only in case never share a file
+    key = hashlib.sha256(path.encode("utf-8")).hexdigest()[:16]
+    out = os.path.join(dest_dir, acc, key, path.split("/")[-1])
     side = out + ".bia.json"
-    if os.path.exists(out) and os.path.exists(side):
+    if not refresh and os.path.exists(out) and os.path.exists(side):
         try:
             meta = json.load(open(side))
             data = open(out, "rb").read()
@@ -630,7 +641,13 @@ the EBI FTP mirror over HTTPS, and the helper requires the final URL to be this 
 this path. It refuses an HTML page or a size mismatch, writes through a temporary file, and keeps
 a sidecar with the URL, size and SHA-256 so a repeat call reuses only a copy whose bytes still
 hash the same. The listing gives no checksum, so the first download is checked by size and
-source only.
+source only. Files are stored as `{acc}/{hash of the exact path}/{file name}`, so two archive
+paths that differ only in case never share a file on case-insensitive disks.
+
+- **The cache is not checked against the server.** A file the archive replaces with one of the
+  same size is not noticed; pass `refresh=True` to download again.
+- **The listing is checked against `/info`.** Before a path is reported missing, the listing must
+  hold as many entries as it declares and as `/info` counts.
 
 ```python
 import json, bia
@@ -638,6 +655,7 @@ import json, bia
 print(bia.file_entry("S-BIAD2808", "Dataset008_ME2-Stem/split.json"))
 path = bia.download("S-BIAD2808", "Dataset008_ME2-Stem/split.json", "bia_files")
 print(path, json.load(open(path)))
+# the cache is not checked against the server; pass refresh=True to download again
 ```
 
 On 2026-12-15 this listed `split.json` at 193 bytes, owned by S-BIAD2808 in section
@@ -829,7 +847,10 @@ def deposit(acc):
             name = a.get("name")
             if isinstance(name, str) and name.lower() in ("license", "licence"):
                 urls = [q.get("value") for q in a.get("valqual") or [] if isinstance(q, dict) and q.get("name") == "URL"]
-                licences.append((where, a.get("value"), urls))
+                value = a.get("value") if isinstance(a.get("value"), str) and a["value"].strip() else None
+                urls = [u for u in urls if isinstance(u, str) and u.strip()]
+                if value or urls:          # a blank License attribute states nothing
+                    licences.append((where, value, urls))
             if name == "Title" and title is None and isinstance(a.get("value"), str):
                 title = a["value"]
     def walk(sec):
@@ -1057,6 +1078,10 @@ def file_entry(acc, path):
             break
     if len(seen) != total:
         raise BIAError(f"{acc}: the listing declared {total} files but gave {len(seen)}")
+    url = f"{BS}/api/v1/studies/{acc}/info"
+    info = _json(*_get(url)[:3], url)
+    if info.get("files") != total:
+        raise BIAError(f"{acc}: /info counts {info.get('files')!r} files but the listing has {total}")
     if not found:
         raise NotFound(f"{acc}: no file {path!r} among {total} listed")
     e = found[0]
@@ -1065,15 +1090,19 @@ def file_entry(acc, path):
     return e
 
 
-def download(acc, path, dest_dir="."):
-    """Fetch one file through the deposit's file route; verify its size; cache with a sidecar."""
+def download(acc, path, dest_dir=".", refresh=False):
+    """Fetch one file through the deposit's file route; verify its size; cache with a sidecar.
+    The cache is checked against its own sidecar, not against the server: a file replaced upstream
+    by one of the same size is not noticed. Pass refresh=True to download again regardless."""
     if path.startswith("/") or ".." in path.split("/"):
         raise ValueError(f"refusing path {path!r}")
     size = file_entry(acc, path)["Size"]
     url = f"{BS}/files/{acc}/{urllib.parse.quote(path)}"
-    out = os.path.join(dest_dir, acc, *path.split("/"))
+    # one directory per exact path, so paths differing only in case never share a file
+    key = hashlib.sha256(path.encode("utf-8")).hexdigest()[:16]
+    out = os.path.join(dest_dir, acc, key, path.split("/")[-1])
     side = out + ".bia.json"
-    if os.path.exists(out) and os.path.exists(side):
+    if not refresh and os.path.exists(out) and os.path.exists(side):
         try:
             meta = json.load(open(side))
             data = open(out, "rb").read()
@@ -1176,6 +1205,15 @@ bia.deposit = lambda acc: {"accession": acc, "title": None, "licences": []}
 bia.file_entry = lambda acc, path: {"Size": 193, "file_owner": acc}
 try:
     check(bia.download("S-BIAD2808", "Dataset008_ME2-Stem/split.json", d) == p, "second call served from the verified cache")
+    bia._get = lambda url, *a, **k: (200, "application/json", b"y" * 193, "https://ftp.ebi.ac.uk/biostudies/fire/S-BIAD/808/S-BIAD2808/Files/Dataset008_ME2-Stem/split.json")
+    q = bia.download("S-BIAD2808", "Dataset008_ME2-Stem/split.json", d, refresh=True)
+    check(q == p and open(q, "rb").read() == b"y" * 193, "refresh=True downloads again even when the cache is valid")
+    bia._get = lambda url, *a, **k: (200, "application/json", (b"A" if "Plate01" in url else b"a") * 193,
+                                     f"https://ftp.ebi.ac.uk/x/S-BIAD2808/Files/{url.rsplit('/', 1)[-1]}")
+    up, low = bia.download("S-BIAD2808", "Plate01.csv", d), bia.download("S-BIAD2808", "plate01.csv", d)
+    check(up.lower() != low.lower() and open(up, "rb").read() == b"A" * 193 and open(low, "rb").read() == b"a" * 193,
+          "Plate01.csv and plate01.csv are cached in different places")
+    bia._get = lambda *a, **k: (_ for _ in ()).throw(AssertionError("network used"))
     raw = bytearray(open(p, "rb").read()); raw[5] ^= 1; open(p, "wb").write(bytes(raw))
     try:
         bia.download("S-BIAD2808", "Dataset008_ME2-Stem/split.json", d)
@@ -1248,6 +1286,9 @@ expect("licence: CC0 on one component only -> partial",
 expect("licence: study CC0, a component CC BY-NC -> conflict",
        [(D, rec("S-BIAD1", root=[lic("CC0")], comps=[[lic("CC BY-NC 4.0")]])), no_index], lambda: bia.licence("S-BIAD1"),
        then=lambda r: r["class"] == "conflict" and not r["commercial_ok"])
+expect("licence: a blank study licence and CC0 on one component -> partial",
+       [(D, rec("S-BIAD1", root=[lic("  ")], comps=[[lic("CC0")], []])), no_index], lambda: bia.licence("S-BIAD1"),
+       then=lambda r: r["class"] == "partial" and not r["commercial_ok"])
 expect("licence: one attribute with a CC0 URL and a CC BY-NC URL -> conflict",
        [(D, rec("S-BIAD1", root=[lic("CC0", "https://creativecommons.org/publicdomain/zero/1.0/legalcode",
                                      "https://creativecommons.org/licenses/by-nc/4.0/legalcode")])), no_index],
@@ -1282,8 +1323,11 @@ L = "/studies/S-BIAD1/files"
 dep_ok = (D, J({"accno": "S-BIAD1"}))
 expect("files: a listing declaring 100 files that gives 1 is not 'no such file'",
        [dep_ok, (L, J({"items": [{"path": "other.tif"}], "pagination": {"total": 100}}))], lambda: bia.file_entry("S-BIAD1", "a.json"))
+expect("files: a listing of 0 where /info counts 1 is not 'no such file'",
+       [dep_ok, (L, J({"items": [], "pagination": {"total": 0}})), ("/S-BIAD1/info", J({"files": 1}))], lambda: bia.file_entry("S-BIAD1", "a.json"))
 expect("files: a complete listing without the path -> NotFound",
-       [dep_ok, (L, J({"items": [{"path": "other.tif"}], "pagination": {"total": 1}}))], lambda: bia.file_entry("S-BIAD1", "a.json"), want=bia.NotFound)
+       [dep_ok, (L, J({"items": [{"path": "other.tif"}], "pagination": {"total": 1}})), ("/S-BIAD1/info", J({"files": 1}))],
+       lambda: bia.file_entry("S-BIAD1", "a.json"), want=bia.NotFound)
 bia.file_entry = lambda acc, path: {"Size": 193, "file_owner": acc}
 try:
     expect("download: shorter than the listed size",
@@ -1323,20 +1367,21 @@ studies as the facet counts, S-BIAD3975 among them; an unknown licence label is 
 `mitochondria` finds S-BIAD2808; the first OME-Zarr image of S-BIAD2808 has axes `t, c, z, y, x`
 in millimetres, scale `[1, 1, 30, 8, 8]`, `|u1`, and the shape its image record gives;
 `split.json` downloads at 193 bytes with its exact contents, a second call is served from the
-verified cache, and a cache with one byte changed (same size) is not reused; the licence classes
+verified cache, `refresh=True` downloads again, `Plate01.csv` and `plate01.csv` are cached in
+different places, and a cache with one byte changed (same size) is not reused; the licence classes
 and rights follow the table (spelling variants and deed URLs normalised, CC BY-ND commercial but
 not adaptable). Stubbed replies, each checked against the URL it answers: an HTML page, a 404
 or 403 with another message, a record for another accession, a 200 carrying `errorMessage` (EMPIAR
 included), an index reply with total 0 and a hit, an inexact total, another study's record, a hit
 without an accession, an HTTP 500 with a well-formed body, a study repeated on pages 1 and 2,
 results that run out, a licence-filtered hit with another licence, image pages that run out or
-repeat a UUID, a file listing shorter than its declared count, a short download, a same-size
+repeat a UUID, a file listing shorter than its declared count, a listing of 0 where `/info` counts 1, a short download, a same-size
 download redirected to another study, and OME-Zarr metadata with a spatial axis in seconds, a
 short scale, a mismatched shape, or no dtype or chunks all raise `BIAError`; a complete listing
-without the path raises `NotFound`; a licence only on a component is `partial`, and a study
+without the path raises `NotFound`; a licence only on a component, or a blank study licence with CC0 on one component, is `partial`, and a study
 licence with a different component licence, or one attribute with CC0 and CC BY-NC URLs, is
 `conflict`; pages 1 and 2 are each requested once; a redirect to plain HTTP is refused. Each
-check was confirmed to fail when the helper was broken in the corresponding way (thirty-seven
+check was confirmed to fail when the helper was broken in the corresponding way (forty-one
 mutations, 2026-12-15).
 
 ## Sources
