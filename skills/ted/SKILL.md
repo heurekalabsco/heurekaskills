@@ -366,6 +366,9 @@ def chain(acc):
             raise TedError(f"{acc}: {r['method']} num_domains {r['num_domains']} but chopping has {len(doms)}")
         if any(b > nres for d in doms for _, b in d):
             raise TedError(f"{acc}: {r['method']} domain runs past residue {nres}")
+        spans = sorted(seg for d in doms for seg in d)
+        if any(a <= prev_b for (_, prev_b), (a, _) in zip(spans, spans[1:])):
+            raise TedError(f"{acc}: {r['method']} domains overlap in {r['chopping']}")
         out.append({"method": r["method"], "nres_chain": nres, "md5_chain": r["md5_chain"],
                     "domains": doms, "score": _num(r.get("score"), f"{acc} score")})
     if len(md5s) != 1:
@@ -373,9 +376,19 @@ def chain(acc):
     return out
 
 
+def _chain_for(acc, doms):
+    """chain(acc) after domains were found; a missing chain then means TED's endpoints
+    disagree, which is an error, not absence."""
+    try:
+        return chain(acc)
+    except (NotInTED, NotFound) as e:
+        raise TedError(f"{acc}: TED endpoints disagree: {len(doms)} domain(s) but chainparse says: {e}") from None
+
+
 def domains(acc):
     """TED consensus domains of the accession's AlphaFold DB v4 F1 model, sorted by domain
-    number. [] means TED holds the chain and found no consensus domain in it; an accession
+    number, each checked to lie within TED's chain length. [] means TED holds the chain and
+    found no consensus domain in it; an accession
     TED holds no chain for raises NotInTED, and one AlphaFold DB lacks raises NotFound."""
     acc = accession(acc)
     out, seen = [], set()
@@ -393,6 +406,11 @@ def domains(acc):
         out.append(d)
     if not out:
         chain(acc)          # raises NotInTED unless TED holds the chain
+        return []
+    nres = _chain_for(acc, out)[0]["nres_chain"]
+    for d in out:
+        if d["segments"][-1][1] > nres:
+            raise TedError(f"{d['ted_id']}: {d['chopping']} runs past the {nres}-residue chain")
     return sorted(out, key=lambda d: d["domain_number"])
 
 
@@ -421,7 +439,7 @@ def check_sequence(acc, doms=None):
     acc = accession(acc)
     doms = domains(acc) if doms is None else doms
     seq = uniprot_sequence(acc)
-    ch = chain(acc)[0]
+    ch = _chain_for(acc, doms)[0] if doms else chain(acc)[0]
     ted_md5 = ch["md5_chain"]
     if len(seq) != ch["nres_chain"] or hashlib.md5(seq.encode()).hexdigest() != ted_md5:
         raise SequenceChanged(f"{acc}: UniProt sequence (length {len(seq)}) is not the one TED's v4 model used; "
@@ -1003,6 +1021,9 @@ def chain(acc):
             raise TedError(f"{acc}: {r['method']} num_domains {r['num_domains']} but chopping has {len(doms)}")
         if any(b > nres for d in doms for _, b in d):
             raise TedError(f"{acc}: {r['method']} domain runs past residue {nres}")
+        spans = sorted(seg for d in doms for seg in d)
+        if any(a <= prev_b for (_, prev_b), (a, _) in zip(spans, spans[1:])):
+            raise TedError(f"{acc}: {r['method']} domains overlap in {r['chopping']}")
         out.append({"method": r["method"], "nres_chain": nres, "md5_chain": r["md5_chain"],
                     "domains": doms, "score": _num(r.get("score"), f"{acc} score")})
     if len(md5s) != 1:
@@ -1010,9 +1031,19 @@ def chain(acc):
     return out
 
 
+def _chain_for(acc, doms):
+    """chain(acc) after domains were found; a missing chain then means TED's endpoints
+    disagree, which is an error, not absence."""
+    try:
+        return chain(acc)
+    except (NotInTED, NotFound) as e:
+        raise TedError(f"{acc}: TED endpoints disagree: {len(doms)} domain(s) but chainparse says: {e}") from None
+
+
 def domains(acc):
     """TED consensus domains of the accession's AlphaFold DB v4 F1 model, sorted by domain
-    number. [] means TED holds the chain and found no consensus domain in it; an accession
+    number, each checked to lie within TED's chain length. [] means TED holds the chain and
+    found no consensus domain in it; an accession
     TED holds no chain for raises NotInTED, and one AlphaFold DB lacks raises NotFound."""
     acc = accession(acc)
     out, seen = [], set()
@@ -1030,6 +1061,11 @@ def domains(acc):
         out.append(d)
     if not out:
         chain(acc)          # raises NotInTED unless TED holds the chain
+        return []
+    nres = _chain_for(acc, out)[0]["nres_chain"]
+    for d in out:
+        if d["segments"][-1][1] > nres:
+            raise TedError(f"{d['ted_id']}: {d['chopping']} runs past the {nres}-residue chain")
     return sorted(out, key=lambda d: d["domain_number"])
 
 
@@ -1058,7 +1094,7 @@ def check_sequence(acc, doms=None):
     acc = accession(acc)
     doms = domains(acc) if doms is None else doms
     seq = uniprot_sequence(acc)
-    ch = chain(acc)[0]
+    ch = _chain_for(acc, doms)[0] if doms else chain(acc)[0]
     ted_md5 = ch["md5_chain"]
     if len(seq) != ch["nres_chain"] or hashlib.md5(seq.encode()).hexdigest() != ted_md5:
         raise SequenceChanged(f"{acc}: UniProt sequence (length {len(seq)}) is not the one TED's v4 model used; "
@@ -1302,9 +1338,15 @@ def rec(**kw):
 def page(*rs):
     return json.dumps({"data": list(rs), "count": len(rs)}).encode()
 
+crow = {"af_id": "AF-P12345-F1-model_v4", "uniprot_acc": "P12345", "method": "chainsaw", "md5_chain": "a" * 32,
+        "nres_chain": 50, "num_domains": 0, "chopping": "", "score": 0.1, "id": 1}
+
 def serve(routes):
     """Replace ted._get with a router: substring of the URL -> (status, ctype, body) or a list of them."""
     calls = []
+    routes = dict(routes)
+    if "uniprot/summary/P12345" in routes and "uniprot/chainparse/P12345" not in routes:
+        routes["uniprot/chainparse/P12345"] = (200, J, page(dict(crow, nres_chain=1000)))
     def fake(url, accept="application/json", tries=4):
         calls.append(url)
         for key, reply in routes.items():
@@ -1374,12 +1416,13 @@ ok(ted.domains("P12345")[0]["cath"] == [("2.60.40", "T", "foldseek"), ("2.60.40"
 ted.PAGE = 2
 two = [rec(ted_id=f"AF-P12345-F1-model_v4_TED0{i}") for i in (1, 2)]
 calls = serve({"uniprot/summary/P12345": [(200, J, page(*two)), (200, J, page(rec(ted_id="AF-P12345-F1-model_v4_TED03")))]})
-ok([d["domain_number"] for d in ted.domains("P12345")] == [1, 2, 3] and len(calls) == 2 and "skip=2&limit=2" in calls[1],
+ok([d["domain_number"] for d in ted.domains("P12345")] == [1, 2, 3]
+   and [c for c in calls if "summary" in c][1:] == [c for c in calls if "skip=2&limit=2" in c and "summary" in c],
    "a full first page is followed by the next page, which ends the walk when short")
 serve({"uniprot/summary/P12345": [(200, J, page(*two)), (200, J, page(two[1]))]})
 raises(ted.TedError, lambda: ted.domains("P12345"), "a domain repeated across pages is refused", "repeated")
 calls = serve({"uniprot/summary/P12345": [(200, J, page(*two)), (200, J, page())]})
-ok([d["domain_number"] for d in ted.domains("P12345")] == [1, 2] and len(calls) == 2, "a full final page followed by an empty page ends the walk with both rows")
+ok([d["domain_number"] for d in ted.domains("P12345")] == [1, 2] and len([c for c in calls if "summary" in c]) == 2, "a full final page followed by an empty page ends the walk with both rows")
 serve({"uniprot/summary/P12345": [(200, J, page(*two, rec(ted_id="AF-P12345-F1-model_v4_TED03"))), (200, J, page())]})
 raises(ted.TedError, lambda: ted.domains("P12345"), "a page with more rows than the limit is refused", "for limit")
 serve({"uniprot/summary/P12345": [(200, J, page(*two)), (404, J, json.dumps({"detail": "UniProt accession 'P12345' not found in AlphaFold DB"}).encode())]})
@@ -1388,12 +1431,16 @@ ted.PAGE = 100
 
 serve({"uniprot/summary/P12345": (200, J, page()), "uniprot/chainparse/P12345": (200, J, page())})
 raises(ted.NotInTED, lambda: ted.domains("P12345"), "an empty summary with no chain is NotInTED")
-crow = {"af_id": "AF-P12345-F1-model_v4", "uniprot_acc": "P12345", "method": "chainsaw", "md5_chain": "a" * 32,
-        "nres_chain": 50, "num_domains": 0, "chopping": "", "score": 0.1, "id": 1}
 serve({"uniprot/summary/P12345": (200, J, page()), "uniprot/chainparse/P12345": (200, J, page(crow))})
 ok(ted.domains("P12345") == [], "an empty summary for a chain TED holds is [] (no consensus domain)")
 serve({"uniprot/chainparse/P12345": (200, J, page(crow, dict(crow, method="merizo", md5_chain="b" * 32)))})
 raises(ted.TedError, lambda: ted.chain("P12345"), "methods disagreeing on the chain md5 are refused", "disagree")
+serve({"uniprot/summary/P12345": (200, J, page(rec(chopping="10-60", nres_domain=51))), "uniprot/chainparse/P12345": (200, J, page(crow))})
+raises(ted.TedError, lambda: ted.domains("P12345"), "domains() refuses a domain past TED's chain length", "past the 50-residue chain")
+serve({"uniprot/summary/P12345": (200, J, page(rec())), "uniprot/chainparse/P12345": (200, J, page())})
+raises(ted.TedError, lambda: ted.domains("P12345"), "domains found but no chain is a disagreement, not NotInTED", "disagree")
+serve({"uniprot/chainparse/P12345": (200, J, page(dict(crow, num_domains=2, chopping="5-20,20-30")))})
+raises(ted.TedError, lambda: ted.chain("P12345"), "overlapping domains within one method are refused", "overlap")
 serve({"uniprot/chainparse/P12345": (200, J, page(dict(crow, num_domains=1, chopping="10-60")))})
 raises(ted.TedError, lambda: ted.chain("P12345"), "a method domain past the chain end is refused")
 serve({"uniprot/chainparse/P12345": (200, J, page(dict(crow, method="merizo", nres_chain=60), crow))})
@@ -1410,6 +1457,13 @@ fasta = (">sp|P12345|X_HUMAN test\n" + seq + "\n").encode()
 serve({"uniprot/summary/P12345": (200, J, page(dom)), "uniprot/chainparse/P12345": (200, J, page(good_chain)),
        "uniprotkb/P12345.fasta": (200, "text/plain;format=fasta", fasta)})
 ok(ted.check_sequence("P12345")["domains_checked"] == 1, "a matching sequence passes the md5 checks")
+serve({"uniprot/chainparse/P12345": (404, J, json.dumps({"detail": "UniProt accession 'P12345' not found in AlphaFold DB"}).encode()),
+       "uniprotkb/P12345.fasta": (200, "text/plain;format=fasta", fasta)})
+raises(ted.TedError, lambda: ted.check_sequence("P12345", [ted._domain(dom, "P12345", "stub")]),
+       "a chainparse 404 after domains were found is a disagreement, not NotFound", "disagree")
+serve({"uniprot/chainparse/P12345": (200, J, page()), "uniprotkb/P12345.fasta": (200, "text/plain;format=fasta", fasta)})
+raises(ted.TedError, lambda: ted.check_sequence("P12345", [ted._domain(dom, "P12345", "stub")]),
+       "an empty chainparse after domains were found is a disagreement, not NotInTED", "disagree")
 serve({"uniprot/summary/P12345": (200, J, page(dom)), "uniprot/chainparse/P12345": (200, J, page(good_chain)),
        "uniprotkb/P12345.fasta": (200, "text/plain;format=fasta", fasta.replace(b"ACDEF", b"ACDEY"))})
 raises(ted.SequenceChanged, lambda: ted.check_sequence("P12345"), "a changed UniProt sequence raises SequenceChanged")
@@ -1423,7 +1477,8 @@ long_dom = rec(chopping="10-20_40-60", nres_domain=32, num_segments=2,
                md5_domain=hashlib.md5((seq[9:20] + seq[39:60]).encode()).hexdigest())
 serve({"uniprot/summary/P12345": (200, J, page(long_dom)), "uniprot/chainparse/P12345": (200, J, page(good_chain)),
        "uniprotkb/P12345.fasta": (200, "text/plain;format=fasta", fasta)})
-raises(ted.TedError, lambda: ted.check_sequence("P12345"), "a domain running past the sequence end is refused, not clipped", "runs past")
+raises(ted.TedError, lambda: ted.check_sequence("P12345", [ted._domain(long_dom, "P12345", "stub")]),
+       "a supplied domain running past the sequence end is refused, not clipped", "runs past")
 serve({"uniprot/summary/P12345": (200, J, page(dom)), "uniprot/chainparse/P12345": (200, J, page(dict(good_chain, nres_chain=49))),
        "uniprotkb/P12345.fasta": (200, "text/plain;format=fasta", fasta)})
 raises(ted.SequenceChanged, lambda: ted.check_sequence("P12345"), "a sequence whose length differs from TED's chain length fails")
@@ -1550,7 +1605,7 @@ PYEOF
 python3 checks.py
 ```
 
-Each check in the helper was removed in turn (62 mutations, run 2026-12-15 against the stubbed
+Each check in the helper was removed in turn (65 mutations, run 2026-12-15 against the stubbed
 part of this block), and the block failed for every one.
 
 ## Sources
