@@ -69,10 +69,11 @@ notes (`dc:license`). CC0 asks for nothing, but cite the model's paper and BioMo
   BIOMD0000000012 are different SBML files. **Pin the revision you cite** (`BIOMD0000000012.3`).
 - **No reply names its own revision.** Neither the model record nor the file listing says which
   revision it describes; the record lists the whole history either way. So the helper checks that
-  the record's main file matches the main file in the listing for the requested revision (for an
-  unpinned id, the highest revision in the history) and raises if not. A server that answered
-  both revision-specific endpoints with the same wrong revision would still pass; the SHA-256s
-  prove only that the bytes are the ones that endpoint lists.
+  the record's files (every name, size and SHA-256, supporting files included) match the listing
+  for the requested revision (for an unpinned id, the highest revision in the history) and raises
+  if not. Two revisions with identical file lists cannot be told apart this way, and a server that
+  answered both revision-specific endpoints with the same wrong revision would still pass; the
+  SHA-256s prove only that the bytes are the ones that endpoint lists.
 - **`.0` is not "no revision".** `BIOMD0000000012.0` silently returns the latest revision, so the
   helper refuses revision numbers below 1.
 - **Formats vary.** Most models are SBML, at different levels and versions (`L2V3`, `L3V2`…), but
@@ -242,7 +243,8 @@ def model(model_id, revision=None):
     d = _get_json(path, {"format": "json"})
     sub, pub = d.get("submissionId"), d.get("publicationId")
     status = d.get("curationStatus")
-    if status is None and d.get("description") == UNRELEASED and d.get("files") == {}:
+    if (status is None and d.get("description") == UNRELEASED and d.get("files") == {}
+            and sub == model_id):
         raise Unreleased(f"{model_id} is submitted to BioModels but not released")
     if model_id.startswith("BIOMD"):
         if pub != model_id:
@@ -252,6 +254,12 @@ def model(model_id, revision=None):
         raise BioModelsError(f"{path}: reply describes submission {sub!r} / publication {pub!r}")
     if not (isinstance(sub, str) and ID_RE.fullmatch(sub) and sub.startswith("MODEL")):
         raise BioModelsError(f"{path}: malformed submissionId {sub!r}")
+    if model_id.startswith("MODEL") and pub is not None:
+        # check the alias the other way: the curated record must name this submission
+        back = _get_json(pub, {"format": "json"})
+        if back.get("publicationId") != pub or back.get("submissionId") != model_id:
+            raise BioModelsError(f"{path}: claims curated id {pub}, but {pub} names submission "
+                                 f"{back.get('submissionId')!r}")
     hist = d.get("history")
     revs = hist.get("revisions") if isinstance(hist, dict) else None
     if not isinstance(status, str) or not status or not isinstance(d.get("name"), str):
@@ -266,10 +274,13 @@ def model(model_id, revision=None):
         raise BioModelsError(f"{path}: revision {revision} not in history {versions}")
     rev = revision if revision is not None else versions[-1]
     embedded = _files(d.get("files") if isinstance(d.get("files"), dict) else {}, path)
-    listed = files(model_id, rev)
-    if {k: v["sha256"] for k, v in embedded.items() if v["group"] == "main"} != \
-            {k: v["sha256"] for k, v in listed.items() if v["group"] == "main"}:
-        raise BioModelsError(f"{path}: record's main file differs from the listing for revision {rev}")
+    try:
+        listed = files(model_id, rev)
+    except NotFound:
+        raise BioModelsError(f"{path}: the record lists revision {rev} but its file listing is 404") from None
+    sig = lambda fl: {k: (v["group"], v["size"], v["sha256"]) for k, v in fl.items()}
+    if sig(embedded) != sig(listed):
+        raise BioModelsError(f"{path}: record's files differ from the listing for revision {rev}")
     fmt, publ, approach = (x if isinstance(x, dict) else {} for x in
                            (d.get("format"), d.get("publication"), d.get("modellingApproach")))
     return {
@@ -283,6 +294,7 @@ def model(model_id, revision=None):
         "format": f"{fmt.get('name')} {fmt.get('version')}".strip(),
         "approach": approach.get("name"),
         "publication": {"type": publ.get("type"), "accession": publ.get("accession"), "title": publ.get("title")},
+        "files": listed,
     }
 
 
@@ -310,7 +322,8 @@ def download(model_id, revision, filename, dest="."):
     not name its own revision, so "revision N" here means "the bytes listed by the
     revision-N endpoint".
     """
-    entry = files(model_id, revision).get(filename)
+    _check_rev(revision)
+    entry = model(model_id, revision)["files"].get(filename)   # record and listing must agree first
     if entry is None:
         raise NotFound(f"{model_id}.{revision} lists no file {filename!r}")
     os.makedirs(dest, exist_ok=True)
@@ -436,11 +449,49 @@ def curie(uri):
     return f"{prefix}:{local}" if prefix and local else None
 
 
-def annotations(sbml_path):
-    """(element, sbml id, qualifier, URI, prefix:local) for every MIRIAM annotation in an SBML file.
+XML_BASE = "{http://www.w3.org/XML/1998/namespace}base"
 
-    Reads only rdf:Description elements about the element itself (rdf:about == '#'+metaid) and
-    only qualifiers that are their direct children; resources nested deeper are not lifted.
+
+def _ident(el, parents, ns):
+    """The element's own id (plain `id`, or `id` in its own package namespace such as fbc:id).
+    A parameter inside a kinetic law is scoped by its reaction ('R1/k'); an element with no id
+    is reported by its path from the root."""
+    tag_ns = el.tag[1:].split("}")[0] if el.tag.startswith("{") else ""
+    ident = el.get("id") or el.get(f"{{{tag_ns}}}id")
+    if ident is None:
+        for k, v in el.attrib.items():
+            if k.startswith("{") and k.split("}")[1] == "id":
+                ident = v
+                break
+    local = el.tag.split("}")[1]
+    if ident is not None and local in ("localParameter", "parameter"):
+        p = parents.get(el)
+        while p is not None and p.tag.split("}")[1] != "reaction":
+            p = parents.get(p)
+        if p is not None:
+            return f"{p.get('id')}/{ident}"
+    if ident is not None:
+        return ident
+    path, node = [], el
+    while node is not None:
+        par = parents.get(node)
+        name = node.tag.split("}")[1]
+        if par is not None:
+            same = [c for c in par if c.tag == node.tag]
+            name += f"[{same.index(node) + 1}]"
+        path.append(name)
+        node = par
+    return "/".join(reversed(path))
+
+
+def annotations(sbml_path):
+    """(element, identity, qualifier, URI, prefix:local) for every MIRIAM annotation in an SBML file.
+
+    identity is the element's own id (fbc:id and the like included), 'reaction/param' for a
+    kinetic-law parameter, or the element's path when it has no id. Reads only rdf:Description
+    elements about the element itself (rdf:about == '#'+metaid, with no xml:base in scope; an
+    xml:base means the reference resolves against another document, so it is skipped) and only
+    qualifiers that are their direct children; resources nested deeper are not lifted.
     """
     root = ET.parse(sbml_path).getroot()
     if not root.tag.startswith("{") or root.tag.split("}")[1] != "sbml":
@@ -448,6 +499,15 @@ def annotations(sbml_path):
     ns = root.tag[1:].split("}")[0]
     if ns not in SBML_NS:
         raise BioModelsError(f"{sbml_path}: unknown SBML namespace {ns}")
+    parents = {c: p for p in root.iter() for c in p}
+
+    def base_in_scope(node):
+        while node is not None:
+            if node.get(XML_BASE) is not None:
+                return True
+            node = parents.get(node)
+        return False
+
     rows = []
     for el in root.iter():
         ann = el.find(f"{{{ns}}}annotation")
@@ -455,8 +515,8 @@ def annotations(sbml_path):
             continue
         meta = el.get("metaid")
         for desc in ann.findall(f"{{{RDF}}}RDF/{{{RDF}}}Description"):
-            if meta is None or desc.get(f"{{{RDF}}}about") != "#" + meta:
-                continue                          # describes some other resource
+            if meta is None or desc.get(f"{{{RDF}}}about") != "#" + meta or base_in_scope(desc):
+                continue                          # describes some other resource or document
             for q in desc:
                 qns, local = q.tag[1:].split("}") if q.tag.startswith("{") else ("", q.tag)
                 if qns not in QUAL:
@@ -465,8 +525,8 @@ def annotations(sbml_path):
                     for li in q.findall(f"{{{RDF}}}{coll}/{{{RDF}}}li"):
                         uri = li.get(f"{{{RDF}}}resource")
                         if not uri:
-                            raise BioModelsError(f"{sbml_path}: {QUAL[qns]}:{local} on {el.get('id')!r} has an rdf:li without a resource")
-                        rows.append((el.tag.split("}")[1], el.get("id"), f"{QUAL[qns]}:{local}", uri, curie(uri)))
+                            raise BioModelsError(f"{sbml_path}: {QUAL[qns]}:{local} on {_ident(el, parents, ns)!r} has an rdf:li without a resource")
+                        rows.append((el.tag.split("}")[1], _ident(el, parents, ns), f"{QUAL[qns]}:{local}", uri, curie(uri)))
     return rows
 HELPER_EOF
 python3 -c "import biomodels; print('biomodels.py ready')"
@@ -478,10 +538,12 @@ What the helper guarantees:
   exactly the requested resource. An HTML page, a 404 naming something else, an `errorMessage`
   inside a 200, a short body or a malformed record raises `BioModelsError`.
 - **Identity.** A `BIOMD` request must come back with that publication id; a `MODEL` request with
-  that submission id and either no publication id or a well-formed `BIOMD` one. The record needs a
+  that submission id and either no publication id or a `BIOMD` id whose own record names this
+  submission back (checked with a second request). The record needs a
   curation status, a history of integer revisions from 1, the requested revision in that history,
-  and a main file equal to that revision's listing. Null or mis-shaped fields raise
-  `BioModelsError`.
+  and files equal to that revision's listing. Null or mis-shaped fields raise `BioModelsError`.
+  `Unreleased` and `NotFound` name only the requested id: a listing that is 404 after the record
+  confirmed the revision, or a file the record names but the listing lacks, is an error.
 - **Complete searches.** `search()` pages in ascending id order at 100 per page (the API silently
   caps larger pages and ignores `sortBy`, so it sends `sort=id-asc`). It requires the server to echo
   that paging and order, the same total on every page, exactly the expected rows per page, rows in
@@ -575,9 +637,13 @@ Each revision lists a **main** file (the model itself) and **additional** files.
 revision 3 these are BioModels' automatic conversions (BioPAX, MATLAB and Octave, XPP, VCML, a
 SED-ML template and reaction graphs), which are generated rather than curated, so cite the main
 file; plus `curation_image.png` and `curation_notes.txt`, the figure the curator reproduced and how. `annotations()` returns
-`(element, sbml id, qualifier, URI, prefix:local)` for every `bqbiol`/`bqmodel` annotation. It
-reads only the `rdf:Description` about the element itself (`rdf:about` equal to `#` plus its
-`metaid`) and only qualifiers directly under it; a qualifier nested inside an `rdf:li` is not
+`(element, identity, qualifier, URI, prefix:local)` for every `bqbiol`/`bqmodel` annotation. The
+identity is the element's own id, including package ids such as `fbc:id`; a kinetic-law parameter
+is scoped by its reaction (`R1/k`), and an element with no id is given by its path
+(`sbml/model[1]/listOfReactions[1]/reaction[3]`). It reads only the `rdf:Description` about the
+element itself (`rdf:about` equal to `#` plus its `metaid`, with no `xml:base` in scope; under an
+`xml:base` the reference resolves against another document, so it is skipped) and only
+qualifiers directly under it; a qualifier nested inside an `rdf:li` is not
 lifted to the element. An unknown SBML namespace, or an `rdf:li` under a qualifier with no
 resource, raises.
 
@@ -601,7 +667,7 @@ figure they reproduce, which is the check to repeat.
 
 ## Try it
 
-Runs in about 10 seconds: 23 checks against the live API on pinned revisions, then 38 failure
+Runs in about 10 seconds: 23 checks against the live API on pinned revisions, then 45 failure
 cases with stubbed replies or local files, none of which may read as "not found" or "no results".
 It writes everything it needs into a fresh directory.
 
@@ -755,7 +821,8 @@ def model(model_id, revision=None):
     d = _get_json(path, {"format": "json"})
     sub, pub = d.get("submissionId"), d.get("publicationId")
     status = d.get("curationStatus")
-    if status is None and d.get("description") == UNRELEASED and d.get("files") == {}:
+    if (status is None and d.get("description") == UNRELEASED and d.get("files") == {}
+            and sub == model_id):
         raise Unreleased(f"{model_id} is submitted to BioModels but not released")
     if model_id.startswith("BIOMD"):
         if pub != model_id:
@@ -765,6 +832,12 @@ def model(model_id, revision=None):
         raise BioModelsError(f"{path}: reply describes submission {sub!r} / publication {pub!r}")
     if not (isinstance(sub, str) and ID_RE.fullmatch(sub) and sub.startswith("MODEL")):
         raise BioModelsError(f"{path}: malformed submissionId {sub!r}")
+    if model_id.startswith("MODEL") and pub is not None:
+        # check the alias the other way: the curated record must name this submission
+        back = _get_json(pub, {"format": "json"})
+        if back.get("publicationId") != pub or back.get("submissionId") != model_id:
+            raise BioModelsError(f"{path}: claims curated id {pub}, but {pub} names submission "
+                                 f"{back.get('submissionId')!r}")
     hist = d.get("history")
     revs = hist.get("revisions") if isinstance(hist, dict) else None
     if not isinstance(status, str) or not status or not isinstance(d.get("name"), str):
@@ -779,10 +852,13 @@ def model(model_id, revision=None):
         raise BioModelsError(f"{path}: revision {revision} not in history {versions}")
     rev = revision if revision is not None else versions[-1]
     embedded = _files(d.get("files") if isinstance(d.get("files"), dict) else {}, path)
-    listed = files(model_id, rev)
-    if {k: v["sha256"] for k, v in embedded.items() if v["group"] == "main"} != \
-            {k: v["sha256"] for k, v in listed.items() if v["group"] == "main"}:
-        raise BioModelsError(f"{path}: record's main file differs from the listing for revision {rev}")
+    try:
+        listed = files(model_id, rev)
+    except NotFound:
+        raise BioModelsError(f"{path}: the record lists revision {rev} but its file listing is 404") from None
+    sig = lambda fl: {k: (v["group"], v["size"], v["sha256"]) for k, v in fl.items()}
+    if sig(embedded) != sig(listed):
+        raise BioModelsError(f"{path}: record's files differ from the listing for revision {rev}")
     fmt, publ, approach = (x if isinstance(x, dict) else {} for x in
                            (d.get("format"), d.get("publication"), d.get("modellingApproach")))
     return {
@@ -796,6 +872,7 @@ def model(model_id, revision=None):
         "format": f"{fmt.get('name')} {fmt.get('version')}".strip(),
         "approach": approach.get("name"),
         "publication": {"type": publ.get("type"), "accession": publ.get("accession"), "title": publ.get("title")},
+        "files": listed,
     }
 
 
@@ -823,7 +900,8 @@ def download(model_id, revision, filename, dest="."):
     not name its own revision, so "revision N" here means "the bytes listed by the
     revision-N endpoint".
     """
-    entry = files(model_id, revision).get(filename)
+    _check_rev(revision)
+    entry = model(model_id, revision)["files"].get(filename)   # record and listing must agree first
     if entry is None:
         raise NotFound(f"{model_id}.{revision} lists no file {filename!r}")
     os.makedirs(dest, exist_ok=True)
@@ -949,11 +1027,49 @@ def curie(uri):
     return f"{prefix}:{local}" if prefix and local else None
 
 
-def annotations(sbml_path):
-    """(element, sbml id, qualifier, URI, prefix:local) for every MIRIAM annotation in an SBML file.
+XML_BASE = "{http://www.w3.org/XML/1998/namespace}base"
 
-    Reads only rdf:Description elements about the element itself (rdf:about == '#'+metaid) and
-    only qualifiers that are their direct children; resources nested deeper are not lifted.
+
+def _ident(el, parents, ns):
+    """The element's own id (plain `id`, or `id` in its own package namespace such as fbc:id).
+    A parameter inside a kinetic law is scoped by its reaction ('R1/k'); an element with no id
+    is reported by its path from the root."""
+    tag_ns = el.tag[1:].split("}")[0] if el.tag.startswith("{") else ""
+    ident = el.get("id") or el.get(f"{{{tag_ns}}}id")
+    if ident is None:
+        for k, v in el.attrib.items():
+            if k.startswith("{") and k.split("}")[1] == "id":
+                ident = v
+                break
+    local = el.tag.split("}")[1]
+    if ident is not None and local in ("localParameter", "parameter"):
+        p = parents.get(el)
+        while p is not None and p.tag.split("}")[1] != "reaction":
+            p = parents.get(p)
+        if p is not None:
+            return f"{p.get('id')}/{ident}"
+    if ident is not None:
+        return ident
+    path, node = [], el
+    while node is not None:
+        par = parents.get(node)
+        name = node.tag.split("}")[1]
+        if par is not None:
+            same = [c for c in par if c.tag == node.tag]
+            name += f"[{same.index(node) + 1}]"
+        path.append(name)
+        node = par
+    return "/".join(reversed(path))
+
+
+def annotations(sbml_path):
+    """(element, identity, qualifier, URI, prefix:local) for every MIRIAM annotation in an SBML file.
+
+    identity is the element's own id (fbc:id and the like included), 'reaction/param' for a
+    kinetic-law parameter, or the element's path when it has no id. Reads only rdf:Description
+    elements about the element itself (rdf:about == '#'+metaid, with no xml:base in scope; an
+    xml:base means the reference resolves against another document, so it is skipped) and only
+    qualifiers that are their direct children; resources nested deeper are not lifted.
     """
     root = ET.parse(sbml_path).getroot()
     if not root.tag.startswith("{") or root.tag.split("}")[1] != "sbml":
@@ -961,6 +1077,15 @@ def annotations(sbml_path):
     ns = root.tag[1:].split("}")[0]
     if ns not in SBML_NS:
         raise BioModelsError(f"{sbml_path}: unknown SBML namespace {ns}")
+    parents = {c: p for p in root.iter() for c in p}
+
+    def base_in_scope(node):
+        while node is not None:
+            if node.get(XML_BASE) is not None:
+                return True
+            node = parents.get(node)
+        return False
+
     rows = []
     for el in root.iter():
         ann = el.find(f"{{{ns}}}annotation")
@@ -968,8 +1093,8 @@ def annotations(sbml_path):
             continue
         meta = el.get("metaid")
         for desc in ann.findall(f"{{{RDF}}}RDF/{{{RDF}}}Description"):
-            if meta is None or desc.get(f"{{{RDF}}}about") != "#" + meta:
-                continue                          # describes some other resource
+            if meta is None or desc.get(f"{{{RDF}}}about") != "#" + meta or base_in_scope(desc):
+                continue                          # describes some other resource or document
             for q in desc:
                 qns, local = q.tag[1:].split("}") if q.tag.startswith("{") else ("", q.tag)
                 if qns not in QUAL:
@@ -978,8 +1103,8 @@ def annotations(sbml_path):
                     for li in q.findall(f"{{{RDF}}}{coll}/{{{RDF}}}li"):
                         uri = li.get(f"{{{RDF}}}resource")
                         if not uri:
-                            raise BioModelsError(f"{sbml_path}: {QUAL[qns]}:{local} on {el.get('id')!r} has an rdf:li without a resource")
-                        rows.append((el.tag.split("}")[1], el.get("id"), f"{QUAL[qns]}:{local}", uri, curie(uri)))
+                            raise BioModelsError(f"{sbml_path}: {QUAL[qns]}:{local} on {_ident(el, parents, ns)!r} has an rdf:li without a resource")
+                        rows.append((el.tag.split("}")[1], _ident(el, parents, ns), f"{QUAL[qns]}:{local}", uri, curie(uri)))
     return rows
 HELPER_EOF
 cat > try_it.py <<'TRY_EOF'
@@ -1086,6 +1211,24 @@ try:
     check(bm.model("BIOMD0000000012", 2)["revision"] == 2, "(stub) a record that matches its revision listing is accepted")
     stub({"BIOMD0000000012.2": (200, J, rec(files=listing(b"rev3"))), "model/files/BIOMD0000000012.2": (200, J, json.dumps(listing(b"rev2")).encode())})
     fails(lambda: bm.model("BIOMD0000000012", 2), bm.BioModelsError, "a record whose main file is not revision 2's is refused", bm.NotFound)
+    stub({"BIOMD0000000012.2": (200, J, rec(files={**listing(b"rev2"), "additional": [{"name": "notes.txt", "fileSize": "1", "sha256sum": SHA(b"a")}]})),
+          "model/files/BIOMD0000000012.2": (200, J, json.dumps({**listing(b"rev2"), "additional": [{"name": "notes.txt", "fileSize": "1", "sha256sum": SHA(b"b")}]}).encode())})
+    fails(lambda: bm.model("BIOMD0000000012", 2), bm.BioModelsError, "a record whose supporting files differ from the listing is refused", bm.NotFound)
+    stub({"BIOMD0000000012.2": (200, J, rec()), "model/files/BIOMD0000000012.2": (404, J, b'{"resource":"/model/files/BIOMD0000000012.2","code":404,"message":"Not Found"}')})
+    fails(lambda: bm.model("BIOMD0000000012", 2), bm.BioModelsError, "a listing 404 after the record confirmed the revision is not NotFound", bm.NotFound)
+    stub({"MODEL6615351360": (200, J, rec(publicationId="BIOMD0000000412")),
+          "BIOMD0000000412": (200, J, rec(publicationId="BIOMD0000000412", submissionId="MODEL1109200000"))})
+    fails(lambda: bm.model("MODEL6615351360"), bm.BioModelsError, "a submission claiming an unrelated curated id is refused")
+    stub({"MODEL0318407497": (200, J, json.dumps({"name": "MODEL0000000001", "description": bm.UNRELEASED, "format": {},
+          "files": {}, "submissionId": "MODEL0000000001"}).encode())})
+    fails(lambda: bm.model("MODEL0318407497"), bm.BioModelsError, "an unreleased reply for another submission is not Unreleased", bm.Unreleased)
+    stub({"BIOMD0000000012.3": (200, J, rec(history={"revisions": [{"version": 1}, {"version": 2}, {"version": 3}]},
+          files={"main": [{"name": main, "fileSize": "5", "sha256sum": SHA(b"hello")}],
+                 "additional": [{"name": "x.txt", "fileSize": "1", "sha256sum": SHA(b"x")}]})),
+          "model/files/BIOMD0000000012.3": (200, J, json.dumps({"main": [{"name": main, "fileSize": "5", "sha256sum": SHA(b"hello")}],
+          "additional": []}).encode())})
+    fails(lambda: bm.download("BIOMD0000000012", 3, "x.txt", "stubdl"), bm.BioModelsError,
+          "a file in the record but missing from the listing is an error, not NotFound", bm.NotFound)
     stub({"BIOMD0000000012": (200, J, rec(publicationId="BIOMD0000000013"))})
     fails(lambda: bm.model("BIOMD0000000012"), bm.BioModelsError, "a record for another curated model is refused")
     stub({"MODEL6615351360": (200, J, rec(publicationId="wrong id"))})
@@ -1106,7 +1249,9 @@ try:
     stub({"model/files/BIOMD0000000012.3": (200, J, json.dumps({"main": [{"name": main, "fileSize": "10", "sha256sum": "abc"}], "additional": []}).encode())})
     fails(lambda: bm.files("BIOMD0000000012", 3), bm.BioModelsError, "a file entry without a valid SHA-256 is refused")
     good = {"main": [{"name": main, "fileSize": "5", "sha256sum": hashlib.sha256(b"hello").hexdigest()}], "additional": []}
-    stub({"model/files/BIOMD0000000012.3": (200, J, json.dumps(good).encode()),
+    good_rec = rec(history={"revisions": [{"version": 1}, {"version": 2}, {"version": 3}]}, files=good)
+    stub({"BIOMD0000000012.3": (200, J, good_rec),
+          "model/files/BIOMD0000000012.3": (200, J, json.dumps(good).encode()),
           "model/download/BIOMD0000000012.3": (200, "application/xml", b"hellp")})
     os.makedirs("stubdl", exist_ok=True)
     keep = os.path.join("stubdl", f"BIOMD0000000012.3__{main}")
@@ -1171,6 +1316,24 @@ check([r[3] for r in bm.annotations("nested.xml")] == ["http://identifiers.org/g
       "a qualifier nested inside an rdf:li is not lifted to the element")
 open("nores.xml", "w").write(S.format(about="a").replace('<rdf:li rdf:resource="http://identifiers.org/go/GO:1"/>', '<rdf:li/>'))
 fails(lambda: bm.annotations("nores.xml"), bm.BioModelsError, "an rdf:li without a resource raises")
+open("xmlbase.xml", "w").write(S.format(about="a").replace("<rdf:RDF ", '<rdf:RDF xml:base="http://example.org/other.xml" '))
+check(bm.annotations("xmlbase.xml") == [], "an rdf:about resolved against another document's xml:base is skipped")
+ANN = ('<annotation><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#" xmlns:bqbiol="http://biomodels.net/biology-qualifiers/">'
+       '<rdf:Description rdf:about="#{m}"><bqbiol:is><rdf:Bag><rdf:li rdf:resource="http://identifiers.org/uniprot/{u}"/></rdf:Bag></bqbiol:is>'
+       '</rdf:Description></rdf:RDF></annotation>')
+IDS = ('<sbml xmlns="http://www.sbml.org/sbml/level3/version2/core" xmlns:fbc="http://www.sbml.org/sbml/level3/version1/fbc/version2" level="3" version="2">'
+       '<model id="m"><fbc:listOfGeneProducts>'
+       '<fbc:geneProduct fbc:id="g1" metaid="g1m">' + ANN.format(m="g1m", u="P1") + '</fbc:geneProduct>'
+       '<fbc:geneProduct fbc:id="g2" metaid="g2m">' + ANN.format(m="g2m", u="P2") + '</fbc:geneProduct>'
+       '</fbc:listOfGeneProducts><listOfReactions>'
+       '<reaction id="R1"><kineticLaw><listOfLocalParameters><localParameter id="k" metaid="k1">' + ANN.format(m="k1", u="P3") +
+       '</localParameter></listOfLocalParameters></kineticLaw></reaction>'
+       '<reaction id="R2"><kineticLaw><listOfLocalParameters><localParameter id="k" metaid="k2">' + ANN.format(m="k2", u="P4") +
+       '</localParameter></listOfLocalParameters></kineticLaw></reaction>'
+       '<reaction metaid="r3">' + ANN.format(m="r3", u="P5") + '</reaction></listOfReactions></model></sbml>')
+open("ids.xml", "w").write(IDS)
+check([r[1] for r in bm.annotations("ids.xml")] == ["g1", "g2", "R1/k", "R2/k", "sbml/model[1]/listOfReactions[1]/reaction[3]"],
+      "fbc:id, reaction-scoped local parameters, and a path for an element with no id keep elements distinct")
 open("fakens.xml", "w").write(S.format(about="a").replace("level3/version2/core", "levelfake"))
 fails(lambda: bm.annotations("fakens.xml"), bm.BioModelsError, "an unknown SBML namespace raises")
 open("notsbml.xml", "w").write('<model xmlns="http://www.sbml.org/sbml/level3/version2/core"/>')
@@ -1181,7 +1344,7 @@ python3 try_it.py
 ```
 
 Expected last line: `all checks passed`. Every guard in the helper was removed one at a time
-(37 mutations), and each removal makes this block fail.
+(46 mutations), and each removal makes this block fail.
 
 ## Sources
 
