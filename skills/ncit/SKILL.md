@@ -95,7 +95,10 @@ re-verify against a newer one.
 - **Successors can themselves be retired.** C157349 merged into C157346, which later merged
   into C157350. Of the 5,631 retired codes, 2,272 lead to one active concept (19 of them through
   two merges), 2 lead to two (C158542 Myeloid Stem Cell into C13456 and C12552), and 3,357 lead
-  to none. `current()` raises `Ambiguous` for the two-way cases and an error for the dead ends.
+  to none. `current()` raises `Ambiguous` for the two-way cases and an error for the dead ends. It also
+  raises `Ambiguous` when one branch of a split or merge reaches an active concept and another
+  ends retired, because the survivor then stands for only part of the original meaning;
+  `resolve()` lists those ends in `dead_branches`.
 - **A survivor's history also lists the codes merged into it**, as rows whose `code` is the old
   code, and often a row merging it into itself (C98862 has `C98862 merge C98862`, the survivor's
   side of C100421's merge). Both are allowed on an active concept and never followed. A retired
@@ -103,7 +106,9 @@ re-verify against a newer one.
 - **The CDISC submission value depends on the codelist.** C17998 Unknown is `UNKNOWN` in the
   SDTM-ACN codelist and `U` in SDTM-SEX. NCIt records these as CDISC preferred terms tagged with
   the codelist's short name (`code: SDTM-SEX`). A single untagged CDISC preferred term applies
-  to every codelist the concept is in.
+  to every codelist the concept is in, so `submission_value()` only accepts a concept taken
+  from `members()` of that codelist, which confirms membership; C49503 Dose Increased has no
+  SDTM-SEX value even though its CDISC term is untagged.
 - **Not-found has one exact form.** An unused code returns HTTP 404 with the JSON message
   `C9999999 not found`; an unloaded release returns 404 with `Terminology not found =
   ncit_99.99z`. Only the first is `NotFound`.
@@ -368,7 +373,7 @@ def resolve(code, version, _path=()):
             if e["code"] == code and e.get("replacementCode") and e["action"] not in SUCCESSOR_ACTIONS]
     if rec["active"]:
         return {"code": code, "active": True, "status": "active", "endpoints": [code], "path": [],
-                "retire_references": refs}
+                "retire_references": refs, "dead_branches": []}
     reps, self_rows = {}, False
     for e in rec["history"]:
         if e["code"] == code and e["action"] in SUCCESSOR_ACTIONS:
@@ -380,9 +385,14 @@ def resolve(code, version, _path=()):
             reps.setdefault(e["replacementCode"], []).append(e["action"])
     if self_rows and not reps:
         raise NcitError(f"{code} is retired, and its only merge or split row names itself")
-    endpoints, path = [], []
+    endpoints, path, dead = [], [], []
     for rc, actions in reps.items():
         sub = resolve(rc, version, _path + (code,))
+        if not sub["endpoints"]:
+            dead.append(rc)
+        for x in sub.get("dead_branches", []):
+            if x not in dead:
+                dead.append(x)
         step = (code, "+".join(sorted(set(actions))), rc)
         if step not in path:
             path.append(step)
@@ -396,12 +406,21 @@ def resolve(code, version, _path=()):
             if x not in refs:
                 refs.append(x)
     return {"code": code, "active": False, "status": "replaced" if endpoints else "retired",
-            "endpoints": endpoints, "path": path, "retire_references": refs}
+            "endpoints": endpoints, "path": path, "retire_references": refs, "dead_branches": dead}
 
 
 def current(code, version):
-    """The one active code a code means now; Ambiguous on a split, NcitError if retired with no successor."""
+    """The one active code a code means now.
+
+    Ambiguous when it leads to several active concepts, or to one active concept plus branches
+    that end retired (the survivor then covers only part of the original meaning). NcitError when
+    it leads to no active concept at all."""
     r = resolve(code, version)
+    if len(r["endpoints"]) == 1 and r["dead_branches"]:
+        # Part of the concept went somewhere that is no longer active; the survivor stands for
+        # only its own branch, so don't hand it back as the whole answer.
+        raise Ambiguous(f"{code} leads to {r['endpoints'][0]} on one branch, and to retired dead ends "
+                        f"{r['dead_branches']} on others", r["endpoints"] + r["dead_branches"])
     if len(r["endpoints"]) == 1:
         return r["endpoints"][0]
     if not r["endpoints"]:
@@ -431,6 +450,7 @@ def members(subset_code, version, page_size=1000):
     _check_code(subset_code); _check_version(version)
     if not isinstance(page_size, int) or isinstance(page_size, bool) or page_size < 1:
         raise ValueError(f"page_size must be a positive integer: {page_size!r}")
+    sub = subset(subset_code, version)          # a code that is not a subset raises here, never []
     out, seen, total, frm = [], set(), None, 0
     while True:
         status, data = _get("concept/search", {"terminology": f"ncit_{version}", "subset": subset_code,
@@ -458,6 +478,7 @@ def members(subset_code, version, page_size=1000):
             if c["code"] in seen:
                 raise NcitError(f"subset {subset_code}: {c['code']} returned twice")
             _check_synonyms(c)
+            c["member_of"] = sub["codelist"] or subset_code   # membership confirmed by this listing
             seen.add(c["code"]); out.append(c)
         if len(out) == total:
             return out
@@ -467,10 +488,15 @@ def members(subset_code, version, page_size=1000):
 def submission_value(member, codelist):
     """The CDISC submission value of a member concept within one codelist (e.g. 'SDTM-ACN').
 
+    `member` must come from members() of that same codelist, which marks it with `member_of`;
+    anything else raises, so a value is never read off a concept that isn't in the codelist.
+
     NCIt records one CDISC preferred term per codelist when they differ, tagged with the
     codelist in the synonym's `code` field. A single untagged CDISC preferred term applies
     to every codelist the concept is in.
     """
+    if member.get("member_of") != codelist:
+        raise NcitError(f"{member.get('code')} is not a confirmed member of {codelist}: take it from members() of that codelist")
     syns = [s for s in member.get("synonyms", []) if s.get("source") == "CDISC" and s.get("termType") == "PT"]
     tagged = [s["name"] for s in syns if s.get("code") == codelist]
     if len(tagged) == 1:
@@ -912,7 +938,7 @@ def resolve(code, version, _path=()):
             if e["code"] == code and e.get("replacementCode") and e["action"] not in SUCCESSOR_ACTIONS]
     if rec["active"]:
         return {"code": code, "active": True, "status": "active", "endpoints": [code], "path": [],
-                "retire_references": refs}
+                "retire_references": refs, "dead_branches": []}
     reps, self_rows = {}, False
     for e in rec["history"]:
         if e["code"] == code and e["action"] in SUCCESSOR_ACTIONS:
@@ -924,9 +950,14 @@ def resolve(code, version, _path=()):
             reps.setdefault(e["replacementCode"], []).append(e["action"])
     if self_rows and not reps:
         raise NcitError(f"{code} is retired, and its only merge or split row names itself")
-    endpoints, path = [], []
+    endpoints, path, dead = [], [], []
     for rc, actions in reps.items():
         sub = resolve(rc, version, _path + (code,))
+        if not sub["endpoints"]:
+            dead.append(rc)
+        for x in sub.get("dead_branches", []):
+            if x not in dead:
+                dead.append(x)
         step = (code, "+".join(sorted(set(actions))), rc)
         if step not in path:
             path.append(step)
@@ -940,12 +971,21 @@ def resolve(code, version, _path=()):
             if x not in refs:
                 refs.append(x)
     return {"code": code, "active": False, "status": "replaced" if endpoints else "retired",
-            "endpoints": endpoints, "path": path, "retire_references": refs}
+            "endpoints": endpoints, "path": path, "retire_references": refs, "dead_branches": dead}
 
 
 def current(code, version):
-    """The one active code a code means now; Ambiguous on a split, NcitError if retired with no successor."""
+    """The one active code a code means now.
+
+    Ambiguous when it leads to several active concepts, or to one active concept plus branches
+    that end retired (the survivor then covers only part of the original meaning). NcitError when
+    it leads to no active concept at all."""
     r = resolve(code, version)
+    if len(r["endpoints"]) == 1 and r["dead_branches"]:
+        # Part of the concept went somewhere that is no longer active; the survivor stands for
+        # only its own branch, so don't hand it back as the whole answer.
+        raise Ambiguous(f"{code} leads to {r['endpoints'][0]} on one branch, and to retired dead ends "
+                        f"{r['dead_branches']} on others", r["endpoints"] + r["dead_branches"])
     if len(r["endpoints"]) == 1:
         return r["endpoints"][0]
     if not r["endpoints"]:
@@ -975,6 +1015,7 @@ def members(subset_code, version, page_size=1000):
     _check_code(subset_code); _check_version(version)
     if not isinstance(page_size, int) or isinstance(page_size, bool) or page_size < 1:
         raise ValueError(f"page_size must be a positive integer: {page_size!r}")
+    sub = subset(subset_code, version)          # a code that is not a subset raises here, never []
     out, seen, total, frm = [], set(), None, 0
     while True:
         status, data = _get("concept/search", {"terminology": f"ncit_{version}", "subset": subset_code,
@@ -1002,6 +1043,7 @@ def members(subset_code, version, page_size=1000):
             if c["code"] in seen:
                 raise NcitError(f"subset {subset_code}: {c['code']} returned twice")
             _check_synonyms(c)
+            c["member_of"] = sub["codelist"] or subset_code   # membership confirmed by this listing
             seen.add(c["code"]); out.append(c)
         if len(out) == total:
             return out
@@ -1011,10 +1053,15 @@ def members(subset_code, version, page_size=1000):
 def submission_value(member, codelist):
     """The CDISC submission value of a member concept within one codelist (e.g. 'SDTM-ACN').
 
+    `member` must come from members() of that same codelist, which marks it with `member_of`;
+    anything else raises, so a value is never read off a concept that isn't in the codelist.
+
     NCIt records one CDISC preferred term per codelist when they differ, tagged with the
     codelist in the synonym's `code` field. A single untagged CDISC preferred term applies
     to every codelist the concept is in.
     """
+    if member.get("member_of") != codelist:
+        raise NcitError(f"{member.get('code')} is not a confirmed member of {codelist}: take it from members() of that codelist")
     syns = [s for s in member.get("synonyms", []) if s.get("source") == "CDISC" and s.get("termType") == "PT"]
     tagged = [s["name"] for s in syns if s.get("code") == codelist]
     if len(tagged) == 1:
@@ -1124,7 +1171,10 @@ ok(sorted(x["code"] for x in m) == ["C150826", "C17998", "C48660", "C49501", "C4
    "SDTM-ACN has its 8 members")
 unk = [x for x in m if x["code"] == "C17998"][0]
 ok(n.submission_value(unk, "SDTM-ACN") == "UNKNOWN", "C17998 is submitted as UNKNOWN in SDTM-ACN")
-ok(n.submission_value(unk, "SDTM-SEX") == "U", "...and as U in SDTM-SEX")
+unk_sex = [x for x in n.members("C66731", v) if x["code"] == "C17998"][0]
+ok(n.submission_value(unk_sex, "SDTM-SEX") == "U", "...and as U in SDTM-SEX")
+inc = [x for x in m if x["code"] == "C49503"][0]
+raises(n.NcitError, lambda: n.submission_value(inc, "SDTM-SEX"), "C49503 (an SDTM-ACN member) has no SDTM-SEX value", "not a confirmed member")
 meta = n.export_subset("C66731", v, "sdtm_sex.tsv")
 data = open("sdtm_sex.tsv", "rb").read()
 ok(meta["rows"] == 4 and meta["version"] == v and hashlib.sha256(data).hexdigest() == meta["sha256"]
@@ -1240,6 +1290,11 @@ routes({H("C1"): (200, rec("C1", False, history=[{"code": "C1", "action": "split
         H("C3"): (200, rec("C3", False, history=[{"code": "C3", "action": "merge", "replacementCode": "C4"}])),
         H("C4"): (200, rec("C4", history=[]))})
 ok(value(lambda: n.current("C1", V), "converging branches") == "C4", "a split whose branches merge back into one concept resolves to it")
+routes({H("C1"): (200, rec("C1", False, history=[{"code": "C1", "action": "split", "replacementCode": "C2"},
+                                                 {"code": "C1", "action": "split", "replacementCode": "C3"}])),
+        H("C2"): (200, rec("C2", history=[])), H("C3"): (200, rec("C3", False, history=[]))})
+e = raises(n.Ambiguous, lambda: n.current("C1", V), "a split with one live branch and one dead end is Ambiguous")
+ok(e.endpoints == ["C2", "C3"], "...listing the live concept and the dead end")
 routes({H("C1"): (200, rec("C1", False, history=[{"code": "C1", "action": "merge", "replacementCode": "C1"}]))})
 raises(n.NcitError, lambda: n.resolve("C1", V), "a retired code whose only merge names itself is refused", "names itself")
 routes({H("C5"): (200, rec("C5", True, history=[{"code": "C5", "action": "merge", "replacementCode": "C5"}]))})
@@ -1258,6 +1313,10 @@ raises(n.NcitError, lambda: n.history("C1", V), "a history row about an unrelate
 routes({H("C2"): (200, rec("C2", True, history=[{"code": "C1", "action": "merge", "replacementCode": "C2"}]))})
 ok(n.history("C2", V)["history"][0]["code"] == "C1", "a survivor's history may list the code merged into it")
 
+SUB7 = {(f"concept/ncit_{V}/C7", (("include", "synonyms,properties"),)): (200, rec("C7",
+    synonyms=[{"name": "SDTM-X", "type": "FULL_SYN", "source": "NCI", "termType": "AB"}],
+    properties=[{"type": "Publish_Value_Set", "value": "Yes"}]))}
+def routes7(table): routes({**SUB7, **table})
 def S(frm, page=1000):
     return ("concept/search", tuple(sorted({"terminology": f"ncit_{V}", "subset": "C7", "include": "synonyms",
                                              "pageSize": str(page), "fromRecord": str(frm)}.items())))
@@ -1266,30 +1325,32 @@ def SR(total, concepts, frm, page=2, version=V):
     d = {"total": total, "parameters": {"terminology": [f"ncit_{version}"], "subset": ["C7"], "fromRecord": frm, "pageSize": page}}
     if concepts is not None: d["concepts"] = concepts
     return (200, d)
-routes({S(0, 2): SR(3, [m_("C1"), m_("C2")], 0), S(2, 2): SR(3, [], 2)})
+routes7({S(0, 2): SR(3, [m_("C1"), m_("C2")], 0), S(2, 2): SR(3, [], 2)})
 raises(n.NcitError, lambda: n.members("C7", V, page_size=2), "a subset that ends early is refused", "expected 1")
-routes({S(0, 2): SR(3, [m_("C1"), m_("C2")], 0), S(2, 2): SR(3, [m_("C2")], 2)})
+routes7({S(0, 2): SR(3, [m_("C1"), m_("C2")], 0), S(2, 2): SR(3, [m_("C2")], 2)})
 raises(n.NcitError, lambda: n.members("C7", V, page_size=2), "a member returned twice is refused", "twice")
-routes({S(0, 2): SR(3, [m_("C1"), m_("C2")], 0), S(2, 2): SR(4, [m_("C3"), m_("C4")], 2)})
+routes7({S(0, 2): SR(3, [m_("C1"), m_("C2")], 0), S(2, 2): SR(4, [m_("C3"), m_("C4")], 2)})
 raises(n.NcitError, lambda: n.members("C7", V, page_size=2), "a total that changes mid-walk is refused", "total changed")
-routes({S(0, 2): SR(2, [m_("C1"), m_("C2", "26.10d")], 0)})
+routes7({S(0, 2): SR(2, [m_("C1"), m_("C2", "26.10d")], 0)})
 raises(n.NcitError, lambda: n.members("C7", V, page_size=2), "a member from another release is refused", "bad member")
-routes({S(0, 2): SR(2, [m_("C1"), m_("C2"), m_("C3")], 0)})
+routes7({S(0, 2): SR(2, [m_("C1"), m_("C2"), m_("C3")], 0)})
 raises(n.NcitError, lambda: n.members("C7", V, page_size=2), "an over-full page is refused", "expected 2")
-routes({S(0, 2): (200, {"total": True, "concepts": [], "parameters": SR(0, None, 0)[1]["parameters"]})})
+routes7({S(0, 2): (200, {"total": True, "concepts": [], "parameters": SR(0, None, 0)[1]["parameters"]})})
 raises(n.NcitError, lambda: n.members("C7", V, page_size=2), "a non-integer total is refused", "bad search reply")
-routes({S(0, 2): SR(3, [m_("C1"), m_("C2")], 0), S(2, 2): SR(3, [m_("C3")], 2)})
+routes7({S(0, 2): SR(3, [m_("C1"), m_("C2")], 0), S(2, 2): SR(3, [m_("C3")], 2)})
 ok([x["code"] for x in n.members("C7", V, page_size=2)] == ["C1", "C2", "C3"], "a two-page subset is walked to its total")
-routes({S(0, 2): SR(0, None, 0, version="26.10d")})
+routes7({S(0, 2): SR(0, None, 0, version="26.10d")})
 raises(n.NcitError, lambda: n.members("C7", V, page_size=2), "an empty reply for another release is not an empty subset", "does not echo")
-routes({S(0, 2): (200, {"total": 0})})
+routes7({S(0, 2): (200, {"total": 0})})
 raises(n.NcitError, lambda: n.members("C7", V, page_size=2), "an empty reply with no echo of the request is refused", "does not echo")
-routes({S(0, 2): SR(2, [m_("C1"), m_("C2", term="go")], 0)})
+routes7({S(0, 2): SR(2, [m_("C1"), m_("C2", term="go")], 0)})
 raises(n.NcitError, lambda: n.members("C7", V, page_size=2), "a member from another terminology is refused", "bad member")
-routes({S(0, 2): SR(1, [dict(m_("C1"), synonyms=[{"name": "A", "type": "FULL_SYN", "source": 7}])], 0)})
+routes7({S(0, 2): SR(1, [dict(m_("C1"), synonyms=[{"name": "A", "type": "FULL_SYN", "source": 7}])], 0)})
 raises(n.NcitError, lambda: n.members("C7", V, page_size=2), "a member with a malformed synonym is refused", "malformed synonym")
 routes({})
 raises(ValueError, lambda: n.members("C7", V, page_size=0), "a page size of 0 is refused before any request")
+routes({(f"concept/ncit_{V}/C7", (("include", "synonyms,properties"),)): (200, rec("C7", synonyms=[], properties=[]))})
+raises(n.NcitError, lambda: n.members("C7", V, page_size=2), "a code that is not a subset is refused, not listed as empty", "not a published subset")
 syn2 = [{"name": "SDTM-A", "type": "FULL_SYN", "source": "NCI", "termType": "AB"}, {"name": "SDTM-B", "type": "FULL_SYN", "source": "NCI", "termType": "AB"}]
 routes({(p, (("include", "synonyms,properties"),)): (200, rec("C1", synonyms=syn2, properties=[
     {"type": "Publish_Value_Set", "value": "Yes"}, {"type": "Contributing_Source", "value": "CDISC"}]))})
@@ -1298,15 +1359,17 @@ ok(not os.path.exists("never.tsv"), "...and nothing is written")
 
 routes({(p, (("include", "synonyms,properties"),)): (200, rec("C1", synonyms=[], properties=[{"type": "Publish_Value_Set", "value": "No"}]))})
 raises(n.NcitError, lambda: n.subset("C1", V), "a concept that is not a published subset is refused", "not a published subset")
-mem = {"code": "C9", "synonyms": [{"name": "A", "source": "CDISC", "termType": "PT", "code": "L1"},
+mem = {"code": "C9", "member_of": "L1", "synonyms": [{"name": "A", "source": "CDISC", "termType": "PT", "code": "L1"},
                                    {"name": "B", "source": "CDISC", "termType": "PT", "code": "L1"}]}
 raises(n.Ambiguous, lambda: n.submission_value(mem, "L1"), "two CDISC PTs for one codelist are Ambiguous")
-mem = {"code": "C9", "synonyms": [{"name": "A", "source": "CDISC", "termType": "PT", "code": "L2"}]}
+mem = {"code": "C9", "member_of": "L1", "synonyms": [{"name": "A", "source": "CDISC", "termType": "PT", "code": "L2"}]}
 raises(n.NcitError, lambda: n.submission_value(mem, "L1"), "no CDISC PT for the codelist is a failure", "no single")
-mem = {"code": "C9", "synonyms": [{"name": "A", "source": "CDISC", "termType": "PT"}]}
+mem = {"code": "C9", "member_of": "L1", "synonyms": [{"name": "A", "source": "CDISC", "termType": "PT"}]}
 ok(n.submission_value(mem, "L1") == "A", "a single untagged CDISC PT applies to every codelist")
-mem = {"code": "C9", "synonyms": [{"name": "A", "source": "CDISC", "termType": "PT"}, {"name": "B", "source": "CDISC", "termType": "PT"}]}
+mem = {"code": "C9", "member_of": "L1", "synonyms": [{"name": "A", "source": "CDISC", "termType": "PT"}, {"name": "B", "source": "CDISC", "termType": "PT"}]}
 raises(n.NcitError, lambda: n.submission_value(mem, "L1"), "two untagged CDISC PTs are not guessed between", "no single")
+mem = {"code": "C9", "member_of": "L2", "synonyms": [{"name": "A", "source": "CDISC", "termType": "PT"}]}
+raises(n.NcitError, lambda: n.submission_value(mem, "L1"), "an untagged CDISC PT is not used for a codelist the concept isn't in", "not a confirmed member")
 
 routes({("metadata/terminologies", (("terminology", "ncit"),)): (200, [
     {"terminology": "ncit", "version": "26.11e", "tags": {"monthly": "true"}, "latest": True},
@@ -1319,7 +1382,7 @@ PY
 python3 try_it.py
 ```
 
-The last line printed is `all 71 checks passed`. Each of 41 single-check mutations of the
+The last line printed is `all 76 checks passed`. Each of 44 single-check mutations of the
 helper made Try it fail at a named check on 2026-12-15. A run that hangs counts as a failure of
 the test, not a pass: the stubbed phase stops itself after 120 seconds. The IPv4-first
 connection and the proxy switch are not covered by a mutation.
