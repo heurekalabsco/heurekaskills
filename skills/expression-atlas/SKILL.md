@@ -138,9 +138,20 @@ Three traps decide how the helper is written:
    records the size, sha256, `Last-Modified` and `ETag` of what you downloaded, which is the only
    fingerprint of the version you used.
 
-The catalogue (`/gxa/json/experiments`) is the authority for whether an accession exists. A
-well-formed accession absent from a complete catalogue raises `NotFound`; a failed or malformed
-reply anywhere raises `RequestFailed`, never an empty result.
+**The configuration and the results are not versioned together.** E-MTAB-5577's configuration
+is `Last-Modified` 2017-03-13, its analytics file 2021-12-14, and its catalogue `lastUpdate`
+23-01-2025, so no date or ETag ties the two files to one analysis run. What the helper checks
+instead: the analytics columns must name exactly the configuration's contrast ids, and every
+contrast id must be `<reference>_<test>` (true of all 336 contrasts in 60 sampled differential
+experiments), so a column's id fixes its reference and test groups. A blank gene id or design
+element raises, in the readers and in `save()`.
+
+Whether an accession exists: a well-formed accession absent from a complete catalogue is checked
+against the experiment's own endpoint, `/gxa/json/experiments/<ACC>`, which answers a missing
+experiment with HTTP 400 and `{"error":"Experiment with accession <ACC> could not be found"}`.
+Only that exact reply raises `NotFound`. Any other answer, including the endpoint knowing an
+experiment the catalogue lacks, raises `RequestFailed`, as does any failed or malformed reply
+elsewhere, never an empty result.
 
 Write the helper once; the blocks below import it.
 
@@ -294,8 +305,29 @@ def experiment(acc):
     _check_accession(acc)
     cat = catalogue()
     if acc not in cat:
-        raise NotFound(f"{acc} is not in the Expression Atlas catalogue ({len(cat)} experiments)")
+        _confirm_absent(acc)
+        raise NotFound(f"{acc} is not in the Expression Atlas catalogue ({len(cat)} experiments), "
+                       f"and the experiment endpoint says it could not be found")
     return cat[acc]
+
+
+def _confirm_absent(acc):
+    """Return only if the experiment's own endpoint gives its documented not-found reply."""
+    url = f"{ATLAS}/json/experiments/{acc}"
+    want = {"error": f"Experiment with accession {acc} could not be found"}
+    try:
+        with _request(url) as r:
+            raise RequestFailed(f"{acc} is missing from the catalogue but {url} answered HTTP {r.status}")
+    except urllib.error.HTTPError as e:
+        try:
+            body = json.loads(e.read())
+        except (ValueError, OSError, http.client.HTTPException):
+            body = None
+        if e.code == 400 and body == want:
+            return
+        raise RequestFailed(f"{acc} is missing from the catalogue and {url} answered HTTP {e.code} {body!r}") from None
+    except (urllib.error.URLError, http.client.HTTPException, OSError) as e:
+        raise RequestFailed(f"{acc} is missing from the catalogue and {url} failed: {e}") from None
 
 
 def configuration(acc):
@@ -337,6 +369,8 @@ def _parse_configuration(acc, body):
             name = c.findtext("name")
             if not cid or not name or ref not in groups or test not in groups:
                 raise RequestFailed(f"{acc}: contrast {cid!r} names groups that are not defined")
+            if cid != f"{ref}_{test}":
+                raise RequestFailed(f"{acc}: contrast id {cid!r} is not <reference>_<test> ({ref}_{test})")
             if cid in contrasts:
                 raise RequestFailed(f"{acc}: contrast {cid} defined twice")
             contrasts[cid] = {"name": name.strip(), "reference": ref, "test": test}
@@ -443,6 +477,8 @@ def _parse_analytics(name, body, block, tech):
         seen.add(gid)
         row = {"gene_id": gid, "gene_name": r[1] or None}
         if tech == "microarray":
+            if not r[2] or r[2] != r[2].strip():
+                raise RequestFailed(f"{where}: empty or padded design element {r[2]!r}")
             row["design_element"] = r[2]
         for c in block["contrasts"]:
             padj = _num(r[idx[f"{c}.p-value"]], where)
@@ -941,8 +977,29 @@ def experiment(acc):
     _check_accession(acc)
     cat = catalogue()
     if acc not in cat:
-        raise NotFound(f"{acc} is not in the Expression Atlas catalogue ({len(cat)} experiments)")
+        _confirm_absent(acc)
+        raise NotFound(f"{acc} is not in the Expression Atlas catalogue ({len(cat)} experiments), "
+                       f"and the experiment endpoint says it could not be found")
     return cat[acc]
+
+
+def _confirm_absent(acc):
+    """Return only if the experiment's own endpoint gives its documented not-found reply."""
+    url = f"{ATLAS}/json/experiments/{acc}"
+    want = {"error": f"Experiment with accession {acc} could not be found"}
+    try:
+        with _request(url) as r:
+            raise RequestFailed(f"{acc} is missing from the catalogue but {url} answered HTTP {r.status}")
+    except urllib.error.HTTPError as e:
+        try:
+            body = json.loads(e.read())
+        except (ValueError, OSError, http.client.HTTPException):
+            body = None
+        if e.code == 400 and body == want:
+            return
+        raise RequestFailed(f"{acc} is missing from the catalogue and {url} answered HTTP {e.code} {body!r}") from None
+    except (urllib.error.URLError, http.client.HTTPException, OSError) as e:
+        raise RequestFailed(f"{acc} is missing from the catalogue and {url} failed: {e}") from None
 
 
 def configuration(acc):
@@ -984,6 +1041,8 @@ def _parse_configuration(acc, body):
             name = c.findtext("name")
             if not cid or not name or ref not in groups or test not in groups:
                 raise RequestFailed(f"{acc}: contrast {cid!r} names groups that are not defined")
+            if cid != f"{ref}_{test}":
+                raise RequestFailed(f"{acc}: contrast id {cid!r} is not <reference>_<test> ({ref}_{test})")
             if cid in contrasts:
                 raise RequestFailed(f"{acc}: contrast {cid} defined twice")
             contrasts[cid] = {"name": name.strip(), "reference": ref, "test": test}
@@ -1090,6 +1149,8 @@ def _parse_analytics(name, body, block, tech):
         seen.add(gid)
         row = {"gene_id": gid, "gene_name": r[1] or None}
         if tech == "microarray":
+            if not r[2] or r[2] != r[2].strip():
+                raise RequestFailed(f"{where}: empty or padded design element {r[2]!r}")
             row["design_element"] = r[2]
         for c in block["contrasts"]:
             padj = _num(r[idx[f"{c}.p-value"]], where)
@@ -1263,7 +1324,7 @@ def check_saved(path):
     return side
 PYEOF
 cat > checks.py <<'PYEOF'
-import email.message, hashlib, http.client, json, os, tempfile, urllib.error, urllib.request
+import email.message, hashlib, http.client, io, json, os, tempfile, urllib.error, urllib.request
 import gxa
 
 
@@ -1416,11 +1477,13 @@ cases = [
     ("byte-order mark before the header", [xml(cfg_xml), reply("﻿" + good)]),
     ("header only", [xml(cfg_xml), reply("Gene ID\tGene Name\tg1_g2.p-value\tg1_g2.log2foldchange\n")]),
     ("configuration type mismatch", [xml(cfg_xml.replace("rnaseq_mrna_differential", "rnaseq_mrna_baseline"))]),
-    ("contrast naming an undefined group", [xml(cfg_xml.replace("<test_assay_group>g2", "<test_assay_group>g9"))]),
+    ("contrast naming an undefined group", [xml(cfg_xml.replace("<test_assay_group>g2", "<test_assay_group>g9")
+                                                .replace('contrast id="g1_g2"', 'contrast id="g1_g9"'))]),
     ("no contrasts where the catalogue lists one", [xml(cfg_xml.split("<contrasts>")[0] + "</analytics></configuration>")]),
     ("fewer assays than the catalogue lists", [xml(cfg_xml.replace("<assay>R2</assay>", "<assay>R1</assay>"))]),
     ("file missing (404)", [xml(cfg_xml), urllib.error.HTTPError("u", 404, "Not Found", {}, None)]),
     ("connection drops on every attempt", [xml(cfg_xml)] + [short() for _ in range(6)]),
+    ("contrast id that is not <reference>_<test>", [xml(cfg_xml.replace('contrast id="g1_g2"', 'contrast id="g2_g1"'))]),
     ("file changes between attempts", [xml(cfg_xml), reply(good, short=10, headers={"ETag": '"old"'}),
                                        reply(good, headers={"ETag": '"new"'})]),
 ]
@@ -1433,6 +1496,32 @@ serve(xml(cfg_xml.replace("rnaseq_mrna_differential", "microarray_1colour_mrna_d
                  .replace("<analytics>", "<analytics><array_design>A-AFFY-1</array_design>")))
 expect(gxa.RequestFailed, gxa.configuration, "E-MTAB-3")
 ok("a malformed arrayDesigns list in the catalogue raises RequestFailed")
+
+ma_cfg = (cfg_xml.replace("rnaseq_mrna_differential", "microarray_1colour_mrna_differential")
+          .replace("<analytics>", "<analytics><array_design>A-AFFY-1</array_design>"))
+ma_tsv = ("Gene ID\tGene Name\tDesign Element\tg1_g2.p-value\tg1_g2.t-statistic\tg1_g2.log2foldchange\n"
+          "G1\tA\t\t0.01\t2.5\t1.5\n")
+gxa._CATALOGUE["E-MTAB-4"] = {"experimentAccession": "E-MTAB-4", "rawExperimentType": "MICROARRAY_1COLOUR_MRNA_DIFFERENTIAL",
+                              "numberOfAssays": 2, "numberOfContrasts": 1, "arrayDesigns": ["A-AFFY-1"]}
+serve(xml(ma_cfg), reply(ma_tsv))
+expect(gxa.RequestFailed, gxa.differential, "E-MTAB-4")
+bad_ma = tempfile.mkdtemp()
+serve(xml(ma_cfg), reply(ma_tsv))
+expect(gxa.RequestFailed, gxa.save, "E-MTAB-4", "analytics", bad_ma, array_design="A-AFFY-1")
+check(os.listdir(bad_ma) == [], "save() wrote a microarray file with a blank design element")
+ok("a blank design element raises in differential() and in save()")
+
+missing = "E-MTAB-77777777"
+not_found = lambda body: urllib.error.HTTPError("u", 400, "Bad Request", {}, io.BytesIO(json.dumps(body).encode()))
+for label, answer in [("endpoint has the experiment", reply('{"experiment": {}}', "application/json")),
+                      ("a different error text", not_found({"error": "Internal error"})),
+                      ("endpoint unavailable", urllib.error.HTTPError("u", 503, "busy", {}, io.BytesIO(b"")))]:
+    serve(answer)
+    expect(gxa.RequestFailed, gxa.experiment, missing)
+serve(not_found({"error": f"Experiment with accession {missing} could not be found"}))
+expect(gxa.NotFound, gxa.experiment, missing)
+check(seen == [f"{gxa.ATLAS}/json/experiments/{missing}"], "NotFound was not confirmed with the experiment's own endpoint")
+ok("NotFound only when the experiment endpoint gives its exact not-found reply; anything else is RequestFailed")
 
 serve(reply("<!DOCTYPE html><html><body>maintenance</body></html>", "text/plain"))
 expect(gxa.RequestFailed, gxa.fetch, f"{gxa.FTP}/E-MTAB-1/E-MTAB-1-analytics.tsv", "tsv")
