@@ -117,6 +117,10 @@ class NotFound(HCAError):
     """Azul's documented 404 NotFoundError naming exactly the requested project."""
 
 
+class ManagedAccess(HCAError):
+    """The project is managed access: its files are not listed or downloaded anonymously."""
+
+
 class _HttpsOnly(urllib.request.HTTPRedirectHandler):
     """Follow redirects only to https URLs (a signed storage URL must not downgrade)."""
     def redirect_request(self, req, fp, code, msg, headers, newurl):
@@ -346,12 +350,21 @@ def _file_key(h):
         raise HCAError("a file hit without files[0].uuid and version")
 
 
-def files(project_id, filters=None):
-    """All files of one project (plus optional Azul filters), each checked to belong to it."""
-    if not UUID.match(project_id):
-        raise ValueError(f"not a UUID: {project_id!r}")
+def _list_files(project_id, filters):
     flt = {"projectId": {"is": [project_id]}, **(filters or {})}
     return [_file_record(h, project_id) for h in _pages("/index/files", flt, key=_file_key)]
+
+
+def files(project_id, filters=None):
+    """All files of one project (plus optional Azul filters), each checked to belong to it.
+
+    Raises ManagedAccess for a managed-access project, whose anonymous listing would read as
+    an empty project.
+    """
+    t = terms(project(project_id))
+    if t["tier"] == MANAGED:
+        raise ManagedAccess(f"{project_id} is managed access (DUOS {t['duosId']}); see Requesting access")
+    return _list_files(project_id, filters)
 
 
 def local_name(f):
@@ -411,14 +424,31 @@ def download(project_id, f, dest_dir, max_bytes=50_000_000):
     most max_bytes. Saves to dest_dir/local_name(f), so files sharing a name never collide.
     """
     t = terms(project(project_id))
-    if t["tier"] not in (OPEN, NOT_RECORDED) or f.get("accessible") is not True:
-        raise HCAError(f"{f.get('name')} is not open access (tier {t['tier']})")
+    if t["tier"] == MANAGED:
+        raise ManagedAccess(f"{project_id} is managed access (DUOS {t['duosId']}); see Requesting access")
+    if t["tier"] not in (OPEN, NOT_RECORDED):
+        raise HCAError(f"{project_id} has restriction {t['dataUseRestriction']}; check its terms first")
+    # Re-read the file's own index record under this project: the caller's dict is not trusted.
+    uuid, version = f.get("uuid"), f.get("version")
+    if not isinstance(uuid, str) or not UUID.match(uuid):
+        raise ValueError(f"not a file UUID: {uuid!r}")
+    found = [x for x in _list_files(project_id, {"fileId": {"is": [uuid]}}) if x["version"] == version]
+    if len(found) != 1:
+        raise HCAError(f"file {uuid} version {version} is not indexed under project {project_id}")
+    f = found[0]
+    if f["accessible"] is not True:
+        raise HCAError(f"{f['name']} is not marked accessible in the index")
     if f["size"] > max_bytes:
         raise HCAError(f"{f['name']} is {f['size']} bytes, over max_bytes={max_bytes}")
     src = _q(f"/fetch/repository/files/{f['uuid']}", version=f["version"])
     path = os.path.join(dest_dir, local_name(f))
-    if os.path.exists(path) and _cached_ok(path, f, src):
-        return path
+    if os.path.exists(path):
+        if _cached_ok(path, f, src):
+            return path
+        # Move a copy that no longer verifies aside, so a failed refresh cannot leave it in place.
+        os.replace(path, path + ".quarantined")
+        if os.path.exists(_sidecar(path)):
+            os.unlink(_sidecar(path))
     body = None
     for attempt in range(2):                # one fresh location if the signed URL expired
         status, _, body = _open(_locate(f), timeout=600, limit=max_bytes)
@@ -512,8 +542,11 @@ is refused with 400, which the helper raises.
 
 ## Get the files
 
-`files()` checks every hit belongs to the requested project and that no `(uuid, version)`
-appears twice. `download()` re-reads the project's terms and refuses anything not open; asks
+`files()` reads the project's terms first and raises `ManagedAccess` for a managed-access
+project (whose anonymous listing would otherwise look like an empty project); it checks every
+hit belongs to the requested project and that no `(uuid, version)` appears twice.
+`download()` re-reads the project's terms and refuses anything not open; re-reads the file's
+own index record under that project and uses it, not the record it was handed; asks
 `/fetch` for a signed location (waiting exactly the `Retry-After` it is given while a file is
 staged, and refusing a staging step that changes the catalog, file or version); follows only
 https redirects; asks once more for a fresh location if the signed URL has expired; reads at
@@ -521,7 +554,8 @@ most `max_bytes`; verifies the size and sha256 from the index; and only then ren
 temporary file into place, beside a sidecar recording the source, size and sha256. The saved
 name starts with the file's UUID and version, so two files that share a name (common: many
 projects ship a `features.tsv.gz`) never overwrite each other. A cached copy is reused only if
-it still matches; otherwise it is fetched again.
+it still matches; otherwise it is renamed to `<name>.quarantined`, its sidecar is removed, and
+the file is fetched again, so a failed refresh never leaves a bad copy at the final path.
 
 ```python
 import hca
@@ -624,6 +658,10 @@ class NotFound(HCAError):
     """Azul's documented 404 NotFoundError naming exactly the requested project."""
 
 
+class ManagedAccess(HCAError):
+    """The project is managed access: its files are not listed or downloaded anonymously."""
+
+
 class _HttpsOnly(urllib.request.HTTPRedirectHandler):
     """Follow redirects only to https URLs (a signed storage URL must not downgrade)."""
     def redirect_request(self, req, fp, code, msg, headers, newurl):
@@ -853,12 +891,21 @@ def _file_key(h):
         raise HCAError("a file hit without files[0].uuid and version")
 
 
-def files(project_id, filters=None):
-    """All files of one project (plus optional Azul filters), each checked to belong to it."""
-    if not UUID.match(project_id):
-        raise ValueError(f"not a UUID: {project_id!r}")
+def _list_files(project_id, filters):
     flt = {"projectId": {"is": [project_id]}, **(filters or {})}
     return [_file_record(h, project_id) for h in _pages("/index/files", flt, key=_file_key)]
+
+
+def files(project_id, filters=None):
+    """All files of one project (plus optional Azul filters), each checked to belong to it.
+
+    Raises ManagedAccess for a managed-access project, whose anonymous listing would read as
+    an empty project.
+    """
+    t = terms(project(project_id))
+    if t["tier"] == MANAGED:
+        raise ManagedAccess(f"{project_id} is managed access (DUOS {t['duosId']}); see Requesting access")
+    return _list_files(project_id, filters)
 
 
 def local_name(f):
@@ -918,14 +965,31 @@ def download(project_id, f, dest_dir, max_bytes=50_000_000):
     most max_bytes. Saves to dest_dir/local_name(f), so files sharing a name never collide.
     """
     t = terms(project(project_id))
-    if t["tier"] not in (OPEN, NOT_RECORDED) or f.get("accessible") is not True:
-        raise HCAError(f"{f.get('name')} is not open access (tier {t['tier']})")
+    if t["tier"] == MANAGED:
+        raise ManagedAccess(f"{project_id} is managed access (DUOS {t['duosId']}); see Requesting access")
+    if t["tier"] not in (OPEN, NOT_RECORDED):
+        raise HCAError(f"{project_id} has restriction {t['dataUseRestriction']}; check its terms first")
+    # Re-read the file's own index record under this project: the caller's dict is not trusted.
+    uuid, version = f.get("uuid"), f.get("version")
+    if not isinstance(uuid, str) or not UUID.match(uuid):
+        raise ValueError(f"not a file UUID: {uuid!r}")
+    found = [x for x in _list_files(project_id, {"fileId": {"is": [uuid]}}) if x["version"] == version]
+    if len(found) != 1:
+        raise HCAError(f"file {uuid} version {version} is not indexed under project {project_id}")
+    f = found[0]
+    if f["accessible"] is not True:
+        raise HCAError(f"{f['name']} is not marked accessible in the index")
     if f["size"] > max_bytes:
         raise HCAError(f"{f['name']} is {f['size']} bytes, over max_bytes={max_bytes}")
     src = _q(f"/fetch/repository/files/{f['uuid']}", version=f["version"])
     path = os.path.join(dest_dir, local_name(f))
-    if os.path.exists(path) and _cached_ok(path, f, src):
-        return path
+    if os.path.exists(path):
+        if _cached_ok(path, f, src):
+            return path
+        # Move a copy that no longer verifies aside, so a failed refresh cannot leave it in place.
+        os.replace(path, path + ".quarantined")
+        if os.path.exists(_sidecar(path)):
+            os.unlink(_sidecar(path))
     body = None
     for attempt in range(2):                # one fresh location if the signed URL expired
         status, _, body = _open(_locate(f), timeout=600, limit=max_bytes)
@@ -1127,13 +1191,13 @@ def fpage(hits, total=None):
                          "hits": hits})))
 def fhit(entry, rec, pid=ADIPOSE):
     return {"entryId": entry, "files": [rec], "projects": [{"projectId": [pid]}]}
-stub([fpage([fhit(FEATURES, frec, other)])])
+stub([(None, (200, J, jb(proj))), fpage([fhit(FEATURES, frec, other)])])
 raises(hca.HCAError, lambda: hca.files(ADIPOSE), "a file belonging to another project is refused")
-stub([fpage([fhit(FEATURES, dict(frec, name="sub/x.tsv.gz"))])])
+stub([(None, (200, J, jb(proj))), fpage([fhit(FEATURES, dict(frec, name="sub/x.tsv.gz"))])])
 raises(hca.HCAError, lambda: hca.files(ADIPOSE), "a file name with a path is refused")
-stub([fpage([fhit("e1", frec), fhit("e2", frec)])])
+stub([(None, (200, J, jb(proj))), fpage([fhit("e1", frec), fhit("e2", frec)])])
 raises(hca.HCAError, lambda: hca.files(ADIPOSE), "the same (uuid, version) under two entries is refused")
-stub([fpage([], total=1)])
+stub([(None, (200, J, jb(proj))), fpage([], total=1)])
 raises(hca.HCAError, lambda: hca.files(ADIPOSE), "an empty last page short of the total is refused")
 
 payload = b"abc"
@@ -1142,41 +1206,53 @@ fetch = hca._q(f"/fetch/repository/files/{FEATURES}", version="v1")
 signed = "https://bucket.example/x"
 d2 = tempfile.mkdtemp(dir=".")
 proj_ok = (None, (200, J, jb(proj)))
+def idx(rec, pid=ADIPOSE):
+    """The index re-read download() makes for (uuid, version) under the project."""
+    return fpage([fhit("e-" + rec["uuid"], rec, pid)])
 
-stub([proj_ok, (fetch, (200, J, jb({"Status": 302, "Location": signed}))), (signed, (200, {}, b"abd"))])
+stub([proj_ok, idx(good), (fetch, (200, J, jb({"Status": 302, "Location": signed}))), (signed, (200, {}, b"abd"))])
 raises(hca.HCAError, lambda: hca.download(ADIPOSE, good, d2), "bytes that miss the sha256 are refused")
 check(os.listdir(d2) == [], "a refused download leaves nothing behind")
 
-stub([proj_ok, (fetch, (200, J, jb({"Status": 302, "Location": "http://bucket.example/x"})))])
+stub([proj_ok, idx(good), (fetch, (200, J, jb({"Status": 302, "Location": "http://bucket.example/x"})))])
 raises(hca.HCAError, lambda: hca.download(ADIPOSE, good, d2), "a non-https download location is refused")
 
 man = json.loads(json.dumps(proj)); man["projects"][0].update(accessible=False, dataUseRestriction="GRU-NCU")
 stub([(None, (200, J, jb(man)))])
-raises(hca.HCAError, lambda: hca.download(ADIPOSE, good, d2), "a managed-access project is never downloaded")
+raises(hca.ManagedAccess, lambda: hca.download(ADIPOSE, good, d2), "a managed-access project is never downloaded")
+stub([(None, (200, J, jb(man)))])
+raises(hca.ManagedAccess, lambda: hca.files(ADIPOSE), "listing a managed-access project raises, not []")
+stub([proj_ok, fpage([])])
+raises(hca.HCAError, lambda: hca.download(ADIPOSE, good, d2), "a file not indexed under the project is refused")
+forged = dict(good, sha256=hashlib.sha256(b"abd").hexdigest())
+stub([proj_ok, idx(good), (fetch, (200, J, jb({"Status": 302, "Location": signed}))), (signed, (200, {}, b"abd"))])
+raises(hca.HCAError, lambda: hca.download(ADIPOSE, forged, d2), "the index's record, not the caller's, sets the sha256")
+stub([proj_ok, fpage([fhit("e", good, other)])])
+raises(hca.HCAError, lambda: hca.download(ADIPOSE, good, d2), "a file indexed under another project is refused")
 
 staged = hca._q(f"/fetch/repository/files/{FEATURES}", version="v1", token="abc")
-stub([proj_ok,
+stub([proj_ok, idx(good),
       (fetch, (200, J, jb({"Status": 301, "Location": staged, "Retry-After": 7}))),
       (staged, (200, J, jb({"Status": 302, "Location": signed}))),
       (signed, (200, {}, payload))])
 p3 = hca.download(ADIPOSE, good, d2)
-check(open(p3, "rb").read() == payload and sleeps == [7] and calls[2] == staged,
+check(open(p3, "rb").read() == payload and sleeps == [7] and calls[3] == staged,
       "a 301 'still staging' answer waits exactly its Retry-After, then follows its Location")
 
 for bad_wait, why in ((None, "missing"), ("7", "non-integer"), (-1, "negative")):
-    stub([proj_ok, (fetch, (200, J, jb({"Status": 301, "Location": staged, "Retry-After": bad_wait})))])
+    stub([proj_ok, idx(good), (fetch, (200, J, jb({"Status": 301, "Location": staged, "Retry-After": bad_wait})))])
     raises(hca.HCAError, lambda: hca.download(ADIPOSE, dict(good, version="v1"), tempfile.mkdtemp(dir=".")),
            f"a {why} staging Retry-After is refused")
 
 for moved, why in ((staged.replace("catalog=dcp60", "catalog=dcp61"), "another catalog"),
                    (staged.replace("version=v1", "version=v2"), "another version"),
                    (staged.replace(FEATURES, other), "another file UUID")):
-    stub([proj_ok, (fetch, (200, J, jb({"Status": 301, "Location": moved, "Retry-After": 1})))])
+    stub([proj_ok, idx(good), (fetch, (200, J, jb({"Status": 301, "Location": moved, "Retry-After": 1})))])
     raises(hca.HCAError, lambda: hca.download(ADIPOSE, good, tempfile.mkdtemp(dir=".")),
            f"a staging Location pointing at {why} is refused")
 
 d3 = tempfile.mkdtemp(dir=".")
-stub([proj_ok,
+stub([proj_ok, idx(good),
       (fetch, (200, J, jb({"Status": 302, "Location": signed}))),
       (signed, (403, {}, b"<Error><Code>AccessDenied</Code><Message>Request has expired</Message>"
                          b"<Code>RequestExpired</Code></Error>")),
@@ -1189,13 +1265,23 @@ twin = dict(good, uuid=other)
 d4 = tempfile.mkdtemp(dir=".")
 for rec in (good, twin):
     fx = hca._q(f"/fetch/repository/files/{rec['uuid']}", version="v1")
-    stub([proj_ok, (fx, (200, J, jb({"Status": 302, "Location": signed}))), (signed, (200, {}, payload))])
+    stub([proj_ok, idx(rec), (fx, (200, J, jb({"Status": 302, "Location": signed}))), (signed, (200, {}, payload))])
     hca.download(ADIPOSE, rec, d4)
 check(len([n for n in os.listdir(d4) if not n.endswith(".hca.json")]) == 2,
       "two files sharing a name are saved side by side, not over each other")
 
+dq = tempfile.mkdtemp(dir=".")
+qpath = os.path.join(dq, hca.local_name(good))
+open(qpath, "wb").write(b"zzz")
+open(qpath + ".hca.json", "w").write(json.dumps({"source": fetch, "sha256": good["sha256"], "size": 3}))
+stub([proj_ok, idx(good), (fetch, (200, J, jb({"Status": 302, "Location": signed}))), (signed, (200, {}, b"abd"))])
+raises(hca.HCAError, lambda: hca.download(ADIPOSE, good, dq), "a failed refresh of a corrupt cache raises")
+check(not os.path.exists(qpath) and not os.path.exists(qpath + ".hca.json")
+      and open(qpath + ".quarantined", "rb").read() == b"zzz",
+      "the corrupt cached copy was moved aside and its sidecar removed")
+
 big = dict(good, size=3)
-stub([proj_ok, (fetch, (200, J, jb({"Status": 302, "Location": signed}))), (signed, (200, {}, b"abcdef"))])
+stub([proj_ok, idx(good), (fetch, (200, J, jb({"Status": 302, "Location": signed}))), (signed, (200, {}, b"abcdef"))])
 raises(hca.HCAError, lambda: hca.download(ADIPOSE, big, tempfile.mkdtemp(dir="."), max_bytes=4),
        "more bytes than max_bytes is refused")
 
@@ -1242,8 +1328,8 @@ ok   downloaded bytes match the published sha256
 ok   29,093 features, three columns each
 ok   LEP and ADIPOQ map to their Ensembl gene ids
 ok   a corrupted cache is re-fetched
-... 38 stubbed guard checks ...
-all checks passed (50)
+... 44 stubbed guard checks ...
+all checks passed (56)
 ```
 
 ## Sources
