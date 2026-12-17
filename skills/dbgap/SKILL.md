@@ -4,7 +4,7 @@ description: Find controlled-access human cohorts in the dbGaP study catalogue b
 category: data
 license: CC-BY-4.0
 author: Heureka Labs
-version: 1.1.0
+version: 1.2.0
 tags: [dbgap, controlled-access, gwas, human-genetics, public-data]
 covers: [dbgap, phs accession, controlled access, data access committee, consent groups, GRU, HMB, data use limitation, data use certification, research use statement, genotype, phenotype, gwas, whole genome sequencing, whole exome sequencing, longitudinal cohort, case-control, aging, InCHIANTI, BLSA, SardiNIA, Framingham, Million Veteran Program, macular degeneration, cataract, Alzheimer disease, frailty, sarcopenia, DNA methylation, serum iron]
 papers: [PMID:17898773, PMID:24297256, PMID:11129752, PMID:19880490, PMID:19303062, PMID:10588299]
@@ -12,16 +12,16 @@ access: [open, controlled]
 datasets: [https://ftp.ncbi.nlm.nih.gov/dbgap/studies/phs000215/phs000215.v2.p1/GapExchange_phs000215.v2.p1.xml, https://ftp.ncbi.nlm.nih.gov/dbgap/studies/phs000001/phs000001.v3.p1/pheno_variable_summaries/phs000001.v3.pht002477.v1.p1.AREDS_Subject.var_report.xml]
 allowed-tools: Read, Write, Edit, Bash
 verified:
-  date: 2026-08-18
-  against: dbGaP public study tree read 2026-08-18 (3253 study directories, 3216 catalogued) / dbGaP FHIR API x1, FHIR 4.0.1 / dbGaPEx2.1.5 exchange schema / Python 3.12.8, standard library only / curl 8.7.1 / every block run across 16 studies — phs000001 phs000007 phs000200 phs000215 phs000282 phs000313 phs000338 phs000342 phs000401 phs000424 phs000853 phs001489 phs001672 phs004526 phs004771 and a nonexistent phs
+  date: 2026-12-17
+  against: dbGaP public study tree read 2026-12-17 (3481 study directories, 3385 catalogued) / dbGaP FHIR API x1, FHIR 4.0.1 / dbGaPEx2.1.5 exchange schema / E-utilities esearch and einfo JSON 0.3 against db=gap, whose index was built 2024-09-20 / Python 3.13.18, standard library only / curl 8.5.0 / every block run across 18 studies — phs000001 phs000007 phs000200 phs000215 phs000282 phs000313 phs000338 phs000342 phs000401 phs000424 phs000853 phs001290 phs001489 phs001672 phs004081 phs004526 phs004771 and a nonexistent phs
   executed: 9
   unverified: 0
 ---
 # dbGaP — the NCBI Database of Genotypes and Phenotypes
 
 dbGaP holds individual-level human genotype and phenotype data — GWAS arrays, exomes,
-genomes, methylation, and the deep phenotype tables that go with them — from 3,253 studies
-with a public directory as of 2026-08-18. The individual-level files sit behind a written
+genomes, methylation, and the deep phenotype tables that go with them — from 3,481 studies
+with a public directory as of 2026-12-17. The individual-level files sit behind a written
 application to a Data Access Committee. Aggregate genomic summary results are treated
 separately by NIH policy and are not always gated the same way, but a study can be marked
 GSR-restricted and some are, so do not assume either way from the accession.
@@ -44,40 +44,80 @@ months to reach data that was never eligible.
 
 ## Do not start with E-utilities — it lies quietly
 
-dbGaP is **not** an E-utilities database. There is no `db=gap`. What makes this worth its
-own section is the failure shape: the request returns **HTTP 200** and puts the error in
-the body.
+dbGaP **is** an E-utilities database: `db=gap` is served, carries 43 searchable fields, and
+`study[DISC]` narrows a search to studies rather than the datasets, variables, documents and
+analyses a bare term matches. What makes it worth its own section is that the index **lags the
+public study tree**. A search returns **HTTP 200** and a plausible list that silently omits
+studies whose directories are live, and nothing in the response says so.
 
 ```bash
 EU=https://eutils.ncbi.nlm.nih.gov/entrez/eutils
 
-# HTTP 200 with the error in the BODY. A status-code check calls this a success.
-curl -s -o /dev/null -w 'esearch db=gap -> HTTP %{http_code}\n' "$EU/esearch.fcgi?db=gap&term=aging"
-curl -s "$EU/esearch.fcgi?db=gap&term=aging&retmode=json" | grep -o '"ERROR":"[^"]*"'
+# E-utilities allows three requests a second without an API key. Over that it answers HTTP 429
+# whose body is {"error":"API rate limit exceeded"} with NO esearchresult key at all, so pace
+# the calls and never index into the result blind.
+es() { sleep 0.5; curl -s "$EU/esearch.fcgi?db=gap&term=$1&retmode=json&retmax=0"; }
+n_of() { python3 -c "import json,sys; d=json.load(sys.stdin); r=d.get('esearchresult'); print(r['count'] if r else 'REQUEST FAILED '+repr(d.get('error')))"; }
 
-# ...because `gap` is not one of the databases E-utilities serves.
-curl -s "$EU/einfo.fcgi?retmode=json" | python3 -c \
-  "import json,sys; d=json.load(sys.stdin)['einforesult']['dblist']; print(len(d),'E-utilities databases; gap present:','gap' in d)"
+# `gap` IS served. einfo reports the index size and when it was last built.
+sleep 0.5; curl -s "$EU/einfo.fcgi?db=gap&retmode=json" | python3 -c \
+  "import json,sys; d=json.load(sys.stdin)['einforesult']['dbinfo']; d=d[0] if isinstance(d,list) else d; print('db=gap:', d['count'], 'records, index built', d['lastupdate'], '-', len(d['fieldlist']), 'fields')"
+
+# A bare term search mixes object types; the Discriminator field restricts it to studies.
+echo "aging: $(es aging | n_of) records of every object type"
+echo "aging AND study[DISC]: $(es 'aging+AND+study%5BDISC%5D' | n_of) studies"
+
+# The quiet failure: studies live on the tree that the index has never heard of.
+for ACC in phs001290 phs004081; do
+  N=$(es "$ACC%5BSTID%5D" | n_of)
+  curl -s -o /dev/null -w "$ACC: indexed=$N  tree=HTTP %{http_code}\n" \
+    "https://ftp.ncbi.nlm.nih.gov/dbgap/studies/$ACC/"
+done
+
+# A wrong FIELD name: HTTP 200, zero hits, and the complaint is in errorlist, not ERROR.
+es 'aging+AND+study%5BFILT%5D' | python3 -c \
+  "import json,sys; r=json.load(sys.stdin)['esearchresult']; print('study[FILT]:', r['count'], 'hits, phrasesnotfound', r['errorlist']['phrasesnotfound'])"
+
+# A wrong DATABASE name: HTTP 200 with the error in the body, as it has always been.
+sleep 0.5; curl -s "$EU/esearch.fcgi?db=notadb&term=aging&retmode=json" | grep -o '"ERROR":"[^"]*"'
 ```
 
-Run 2026-08-18:
+Run 2026-12-17:
 
 ```
-esearch db=gap -> HTTP 200
-"ERROR":"Invalid db name specified: gap"
-36 E-utilities databases; gap present: False
+db=gap: 363717 records, index built 2024/09/20 09:36 - 43 fields
+aging: 22585 records of every object type
+aging AND study[DISC]: 95 studies
+phs001290: indexed=0  tree=HTTP 200
+phs004081: indexed=0  tree=HTTP 200
+study[FILT]: 0 hits, phrasesnotfound ['study[FILT]']
+"ERROR":"Invalid db name specified: notadb"
 ```
 
-Any wrapper that checks `r.status_code == 200` and then looks for `esearchresult.idlist`
-gets an empty list and reports "no matching studies". The study exists; the database does
-not. **Whenever an NCBI JSON response could be empty, check for an `ERROR` key before you
-trust the absence of results** — that is a house pattern, not a dbGaP quirk.
+`lastupdate` is the figure to read first: the index was last built in September 2024, so a
+study released since then is not in it. Taking 40 study directories evenly across the tree on
+2026-12-17, 16 were indexed and 24 were not — so searching `db=gap` and reporting what comes
+back understates the catalogue by more than half. Treat the study tree below as the catalogue,
+and `db=gap` as a text search over studies you then confirm against the tree.
 
-Two adjacent routes *do* work and are worth knowing:
+The shapes around that are worth knowing, because the same request hides four different
+failures. A wrong **database** name puts an `ERROR` key in the body of a 200. A wrong **field**
+name returns `count: 0` with the phrase in `errorlist.phrasesnotfound` and no `ERROR` key at
+all. Over three requests a second without an API key you get **HTTP 429** whose body is
+`{"error":"API rate limit exceeded"}` and carries no `esearchresult` key, which is why the
+block above paces itself and reads the count defensively — a bare `d["esearchresult"]["count"]`
+raises `KeyError` on the fourth rapid call, intermittently, which is the worst way to find out.
+And a correct query against a stale index returns none of those. **Whenever an NCBI JSON
+response could be empty, check `ERROR` and `errorlist`, and check the key you are about to
+index exists at all, before you trust the absence of results** — that is a house pattern, not a
+dbGaP quirk.
+
+Two adjacent routes are also worth knowing:
 
 - `db=bioproject` indexes many dbGaP studies and its records carry the `phs` accession, so
   a free-text search there is a decent way in when you only have a cohort's name.
 - `db=pubmed` resolves the PMIDs a study lists (used below to confirm what a study is).
+
 
 ## The public study tree
 
@@ -137,7 +177,7 @@ def versions(phs):
 
 def declared_accession(phs):
     """The accession dbGaP's own catalogue calls current. `_id` takes the BARE phs id —
-    hand it `phs000401.v18.p16` and you get HTTP 200 with an empty Bundle."""
+    hand it `phs000401.v19.p17` and you get HTTP 200 with an empty Bundle."""
     body = urllib.request.urlopen(FHIR + "?_id=" + phs, timeout=180).read().decode("iso-8859-1")
     entry = json.loads(body).get("entry") or [{}]
     return (entry[0].get("resource", {}).get("identifier") or [{}])[0].get("value")
@@ -155,18 +195,19 @@ def metadata_url(phs, vs=None):
     vs = versions(phs) if vs is None else vs
     if not vs:
         raise LookupError(f"{phs}: no version directory on the tree; dbGaP declares {want}")
-    if want is None:
-        # 35 studies have a tree directory and NO catalogue record. Treating that as
-        # "stale" tells a reader to go read a parent study that does not exist. The tree
-        # is the only surface that has anything to say, so use it — and say so.
-        return f"{FTP}/{phs}/{vs[-1]}/GapExchange_{vs[-1]}.xml", vs[-1], len(vs)
-    if vnum(vs[-1]) < vnum(want):
+    # Dozens of studies have a tree directory and NO catalogue record. Treating that as
+    # "stale" tells a reader to go read a parent study that does not exist. The tree is the
+    # only surface that has anything to say, so use it — and say so. Such a study still gets
+    # the walk-back below: phs001672 has a v14.p1 directory holding no GapExchange file.
+    if want is not None and vnum(vs[-1]) < vnum(want):
         raise LookupError(f"{phs}: tree stops at {vs[-1]}, dbGaP declares {want} — "
                           f"the current release is filed under the parent study")
     for ver in reversed(vs):
         url = f"{FTP}/{phs}/{ver}/GapExchange_{ver}.xml"
         try:
             urllib.request.urlopen(urllib.request.Request(url, method="HEAD"), timeout=60)
+            if want is None:
+                return ver, url, "(no catalogue record; read from the tree)"
             return ver, url, "" if ver == want else f"(read from {ver}; declared {want})"
         except urllib.error.HTTPError as e:
             if e.code != 404:
@@ -182,27 +223,30 @@ for phs in ["phs000215", "phs000424", "phs001672", "phs000401", "phs000342"]:
         print(f"{phs}  {len(vs):>2} version dirs -> REFUSED: {e}")
 ```
 
-Run 2026-08-18:
+Run 2026-12-17:
 
 ```
 phs000215   2 version dirs -> phs000215.v2.p1      
 phs000424  11 version dirs -> phs000424.v11.p2     
-phs001672  14 version dirs -> phs001672.v13.p1     (read from phs001672.v13.p1; declared phs001672.v14.p1)
-phs000401   1 version dirs -> REFUSED: phs000401: tree stops at phs000401.v1.p1, dbGaP declares phs000401.v18.p16 — the current release is filed under the parent study
-phs000342   0 version dirs -> REFUSED: phs000342: no version directory on the tree; dbGaP declares phs000342.v23.p16
+phs001672  14 version dirs -> phs001672.v13.p1     (no catalogue record; read from the tree)
+phs000401   1 version dirs -> REFUSED: phs000401: tree stops at phs000401.v1.p1, dbGaP declares phs000401.v19.p17 — the current release is filed under the parent study
+phs000342   0 version dirs -> REFUSED: phs000342: no version directory on the tree; dbGaP declares phs000342.v24.p17
 ```
 
 - **`phs000424` proves the sort.** Sorted as strings, `v11` lands before `v2` and you
   silently analyse a decade-old release.
-- **`phs001672` proves the walk-back.** `phs001672.v14.p1/` exists and contains only
-  `release_notes/`; the metadata you want is in `v13.p1`.
+- **`phs001672` proves the walk-back, and now the missing-record path too.**
+  `phs001672.v14.p1/` exists and contains only `release_notes/`, so the metadata you want is
+  in `v13.p1`. As of 2026-12-17 the catalogue also returns `total: 0` for this study, so
+  `declared_accession` is `None` and there is nothing to cross-check the tree against — the
+  tree is the only surface with anything to say, and the walk-back still has to run.
 - **The trailing slash differs by level.** At `/dbgap/studies/` the links are
   `phs000001` with no slash; inside a study they are `phs000001.v3.p1/` with one. A single
   regex for both finds nothing at one of the two levels.
 - **`phs000401` and `phs000342` prove the cross-check, and this is the one that bites
   hardest.** Both are child studies of Framingham (`phs000007`). `phs000401`'s directory
-  stops at `v1.p1` while dbGaP declares `v18.p16`; `phs000342` has no version directory
-  at all — only `analyses/` — while dbGaP declares `v23.p16`. The current material for
+  stops at `v1.p1` while dbGaP declares `v19.p17`; `phs000342` has no version directory
+  at all — only `analyses/` — while dbGaP declares `v24.p17`. The current material for
   both is filed under the parent's accession, and 10 of Framingham's 13 children have no
   directory on the tree whatsoever. Without the `declared_accession` check, `phs000401`
   returns a 2011 record reading `GRU` and `NPU` for a study dbGaP now publishes as
@@ -244,20 +288,21 @@ you apply for — not the study. The codes follow a grammar:
 ROOT [ -DISEASE ] [ -MODIFIER ]...
 ```
 
-Roots seen across the catalogue on 2026-08-18, with the number of consent groups carrying
+Roots seen across the catalogue on 2026-12-17, with the number of consent groups carrying
 each and the gloss taken from a real `UseLimitation` string rather than from memory:
 
 | root | groups | what its own text says |
 |---|---|---|
-| `GRU` | 1833 | general research purposes |
-| `DS` | 1241 | disease-specific; a disease token follows — `DS-CA`, `DS-BRCA`, `DS-T2D`, `DS-STK`, `DS-CRM` (cancer research and methods), `DS-OH` (oral health) |
-| `HMB` | 936 | "limited to health/medical/biomedical purposes, does not include the study of population origins or ancestry" |
+| `GRU` | 1976 | general research purposes |
+| `DS` | 1267 | disease-specific; a disease token follows — `DS-CA`, `DS-BRCA`, `DS-T2D`, `DS-STK`, `DS-CRM` (cancer research and methods), `DS-OH` (oral health) |
+| `HMB` | 977 | "limited to health/medical/biomedical purposes, does not include the study of population origins or ancestry" |
 | `EA` | 120 | "Exchange Area" — a study-specific group; the terms exist only in that study's text |
-| `CADM` | 24 | "Research related to adult diseases and methods" |
-| `HMP` | 16 | "may be used only for studies related to the human microbiome" |
+| `CADM` | 25 | "Research related to adult diseases and methods" |
+| `HMP` | 14 | "may be used only for studies related to the human microbiome" |
 | `NRUP` | — | subjects who did not consent, present for pedigree structure or as genotype controls; never applied for |
 
-and the modifiers that stack on a root, quoted from the studies they were read out of:
+and the modifiers that stack on a root, counted on 2026-08-18 and quoted from the studies
+they were read out of:
 
 | modifier | groups | what its own text says |
 |---|---|---|
@@ -281,9 +326,10 @@ routinely *not* in the code. `phs000007` adds, in prose only, that phenotype-onl
 are prohibited and that the data may not be used to investigate pedigree structures. That
 restriction has no letters in `HMB-IRB-MDS` at all.
 
-Verified 2026-08-18 by sweeping the whole catalogue: **949 distinct consent codes across
-3,216 studies.** This is not a short enumeration you can hardcode. 508 studies carry more
-than one group, one carries 32, and 19 publish no code at all. The tail is study-specific
+Verified 2026-12-17 by sweeping the whole catalogue: **970 distinct consent codes across
+3,385 studies**, with none publishing no code at all — against 949 across 3,216 studies, 19
+of them silent, on 2026-08-18. This is not a short enumeration you can hardcode. On that
+earlier sweep 508 studies carried more than one group and one carried 32. The tail is study-specific
 and gets stranger the further out you go — some codes end in the surname of the study's
 principal investigator, and their `UseLimitation` requires a documented collaboration with
 that person before a request will be considered. Parse the root and the modifiers you
@@ -309,7 +355,10 @@ def metadata_url(phs):
     vs = sorted(set(re.findall(r'href="' + phs + r'\.v(\d+)\.p(\d+)/"', html)),
                 key=lambda t: (int(t[0]), int(t[1])))
     want = declared_accession(phs)
-    if not vs or vnum(f"{phs}.v{vs[-1][0]}.p{vs[-1][1]}") < vnum(want):
+    if not vs:
+        raise LookupError(f"{phs}: no version directory on the tree")
+    # want is None for a study with no catalogue record at all; vnum(None) raises TypeError.
+    if want is not None and vnum(f"{phs}.v{vs[-1][0]}.p{vs[-1][1]}") < vnum(want):
         raise LookupError(f"{phs}: tree has nothing at or after {want}, which dbGaP "
                           f"declares current — read the parent study instead")
     for v, p in reversed(vs):
@@ -365,7 +414,7 @@ for phs in ["phs000215", "phs000001", "phs001672"]:
     print(f"  policy   {t['policy']}")
 ```
 
-Run 2026-08-18:
+Run 2026-12-17:
 
 ```
 phs000215.v2.p1  Genome-Wide Association Analysis of Biomarkers in the InCHIANTI and BLSA
@@ -496,7 +545,7 @@ for phs, ver in [("phs000001", "phs000001.v3.p1"), ("phs000313", "phs000313.v4.p
     reachable_subjects(phs, ver)
 ```
 
-Run 2026-08-18:
+Run 2026-12-17:
 
 ```
 phs000001.v3.p1  table=AREDS_Subject  (17 var_report files, 1 named *subject*)
@@ -610,7 +659,15 @@ def flatten(res):
     walk(res.get("extension", []))
     return row
 
-for phs, res in fhir_studies(["phs000215", "phs000001", "phs001672"]).items():
+WANT = ["phs000215", "phs000001", "phs001672"]
+got = fhir_studies(WANT)
+for phs in WANT:
+    res = got.get(phs)
+    if res is None:
+        # Asked for and absent from the Bundle. Iterating what came back instead of what
+        # was asked for drops it silently -- phs001672 had a record until late 2026.
+        print(f"\n{phs}  no catalogue record -- asked for, absent from the Bundle")
+        continue
     r = flatten(res)
     print(f"\n{r['accession']}  {r['title'][:66]}")
     print(f"  released {r.get('released')}   design {r['design']}")
@@ -619,26 +676,22 @@ for phs, res in fhir_studies(["phs000215", "phs000001", "phs001672"]).items():
     print(f"  assays   {r['molecular']}   ancestry {r['ancestry']}")
 ```
 
-Run 2026-08-18:
+Run 2026-12-17:
 
 ```
-phs000001.v3.p1  NEI Age-Related Eye Disease Study (AREDS)
-  released 2012-04-05   design Case-Control
-  consent  ['EDO', 'GRU']
-  counts   {'PhenotypeDatasets': 16, 'MolecularDatasets': 3, 'Variables': 635, 'Documents': 48, 'Analyses': 3, 'Subjects': 4757, 'Samples': 6962, 'SubStudies': 1}
-  assays   ['SNP Genotypes (Array)']   ancestry {'EUR': 575, 'AFA': 11, 'LAC': 2, 'SAS': 2, 'OTR': 3}
-
 phs000215.v2.p1  Genome-Wide Association Analysis of Biomarkers in the InCHIANTI an
   released 2013-09-27   design Prospective Longitudinal Cohort
   consent  ['GRU']
   counts   {'PhenotypeDatasets': 2, 'MolecularDatasets': 0, 'Variables': 23, 'Documents': 0, 'Analyses': 94, 'Subjects': 0, 'Samples': 0, 'SubStudies': 0}
   assays   []   ancestry {}
 
-phs001672.v14.p1  Veterans Administration (VA) Million Veteran Program (MVP) Summary
-  released None   design Prospective Longitudinal Cohort
-  consent  []
-  counts   {'PhenotypeDatasets': 0, 'MolecularDatasets': 0, 'Variables': 0, 'Documents': 0, 'Analyses': 335, 'Subjects': 0, 'Samples': 0, 'SubStudies': 0}
-  assays   []   ancestry {}
+phs000001.v3.p1  NEI Age-Related Eye Disease Study (AREDS)
+  released 2012-04-05   design Case-Control
+  consent  ['EDO', 'GRU']
+  counts   {'PhenotypeDatasets': 16, 'MolecularDatasets': 3, 'Variables': 635, 'Documents': 48, 'Analyses': 3, 'Subjects': 4757, 'Samples': 6962, 'SubStudies': 1}
+  assays   ['SNP Genotypes (Array)']   ancestry {'EUR': 575, 'AFA': 11, 'LAC': 2, 'SAS': 2, 'OTR': 3}
+
+phs001672  no catalogue record -- asked for, absent from the Bundle
 ```
 
 Traps in this service, confirmed 2026-08-18 unless noted:
@@ -671,9 +724,10 @@ Traps in this service, confirmed 2026-08-18 unless noted:
 - **`_count` caps at 250** whatever you ask for, and full pagination is not dependable:
   following the `next` link with its opaque `_getpages` cursor returned HTTP 400 at offset
   1500 on 2026-08-17. Enumerate from the FTP directory index and batch by `_id` instead.
-- **The two routes disagree, and neither is a superset.** For `phs001672` the API reports
-  version `.v14.p1` with an empty consent list while the XML at `.v13.p1` states
-  `HMB-MDS`; for `phs000215` `NumSubjects` is 0 although the study has subjects; design
+- **The two routes disagree, and neither is a superset.** For `phs001672` the API reported
+  version `.v14.p1` with an empty consent list while the XML at `.v13.p1` stated `HMB-MDS`;
+  as of 2026-12-17 the API has no record of that study at all while the XML is unchanged,
+  which is the same disagreement widened rather than a new one; for `phs000215` `NumSubjects` is 0 although the study has subjects; design
   vocabularies differ (`Population, Longitudinal` in the XML, `Prospective Longitudinal
   Cohort` in the API). **Take consent codes and policy from the XML; take counts and
   titles from the API; and never report a consent code from a route that can silently
@@ -756,30 +810,30 @@ roots = collections.Counter(c.split("-")[0] for r in rows
 print("  root codes:", dict(roots.most_common(6)))
 ```
 
-Run 2026-08-18, searching for the cohorts an aging project actually asks for:
+Run 2026-12-17, searching for the cohorts an aging project actually asks for:
 
 ```
-  ... 3216 indexed
-3253 study directories on the FTP tree; 3216 carry a catalogue record, 37 do not -> Data/dbgap/study_index.tsv
+  ... 3385 indexed
+3481 study directories on the FTP tree; 3385 carry a catalogue record, 96 do not -> Data/dbgap/study_index.tsv
 
-searching 3216 studies for ['InCHIANTI', 'BLSA', 'SardiNIA', 'Normative Aging']
+searching 3385 studies for ['InCHIANTI', 'BLSA', 'SardiNIA', 'Normative Aging']
   phs000215.v2.p1        GRU            n=     ?  Genome-Wide Association Analysis of Biomarkers in the InCHIA
   phs000313.v4.p2        GRU-IRB        n=  2105  SardiNIA Medical Sequencing Discovery Project
   phs000338.v1.p1        GRU            n=     ?  National Institute on Aging (NIA) SardiNIA Study
   phs000853.v2.p2        GRU            n=   777  Normative Aging Study (NAS)
 
-949 distinct consent codes across 3216 studies; 19 publish none
-   1250  GRU
-    373  HMB
-    143  GRU-IRB
-    110  HMB-MDS
-     90  GRU-IRB-PUB
-     83  GRU-COL
-     81  HMB-IRB
-     80  GRU-NPU
+970 distinct consent codes across 3385 studies; 0 publish none
+   1368  GRU
+    398  HMB
+    145  GRU-IRB
+    114  HMB-MDS
+     97  GRU-COL
+     92  GRU-IRB-PUB
+     84  HMB-IRB
+     82  GRU-NPU
      64  EA
-     62  HMB-IRB-NPU
-  root codes: {'GRU': 1833, 'DS': 1241, 'HMB': 936, 'EA': 120, 'CADM': 24, 'HMP': 16}
+     63  HMB-IRB-NPU
+  root codes: {'GRU': 1976, 'DS': 1267, 'HMB': 977, 'EA': 120, 'CADM': 25, 'HMP': 14}
 ```
 
 `n=?` in two of those rows is the API withholding a subject count, and for those two
@@ -941,15 +995,15 @@ print(f"\n{len(rows)} studies -> {cat}; {len(refused)} refused as stale on the t
 print("NOTE: this is study metadata. No individual-level genotype or phenotype data was fetched.")
 ```
 
-Run 2026-08-18:
+Run 2026-12-17:
 
 ```
   phs000215.v2.p1          111,142 B  consent=GRU
   phs000313.v4.p2           10,832 B  consent=NRUP|GRU-IRB
   phs000338.v1.p1          121,359 B  consent=GRU|Genotype_Analysis
   phs000853.v2.p2            5,717 B  consent=GRU
-  phs000401              REFUSED: phs000401: tree has nothing at or after phs000401.v18.p16 — current release is filed under the parent study
-  phs000342              REFUSED: phs000342: tree has nothing at or after phs000342.v23.p16 — current release is filed under the parent study
+  phs000401              REFUSED: phs000401: tree has nothing at or after phs000401.v19.p17 — current release is filed under the parent study
+  phs000342              REFUSED: phs000342: tree has nothing at or after phs000342.v24.p17 — current release is filed under the parent study
 
 4 studies -> Data/dbgap/catalogue.tsv; 2 refused as stale on the tree
 NOTE: this is study metadata. No individual-level genotype or phenotype data was fetched.
@@ -1078,7 +1132,7 @@ BASE=https://ftp.ncbi.nlm.nih.gov/dbgap/studies/${ACC%%.*}/$ACC
 curl -s "$BASE/manifest/" | grep -o 'href="[^"]*\.pdf"' | cut -d'"' -f2
 ```
 
-Run 2026-08-18:
+Run 2026-12-17:
 
 ```
 phs000215.v2.p1  DUC 727708 bytes
@@ -1133,7 +1187,7 @@ groups are recorded in only one of the two places they can appear, which is the 
 likely to produce a confidently wrong answer. Three further studies appear as
 counter-examples, each one a case where the obvious shortcut returns something that looks
 like an answer: `phs000401` and `phs000313` on the same tree, and one call against the
-catalogue API. Last confirmed reachable 2026-08-18.
+catalogue API. Last confirmed reachable 2026-12-17.
 
 ```python
 import json, re, urllib.request, xml.etree.ElementTree as ET
@@ -1291,7 +1345,7 @@ re-introduced:
   Ask the catalogue with the accession dbGaP prints and the study disappears; in a batch
   it disappears without shrinking the batch. Split on the first `.` before you ask.
 - **4b** — the FTP tree's newest version for `phs000401` is `v1.p1` while dbGaP declares
-  `v18.p16`, and the two disagree about the consent groups. Trusting the tree here
+  `v19.p17`, and the two disagree about the consent groups. Trusting the tree here
   reports a study as general research use when dbGaP now publishes it as
   health/medical/biomedical only with IRB documentation required. Cross-check the
   accession or you will never see it.
@@ -1308,7 +1362,7 @@ re-introduced:
   `sum(groups) == whole-study row` is not, and asserting the second one raises a false
   alarm on every study with un-consented subjects in its pedigree.
 
-Observed 2026-08-18 against `phs000215.v2.p1`, `phs000401`, `phs000313` and dbGaP FHIR
+Observed 2026-12-17 against `phs000215.v2.p1`, `phs000401`, `phs000313` and dbGaP FHIR
 API `x1` — the version strings and counts move when dbGaP re-versions a study, so a
 mismatch there is drift to investigate; a failure of one of the four assertions above
 means this skill is wrong about the source:
@@ -1330,7 +1384,7 @@ DUC pdf           : BLSA_and_InCHIANTI_GWAS_Iron_Level_Study_DUC.pdf
 linked PMIDs      : 5 of 6 Publication entries
 
 4a versioned _id  : HTTP 200, total=0, entries=0
-4b phs000401      : tree v1.p1 ['GRU', 'NPU']  ->  dbGaP declares phs000401.v18.p16 ['HMB-IRB-MDS', 'HMB-IRB-NPU-MDS']
+4b phs000401      : tree v1.p1 ['GRU', 'NPU']  ->  dbGaP declares phs000401.v19.p17 ['HMB-IRB-MDS', 'HMB-IRB-NPU-MDS']
 4c var_reports    : 0 in phs000215
 4d phs000313      : whole-study row 4718, groups {'c1': 2105} sum 2105, dbGaP declares 2105 subjects
 
