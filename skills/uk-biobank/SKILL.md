@@ -4,7 +4,7 @@ description: Search UK Biobank's openly published field catalogue — 11,821 var
 category: data
 license: CC-BY-4.0
 author: Heureka Labs
-version: 1.1.2
+version: 1.2.0
 tags: [uk-biobank, cohort, epidemiology, controlled-access, public-data]
 covers: [uk biobank, biobank, cohort, nmr metabolomics, plasma proteomics, olink, ukb-ppp, gwas, imaging, brain mri, cardiac mri, abdominal mri, liver fat, dxa, accelerometer, spirometry, blood biochemistry, whole exome sequencing, whole genome sequencing, polygenic risk score, icd10, hospital inpatient records, cancer registry, death registry, type 2 diabetes, dementia, coronary artery disease, breast cancer, aging, data dictionary]
 papers: [PMID:25826379, PMID:30305743, PMID:32457287, PMID:34662886, PMID:36737450, PMID:37794186, PMID:38057571]
@@ -12,8 +12,8 @@ access: [open, controlled]
 datasets: ['https://biobank.ndph.ox.ac.uk/showcase/scdown.cgi?fmt=txt&id=1']
 allowed-tools: Read, Write, Edit, Bash
 verified:
-  date: 2026-12-04
-  against: Showcase schema 1 (field catalogue) max version 2025-09-20, 11,821 fields, 4,164,390 bytes, sha256 unchanged since 2026-08-18 / schema 3 (categories) 410 rows / schema 9 (instancing) 12 rows / coding 143 (Olink assays) 2,923 rows / re-run 2026-12-04 — every documented output reproduced, including the 19-field shape arithmetic, the retired-vs-listed check, the 517-row filtered extract and the error paths / retired Showcase mirror re-checked 2026-12-12, byte-identical to the primary / access and fees text rests on its 2026-08-18 browser reading; application status (paused, reopening aimed for late 2026) re-checked 2026-12-12 / Python 3.11.18, standard library only / curl 8.5.0
+  date: 2026-12-18
+  against: Showcase schema 1 (field catalogue) max version 2025-09-20, 11,821 fields, 4,164,390 bytes, sha256 unchanged since 2026-08-18 / schema 3 (categories) 410 rows / schema 9 (instancing) 12 rows / coding 143 (Olink assays) 2,923 rows / re-run 2026-12-18 for the seven corrections from the 2026-12-12 audit — every documented output reproduced after them, including the shape arithmetic, the retired-vs-listed identity check, the 517-row extract and both error paths / the three strengthened Try it assertions were mutation-tested against the inputs that had been passing them / crystal mirror re-checked 2026-12-18, byte-identical to the primary / access and fees text rests on its 2026-08-18 browser reading; application status (paused, reopening aimed for late 2026) re-checked 2026-12-12, not re-reachable this run / Python 3.13.18, standard library only / curl 8.5.0
   executed: 7
   unverified: 0
 ---
@@ -172,6 +172,13 @@ related fields, and the category is often where the useful name lives. Carrying
 availability matters for the reason in the next section: the download contains 172
 retired fields that the Showcase website does not show you.
 
+One thing a threshold must not do is apply itself to the `-1` sentinel. `-1` means the
+count is *not published*, so comparing it against `min_n` reads "not published" as "nobody"
+and deletes the field. That is 270 fields, and four categories — `185` DRAGEN WGS, `172`
+Alternative exome processing, `180` Whole genome sequences and `113` Local environment —
+are nothing but sentinels, so a sequencing query answered from a filtered list comes back
+empty. Keep them and label them `pending`; exclude them from the range, not from the hits.
+
 ```python
 import csv, io, re, urllib.request
 from collections import defaultdict
@@ -201,24 +208,33 @@ def triage(query, min_n=0):
         cname = cat_name.get(f["main_category"], f"[{f['main_category']} unknown]")
         if pat.search(f["title"]) or pat.search(cname):
             n = int(f["num_participants"])
-            if n >= min_n:                      # -1 and 0 fall out at min_n=1
+            # n < 0 is the "not published" sentinel. A threshold is a statement about
+            # counts, and there is no count here to compare, so it must not filter on it.
+            if n < 0 or n >= min_n:
                 groups[(f["main_category"], cname)].append(
                     (f["field_id"], f["title"], n, f["availability"]))
+    def counted(hits):
+        return [h[2] for h in hits if h[2] >= 0]
     print(f"query {query!r}  min_n={min_n}")
-    for (cid, cname), hits in sorted(groups.items(), key=lambda kv: -max(h[2] for h in kv[1])):
-        ns = [h[2] for h in hits]
+    for (cid, cname), hits in sorted(groups.items(),
+                                     key=lambda kv: -max(counted(kv[1]), default=-1)):
+        ns = counted(hits)
+        pending = len(hits) - len(ns)
         dead = sum(1 for h in hits if h[3] == "4")
-        print(f"  cat {cid:>6}  {cname[:38]:38} {len(hits):>4} fields  "
-              f"n {min(ns):,}-{max(ns):,}" + (f"  [{dead} retired]" if dead else ""))
+        span = f"n {min(ns):,}-{max(ns):,}" if ns else "n unpublished"
+        print(f"  cat {cid:>6}  {cname[:38]:38} {len(hits):>4} fields  {span}"
+              + (f"  [{pending} pending]" if pending else "")
+              + (f"  [{dead} retired]" if dead else ""))
         for fid, title, n, avail in sorted(hits, key=lambda h: -h[2])[:3]:
-            print(f"            {fid:>8}  {title[:44]:44} n={n:,}{MARK.get(avail, '')}")
+            shown = f"{n:,}" if n >= 0 else "pending"
+            print(f"            {fid:>8}  {title[:44]:44} n={shown}{MARK.get(avail, '')}")
 
 triage(r"\bliver\b", min_n=10000)
 print()
 triage(r"liver iron|townsend")
 ```
 
-Printed 2026-08-18:
+Printed 2026-12-18:
 
 ```
 query '\\bliver\\b'  min_n=10000
@@ -237,9 +253,10 @@ query '\\bliver\\b'  min_n=10000
   cat   2411  Digestive system disorders                2 fields  n 17,707-17,707
               131670  Date K76 first reported (other diseases of l n=17,707
               131671  Source of report of K76 (other diseases of l n=17,707
-  cat   1000  [1000 unknown]                            2 fields  n 15,112-15,116
+  cat   1000  [1000 unknown]                            6 fields  n 15,112-15,116  [4 pending]
              1020254  EMBARGOED UNLINKED : Liver imaging - IDEAL p n=15,116
              1020204  EMBARGOED UNLINKED : Liver Imaging - T1 ShMo n=15,112
+             1020203  EMBARGOED UNLINKED : Liver imaging - gradien n=pending
 
 query 'liver iron|townsend'  min_n=0
   cat 100094  Baseline characteristics                  2 fields  n 501,315-501,315  [1 retired]
@@ -260,10 +277,13 @@ real answer — quantitative liver fat on ~30,700 people, liver volume on ~39,00
 imaging on ~95,000 — is three lines down. Read the titles.
 
 The `[1000 unknown]` group is the orphan-category trap arriving unannounced: a
-`main_category` that schema 3 does not define, so an inner join would have deleted those
-two rows silently. All 126 fields in it are bulk items marked `private = 1`, so their
-presence in a hit list is not the same as their being available. They split exactly in
-half — **63 titled `EMBARGOED UNLINKED :` and 63 `EMBARGOED LINKED :`** — and that word is
+`main_category` that schema 3 does not define, so an inner join would have deleted all six
+rows silently. Four of the six are the second trap in the same group — `[4 pending]`, the
+`-1` sentinel — and a `min_n` applied to them would have deleted those four a second way,
+at a threshold chosen to exclude small studies rather than unpublished ones. All 126 fields
+in the group are bulk items marked `private = 1`, so their presence in a hit list is not
+the same as their being available. They split exactly in half — **63 titled
+`EMBARGOED UNLINKED :` and 63 `EMBARGOED LINKED :`** — and that word is
 the whole question for an imaging file, because it says whether the file can be joined to
 a participant at all. Do not read the prefix off one of them and generalise.
 
@@ -344,8 +364,10 @@ an *instance*. The index does **not** universally mean "visit":
 **`arrayed`** means one participant can have many values *at the same instance* —
 a list, not a repeat measure. `arrayed = 1` on 550 fields.
 
-Total columns a field becomes in a tabular extract is the product, named
-`<field_id>-<instance>.<array>`:
+Slots a field becomes are the product of the two, named `<field_id>-<instance>.<array>`.
+Whether those slots are *columns* depends on `item_type`: only `0 data` lands in the
+tabular extract, so the same arithmetic counts files for a `20 bulk` field and record-table
+entries for a `30 record` one. Print the unit, not just the number:
 
 ```python
 import csv, io, urllib.request
@@ -362,6 +384,12 @@ def load(sid, encoding):
 fields = {f["field_id"]: f for f in load(1, "utf-8")}
 inst   = {i["instance_id"]: " ".join(i["descript"].split()) for i in load(9, "utf-8")}
 
+# item_type decides what a slot IS. Only `0 data` becomes a column in the tabular extract.
+SLOT = {"0":  "tabular extract columns",
+        "10": "sample references (not extract columns)",
+        "20": "bulk file slots (not extract columns)",
+        "30": "record-table slots (not extract columns)"}
+
 def shape(field_id):
     f = fields[field_id]
     lo, hi = int(f["instance_min"]), int(f["instance_max"])
@@ -369,10 +397,11 @@ def shape(field_id):
     n_inst = (hi - lo + 1) if f["instanced"] != "0" else 1
     n_arr  = (ahi - alo + 1) if f["arrayed"] == "1" else 1
     n, items = int(f["num_participants"]), int(f["item_count"])
+    unit = SLOT.get(f["item_type"], f"item_type {f['item_type']} slots")
     print(f"{field_id}  {f['title']}")
     print(f"  instanced={f['instanced']} arrayed={f['arrayed']}"
-          f"  -> {n_inst} instance(s) x {n_arr} array slot(s) = {n_inst * n_arr} columns")
-    print(f"  column names: {field_id}-{lo}.{alo} ... {field_id}-{hi}.{ahi}")
+          f"  -> {n_inst} instance(s) x {n_arr} array slot(s) = {n_inst * n_arr} {unit}")
+    print(f"  slot names: {field_id}-{lo}.{alo} ... {field_id}-{hi}.{ahi}")
     if f["instanced"] != "0":
         print(f"  instance {f['instance_id']} means: {inst.get(f['instance_id'], '?')[:96]}")
     if n > 0:
@@ -385,29 +414,29 @@ for fid in ["23400", "41270", "40000", "30069"]:
     shape(fid); print()
 ```
 
-Printed 2026-08-18:
+Printed 2026-12-18:
 
 ```
 23400  Total Cholesterol
-  instanced=1 arrayed=0  -> 2 instance(s) x 1 array slot(s) = 2 columns
-  column names: 23400-0.0 ... 23400-1.0
+  instanced=1 arrayed=0  -> 2 instance(s) x 1 array slot(s) = 2 tabular extract columns
+  slot names: 23400-0.0 ... 23400-1.0
   instance 2 means: All participants attended an initial assessment centre. A proportion were invited several years
   participants 488,513  item_count 507,961  -> 1.04 values per participant with data
 
 41270  Diagnoses - ICD10
-  instanced=0 arrayed=1  -> 1 instance(s) x 259 array slot(s) = 259 columns
-  column names: 41270-0.0 ... 41270-0.258
+  instanced=0 arrayed=1  -> 1 instance(s) x 259 array slot(s) = 259 tabular extract columns
+  slot names: 41270-0.0 ... 41270-0.258
   participants 448,651  item_count 7,276,575  -> 16.22 values per participant with data
 
 40000  Date of death
-  instanced=2 arrayed=0  -> 2 instance(s) x 1 array slot(s) = 2 columns
-  column names: 40000-0.0 ... 40000-1.0
+  instanced=2 arrayed=0  -> 2 instance(s) x 1 array slot(s) = 2 tabular extract columns
+  slot names: 40000-0.0 ... 40000-1.0
   instance 9000001 means: Death registry reports
   participants 56,961  item_count 57,021  -> 1.00 values per participant with data
 
 30069  Cell images
-  instanced=2 arrayed=1  -> 16 instance(s) x 104 array slot(s) = 1664 columns
-  column names: 30069-0.0 ... 30069-15.103
+  instanced=2 arrayed=1  -> 16 instance(s) x 104 array slot(s) = 1664 bulk file slots (not extract columns)
+  slot names: 30069-0.0 ... 30069-15.103
   instance 693 means: Used to group together items related to the same case report.
   participants 1,124  item_count 19,074  -> 16.97 values per participant with data
 ```
@@ -417,8 +446,10 @@ repeated at a second visit for a minority — 488,513 people, 507,961 values, so
 19,400 repeats. `41270` is not visit-indexed at all: a single instance slot holding up to
 259 ICD-10 codes per person, 16 on average. `40000` is a *variable* instance, where the
 index is a registry report. `30069` combines instancing and arraying and becomes 1,664
-columns for 1,124 participants — which is what a wide extract of an arrayed, instanced
-field looks like, and why you compute the column budget before requesting one.
+slots for 1,124 participants — but it is `item_type 20`, so those slots are
+**per-participant files, not extract columns**, and no tabular dataset ever gets 1,664
+columns wider. Compute the budget before requesting either one; just do not add the two
+kinds together.
 
 `item_count / num_participants` is the cheapest sanity check available: near 1.0 means
 one value per person, well above 1 means the field is genuinely multi-valued. Both columns
@@ -448,6 +479,11 @@ import csv, io, urllib.request
 SHOWCASE = "https://biobank.ndph.ox.ac.uk/showcase"
 
 raw = urllib.request.urlopen(f"{SHOWCASE}/scdown.cgi?fmt=txt&id=1", timeout=300).read()
+# scdown.cgi answers HTTP 200 with an HTML error page, and a TSV parser accepts it without
+# raising. Skip this guard and the rows carry no `field_id`, so the lookup below dies on
+# `KeyError: 'field_id'` — an error that says nothing about what actually went wrong.
+if raw.lstrip()[:9].lower().startswith(b"<!doctype"):
+    raise SystemExit("schema 1: server returned HTML, not TSV — check the table id")
 known = {f["field_id"]: f["title"] for f in
          csv.DictReader(io.StringIO(raw.decode("utf-8")), delimiter="\t",
                         quoting=csv.QUOTE_NONE)}
@@ -470,7 +506,7 @@ for fid in ["23400", "99999999"]:
           f"'Field is not in database' present: {'Field is not in database' in body}")
 ```
 
-Printed 2026-08-18:
+Printed 2026-12-18:
 
 ```
     23400  Total Cholesterol                            https://biobank.ndph.ox.ac.uk/showcase/field.cgi?id=23400
@@ -597,7 +633,7 @@ head -3 olink_assays.tsv
 grep -E "^[0-9]+\s(GDF15|LEP|IL6|APOE);" olink_assays.tsv
 ```
 
-Printed 2026-08-18 — 2,924 lines, so 2,923 assays:
+Printed 2026-12-18 — 2,924 lines, so 2,923 assays:
 
 ```
 2924
@@ -612,8 +648,13 @@ coding	meaning
 
 `meaning` is `GENE;description`, and the integer `coding` is the protein id used inside
 the `olink_data` table. Split on `;` to get a gene-symbol lookup. For an organ-specific
-proteomic clock this file plus `30900`'s n=53,039 is the complete feasibility answer:
-which of your marker set is measurable, on how many people.
+proteomic clock this file answers **which of your marker set is on the panel at all**, and
+`30900`'s n=53,039 bounds the cohort that has any Olink data. It does not give a per-marker
+n, and nothing open does: coding 143 is two columns, `coding` and `meaning`, with no counts
+in it, and `30900` is one headcount for the assay as a whole. How many people have a usable
+value for *your* protein — after per-assay QC, per-plate exclusions and the UKB-PPP
+consortium subset of 6,230 — is inside `olink_data`, which needs an approved application.
+Size the panel from this file; do not size a marker from it.
 
 ## Get the files
 
@@ -621,9 +662,17 @@ This writes **catalogue metadata** to disk as CSV — field descriptions, counts
 shapes. It does not download and cannot download participant data.
 
 Set `QUERY` to a case-insensitive regular expression matched against field titles and
-category names. Every code column is decoded to a label, `columns_in_extract` is
-precomputed, the `-1` sentinel is preserved as a flag rather than coerced to a number,
-and a manifest records the SHA-256 of each source file so a later rebuild is comparable.
+category names. Every code column is decoded to a label, the `-1` sentinel is preserved as
+a flag rather than coerced to a number, and a manifest records the SHA-256 of each source
+file so a later rebuild is comparable.
+
+Two things this writes deserve their names. `columns_in_extract` is filled **only for
+`item_type 0`**, because only those fields become columns; a bulk or record field's
+instance x array product is counted in `non_tabular_slots` instead, so the two can never
+be summed into a column budget that includes files. And a query that matches nothing
+removes the previous run's CSV and manifest before it exits, because the raw TSVs have
+already been rewritten by then and a stale extract sitting beside fresh source files is
+the one state a reader cannot detect.
 
 ```python
 import csv, hashlib, io, json, os, re, urllib.request
@@ -642,6 +691,8 @@ INSTANCED  = {"0": "no", "1": "defined", "2": "variable"}
 AVAILABLE  = {"0": "full", "1": "view-only", "4": "retired"}
 
 os.makedirs(OUT, exist_ok=True)
+CSV_PATH      = f"{OUT}/ukb_fields_filtered.csv"
+MANIFEST_PATH = f"{OUT}/manifest.json"
 manifest = {"source": SHOWCASE, "query": QUERY, "files": [], "downloads": []}
 
 def fetch(url, dest, encoding):
@@ -693,7 +744,10 @@ for f in fields:
         "instances": n_inst,
         "instance_meaning": inst_txt.get(f["instance_id"], "") if f["instanced"] != "0" else "",
         "array_slots": n_arr,
-        "columns_in_extract": n_inst * n_arr,
+        # Only item_type 0 lands in the tabular extract. For 10/20/30 the same product is
+        # a count of samples, files or record-table entries — never a column.
+        "columns_in_extract": n_inst * n_arr if f["item_type"] == "0" else "",
+        "non_tabular_slots": "" if f["item_type"] == "0" else n_inst * n_arr,
         "encoding_id": f["encoding_id"],
         "rap_cost_tier": f["cost_on"],
         "debut": f["debut"][:10],
@@ -702,11 +756,19 @@ for f in fields:
     })
 
 if not rows:
+    # The three raw TSVs have already been rewritten with this run's download. A previous
+    # query's CSV and manifest left beside them describe a different query under a fresh
+    # timestamp, and nothing on disk says so — so clear them rather than exit over them.
+    cleared = [q for q in (CSV_PATH, MANIFEST_PATH) if os.path.exists(q)]
+    for q in cleared:
+        os.remove(q)
     raise SystemExit(f"no field matched /{QUERY}/ — widen it. Titles name measurements, "
-                     "not constructs, so a derived quantity has no field to match")
+                     "not constructs, so a derived quantity has no field to match."
+                     + (f" Removed {len(cleared)} stale output(s) from an earlier query; "
+                        "the raw TSVs are this run's." if cleared else ""))
 
 rows.sort(key=lambda r: (r["category"], int(r["field_id"])))
-csv_path = f"{OUT}/ukb_fields_filtered.csv"
+csv_path = CSV_PATH
 with open(csv_path, "w", newline="", encoding="utf-8") as fh:
     w = csv.DictWriter(fh, fieldnames=list(rows[0].keys()))
     w.writeheader()
@@ -718,7 +780,7 @@ manifest["catalogue_version"] = max(f["version"] for f in fields)[:10]
 manifest["fields_in_catalogue"] = len(fields)
 manifest["contains"] = ("field-level metadata only — no participant data, "
                         "no individual-level values")
-with open(f"{OUT}/manifest.json", "w") as fh:
+with open(MANIFEST_PATH, "w") as fh:
     json.dump(manifest, fh, indent=2)
 
 print(f"\n{len(rows)} fields matched /{QUERY}/ -> {csv_path}")
@@ -727,14 +789,18 @@ for cid, cname in sorted({(r['category_id'], r['category']) for r in rows},
                          key=lambda t: int(t[0])):
     sub = [r for r in rows if r["category_id"] == cid]
     ns = [r["num_participants"] for r in sub if r["num_participants"] != ""]
-    cols = sum(r["columns_in_extract"] for r in sub)
+    cols = sum(r["columns_in_extract"] for r in sub if r["columns_in_extract"] != "")
+    slots = sum(r["non_tabular_slots"] for r in sub if r["non_tabular_slots"] != "")
     dead = sum(r["availability"] == "retired" for r in sub)
+    # "max n 0" would be a lie for a category whose every field carries the sentinel.
+    nmax = f"{max(ns):,}" if ns else "unpublished"
     print(f"  cat {cid:>5}  {cname[:34]:34} {len(sub):>4} fields  "
-          f"max n {max(ns) if ns else 0:>7,}  {cols:>5} extract columns"
+          f"max n {nmax:>11}  {cols:>5} extract columns"
+          + (f"  + {slots} non-tabular slots" if slots else "")
           + (f"  {dead} RETIRED" if dead else ""))
 ```
 
-Printed 2026-08-18:
+Printed 2026-12-18:
 
 ```
 downloading:
@@ -744,13 +810,13 @@ downloading:
 
 517 fields matched /nmr|olink|protein biomarker/ -> Data/ukb_catalogue/ukb_fields_filtered.csv
 catalogue version: 2025-09-20
-  cat   220  NMR metabolomics                    251 fields  max n 488,514    502 extract columns
-  cat   221  NMR metabolomics QC indicators      249 fields  max n 412,098    345 extract columns
-  cat   222  NMR metabolomics processing          12 fields  max n 488,521     21 extract columns
-  cat  1839  Protein biomarkers                    5 fields  max n  53,039     20 extract columns
+  cat   220  NMR metabolomics                    251 fields  max n     488,514    502 extract columns
+  cat   221  NMR metabolomics QC indicators      249 fields  max n     412,098    345 extract columns
+  cat   222  NMR metabolomics processing          12 fields  max n     488,521     21 extract columns
+  cat  1839  Protein biomarkers                    5 fields  max n      53,039     12 extract columns  + 8 non-tabular slots
 ```
 
-Five files on disk: the three raw schema tables, the filtered CSV (517 rows, 187,261
+Five files on disk: the three raw schema tables, the filtered CSV (517 rows, 187,796
 bytes, 76 of them flagged `n_is_sentinel`), and `manifest.json`. Keep the raw TSVs — the
 catalogue is rebuilt continuously and the `version` column moves per field, so a
 checksummed copy is the only way to tell a real change from a mis-parse later.
@@ -768,16 +834,19 @@ summary rather than the CSV:
 
 ```
 86 fields matched /hospital inpatient|episodes containing/
-  cat  2000  Hospital inpatient                   36 fields  max n 413,163     36 extract columns  36 RETIRED
-  cat  2002  Summary Diagnoses                    10 fields  max n 409,809     10 extract columns  10 RETIRED
-  cat  2003  Summary Maternity                    23 fields  max n 195,756     23 extract columns  23 RETIRED
-  cat  2004  Summary Psychiatric                   6 fields  max n 365,945      6 extract columns  6 RETIRED
-  cat  2005  Summary Operations                   11 fields  max n 409,747     11 extract columns  11 RETIRED
+  cat  2000  Hospital inpatient                   36 fields  max n     413,163      1 extract columns  + 35 non-tabular slots  36 RETIRED
+  cat  2002  Summary Diagnoses                    10 fields  max n     409,809      0 extract columns  + 10 non-tabular slots  10 RETIRED
+  cat  2003  Summary Maternity                    23 fields  max n     195,756      0 extract columns  + 23 non-tabular slots  23 RETIRED
+  cat  2004  Summary Psychiatric                   6 fields  max n     365,945      0 extract columns  + 6 non-tabular slots  6 RETIRED
+  cat  2005  Summary Operations                   11 fields  max n     409,747      2 extract columns  + 9 non-tabular slots  11 RETIRED
 ```
 
 Eighty-six for eighty-six, at cohort-scale participant counts, and every one of those
 categories shows an empty field list on the Showcase website. Without the `RETIRED` count
-this reads as the richest result in the skill.
+this reads as the richest result in the skill. Read the second column too: 83 of the 86 are
+record-table fields, so even if they were live they would never have been extract columns.
+A summary that counted every slot as a column said `36 extract columns` for a category
+holding one.
 
 ## Requesting access
 
@@ -888,7 +957,7 @@ account, no application. The Showcase publishes `wget` commands for these schema
 its own schema pages, so retrieving them is what the endpoint is for. **They do not carry
 an open-data licence**: the Showcase footer reserves reuse without a written licence from
 UK Biobank, so treat the downloaded catalogue as reference material for your own planning
-and do not republish or redistribute it. Last confirmed reachable 2026-08-18, together
+and do not republish or redistribute it. Last confirmed reachable 2026-12-18, together
 with schema 3 (categories) from the same host.
 
 ```python
@@ -939,10 +1008,14 @@ print("instanced:", dict(sorted(Counter(f["instanced"] for f in fields).items())
 # The orphan category is half LINKED and half UNLINKED — the distinction that decides
 # whether an imaging file can be joined to a participant at all.
 orphans = [f for f in fields if f["main_category"] == "1000"]
-print("category 1000 titles    :",
-      dict(Counter(f["title"].split(":")[0].strip() for f in orphans)))
-assert len(orphans) == 126 and len(set(Counter(
-    f["title"].split(":")[0].strip() for f in orphans).values())) == 1
+prefixes = Counter(f["title"].split(":")[0].strip() for f in orphans)
+print("category 1000 titles    :", dict(prefixes))
+# Name the two prefixes. Testing only that the group sizes are all equal passes on a single
+# undifferentiated group of 126 under one unrecognised prefix — the exact collapse that
+# would hide the linkage distinction this check exists to defend.
+assert set(prefixes) == {"EMBARGOED UNLINKED", "EMBARGOED LINKED"}, dict(prefixes)
+assert len(set(prefixes.values())) == 1, dict(prefixes)
+assert len(orphans) == 126, len(orphans)
 
 # RETIRED FIELDS ARE IN THE DOWNLOAD AND NOT ON THE WEBSITE. A search that ignores
 # `availability` silently offers dead field ids, sometimes under the live field's own title.
@@ -953,8 +1026,17 @@ print("availability            :", dict(sorted(Counter(f["availability"] for f i
 print("retired fields          :", len(retired))
 print("retired under a live field's exact title:", len(shadowed), shadowed[:4], "...")
 assert shadowed, "no superseded titles — re-check availability before trusting a shortlist"
-assert "189" in shadowed                       # 189 and 22189 are both 'Townsend deprivation
-assert "22189" not in shadowed                 # index at recruitment', both n=501,315
+# 189 and 22189 are both 'Townsend deprivation index at recruitment' at n=501,315, and only
+# 189 is retired. `"22189" not in shadowed` is satisfied just as well by 22189 having left
+# the catalogue altogether, which would destroy the pair without failing anything — so
+# assert the pair itself: both present, same title, same n, exactly one of them retired.
+by_id = {f["field_id"]: f for f in fields}
+assert "189" in shadowed, "the retired half of the Townsend pair is gone"
+assert "22189" in by_id, "the live half of the Townsend pair has left the catalogue"
+assert by_id["22189"]["availability"] != "4", "22189 is now retired too"
+assert by_id["189"]["title"] == by_id["22189"]["title"], "the pair no longer shares a title"
+assert by_id["189"]["num_participants"] == by_id["22189"]["num_participants"]
+assert "22189" not in shadowed
 
 # Ground truth for that: the Showcase's own category page lists live fields only.
 page = urllib.request.urlopen(f"{SHOWCASE}/label.cgi?id=126", timeout=180).read().decode(
@@ -964,9 +1046,13 @@ page = urllib.request.urlopen(f"{SHOWCASE}/label.cgi?id=126", timeout=180).read(
 listed = set(re.findall(r'<tr class="row_(?:odd|even)"[^>]*id="f(\d+)"', page))
 in_cat = [f for f in fields if f["main_category"] == "126"]
 dead = [f for f in in_cat if f["availability"] == "4"]
+live_ids = {f["field_id"] for f in in_cat if f["availability"] != "4"}
 print(f"category 126 Liver MRI  : schema 1 has {len(in_cat)}, its Showcase page lists "
       f"{len(listed)}, difference {len(dead)} retired")
-assert len(in_cat) - len(dead) == len(listed), (len(in_cat), len(dead), len(listed))
+# Compare the ids. Equal counts also hold if the page listed a retired field and dropped a
+# live one, and that substitution is the thing worth catching — it would mean `label.cgi`
+# had stopped being ground truth for what is live.
+assert listed == live_ids, sorted(listed ^ live_ids)
 
 # 126 passes with either method, so it cannot detect the method rotting. 149 and 150 can:
 # a `field.cgi?id=` scrape returns 29 and 7 there against a true 28 and 5.
@@ -974,11 +1060,12 @@ for cat in ("149", "150"):
     p = urllib.request.urlopen(f"{SHOWCASE}/label.cgi?id={cat}", timeout=180).read().decode(
         "utf-8", "replace")
     tbl = set(re.findall(r'<tr class="row_(?:odd|even)"[^>]*id="f(\d+)"', p))
-    live = [f for f in fields if f["main_category"] == cat and f["availability"] != "4"]
+    live = {f["field_id"] for f in fields if f["main_category"] == cat
+            and f["availability"] != "4"}
     scraped = set(re.findall(r"field\.cgi\?id=(\d+)", p))
-    print(f"category {cat:<3}             : table {len(tbl)} == live {len(live)}, "
+    print(f"category {cat:<3}             : table {len(tbl)} == live {len(live)} (same ids), "
           f"prose scrape would say {len(scraped)}")
-    assert len(tbl) == len(live), (cat, len(tbl), len(live))
+    assert tbl == live, (cat, sorted(tbl ^ live))
     assert len(scraped) > len(live), f"cat {cat} no longer distinguishes the two methods"
 
 # scdown.cgi is an HTTP-200-with-an-error-body endpoint. The status code proves nothing.
@@ -1014,16 +1101,24 @@ Invariants — these hold across rebuilds, and a failure means this skill is wro
 - `instanced` takes values `0`, `1`, `2` and `arrayed` takes `0`, `1` — never anything
   else, and they vary independently.
 - **Category 1000 splits evenly between `EMBARGOED UNLINKED` and `EMBARGOED LINKED`.**
-  The assertion is the test. An earlier version of this skill said all 126 were unlinked,
-  which reversed the linkage claim for 63 imaging fields.
-- **`shadowed` is non-empty, contains `189`, and does not contain `22189`.** Retired
-  fields sit in the download under the live field's own title, and `189`/`22189` are the
-  pair that proves it — same title, same n=501,315, one of them dead. If this list ever
-  empties, do not assume the problem went away; check `availability` before believing it.
-- **Category 126's field count in schema 1 minus its retired fields equals what
-  `label.cgi?id=126` lists.** 11 − 4 = 7. This is the ground truth that the Showcase
-  website hides retired fields and the download does not, and it holds on all 22
-  categories that contain one.
+  The assertion names both prefixes. An earlier version of this skill said all 126 were
+  unlinked, which reversed the linkage claim for 63 imaging fields — and the check written
+  to catch that only compared group *sizes*, so it passed on a single undifferentiated
+  group of 126 under any prefix at all, which is the one shape that would hide the claim
+  being wrong again.
+- **`shadowed` is non-empty and contains `189`, and `22189` is present, live, and carries
+  the same title and the same count.** Retired fields sit in the download under the live
+  field's own title, and `189`/`22189` are the pair that proves it — same title, same
+  n=501,315, one of them dead. The pair is asserted on both halves: `22189` missing from
+  `shadowed` is also what you would see if it had drifted to a different count while the
+  skill went on quoting one n for both. If this list ever empties, do not assume the problem
+  went away; check `availability` before believing it.
+- **The field ids `label.cgi?id=126` lists are exactly the live ids in schema 1.** 11 − 4
+  = 7, and the same seven. This is the ground truth that the Showcase website hides retired
+  fields and the download does not, and it holds on all 22 categories that contain one.
+  Comparing the two counts is not enough: a page that listed a retired field and dropped a
+  live one would balance, and that substitution is the failure that would mean `label.cgi`
+  had stopped being ground truth.
 - **`scdown.cgi?fmt=txt&id=9999` returns HTTP 200 with HTML**, and a TSV parser turns it
   into a one-column table named `<!DOCTYPE HTML>` without raising. Status codes are not a
   validity test on this host, for the schema download any more than for `field.cgi`.
@@ -1031,7 +1126,7 @@ Invariants — these hold across rebuilds, and a failure means this skill is wro
   Protein biomarkers holds fewer than 10 fields — the Olink values are a portal record
   table, not per-protein fields.
 
-Observed 2026-08-18 against catalogue version **2025-09-20** — these move whenever UK
+Observed 2026-12-18 against catalogue version **2025-09-20** — these move whenever UK
 Biobank rebuilds, so a mismatch is drift to investigate, not a failure:
 
 ```
@@ -1049,8 +1144,8 @@ availability            : {'0': 11592, '1': 54, '4': 172, '7': 3}
 retired fields          : 172
 retired under a live field's exact title: 11 ['189', '20033', '20034', '20074'] ...
 category 126 Liver MRI  : schema 1 has 11, its Showcase page lists 7, difference 4 retired
-category 149             : table 28 == live 28, prose scrape would say 29
-category 150             : table 5 == live 5, prose scrape would say 7
+category 149             : table 28 == live 28 (same ids), prose scrape would say 29
+category 150             : table 5 == live 5 (same ids), prose scrape would say 7
 scdown.cgi?id=9999      : HTTP 200, text/html, parses as 1 column named '<!DOCTYPE HTML>'
 NMR metabolomics     category ['220'] |  251 fields | max n = 488,514 (field 23480)
 Protein biomarkers   category ['1839'] |    5 fields | max n = 53,039 (field 30900)
