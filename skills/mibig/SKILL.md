@@ -114,9 +114,10 @@ candidate from September 2026 and `mibig_json_4.0_all_jsons.tar.xz` is a side bu
 through `mibig_json_4.0` begin `1f 8b` (gzip), while `mibig_json_5.0.tar.gz` and
 `mibig_gbk_5.0.tar.gz` begin `fd 37 7a 58 5a 00` — the xz magic — and `mibig_json_5.0rc1.tar.bz2`
 begins `BZh`. `tarfile.open(path, "r:gz")` raises `ReadError: not a gzip file` on every 5.0
-file; `tarfile.open(path, "r:*")` reads all of them. Command-line `tar -xzf` happens to work
-because libarchive sniffs the container and ignores the flag, which is exactly why this can
-pass a shell test and fail in code. Sniff the magic, or let `r:*` do it.
+file; `tarfile.open(path, "r:*")` reads all of them. Command-line `tar -xzf` extracted the
+same file without complaint on macOS, where libarchive sniffs the container and disregards the
+flag — which is exactly why a shell test can pass while the code fails. Sniff the magic, or
+let `r:*` do it.
 
 ## The helper
 
@@ -649,10 +650,14 @@ rows = re.findall(r'<a href="mibig_json_([0-9]+\.[0-9]+)\.tar\.gz"', listing)
 assert rows, "listing served but carries no release rows"
 # Sort numerically, never as strings: "10.0" < "5.0" lexically.
 newest = max(rows, key=lambda v: tuple(int(p) for p in v.split(".")))
-# The release candidate is really in this listing today; it must not be what we picked.
-assert "mibig_json_5.0rc1.tar.bz2" in listing, "no release candidate present to be excluded"
-assert "rc" not in newest and tuple(int(p) for p in newest.split(".")) >= (5, 0)
+# Releases are retained, so the newest can only move forward. Which candidates and side
+# bundles exist is reported, not asserted: that moves with upstream, and an upstream release
+# must not read here as a failure. The regex above is what excludes them.
+assert tuple(int(p) for p in newest.split(".")) >= (5, 0), f"newest final release is {newest}"
+side = re.findall(r'<a href="(mibig_json_[^"]*)"', listing)
 print("newest final JSON release:", newest)
+print("not releases, correctly skipped:",
+      sorted(s for s in side if not re.fullmatch(r"mibig_json_[0-9]+\.[0-9]+\.tar\.gz", s)))
 
 blob = get(f"{DL}mibig_json_{newest}.tar.gz")
 head = blob[:6]
@@ -727,12 +732,18 @@ print("case-folded, short and unissued accessions all miss, as they should")
 - every entry's `accession` equals its filename stem, and `taxonomy.ncbiTaxId` is an integer;
 - `active + retired + pending` equals `total` in `/api/v1/stats`;
 - the ten keys in `REQUIRED` are present on every entry, so `missing` is 0;
-- `bgc0000001`, `BGC000001` and `BGC0000015` are all misses.
+- the resolved version never goes backwards — old releases are retained, so the floor holds;
+- a release candidate or side bundle is never selected. That one is structural rather than
+  asserted: the version group is `\d+\.\d+` followed immediately by `.tar.gz`, which no
+  candidate filename satisfies. The printed list says which ones were there to be skipped;
+- `bgc0000001`, `BGC000001` and `BGC0000015` are all misses. The first two are structural too,
+  since `accs` is built from `BGC\d{7}\.json`; only the third can actually fail.
 
 *Observed on 2026-12-19, release 5.0* — a mismatch is drift to look at, not a bug:
 
 ```
 newest final JSON release: 5.0
+not releases, correctly skipped: ['mibig_json_4.0_all_jsons.tar.xz', 'mibig_json_5.0rc1.tar.bz2']
 bytes: 680504  first 6: fd377a585a00
 r:gz on an xz archive -> not a gzip file
 archive files 3234 | indexed 3234 | live total 3234 | delta 0
