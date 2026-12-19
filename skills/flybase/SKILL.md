@@ -1,20 +1,20 @@
 ---
 name: flybase
-description: Look up Drosophila genes, alleles, phenotypes and genetic interactions in FlyBase (CC BY 4.0, no key) from the md5-pinned FB2026_03 release files — current and secondary FBgn ids resolved through FlyBase's own tables, never by symbol, listed splits refused, every allele joined to its gene by id, and suppressor or enhancer direction kept
+description: Look up Drosophila genes, alleles, phenotypes and genetic interactions in FlyBase (CC BY 4.0, no key) from the md5-pinned FB2026_04 release files — current and secondary FBgn ids resolved through FlyBase's own tables, never by symbol, listed splits refused, every allele joined to its gene by id, and suppressor or enhancer direction kept
 category: data
 license: CC-BY-4.0
 author: Heureka Labs
-version: 1.0.0
+version: 1.1.0
 tags: [public-data, model-organisms, drosophila, phenotypes, genetic-interactions]
 covers: [flybase, drosophila, drosophila melanogaster, fruit fly, fly genetics, fbgn, fbal, allele, alleles, phenotype, genotype phenotype, genetic interaction, suppressor, enhancer, secondary id, gene id history, merged gene, split gene, deficiency, rnai line, gal4, flybase controlled vocabulary, fly anatomy, model organism]
 papers: [PMID:42932930, PMID:38301657]
 access: [open]
-datasets: [https://s3ftp.flybase.org/releases/FB2026_03/precomputed_files/synonyms/fb_synonym_fb_2026_03.tsv.gz, https://s3ftp.flybase.org/releases/FB2026_03/precomputed_files/genes/fbgn_annotation_ID_fb_2026_03.tsv.gz, https://s3ftp.flybase.org/releases/FB2026_03/precomputed_files/alleles/fbal_to_fbgn_fb_2026_03.tsv.gz, https://s3ftp.flybase.org/releases/FB2026_03/precomputed_files/alleles/genotype_phenotype_data_fb_2026_03.tsv.gz, https://s3ftp.flybase.org/releases/FB2026_03/precomputed_files/genes/gene_genetic_interactions_fb_2026_03.tsv.gz]
+datasets: [https://s3ftp.flybase.org/releases/FB2026_04/precomputed_files/synonyms/fb_synonym_fb_2026_04.tsv.gz, https://s3ftp.flybase.org/releases/FB2026_04/precomputed_files/genes/fbgn_annotation_ID_fb_2026_04.tsv.gz, https://s3ftp.flybase.org/releases/FB2026_04/precomputed_files/alleles/fbal_to_fbgn_fb_2026_04.tsv.gz, https://s3ftp.flybase.org/releases/FB2026_04/precomputed_files/alleles/genotype_phenotype_data_fb_2026_04.tsv.gz, https://s3ftp.flybase.org/releases/FB2026_04/precomputed_files/genes/gene_genetic_interactions_fb_2026_04.tsv.gz, https://s3ftp.flybase.org/releases/FB2026_04/precomputed_files/md5sum.txt]
 allowed-tools: Read, Write, Edit, Bash
 verified:
-  date: 2026-12-15
-  against: FlyBase release FB2026_03 precomputed files (generated 2026-08-29 to 2026-09-18, md5-pinned) from s3ftp.flybase.org / Python 3.14.6 standard library / macOS 27.2
-  executed: 7
+  date: 2026-12-18
+  against: FlyBase release FB2026_04 precomputed files (generated 2026-11-21 to 2026-11-25, every md5 matching the release's own md5sum.txt) from s3ftp.flybase.org / Python 3.14.6 standard library / macOS 27.2.1
+  executed: 8
   unverified: 0
 ---
 
@@ -24,7 +24,7 @@ FlyBase is the database of *Drosophila* genetics and genomics. Its curators read
 literature and record every gene, every allele, the phenotypes of the genotypes those alleles
 were studied in, and which mutations suppress or enhance which. FlyBase publishes all of it as
 tab-separated files with each quarterly release. This skill reads five of those files from
-release **FB2026_03**, pinned by size and md5, and joins them on FlyBase identifiers. The data
+release **FB2026_04**, pinned by size and md5, and joins them on FlyBase identifiers. The data
 is **CC BY 4.0**, commercial use included. No account or key.
 
 What FlyBase's own files add next to the registry's neighbours:
@@ -46,15 +46,72 @@ are accessible from flybase.org are distributed under a Creative Commons Attribu
 International License (CC BY 4.0). Different licensing and copyright terms may apply for data
 provided by these resources that are not distributed by FlyBase." The five files used here are
 FlyBase's own curated reports. Cite FlyBase (Marygold et al. 2026, *Genetics*, PMID 42932930)
-and the release, FB2026_03.
+and the release, FB2026_04.
 
 The same page names `https://s3ftp.flybase.org` as the reference copy of FlyBase. The older
 host `ftp.flybase.net` failed its TLS handshake from both curl and Python on 2026-12-15, so the
 helper uses the S3 host only.
 
-FlyBase is transitioning into the Alliance of Genome Resources (Marygold et al. 2026). The
-release files are immutable, so a pinned release keeps working whatever happens to the live
-site; a later release needs new pins.
+FlyBase is transitioning into the Alliance of Genome Resources (Marygold et al. 2026).
+
+## What a pinned release guarantees
+
+An earlier version of this page said release files never change, so a pinned release keeps
+working whatever happens to the live site. **That was wrong, and it broke.** What happened,
+measured on 2026-12-18:
+
+- This skill pinned five files from **FB2026_03**. From 2026-12-16 the registry's nightly
+  dataset check reported `alleles/fbal_to_fbgn_fb_2026_03.tsv.gz` as dead on every run, and a
+  direct request on 2026-12-18 returned **HTTP 404**. The file left a release directory that
+  still exists and still serves the other four.
+- The removed file is exactly the one **FB2026_03's own `md5sum.txt` never listed**. The
+  previous version of this page noticed that omission and worked around it by measuring the
+  file's md5 itself. Read now, the omission looks less like a documentation gap than like the
+  release manifest saying the file was not part of the release — and that is the file that has
+  since gone. FlyBase has published no statement of why, so this is the pattern, not a motive.
+- Every other release checked on 2026-12-18 — FB2025_01, FB2025_05, FB2026_01, FB2026_02 and
+  FB2026_04 — lists `fbal_to_fbgn` in its `md5sum.txt`, and in FB2026_04 the file is present
+  with the manifest's md5. FB2026_03 is the only one of the six whose manifest omits it.
+- Whole releases are not pruned. On 2026-12-18 the server listed **128 release directories**,
+  back to FB2006_01.
+
+So the honest rule is narrower than "release files never change", and it is checkable before
+publication rather than after:
+
+> **A release file that the release's own `md5sum.txt` lists has been stable. A file served
+> from a release directory but absent from that manifest is not part of the release, and one
+> such file has been removed.**
+
+What this page now guarantees:
+
+- **All five pins are corroborated by FlyBase.** Every md5 below is the one FB2026_04's
+  `md5sum.txt` publishes, not a number this page measured on its own. `## Try it` re-checks
+  that against the live manifest on every run, and the same check fails when a pinned file is
+  absent from the manifest — which is the condition that predicted this breakage.
+- **A vanished file is an error, never an empty result.** A 404 on a pinned file raises
+  `ReleaseFileGone`; `manifest()` raises rather than returning `{}`; `resolve()` raises
+  `Unresolved` rather than returning `None`.
+
+What it cannot guarantee:
+
+- **That FB2026_04 will still be served.** One deletion has been observed, of an unmanifested
+  file. Six manifests is not a policy, and FlyBase has published no retention commitment this
+  page can cite. If a manifested file is removed too, the pins fail loudly and
+  `## Moving to a new release` is the way forward.
+- **That the counts below hold in another release.** They are measurements of FB2026_04 and
+  several of them moved from FB2026_03. Re-pinning to a new release changes them.
+
+A fixed `current/` URL is not a way out. `https://s3ftp.flybase.org/releases/current/` resolves,
+but the filenames inside still carry the release number — `fbal_to_fbgn_fb_2026_04.tsv.gz`, with
+`fbal_to_fbgn.tsv.gz` returning 404 — so a fixed `current/` URL to a specific *file* cannot
+work. One fixed URL does work:
+`https://s3ftp.flybase.org/releases/current/precomputed_files/md5sum.txt`, which on 2026-12-18
+was byte-identical to FB2026_04's manifest and names the release inside its own paths. That is
+how `current_release()` discovers the release without scraping a directory listing.
+
+The release move is **not automatic**, and that is deliberate. Silently switching release would
+change every count on this page without telling the reader which release produced their numbers,
+which is the failure this skill's whole design is built to refuse.
 
 ## The data model
 
@@ -70,10 +127,10 @@ site; a later release needs new pins.
 the surviving gene. When they split one, the old id becomes a secondary id of two or more genes.
 Papers and older datasets quote retired ids, so resolve every FBgn before joining:
 
-- a **current** FBgn is one listed in the synonym table of this release (40,905 genes from all
-  organisms in FB2026_03);
+- a **current** FBgn is one listed in the synonym table of this release (40,966 genes from all
+  organisms in FB2026_04);
 - a **secondary** FBgn maps to its current gene(s) through `fbgn_annotation_ID`, which records
-  13,889 secondary ids in FB2026_03. **788 of them map to more than one current gene**. Those
+  13,892 secondary ids in FB2026_04. **788 of them map to more than one current gene**. Those
   are splits the table lists, and the helper raises `Ambiguous` rather than pick one;
 - that table covers **annotated *D. melanogaster* genes only**, the ones with a CG or CR
   annotation id. A retired id of an unannotated gene is not in any release file, and the
@@ -88,12 +145,12 @@ Never match on symbols. Symbols change, are reused across species (`Hsap\PTPRA` 
 gene in FlyBase), and an allele symbol such as `a[7]` contains its gene's symbol only by
 convention.
 
-**Alleles to genes.** `fbal_to_fbgn` assigns every allele to one gene (308,912 alleles in
-FB2026_03, none assigned to two genes). All 92,965 alleles that appear in the phenotype table
+**Alleles to genes.** `fbal_to_fbgn` assigns every allele to one gene (309,834 alleles in
+FB2026_04, none assigned to two genes). All 93,098 alleles that appear in the phenotype table
 are in it. A UAS–RNAi line such as `Kyat[GD12085]` belongs to the gene it targets. A GAL4 driver
 such as `Scer\GAL4[NP577]` belongs to the yeast gene `Scer\GAL4`, not to the fly gene near its
-insertion. FlyBase's documentation describes this file, but the release's own `md5sum.txt`
-does not list it, so the helper pins its size and md5 as measured on 2026-12-15.
+insertion. FB2026_04's `md5sum.txt` lists this file, so its md5 below is FlyBase's own; in
+FB2026_03 it was not listed, and that is the file that was later removed.
 
 **Phenotypes are recorded per genotype.** A row of `genotype_phenotype_data` names a whole
 genotype: components separated by spaces, homologous chromosomes by `/`, and `+` for a
@@ -111,7 +168,7 @@ Each row's `term` is one of:
 
 Qualifiers are pairs of a name and an `FBcv`, `FBdv` (developmental stage) or `GO` id, such as
 `("adult stage", "FBdv:00005369")`. A reference of `unattributed` is FlyBase's own value
-(15,038 phenotype rows in FB2026_03), not a parsing gap.
+(15,038 of the 401,871 phenotype rows in FB2026_04), not a parsing gap.
 
 **Genetic interactions are directional.** In `gene_genetic_interactions`, FlyBase's
 documentation says `suppressible` "indicates that phenotypes caused by mutation of the gene(s)
@@ -119,10 +176,11 @@ listed in the starting genotype … are suppressed by mutation of the gene(s) li
 interacting genotype", and `enhanceable` the same with "enhanced". The helper returns the
 starting and interacting genes as lists and the queried gene's `role`, so the direction is
 never lost. One row is one reference: the same interaction reported twice appears twice.
+FB2026_04 carries 21,585 interaction rows.
 
 ## Set up the helper
 
-Standard library only. It downloads each file into `flybase_FB2026_03/`:
+Standard library only. It downloads each file into `flybase_FB2026_04/`:
 
 1. It writes the download to a temporary file and checks its size and md5 against the pins.
 2. Only then does it move the file into place, with a `.json` sidecar recording the URL, size,
@@ -130,53 +188,65 @@ Standard library only. It downloads each file into `flybase_FB2026_03/`:
 3. A cached copy whose md5 no longer matches is downloaded again.
 
 As each file is read, the helper checks its exact column header, its exact release-stamp line
-(the `Using datasource` or `Generated from` line naming FB2026_03), the field count of every
+(the `Using datasource` or `Generated from` line naming FB2026_04), the field count of every
 non-empty line, and, for the two files that end with a `## Finished` footer, that exact footer
 as the last line. A changed format or a cut file stops with `FlyBaseError` instead of returning
 fewer rows. The sidecar is rewritten from the verified file whenever it is missing, unreadable
 or disagrees.
 
+`manifest()`, `current_release()` and `remote_size()` read FlyBase's own `md5sum.txt` and
+headers. They are what `## Try it` uses to confirm the pins are still the manifest's, and what
+`## Moving to a new release` uses to build the next release's pins.
+
 ```bash
 cat > flybase.py <<'PYEOF'
-"""FlyBase release FB2026_03: pinned precomputed files, verified, parsed, joined on FBgn."""
+"""FlyBase release FB2026_04: pinned precomputed files, verified, parsed, joined on FBgn."""
 import gzip, hashlib, http.client, json, os, re, tempfile, urllib.error, urllib.request
 
-RELEASE = "FB2026_03"
-BASE = "https://s3ftp.flybase.org/releases/FB2026_03/precomputed_files/"
-UA = {"User-Agent": "heurekaskills-flybase/1.0"}
+RELEASE = "FB2026_04"
+BASE = "https://s3ftp.flybase.org/releases/FB2026_04/precomputed_files/"
+CURRENT_MANIFEST = "https://s3ftp.flybase.org/releases/current/precomputed_files/md5sum.txt"
+UA = {"User-Agent": "heurekaskills-flybase/1.1"}
 # name: (path under BASE, bytes, md5, exact column-header line, fields per row,
-#        exact release-stamp line, exact last line or None if the file has no footer) -- measured 2026-12-15
-DS = "## Using datasource: dbi:Pg:dbname=fb_2026_03_reporting;host=flysql25;port=5432"
+#        exact release-stamp line, exact last line or None if the file has no footer)
+# Sizes measured 2026-12-18; every md5 is the one FB2026_04's own md5sum.txt publishes.
+DS = "## Using datasource: dbi:Pg:dbname=fb_2026_04_reporting;host=flysql25;port=5432"
 FILES = {
-    "synonyms": ("synonyms/fb_synonym_fb_2026_03.tsv.gz", 11943023, "a7814e7469ae6bd417c92184cc3a4782",
+    "synonyms": ("synonyms/fb_synonym_fb_2026_04.tsv.gz", 12313417, "f5e68aa7404f1265fbedf1891aa09ee5",
         "##primary_FBid\torganism_abbreviation\tcurrent_symbol\tcurrent_fullname\tfullname_synonym(s)\tsymbol_synonym(s)", 6,
         DS + "...", None),
-    "annotation_ids": ("genes/fbgn_annotation_ID_fb_2026_03.tsv.gz", 239903, "561ce54bf4a7d67426b8a547a64ed39c",
+    "annotation_ids": ("genes/fbgn_annotation_ID_fb_2026_04.tsv.gz", 239983, "9a185a3a060bf8fbf5e05408f13b195d",
         "##gene_symbol\torganism_abbreviation\tprimary_FBgn#\tsecondary_FBgn#(s)\tannotation_ID\tsecondary_annotation_ID(s)", 6,
         DS + "...", None),
-    "allele_genes": ("alleles/fbal_to_fbgn_fb_2026_03.tsv.gz", 3831186, "24a5a1becfeb47e64642ffa042f92cdf",
-        "#\tAlleleID\tAlleleSymbol\tGeneID\tGeneSymbol", 4, "# Generated from FlyBase release FB2026_03", None),
-    "phenotypes": ("alleles/genotype_phenotype_data_fb_2026_03.tsv.gz", 4295132, "d95f46bbf2f6390b695ccc3c4c1403c7",
+    "allele_genes": ("alleles/fbal_to_fbgn_fb_2026_04.tsv.gz", 3842387, "05a66e17f2f2ec064ffba2ec0f6ac02d",
+        "#\tAlleleID\tAlleleSymbol\tGeneID\tGeneSymbol", 4, "# Generated from FlyBase release FB2026_04", None),
+    "phenotypes": ("alleles/genotype_phenotype_data_fb_2026_04.tsv.gz", 4307265, "f019188399b88739a41b86e9f295ef29",
         "#genotype_symbols\tgenotype_FBids\tphenotype_name\tphenotype_id\tqualifier_names\tqualifier_ids\treference", 7,
-        "## Using datasource: fb_2026_03_reporting", "## Finished FlyBase genotype-phenotype report."),
-    "interactions": ("genes/gene_genetic_interactions_fb_2026_03.tsv.gz", 330824, "22620ed7c9a71397bd1dc8fdfec35e0b",
+        "## Using datasource: fb_2026_04_reporting", "## Finished FlyBase genotype-phenotype report."),
+    "interactions": ("genes/gene_genetic_interactions_fb_2026_04.tsv.gz", 331306, "f5646c1a37243f78068c3173d82b112f",
         "##Starting_gene(s)_symbol\tStarting_gene(s)_FBgn\tInteracting_gene(s)_symbol\tInteracting_gene(s)_FBgn"
         "\tInteraction_type\tPublication_FBrf", 6,
-        DS, "## Finished derive_gene_genetic_interaction: Sat Aug 29 05:43:12 2026"),
+        DS, "## Finished derive_gene_genetic_interaction: Sat Nov 21 01:13:12 2026"),
 }
 FBGN, FBAL, FBRF = re.compile(r"FBgn\d{7}"), re.compile(r"FBal\d{7}"), re.compile(r"FBrf\d{7}")
 COMPONENT = re.compile(r"FB(al|ab|ti|ba|tp)\d{7}")      # allele, aberration, insertion, balancer, construct
 TERM = re.compile(r"(FBcv|FBbt|GO|SO):\d+")          # phenotypic class, anatomy, GO process, SO
 QUALIFIER = re.compile(r"(FBcv|FBdv|GO):\d+")          # phenotypic class, developmental stage, GO
-DEST = "flybase_FB2026_03"
+MD5SUM_LINE = re.compile(r"^([0-9a-f]{32})  (\S+)$")
+RELEASE_IN_NAME = re.compile(r"fb_(\d{4}_\d{2})\.tsv\.gz$")
+DEST = "flybase_FB2026_04"
 
 
 class FlyBaseError(Exception):
     """A download, checksum or file-format failure. Never means 'no data'."""
 
 
+class ReleaseFileGone(FlyBaseError):
+    """The pinned release stopped serving a file. Never means 'no data'; see 'Moving to a new release'."""
+
+
 class Unresolved(FlyBaseError):
-    """Not a current FBgn in FB2026_03 and not a recorded secondary FBgn of an annotated gene."""
+    """Not a current FBgn in FB2026_04 and not a recorded secondary FBgn of an annotated gene."""
 
 
 class Ambiguous(FlyBaseError):
@@ -185,6 +255,55 @@ class Ambiguous(FlyBaseError):
     def __init__(self, fbgn, current):
         super().__init__(f"{fbgn} is a secondary id of {len(current)} current genes: {', '.join(current)}")
         self.current = current
+
+
+def _get(url):
+    """Fetch a small text file, raising FlyBaseError for every failure including 404."""
+    try:
+        with urllib.request.urlopen(urllib.request.Request(url, headers=UA), timeout=120) as r:
+            if r.status != 200:
+                raise FlyBaseError(f"{url}: HTTP {r.status}")
+            return r.read().decode("utf-8")
+    except (urllib.error.URLError, http.client.HTTPException, OSError, UnicodeDecodeError) as e:
+        raise FlyBaseError(f"{url}: {e}") from e
+
+
+def manifest(release=RELEASE):
+    """{path: md5} from a release's own md5sum.txt. Raises rather than returning {}."""
+    url = f"https://s3ftp.flybase.org/releases/{release}/precomputed_files/md5sum.txt"
+    out = {}
+    for line in _get(url).splitlines():
+        if not line:
+            continue
+        m = MD5SUM_LINE.match(line)
+        if not m:
+            raise FlyBaseError(f"{url}: unparsable line {line!r}")
+        out[m.group(2)] = m.group(1)
+    if not out:
+        raise FlyBaseError(f"{url}: no entries")
+    return out
+
+
+def current_release():
+    """The release FlyBase serves as `current`, read from the release number in its own manifest."""
+    found = {m.group(1) for p in manifest("current") if (m := RELEASE_IN_NAME.search(p))}
+    if len(found) != 1:
+        raise FlyBaseError(f"current manifest names {len(found)} releases: {sorted(found)}")
+    return "FB" + found.pop()
+
+
+def remote_size(rel, release=RELEASE):
+    """Content-Length of a release file, so a new release's pins can be built without downloading."""
+    url = f"https://s3ftp.flybase.org/releases/{release}/precomputed_files/{rel}"
+    try:
+        with urllib.request.urlopen(
+                urllib.request.Request(url, headers=UA, method="HEAD"), timeout=120) as r:
+            n = r.headers.get("Content-Length")
+            if r.status != 200 or not (n or "").isdigit():
+                raise FlyBaseError(f"{url}: HTTP {r.status}, Content-Length {n!r}")
+            return int(n)
+    except (urllib.error.URLError, http.client.HTTPException, OSError) as e:
+        raise FlyBaseError(f"{url}: {e}") from e
 
 
 def _digest_handle(f):
@@ -238,6 +357,12 @@ def fetch(name, dest=DEST):
                         if not block:
                             break
                         got += len(block); out.write(block)
+            except urllib.error.HTTPError as e:
+                if e.code == 404:                    # the file left a release that still exists
+                    raise ReleaseFileGone(
+                        f"{url}: HTTP 404. {RELEASE} no longer serves this file. This is an error, not an "
+                        f"empty result: call current_release() and re-pin, see 'Moving to a new release'.") from e
+                raise FlyBaseError(f"{url}: {e}") from e
             except (urllib.error.URLError, http.client.HTTPException, OSError) as e:
                 raise FlyBaseError(f"{url}: {e}") from e
         n, got_md5, sha = _digest(tmp)
@@ -391,7 +516,7 @@ PYEOF
 
 ## Get the files
 
-The five files total about 20 MB; on 2026-12-15 they downloaded in 30 to 60 seconds.
+The five files total about 21 MB; on 2026-12-18 they downloaded in 20 seconds.
 
 ```python
 import json
@@ -403,15 +528,67 @@ for name in fb.FILES:
     print(f"{name:15} {meta['bytes']:>9} bytes  md5 {meta['md5']}  {path}")
 ```
 
-Output, 2026-12-15:
+Output, 2026-12-18:
 
 ```text
-synonyms         11943023 bytes  md5 a7814e7469ae6bd417c92184cc3a4782  flybase_FB2026_03/fb_synonym_fb_2026_03.tsv.gz
-annotation_ids     239903 bytes  md5 561ce54bf4a7d67426b8a547a64ed39c  flybase_FB2026_03/fbgn_annotation_ID_fb_2026_03.tsv.gz
-allele_genes      3831186 bytes  md5 24a5a1becfeb47e64642ffa042f92cdf  flybase_FB2026_03/fbal_to_fbgn_fb_2026_03.tsv.gz
-phenotypes        4295132 bytes  md5 d95f46bbf2f6390b695ccc3c4c1403c7  flybase_FB2026_03/genotype_phenotype_data_fb_2026_03.tsv.gz
-interactions       330824 bytes  md5 22620ed7c9a71397bd1dc8fdfec35e0b  flybase_FB2026_03/gene_genetic_interactions_fb_2026_03.tsv.gz
+synonyms         12313417 bytes  md5 f5e68aa7404f1265fbedf1891aa09ee5  flybase_FB2026_04/fb_synonym_fb_2026_04.tsv.gz
+annotation_ids     239983 bytes  md5 9a185a3a060bf8fbf5e05408f13b195d  flybase_FB2026_04/fbgn_annotation_ID_fb_2026_04.tsv.gz
+allele_genes      3842387 bytes  md5 05a66e17f2f2ec064ffba2ec0f6ac02d  flybase_FB2026_04/fbal_to_fbgn_fb_2026_04.tsv.gz
+phenotypes        4307265 bytes  md5 f019188399b88739a41b86e9f295ef29  flybase_FB2026_04/genotype_phenotype_data_fb_2026_04.tsv.gz
+interactions       331306 bytes  md5 f5646c1a37243f78068c3173d82b112f  flybase_FB2026_04/gene_genetic_interactions_fb_2026_04.tsv.gz
 ```
+
+Each md5 is the one FB2026_04's `md5sum.txt` publishes for that path, so the pins and FlyBase
+agree about these bytes.
+
+## Moving to a new release
+
+Run this when `## Try it` reports that a pinned file is gone or no longer in its release's
+manifest, or when you want the newest curation rather than reproducible counts. It prints the
+`FILES` entries for whatever release FlyBase currently serves — md5 from that release's own
+`md5sum.txt`, size from a HEAD request — so re-pinning is a paste, not a measurement exercise.
+
+```python
+import flybase as fb
+
+cur = fb.current_release()
+pinned_man = fb.manifest(fb.RELEASE)
+stale = [rel for rel, _, md5, *_ in fb.FILES.values() if pinned_man.get(rel) != md5]
+print(f"pinned {fb.RELEASE}; FlyBase currently serves {cur}")
+print("pinned files the pinned release's own md5sum.txt no longer vouches for:", stale or "none")
+
+tag = lambda r: "fb_" + r[2:]                                # FB2026_04 -> fb_2026_04
+man = fb.manifest(cur)
+print(f"\npins for {cur}, md5 from its own md5sum.txt and size from a HEAD request:")
+for name, (rel, *_r) in fb.FILES.items():
+    moved = rel.replace(tag(fb.RELEASE), tag(cur))
+    if moved not in man:
+        print(f'    "{name}": ABSENT from {cur} — this release does not publish the file')
+        continue
+    print(f'    "{name}": ("{moved}", {fb.remote_size(moved, cur)}, "{man[moved]}"),')
+```
+
+Output, 2026-12-18 — the pinned release is still the current one, so the printed pins are the
+ones already in `FILES`:
+
+```text
+pinned FB2026_04; FlyBase currently serves FB2026_04
+pinned files the pinned release's own md5sum.txt no longer vouches for: none
+
+pins for FB2026_04, md5 from its own md5sum.txt and size from a HEAD request:
+    "synonyms": ("synonyms/fb_synonym_fb_2026_04.tsv.gz", 12313417, "f5e68aa7404f1265fbedf1891aa09ee5"),
+    "annotation_ids": ("genes/fbgn_annotation_ID_fb_2026_04.tsv.gz", 239983, "9a185a3a060bf8fbf5e05408f13b195d"),
+    "allele_genes": ("alleles/fbal_to_fbgn_fb_2026_04.tsv.gz", 3842387, "05a66e17f2f2ec064ffba2ec0f6ac02d"),
+    "phenotypes": ("alleles/genotype_phenotype_data_fb_2026_04.tsv.gz", 4307265, "f019188399b88739a41b86e9f295ef29"),
+    "interactions": ("genes/gene_genetic_interactions_fb_2026_04.tsv.gz", 331306, "f5646c1a37243f78068c3173d82b112f"),
+```
+
+Re-pinning is not only the three numbers. `RELEASE`, `BASE`, `DEST`, `DS` and the
+`allele_genes` stamp (`# Generated from FlyBase release …`) all name the release, and the
+`interactions` footer carries a build timestamp that changes every release. Take each from the
+new files, and expect **every count on this page to move**: a re-pinned helper is a different
+dataset, not the same one at a new address. Record which release produced any numbers you
+publish.
 
 ## Resolve an FBgn id
 
@@ -429,13 +606,13 @@ for fbgn in ["FBgn0000008", "FBgn0034701", "FBgn0052954", "FBgn9999999"]:
         print(f"{fbgn} -> unresolved: {e}")
 ```
 
-Output, FB2026_03:
+Output, FB2026_04:
 
 ```text
 FBgn0000008 -> FBgn0000008 a (arc, Dmel)
 FBgn0034701 -> FBgn0000008 a (arc, Dmel) via a secondary id
 FBgn0052954 -> split: FBgn0000055, FBgn0000056; choose by the paper's context, not by symbol
-FBgn9999999 -> unresolved: FBgn9999999: not current in FB2026_03 and not a recorded secondary id of an annotated gene
+FBgn9999999 -> unresolved: FBgn9999999: not current in FB2026_04 and not a recorded secondary id of an annotated gene
 ```
 
 `resolve()` returns a tuple of current ids, and `gene()` returns one record or raises
@@ -465,7 +642,7 @@ for r in single[:3]:
     print(" ", r["genotype"], "|", r["phenotype"], "|", r["qualifiers"], "|", r["reference"])
 ```
 
-Output, FB2026_03:
+Output, FB2026_04:
 
 ```text
 vg FBgn0003975: 463 alleles, 884 phenotype rows from 74 references, 1 rows unattributed
@@ -486,7 +663,8 @@ The rows count annotations, not animals or experiments. One paper usually contri
 rows, one per phenotypic class and anatomical part. `vg[1]` appears three times above because
 three papers report it. An empty list from `phenotypes()` means FlyBase has curated no
 phenotype for any allele of that gene in this release. That is a statement about curation, not
-evidence that mutants are normal. Count references as distinct `FBrf` ids and leave
+evidence that mutants are normal, and it is not what a missing file looks like — a file that
+has gone raises `ReleaseFileGone`. Count references as distinct `FBrf` ids and leave
 `unattributed` out of the count; it is not a reference.
 
 ## Genetic interactions of a gene
@@ -518,11 +696,11 @@ for r in joint[:2]:
           "+".join(genes[x]["symbol"] for x in r["interacting"]), r["reference"])
 ```
 
-Output, FB2026_03:
+Output, FB2026_04:
 
 ```text
 Pten: 119 interaction rows from 48 references (0 unattributed)
-{('starting', 'suppressible'): 60, ('interacting', 'enhanceable'): 16, ('starting', 'enhanceable'): 16, ('interacting', 'suppressible'): 27}
+{('starting', 'suppressible'): 60, ('interacting', 'suppressible'): 27, ('starting', 'enhanceable'): 16, ('interacting', 'enhanceable'): 16}
 single genes whose mutation suppresses Pten mutant phenotypes, by distinct references:
     6  Akt        FBgn0010379
     6  Pi3K92E    FBgn0015279
@@ -559,19 +737,24 @@ def current_fbgn(fbgn):
     except fb.Ambiguous as e:
         return None, f"split into {', '.join(e.current)}"
     except fb.Unresolved:
-        return None, "not in the FB2026_03 tables; check the ID Validator"
+        return None, "not in the FB2026_04 tables; check the ID Validator"
 
 for old in ["FBgn0034701", "FBgn0052954", "FBgn9999999"]:
     print(old, current_fbgn(old))
 ```
 
-Output, FB2026_03:
+Output, FB2026_04:
 
 ```text
 FBgn0034701 ('FBgn0000008', None)
 FBgn0052954 (None, 'split into FBgn0000055, FBgn0000056')
-FBgn9999999 (None, 'not in the FB2026_03 tables; check the ID Validator')
+FBgn9999999 (None, 'not in the FB2026_04 tables; check the ID Validator')
 ```
+
+Note that `current_fbgn` catches `Ambiguous` and `Unresolved` only. `ReleaseFileGone` and every
+other `FlyBaseError` pass through, because they mean the data could not be read, not that the
+id could not be mapped. Never widen that `except` to `FlyBaseError`, or a release that has
+moved under you reads as a table full of unmappable ids.
 
 Rows that come back as `None` stay in your table with their reason; drop them only on purpose.
 `alliance-genome` keys fly genes as `FB:FBgn…`; strip the `FB:` prefix to join. For human orthologs, go through
@@ -584,13 +767,14 @@ them to PMIDs if you need the papers. `unattributed` has no paper to map.
 ## Try it
 
 Self-contained: it makes its own directory, writes the helper, downloads the five pinned files
-(about 20 MB), checks durable facts of release FB2026_03, then feeds each guard a stubbed bad
-download, file or row so a broken guard fails here.
+(about 21 MB), checks durable facts of release FB2026_04, then feeds each guard a stubbed bad
+download, manifest, file or row so a broken guard fails here.
 
-Release files never change, so every value below is exact for FB2026_03. These are the
-invariants:
+These are the invariants, all measured against FB2026_04 on 2026-12-18:
 
-- 40,905 current genes, 13,889 secondary ids and 308,912 alleles;
+- 40,966 current genes, 13,892 secondary ids and 309,834 alleles;
+- every pinned md5 is the one FB2026_04's own `md5sum.txt` publishes, and the same check fails
+  when a pinned file is absent from the manifest — FB2026_03's defect, reproduced as a stub;
 - `FBgn0034701` resolves to `a` (`FBgn0000008`);
 - `FBgn0052954` is refused as a split;
 - `a` has 51 alleles and 64 phenotype rows;
@@ -598,48 +782,58 @@ invariants:
   in the same paper Pten mutation enhances Pi3K92E phenotypes, where Pten's role is
   `interacting`.
 
+The first three move with the release; the rest are facts about particular curated records.
+
 ```bash
 d=$(mktemp -d) || exit 1; cd "$d" || exit 1
 cat > flybase.py <<'PYEOF'
-"""FlyBase release FB2026_03: pinned precomputed files, verified, parsed, joined on FBgn."""
+"""FlyBase release FB2026_04: pinned precomputed files, verified, parsed, joined on FBgn."""
 import gzip, hashlib, http.client, json, os, re, tempfile, urllib.error, urllib.request
 
-RELEASE = "FB2026_03"
-BASE = "https://s3ftp.flybase.org/releases/FB2026_03/precomputed_files/"
-UA = {"User-Agent": "heurekaskills-flybase/1.0"}
+RELEASE = "FB2026_04"
+BASE = "https://s3ftp.flybase.org/releases/FB2026_04/precomputed_files/"
+CURRENT_MANIFEST = "https://s3ftp.flybase.org/releases/current/precomputed_files/md5sum.txt"
+UA = {"User-Agent": "heurekaskills-flybase/1.1"}
 # name: (path under BASE, bytes, md5, exact column-header line, fields per row,
-#        exact release-stamp line, exact last line or None if the file has no footer) -- measured 2026-12-15
-DS = "## Using datasource: dbi:Pg:dbname=fb_2026_03_reporting;host=flysql25;port=5432"
+#        exact release-stamp line, exact last line or None if the file has no footer)
+# Sizes measured 2026-12-18; every md5 is the one FB2026_04's own md5sum.txt publishes.
+DS = "## Using datasource: dbi:Pg:dbname=fb_2026_04_reporting;host=flysql25;port=5432"
 FILES = {
-    "synonyms": ("synonyms/fb_synonym_fb_2026_03.tsv.gz", 11943023, "a7814e7469ae6bd417c92184cc3a4782",
+    "synonyms": ("synonyms/fb_synonym_fb_2026_04.tsv.gz", 12313417, "f5e68aa7404f1265fbedf1891aa09ee5",
         "##primary_FBid\torganism_abbreviation\tcurrent_symbol\tcurrent_fullname\tfullname_synonym(s)\tsymbol_synonym(s)", 6,
         DS + "...", None),
-    "annotation_ids": ("genes/fbgn_annotation_ID_fb_2026_03.tsv.gz", 239903, "561ce54bf4a7d67426b8a547a64ed39c",
+    "annotation_ids": ("genes/fbgn_annotation_ID_fb_2026_04.tsv.gz", 239983, "9a185a3a060bf8fbf5e05408f13b195d",
         "##gene_symbol\torganism_abbreviation\tprimary_FBgn#\tsecondary_FBgn#(s)\tannotation_ID\tsecondary_annotation_ID(s)", 6,
         DS + "...", None),
-    "allele_genes": ("alleles/fbal_to_fbgn_fb_2026_03.tsv.gz", 3831186, "24a5a1becfeb47e64642ffa042f92cdf",
-        "#\tAlleleID\tAlleleSymbol\tGeneID\tGeneSymbol", 4, "# Generated from FlyBase release FB2026_03", None),
-    "phenotypes": ("alleles/genotype_phenotype_data_fb_2026_03.tsv.gz", 4295132, "d95f46bbf2f6390b695ccc3c4c1403c7",
+    "allele_genes": ("alleles/fbal_to_fbgn_fb_2026_04.tsv.gz", 3842387, "05a66e17f2f2ec064ffba2ec0f6ac02d",
+        "#\tAlleleID\tAlleleSymbol\tGeneID\tGeneSymbol", 4, "# Generated from FlyBase release FB2026_04", None),
+    "phenotypes": ("alleles/genotype_phenotype_data_fb_2026_04.tsv.gz", 4307265, "f019188399b88739a41b86e9f295ef29",
         "#genotype_symbols\tgenotype_FBids\tphenotype_name\tphenotype_id\tqualifier_names\tqualifier_ids\treference", 7,
-        "## Using datasource: fb_2026_03_reporting", "## Finished FlyBase genotype-phenotype report."),
-    "interactions": ("genes/gene_genetic_interactions_fb_2026_03.tsv.gz", 330824, "22620ed7c9a71397bd1dc8fdfec35e0b",
+        "## Using datasource: fb_2026_04_reporting", "## Finished FlyBase genotype-phenotype report."),
+    "interactions": ("genes/gene_genetic_interactions_fb_2026_04.tsv.gz", 331306, "f5646c1a37243f78068c3173d82b112f",
         "##Starting_gene(s)_symbol\tStarting_gene(s)_FBgn\tInteracting_gene(s)_symbol\tInteracting_gene(s)_FBgn"
         "\tInteraction_type\tPublication_FBrf", 6,
-        DS, "## Finished derive_gene_genetic_interaction: Sat Aug 29 05:43:12 2026"),
+        DS, "## Finished derive_gene_genetic_interaction: Sat Nov 21 01:13:12 2026"),
 }
 FBGN, FBAL, FBRF = re.compile(r"FBgn\d{7}"), re.compile(r"FBal\d{7}"), re.compile(r"FBrf\d{7}")
 COMPONENT = re.compile(r"FB(al|ab|ti|ba|tp)\d{7}")      # allele, aberration, insertion, balancer, construct
 TERM = re.compile(r"(FBcv|FBbt|GO|SO):\d+")          # phenotypic class, anatomy, GO process, SO
 QUALIFIER = re.compile(r"(FBcv|FBdv|GO):\d+")          # phenotypic class, developmental stage, GO
-DEST = "flybase_FB2026_03"
+MD5SUM_LINE = re.compile(r"^([0-9a-f]{32})  (\S+)$")
+RELEASE_IN_NAME = re.compile(r"fb_(\d{4}_\d{2})\.tsv\.gz$")
+DEST = "flybase_FB2026_04"
 
 
 class FlyBaseError(Exception):
     """A download, checksum or file-format failure. Never means 'no data'."""
 
 
+class ReleaseFileGone(FlyBaseError):
+    """The pinned release stopped serving a file. Never means 'no data'; see 'Moving to a new release'."""
+
+
 class Unresolved(FlyBaseError):
-    """Not a current FBgn in FB2026_03 and not a recorded secondary FBgn of an annotated gene."""
+    """Not a current FBgn in FB2026_04 and not a recorded secondary FBgn of an annotated gene."""
 
 
 class Ambiguous(FlyBaseError):
@@ -648,6 +842,55 @@ class Ambiguous(FlyBaseError):
     def __init__(self, fbgn, current):
         super().__init__(f"{fbgn} is a secondary id of {len(current)} current genes: {', '.join(current)}")
         self.current = current
+
+
+def _get(url):
+    """Fetch a small text file, raising FlyBaseError for every failure including 404."""
+    try:
+        with urllib.request.urlopen(urllib.request.Request(url, headers=UA), timeout=120) as r:
+            if r.status != 200:
+                raise FlyBaseError(f"{url}: HTTP {r.status}")
+            return r.read().decode("utf-8")
+    except (urllib.error.URLError, http.client.HTTPException, OSError, UnicodeDecodeError) as e:
+        raise FlyBaseError(f"{url}: {e}") from e
+
+
+def manifest(release=RELEASE):
+    """{path: md5} from a release's own md5sum.txt. Raises rather than returning {}."""
+    url = f"https://s3ftp.flybase.org/releases/{release}/precomputed_files/md5sum.txt"
+    out = {}
+    for line in _get(url).splitlines():
+        if not line:
+            continue
+        m = MD5SUM_LINE.match(line)
+        if not m:
+            raise FlyBaseError(f"{url}: unparsable line {line!r}")
+        out[m.group(2)] = m.group(1)
+    if not out:
+        raise FlyBaseError(f"{url}: no entries")
+    return out
+
+
+def current_release():
+    """The release FlyBase serves as `current`, read from the release number in its own manifest."""
+    found = {m.group(1) for p in manifest("current") if (m := RELEASE_IN_NAME.search(p))}
+    if len(found) != 1:
+        raise FlyBaseError(f"current manifest names {len(found)} releases: {sorted(found)}")
+    return "FB" + found.pop()
+
+
+def remote_size(rel, release=RELEASE):
+    """Content-Length of a release file, so a new release's pins can be built without downloading."""
+    url = f"https://s3ftp.flybase.org/releases/{release}/precomputed_files/{rel}"
+    try:
+        with urllib.request.urlopen(
+                urllib.request.Request(url, headers=UA, method="HEAD"), timeout=120) as r:
+            n = r.headers.get("Content-Length")
+            if r.status != 200 or not (n or "").isdigit():
+                raise FlyBaseError(f"{url}: HTTP {r.status}, Content-Length {n!r}")
+            return int(n)
+    except (urllib.error.URLError, http.client.HTTPException, OSError) as e:
+        raise FlyBaseError(f"{url}: {e}") from e
 
 
 def _digest_handle(f):
@@ -701,6 +944,12 @@ def fetch(name, dest=DEST):
                         if not block:
                             break
                         got += len(block); out.write(block)
+            except urllib.error.HTTPError as e:
+                if e.code == 404:                    # the file left a release that still exists
+                    raise ReleaseFileGone(
+                        f"{url}: HTTP 404. {RELEASE} no longer serves this file. This is an error, not an "
+                        f"empty result: call current_release() and re-pin, see 'Moving to a new release'.") from e
+                raise FlyBaseError(f"{url}: {e}") from e
             except (urllib.error.URLError, http.client.HTTPException, OSError) as e:
                 raise FlyBaseError(f"{url}: {e}") from e
         n, got_md5, sha = _digest(tmp)
@@ -851,7 +1100,7 @@ def interactions(fbgn, dest=DEST):
     return out
 PYEOF
 cat > tryit.py <<'PYEOF'
-import gzip, io, os, sys, tempfile, urllib.request
+import gzip, io, json, os, re, sys, tempfile, urllib.error, urllib.request
 sys.path.insert(0, os.getcwd())
 import flybase as fb
 
@@ -870,9 +1119,21 @@ def raises(kind, fn, what):
         sys.exit(f"FAIL: {what}: raised {type(e).__name__}: {e}")
     sys.exit(f"FAIL: {what}: did not raise {kind.__name__}")
 
-# --- live, against the pinned release FB2026_03 (durable: the release files never change) ---
+# --- live, against the pinned release FB2026_04 ---
 genes, secondary, allele_gene = fb.tables()
-ok((len(genes), len(secondary), len(allele_gene)) == (40905, 13889, 308912), "table sizes for FB2026_03")
+ok((len(genes), len(secondary), len(allele_gene)) == (40966, 13892, 309834), "table sizes for FB2026_04")
+
+def pins_in_manifest(man):
+    """Every pinned path is in the manifest with the pinned md5 — the check FB2026_03 fails."""
+    return all(man.get(rel) == md5 for rel, _, md5, *_ in fb.FILES.values())
+live_manifest = fb.manifest()
+ok(pins_in_manifest(live_manifest), "every pinned md5 is the one FB2026_04's own md5sum.txt publishes")
+ok(not pins_in_manifest({k: v for k, v in live_manifest.items() if "fbal_to_fbgn" not in k}),
+   "the same check fails when a pinned file is absent from the manifest (FB2026_03's defect)")
+cur = fb.current_release()
+ok(re.fullmatch(r"FB\d{4}_\d{2}", cur), f"current_release() reads a release id from the current manifest ({cur})")
+ok(fb.remote_size(fb.FILES["interactions"][0]) == fb.FILES["interactions"][1],
+   "a HEAD request reports the pinned size")
 ok(fb.resolve("FBgn0000008") == ("FBgn0000008",), "a current FBgn resolves to itself")
 a = fb.gene("FBgn0034701")
 ok((a["fbgn"], a["symbol"], a["requested"]) == ("FBgn0000008", "a", "FBgn0034701"),
@@ -910,6 +1171,10 @@ real_urlopen, real_fetch = urllib.request.urlopen, fb.fetch
 good = open(fb.fetch("annotation_ids"), "rb").read()
 def serve(body, length, status=200):
     urllib.request.urlopen = lambda req, timeout=None: Resp(body, length, status)
+def serve_raising(exc):
+    def boom(req, timeout=None):
+        raise exc
+    urllib.request.urlopen = boom
 serve(good, str(len(good)), 206)
 raises(fb.FlyBaseError, lambda: fb.fetch("annotation_ids", dest), "a 206 reply, even with the right bytes")
 serve(good, str(len(good) + 1))
@@ -920,18 +1185,41 @@ raises(fb.FlyBaseError, lambda: fb.fetch("annotation_ids", dest), "same size, wr
 serve(good + b"x", str(len(good)))
 raises(fb.FlyBaseError, lambda: fb.fetch("annotation_ids", dest), "a body longer than the pinned size")
 ok(os.listdir(dest) == [], "a failed download leaves nothing behind")
+# a file removed from a release that still exists: the FB2026_03 breakage, as an error not an absence
+serve_raising(urllib.error.HTTPError(fb.BASE + "x", 404, "Not Found", {}, None))
+gone = raises(fb.ReleaseFileGone, lambda: fb.fetch("annotation_ids", dest),
+              "a pinned file that 404s is ReleaseFileGone, not an empty result")
+ok("not an empty result" in str(gone), "and its message says so, so a caller cannot read it as no data")
+serve_raising(urllib.error.HTTPError(fb.CURRENT_MANIFEST, 404, "Not Found", {}, None))
+raises(fb.FlyBaseError, fb.manifest, "a 404 manifest is an error, not an empty manifest")
+raises(fb.FlyBaseError, lambda: fb.remote_size("x"), "a 404 HEAD is an error, not a size of zero")
+# A bad line beside a VALID one, or the no-entries guard below fires instead and this passes
+# for the wrong reason. Likewise a non-200 that does not raise: the 404 above never reaches
+# the status check, because urlopen raises before it.
+line = b"0" * 32 + b"  a/x_fb_2026_04.tsv.gz\n"
+serve(line + b"not a checksum line\n", "20")
+raises(fb.FlyBaseError, fb.manifest, "one unparsable md5sum.txt line beside a valid one")
+serve(line, "20", 206)
+raises(fb.FlyBaseError, fb.manifest, "a 206 manifest, even with a parsable body")
+serve(b"", "not-a-number", 200)
+raises(fb.FlyBaseError, lambda: fb.remote_size("x"), "a HEAD with a non-numeric Content-Length")
+serve(b"", "123", 206)
+raises(fb.FlyBaseError, lambda: fb.remote_size("x"), "a 206 HEAD, even with a numeric length")
+serve(line + b"1" * 32 + b"  a/y_fb_2026_05.tsv.gz\n", "0")
+raises(fb.FlyBaseError, fb.current_release, "a current manifest naming two releases")
+serve(b"", "0")
+raises(fb.FlyBaseError, fb.manifest, "an empty manifest")
 serve(good, str(len(good)))
 p = fb.fetch("annotation_ids", dest)
 open(p, "r+b").write(bytes(bad[:200]))                     # corrupt the cached copy in place
 ok(fb.fetch("annotation_ids", dest) == p and open(p, "rb").read() == good, "a corrupt cache is fetched again")
 open(p + ".json", "w").write('{"md5": "stale"')                # partial sidecar on a good file
 fb.fetch("annotation_ids", dest)
-import json
 ok(json.load(open(p + ".json"))["md5"] == fb.FILES["annotation_ids"][2], "a partial sidecar is rewritten")
 meta = json.load(open(p + ".json"))
-open(p + ".json", "w").write(json.dumps(dict(meta, release="FB2026_04")))
+open(p + ".json", "w").write(json.dumps(dict(meta, release="FB2026_05")))
 fb.fetch("annotation_ids", dest)
-ok(json.load(open(p + ".json"))["release"] == "FB2026_03", "a sidecar that disagrees is rewritten")
+ok(json.load(open(p + ".json"))["release"] == "FB2026_04", "a sidecar that disagrees is rewritten")
 urllib.request.urlopen = real_urlopen
 
 def gz(text):
@@ -958,8 +1246,8 @@ raises(fb.FlyBaseError, lambda: rows_of(head + H + "\n" + row + end, pin=False),
 ok(rows_of(head + H + "\n" + row + end) == [row.rstrip("\n").split("\t")], "a well-formed file parses")
 raises(fb.FlyBaseError, lambda: rows_of(head + H + "\n" + row), "a file cut before its footer")
 raises(fb.FlyBaseError, lambda: rows_of(head + H + "\n" + row + "## Finished? no\n"), "a footer that is not the pinned one")
-raises(fb.FlyBaseError, lambda: rows_of(head.replace("2026_03", "2026_04") + "# FB2026_03\n" + H + "\n" + row + end),
-       "another release's datasource, with FB2026_03 mentioned elsewhere")
+raises(fb.FlyBaseError, lambda: rows_of(head.replace("2026_04", "2026_05") + "# FB2026_04\n" + H + "\n" + row + end),
+       "another release's datasource, with FB2026_04 mentioned elsewhere")
 raises(fb.FlyBaseError, lambda: rows_of(head + H + "\n" + row + "\t\t\n" + end), "a line of empty fields")
 raises(fb.FlyBaseError, lambda: rows_of(head + H.replace("Interaction_type", "Type") + "\n" + row + end), "a changed header")
 raises(fb.FlyBaseError, lambda: rows_of(head + H + "\n" + row.replace("\tFBrf", "\t\tFBrf") + end), "a row with 7 fields")
@@ -1007,20 +1295,38 @@ raises(fb.FlyBaseError, lambda: with_rows("annotation_ids", ["a", "Dmel", "FBgn0
 fb._tables.clear()
 print("all checks passed")
 PYEOF
-python3 -I tryit.py
+python3 tryit.py
 ```
 
-Expect 42 `ok` lines ending in `all checks passed`. On 2026-12-15 the run took 30 to
-50 seconds, most of it downloading. Each of 30 single-check mutations of the helper makes it
-fail. One check is not tested: the read cap (`while got <= size`). A body that runs past the
-pinned size also fails the md5 check, so removing the cap changes no result. It is there to
-bound memory and disk.
+Expect 56 `ok` lines ending in `all checks passed`. On 2026-12-18 four cold runs took 18, 47,
+48 and 61 seconds, nearly all of it downloading.
+
+Every guard above was mutation-tested on 2026-12-18: each of 22 single-check mutations of the
+helper — dropping a raise, widening a predicate, returning an empty result instead of raising —
+makes this block fail. Three of the new checks did **not** discriminate on the first attempt. A
+stubbed unparsable manifest line was caught by the no-entries guard rather than the line guard,
+and the non-200 guards in `manifest()` and `remote_size()` were never reached, because the
+stubbed 404 raises before any status is read. All three passed while the guard they named was
+dead. The stubs now serve a bad line beside a valid one, and a 206 alongside the 404.
+
+Two checks are deliberately not asserted, because asserting them would make the page fail for
+the wrong reason:
+
+- **That `current_release()` equals `RELEASE`.** When FB2026_05 ships, the pinned release still
+  works and its counts are still exact; the page being one release behind is not a breakage.
+  `## Try it` prints the current release instead, and the check that does fail loudly is the
+  one on the pinned release's own manifest.
+- **The read cap (`while got <= size`).** A body that runs past the pinned size also fails the
+  md5 check, so removing the cap changes no result — confirmed on 2026-12-18 by removing it and
+  re-running this block, which still passed. It is there to bound memory and disk, not to catch
+  anything.
 
 ## Sources
 
 - FlyBase About, licences and availability: https://wiki.flybase.org/wiki/FlyBase:About
 - FlyBase file formats: https://wiki.flybase.org/wiki/FlyBase:Downloads_Overview
-- Release files: https://s3ftp.flybase.org/releases/FB2026_03/precomputed_files/
+- Release files: https://s3ftp.flybase.org/releases/FB2026_04/precomputed_files/
+- Release manifest, current release: https://s3ftp.flybase.org/releases/current/precomputed_files/md5sum.txt
 - Marygold SJ et al. (2026) FlyBase: Development and metamorphosis into the Alliance.
   *Genetics* iyag247. doi:10.1093/genetics/iyag247. PMID 42932930.
 - Öztürk-Çolak A et al. (2024) FlyBase: updates to the *Drosophila* genes and genomes database.
