@@ -83,12 +83,15 @@ section before trusting any older Orphadata code, including earlier versions of 
   four ORPHAcodes chosen because product 9 disagrees within them; product 9 sets `ExpertValidation`
   true on 858 and false on 1. Read validation from the file, not the API.
 - **The API drops the continent, so Orphanet's own aggregate rows arrive unlabelled.** A product 9
-  record carries **either** a `Country` **or** a `PrevalenceContinent` — the V3 guide says so, and
-  the file bears it out: 5,770 records have a country, 11,392 a continent (`Worldwide` 9,673,
-  `Europe` 1,678, then six smaller regions), and 107 have neither. The API's
+  record carries **either** a `Country` **or** a `PrevalenceContinent`, never both — the V3 guide
+  says so and the file bears it out: 5,770 records have a country, 11,392 a continent, and **107
+  have neither**. The continent values are `Worldwide` (9,673), `Europe` (1,678) and seven smaller
+  regions: `Latin America` (17), `Africa` (10), `South East Asia` (6), `North America` (4),
+  `Oceania` (2), `Eastern Mediterranean Asia` (1), `Western Asia` (1). The API's
   `PrevalenceGeographic` exposes only the country, so every continent-scoped row comes back with
-  an empty geography. ORPHA:586's two unlabelled rows are `Europe` in product 9. Recover the
-  label from the file; do not infer it.
+  an empty geography — but so do the 107 that have no geography at all, which is why an empty
+  geography from the API is not by itself evidence of a continent-scoped record. ORPHA:586's two
+  unlabelled rows are `Europe` in product 9. Recover the label from the file; do not infer it.
 
 ## Terms of use
 
@@ -202,14 +205,39 @@ no such record) from **`RequestFailed`** (HTTP error, timeout, truncated body, o
 isn't the documented shape — a missing or renamed field, a record for a different ORPHAcode, a
 status flag with no recognised label, a value that is not a finite number). Every code-level
 lookup first confirms the code is active, so data for a retired code is never returned as
-current, and then confirms any empty answer against the index above. A 200 whose list is empty is
-not how Orphadata says "none" (none was seen in testing), so it too is a failed request.
+current, and then confirms any empty answer against the index above.
 
-**Every field is read by name and the read fails on a miss.** This is the difference between a
-page that breaks loudly and one that empties a column: in testing, dropping `Gene.Symbol` from a
-single record of a six-record answer made an earlier draft of this helper return the other five
-*as a successful answer*. A short list reported as success is the same defect as an empty one,
-one level down, and `.get()` is how it gets there.
+**Every field is read by name and the read fails on a miss, and an identifying field must not be
+blank.** This is the difference between a page that breaks loudly and one that empties a column:
+in testing, dropping `Gene.Symbol` from a single record of a six-record answer made an earlier
+draft return the other five *as a successful answer*, and setting the same field to `""` did it
+again after the first fix, because an empty string passes a presence check and then matches
+nothing. A short list reported as success is the same defect as an empty one, one level down.
+
+**Whether an empty list is an answer is decided per field, from a measured population.** Getting
+this wrong in either direction is a defect, and an earlier draft of this page managed both. The
+settings, and what each rests on:
+
+| field | empty list | measured |
+|---|---|---|
+| `DisorderFlag` | refused | it carries the status; length 2 on all 10 codes sampled |
+| `ExternalReference` on a code | **accepted** | 1,563 of 11,700 codes in product 1, 284 of them active |
+| `ExternalReference` on a gene | **accepted** | 2 of 8,577 associations in product 6, e.g. PRDX1 |
+| `DisorderGeneAssociation` | **accepted** | ORPHA:1793332 answers 200 with `[]` — 1 of 4,272 |
+| `Prevalence` | refused | 0 of 10 sampled; Orphadata uses a 404 for "none recorded" |
+
+Requiring a non-empty list everywhere is the tempting reading, and it is wrong: it stops 1,563
+real ORPHAcodes resolving at all. Accepting one everywhere is the other error, and it lets a
+truncated answer read as "Orphanet holds nothing".
+
+**Two limits worth knowing before you rely on an empty answer.** Where an empty list is
+legitimate, nothing in the API distinguishes it from a truncated one — an emptied
+`ExternalReference` looks exactly like one of the 1,563 codes that genuinely has none. And the
+index is corroboration, not proof: the helper checks that it arrived, that its own `__count`
+matches the rows it carries, and that its codes are integers, which catches a truncated or
+re-typed index, but an index that is internally consistent and simply omits your code will
+license a false absence and no client-side check can tell. When an absence decides something,
+confirm it against product 6 or product 9, which are genuinely independent of the API.
 
 ## Look up a disease, its genes and its epidemiology
 
@@ -234,8 +262,8 @@ class RequestFailed(Exception):
     """No usable answer: HTTP error, timeout, truncated body, or a body that is not Orphadata JSON."""
 
 
-def get(path, tries=3):
-    """Return the list of result records (dicts) for an API path, or raise NotFound / RequestFailed."""
+def _fetch(path, tries=3):
+    """Return (records, envelope) for an API path, or raise NotFound / RequestFailed."""
     url = API + urllib.parse.quote(path)
     for attempt in range(tries):
         try:
@@ -263,14 +291,20 @@ def get(path, tries=3):
                 continue
             raise RequestFailed(f"{path}: {type(e).__name__}: {e}") from None
     try:
-        results = json.loads(body)["data"]["results"]
+        data = json.loads(body)["data"]
+        results = data["results"]
     except (ValueError, KeyError, TypeError):
         raise RequestFailed(f"{path}: body is not Orphadata JSON") from None
     if isinstance(results, dict):
         results = [results]
     if not isinstance(results, list) or not results or not all(isinstance(x, dict) for x in results):
         raise RequestFailed(f"{path}: results missing, empty or not a list of records")
-    return results
+    return results, data
+
+
+def get(path, tries=3):
+    """The list of result records (dicts) for an API path, or NotFound / RequestFailed."""
+    return _fetch(path)[0]
 
 
 def _field(record, field, path):
@@ -284,14 +318,32 @@ def _field(record, field, path):
     return record[field]
 
 
+def _text(record, field, path):
+    """A field that identifies something, so blank is not a value. Separate from _field because an
+    empty string passes a presence check and then fails every comparison silently — a gene symbol of
+    "" simply matches nothing, and the row it belongs to drops out of an answer that still looks
+    successful. No name, group, type, symbol, reference or source is blank anywhere in the
+    2026-12-14 files, so blank here means the payload is wrong, not that Orphanet holds nothing."""
+    value = _field(record, field, path)
+    if not isinstance(value, str) or not value.strip():
+        raise RequestFailed(f"{path}: field {field!r} is {value!r}, not a non-empty string")
+    return value
+
+
 def _records(record, field, path, allow_empty=False):
     """A field that must be a list of records. Whether EMPTY is an answer depends on the field, and
-    getting that wrong breaks real codes rather than catching bad ones. Orphadata says 'this disorder
-    has no genes / no epidemiology' with a 404, never with an empty DisorderGeneAssociation or
-    Prevalence — but it does say 'this disorder has no cross-references' with ExternalReference: [],
-    on 1,563 ORPHAcodes, 284 of them active, and 'this gene has no external ids' the same way on 2
-    associations. So presence is always required (a rename must stop the lookup) and emptiness is
-    allowed only where Orphadata uses it."""
+    getting it wrong in either direction is a defect: refuse a legitimate empty list and live codes
+    stop resolving; accept an illegitimate one and loss reads as absence. Each call site below is set
+    from a measured population, not from what the examples happen to touch:
+
+      DisorderFlag             non-empty  - it carries the status; length 2 on all 10 codes sampled
+      ExternalReference (code) EMPTY OK   - 1,563 of 11,700 codes in product 1, 284 of them active
+      ExternalReference (gene) EMPTY OK   - 2 of 8,577 associations in product 6 (e.g. PRDX1)
+      DisorderGeneAssociation  EMPTY OK   - ORPHA:1793332 answers 200 with [], 1 of 4,272
+      Prevalence               non-empty  - 0 of 10 sampled were empty; Orphadata uses a 404 instead
+
+    Presence is always required, so a renamed field stops the lookup. Where empty is legitimate the
+    client cannot tell a real empty list from a truncated one — that bound is stated in the body."""
     value = _field(record, field, path)
     if not isinstance(value, list) or not all(isinstance(x, dict) for x in value):
         raise RequestFailed(f"{path}: field {field!r} is not a list of records")
@@ -311,9 +363,30 @@ def _one(records, code, path):
 def _indexed(kind, code):
     """Is this ORPHAcode listed in Orphadata's index of codes that have data of this kind?
     One request per kind per process. This is what lets a 404 mean 'nothing recorded' rather than
-    'something broke': the index is a second, independent statement about the same fact."""
+    'something broke' — but only if the index itself is sound, so it is checked before it is
+    believed: it must arrive at all (a 404 here is a failure of the index, not a statement about the
+    code asked for), its own __count must equal the number of rows received, and every code in it
+    must be an integer. A truncated or re-typed index would otherwise answer 'not listed' for
+    everything and turn this guard into the false absence it exists to prevent."""
+    path = INDEX[kind]
     if kind not in _INDEX_CACHE:
-        _INDEX_CACHE[kind] = {_field(r, "ORPHAcode", INDEX[kind]) for r in get(INDEX[kind])}
+        try:
+            rows, data = _fetch(path)
+        except NotFound:
+            raise RequestFailed(f"{path}: the index itself is not found; this says nothing about "
+                                "any particular ORPHAcode") from None
+        declared = data.get("__count")
+        if not isinstance(declared, int) or declared != len(rows):
+            raise RequestFailed(f"{path}: index declares __count={declared!r} but carries {len(rows)} "
+                                "rows; an incomplete index cannot license an empty answer")
+        codes = set()
+        for r in rows:
+            value = _field(r, "ORPHAcode", path)
+            if not isinstance(value, int) or isinstance(value, bool):
+                raise RequestFailed(f"{path}: index ORPHAcode {value!r} is {type(value).__name__}, "
+                                    "not an integer; membership would silently never match")
+            codes.add(value)
+        _INDEX_CACHE[kind] = codes
     return code in _INDEX_CACHE[kind]
 
 
@@ -338,11 +411,11 @@ def disorder(code):
     if {"Active", "Inactive"} <= set(labels):
         raise RequestFailed(f"{path}: flagged both Active and Inactive ({labels}); status contradictory")
     return {
-        "orphacode": _field(r, "ORPHAcode", path), "name": _field(r, "Preferred term", path),
-        "group": _field(r, "Disorder Group", path),        # this endpoint alone spells it with a space
-        "type": _field(r, "Typology", path),
+        "orphacode": _field(r, "ORPHAcode", path), "name": _text(r, "Preferred term", path),
+        "group": _text(r, "Disorder Group", path),         # this endpoint alone spells it with a space
+        "type": _text(r, "Typology", path),
         "active": "Inactive" not in labels, "flags": [x for x in labels if x],
-        "xrefs": [{"source": _field(x, "Source", path), "id": _field(x, "Reference", path),
+        "xrefs": [{"source": _text(x, "Source", path), "id": _text(x, "Reference", path),
                    "relation": (_field(x, "DisorderMappingRelation", path) or "").split(" ")[0],
                    "status": _field(x, "DisorderMappingValidationStatus", path)}
                   for x in _records(r, "ExternalReference", path, allow_empty=True)],
@@ -359,18 +432,21 @@ def _active(code):
 
 def _assoc(a, path):
     g = _field(a, "Gene", path)
+    if not isinstance(g, dict):
+        raise RequestFailed(f"{path}: Gene is {g!r}, not a record")
     refs = _records(g, "ExternalReference", path, allow_empty=True)     # empty on 2 of 8,577
-    ids = {_field(x, "Source", path): _field(x, "Reference", path) for x in refs}
-    return {"symbol": _field(g, "Symbol", path), "hgnc": ids.get("HGNC"), "ensembl": ids.get("Ensembl"),
-            "type": _field(a, "DisorderGeneAssociationType", path),
+    ids = {_text(x, "Source", path): _text(x, "Reference", path) for x in refs}
+    return {"symbol": _text(g, "Symbol", path), "hgnc": ids.get("HGNC"), "ensembl": ids.get("Ensembl"),
+            "type": _text(a, "DisorderGeneAssociationType", path),
             "status": _field(a, "DisorderGeneAssociationStatus", path),
-            "source": _field(a, "SourceOfValidation", path)}   # null throughout this release; product 6 has it
+            "source": _field(a, "SourceOfValidation", path)}   # null on all 75 sampled; product 6 has it
 
 
 def genes(code):
-    """Gene associations recorded on this active ORPHAcode. [] means Orphanet records none *on this
-    code*, confirmed against the index of codes that have genes — associations hang on the entity that
-    carries them, so a parent can be empty while its subtype is not (ORPHA:558 against ORPHA:284963)."""
+    """Gene associations recorded on this active ORPHAcode. [] has two legitimate causes and both are
+    answers, not errors: the index of codes that have genes does not list this one (ORPHA:558, whose
+    associations sit on its subtype ORPHA:284963), or Orphadata answers 200 with an empty list because
+    every association it holds names no gene (ORPHA:1793332, the only such code in this release)."""
     code = int(code)
     _active(code)
     path = f"/rd-associated-genes/orphacodes/{code}"
@@ -378,7 +454,7 @@ def genes(code):
         r = _one(get(path), code, path)
     except NotFound:
         return _absent("genes", code, path)
-    return [_assoc(a, path) for a in _records(r, "DisorderGeneAssociation", path)]
+    return [_assoc(a, path) for a in _records(r, "DisorderGeneAssociation", path, allow_empty=True)]
 
 
 def diseases_for_gene(symbol):
@@ -399,8 +475,8 @@ def diseases_for_gene(symbol):
         for a in _records(r, "DisorderGeneAssociation", path):
             # read the symbol rather than .get() it: a missing one would silently drop the row, and a
             # short list reported as success is the same failure as an empty one
-            if _field(_field(a, "Gene", path), "Symbol", path).upper() == wanted:
-                out.append({"orphacode": _field(r, "ORPHAcode", path), "name": _field(r, "Preferred term", path),
+            if _text(_field(a, "Gene", path), "Symbol", path).upper() == wanted:
+                out.append({"orphacode": _field(r, "ORPHAcode", path), "name": _text(r, "Preferred term", path),
                             "active": disorder(_field(r, "ORPHAcode", path))["active"], **_assoc(a, path)})
     if not out:      # a well-formed answer for this symbol must contain it at least once
         raise RequestFailed(f"{path}: answered, but no association names {wanted}")
@@ -432,7 +508,7 @@ def prevalence(code):
                 raise RequestFailed(f"{path}: ValMoy {raw!r} is not a number") from None
             if not math.isfinite(value):           # float('NaN') and float('inf') both parse
                 raise RequestFailed(f"{path}: ValMoy {raw!r} is not a finite number")
-        out.append({"type": _field(p, "PrevalenceType", path),
+        out.append({"type": _text(p, "PrevalenceType", path),
                     "class": _field(p, "PrevalenceClass", path),
                     "value": value, "unit": None if value is None else "per 100,000",
                     "country": _field(p, "PrevalenceGeographic", path) or None,
@@ -519,7 +595,7 @@ from collections import Counter
 prev = orpha.prevalence(586)
 print(Counter(p["type"] for p in prev).most_common())
 for p in prev:
-    if p["country"] is None:        # continent-scoped: the API drops the label, product 9 keeps it
+    if p["country"] is None:        # no country: usually continent-scoped, sometimes no geography
         print(f'{p["type"]:20} {p["class"]:16} {p["value"]} {p["unit"]}')
 for p in sorted((p for p in prev if p["country"] in ("FRANCE", "DENMARK")), key=lambda p: p["country"]):
     print(f'{p["type"]:20} {p["country"]:9} {p["class"]:16} {str(p["value"]):9} {p["source"]}')
@@ -535,8 +611,9 @@ Prevalence at birth  FRANCE    1-5 / 10 000     21.15     25122143[PMID]
 Point prevalence     FRANCE    1-5 / 10 000     12.1416   25122143[PMID]
 ```
 
-The two rows with no country are not unlocated — they are **Europe-wide**, and product 9 says so
-in `PrevalenceContinent`. The API exposes only `Country`, so every continent-scoped row comes back
+The two rows with no country here are not unlocated — they are **Europe-wide**, and product 9
+says so in `PrevalenceContinent`. Check rather than assume: a row with no country is usually
+continent-scoped, but 107 records registry-wide carry no geography at all. The API exposes only `Country`, so every continent-scoped row comes back
 with an empty geography; both of these are `OrphanetCalculation` rows with no source, and they
 carry the same two figures the previous version of this page printed under `Europe`. Recover the
 label from the file (`## Get the files` writes it as a column), rather than inferring it from the
@@ -570,7 +647,7 @@ cross-references, 74.3 MB), product 6 (gene associations, 36.3 MB) and product 9
 block names a marker element per product and refuses anything else.
 
 The block downloads into the current directory and writes four tables plus an exact name lookup.
-Three of its checks are there because of how this goes wrong rather than for tidiness:
+Five of its checks are there because of how this goes wrong rather than for tidiness:
 
 - **A cached file from the previous release is refused, not reused.** The December layout renamed
   the root element from `JDBOR` to `NJDBOR` *and* the elements under it, but a June file still
@@ -579,15 +656,24 @@ Three of its checks are there because of how this goes wrong rather than for tid
   HGNC id and association type — tested, and that is exactly what it did.
 - **All three products must come from one release**, compared on the day: the three files of one
   release carry the same date and differ by a few hours, and a December index joined to June data
-  is wrong in a way no column reveals.
+  is wrong in a way no column reveals. The date itself is checked first, because a missing one
+  leaves three blanks that compare equal and pass.
+- **Every table is counted against what the file says it holds.** Each `DisorderList`,
+  `SynonymList`, `DisorderGeneAssociationList` and `DisorderPrevalenceAssociationList` declares a
+  `count`, and the run stops unless the rows written match it. This is the check that catches a
+  renamed element: renaming one `Prevalence` node does not raise anything, it just stops matching,
+  and the export finishes one row short of 17,269 looking entirely successful.
 - **A field that must be present is never written blank.** A blank cell in a TSV is
-  indistinguishable from a value Orphanet does not hold, so a missing gene symbol, association
-  type, prevalence type, inactivity reason or replacement code stops the run and names the
-  ORPHAcode. An association carrying no `Gene` element at all is a real case (two of them), so
-  that one is counted and reported rather than fatal.
+  indistinguishable from a value Orphanet does not hold, so a missing ORPHAcode, gene symbol,
+  association type, prevalence type, inactivity reason or replacement code stops the run and names
+  the code. An association carrying no `Gene` element at all is a real case (two of them), so that
+  one is counted and reported rather than fatal.
+- **An identifier must be written in ASCII digits.** `str.isdigit()` is `True` for `²` and `\d`
+  matches `٣`, which `int()` then reads as 3 — so a replacement ORPHAcode that is not a code at
+  all would reach the TSV looking like one.
 
 ```python
-import csv, urllib.request, xml.etree.ElementTree as ET
+import csv, re, urllib.request, xml.etree.ElementTree as ET
 from pathlib import Path
 
 BASE = "https://www.orphadata.com/data/xml/"
@@ -627,7 +713,11 @@ def fetch(name, check):
             part.unlink()
             raise SystemExit(f"{name}: download failed the product check ({e})")
         part.rename(path)
-    RELEASE[name] = (root.get("date") or "")[:10]      # the day; the three products differ by hours
+    day = (root.get("date") or "")[:10]                # the day; the three products differ by hours
+    if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", day):
+        raise SystemExit(f"{name}: root date is {root.get('date')!r}, not a date — without it the "
+                         "same-release check below compares nothing and passes")
+    RELEASE[name] = day
     if len(set(RELEASE.values())) > 1:
         raise SystemExit(f"products come from different releases: {RELEASE}")
     print(name, "| release", root.get("date"), "| licence", root.findtext("Availability/Licence/ShortIdentifier"))
@@ -642,6 +732,26 @@ def need(value, what, code):
     return value
 
 
+def digits(value, what, code):
+    """An identifier that must be written as ASCII digits. str.isdigit() is True for '\u00b2' and
+    re's \\d matches '\u0663', which int() then reads as 3 — so a replacement code that is not a
+    code at all would reach the TSV looking like one. Leading zeros are stripped so 0586 and 586
+    cannot become two keys."""
+    text = need(value, what, code).strip()
+    if not re.fullmatch(r"[0-9]+", text):
+        raise SystemExit(f"ORPHA:{code}: {what} {text!r} is not written in ASCII digits")
+    return str(int(text))
+
+
+def expect(label, written, declared):
+    """What the file says it holds, against what we wrote. A renamed element does not raise — it
+    simply stops matching, and the export completes one row short. Nothing else notices."""
+    if written != declared:
+        raise SystemExit(f"{label}: wrote {written} rows but the file declares {declared}; "
+                         "an element this block reads has been renamed or removed")
+    return written
+
+
 def status(disorder):
     """true or false, never a guess. An Active element that is neither is a schema change, and the
     lenient reading — anything that is not 'false' is active — is the one that ships retired codes
@@ -654,22 +764,26 @@ def status(disorder):
 
 # Product 1: every ORPHAcode with its names and status.
 p1 = fetch("en_product1.xml", "DisorderMappingProximityRelationship")
-rows = 0
+preferred = synonyms = 0
+declared_syn = 0
 with open("orphanet_names.tsv", "w", newline="") as f:
     w = csv.writer(f, delimiter="\t")
     w.writerow(["orphacode", "active", "name_kind", "name"])
     for d in p1.find("DisorderList"):
-        code = need(d.findtext("OrphaCode"), "OrphaCode", "?")
+        code = digits(d.findtext("OrphaCode"), "OrphaCode", "?")
         active = status(d)
-        w.writerow([code, active, "preferred", need(d.findtext("Name"), "Name", code)]); rows += 1
-        for s in d.iter("Synonym"):
-            w.writerow([code, active, "synonym", need(s.text, "Synonym", code)]); rows += 1
-print("name rows written:", rows, "| inactive codes:",
+        w.writerow([code, active, "preferred", need(d.findtext("Name"), "Name", code)]); preferred += 1
+        declared_syn += int(d.find("SynonymList").get("count") or 0)
+        for s in d.find("SynonymList"):
+            w.writerow([code, active, "synonym", need(s.text, "Synonym", code)]); synonyms += 1
+expect("product 1 disorders", preferred, int(p1.find("DisorderList").get("count")))
+expect("product 1 synonyms", synonyms, declared_syn)
+print("name rows written:", preferred + synonyms, "| inactive codes:",
       sum(1 for d in p1.find("DisorderList") if not status(d)))
 
 # Product 1 also says where a retired code went. The API stopped carrying that in this release,
 # so for inactive codes this table is the only route to the replacement.
-moved = 0
+moved = declared_moved = 0
 with open("orphanet_retired.tsv", "w", newline="") as f:
     w = csv.writer(f, delimiter="\t")
     w.writerow(["orphacode", "name", "reason", "relation", "target_orphacode", "target_name"])
@@ -677,13 +791,13 @@ with open("orphanet_retired.tsv", "w", newline="") as f:
         if status(d):
             continue
         code = d.findtext("OrphaCode")
+        declared_moved += int(d.find("DisorderDisorderAssociationList").get("count") or 0)
         for a in d.find("DisorderDisorderAssociationList"):
-            target = need(a.findtext("TargetDisorder/OrphaCode"), "replacement ORPHAcode", code)
-            if not target.strip().isdigit():
-                raise SystemExit(f"ORPHA:{code}: replacement ORPHAcode {target!r} is not a number")
             w.writerow([code, d.findtext("Name"), need(d.findtext("ReasonForInactivity/Name"), "reason", code),
-                        need(a.findtext("Type/Name"), "relation", code), target,
+                        need(a.findtext("Type/Name"), "relation", code),
+                        digits(a.findtext("TargetDisorder/OrphaCode"), "replacement ORPHAcode", code),
                         a.findtext("TargetDisorder/Name")]); moved += 1
+expect("product 1 redirects", moved, declared_moved)
 print("retired codes with a replacement:", moved)
 
 # Product 6: every gene association, one row each. The association status is not in this file at
@@ -694,8 +808,10 @@ n = dropped = 0
 with open("orphanet_gene_disease.tsv", "w", newline="") as f:
     w = csv.writer(f, delimiter="\t")
     w.writerow(["orphacode", "disease", "symbol", "hgnc", "association_type", "source_of_validation"])
+    declared_assoc = 0
     for d in p6.find("DisorderList"):
-        code = d.findtext("OrphaCode")
+        code = digits(d.findtext("OrphaCode"), "OrphaCode", "?")
+        declared_assoc += int(d.find("DisorderGeneAssociationList").get("count") or 0)
         for a in d.find("DisorderGeneAssociationList"):
             g = a.find("Gene")
             if g is None:            # a few associations carry no Gene element at all
@@ -707,23 +823,27 @@ with open("orphanet_gene_disease.tsv", "w", newline="") as f:
                         hgnc and "HGNC:" + hgnc, need(a.findtext("Type/Name"), "association type", code),
                         a.findtext("SourceOfValidation")])
             n += 1
+expect("product 6 associations", n + dropped, declared_assoc)
 print("gene associations written:", n, "| associations with no gene, dropped:", dropped)
 
 # Product 9: every epidemiology record. This is the only route to three things the API drops —
 # the case and family counts, the expert-validation flag, and the continent, which is what carries
-# Orphanet's own Europe-wide and Worldwide estimates.
+# Orphanet's own Europe-wide and Worldwide estimates. A record carries a country or a continent,
+# never both, and 107 of the 17,269 carry neither.
 p9 = fetch("en_product9_prev.xml", "DisorderPrevalenceAssociationList")
 m = 0
 with open("orphanet_prevalence.tsv", "w", newline="") as f:
     w = csv.writer(f, delimiter="\t")
     w.writerow(["orphacode", "disease", "type", "class", "average_per_100k", "cases", "families",
                 "country", "continent", "orphanet_calculation", "expert_validation", "sources"])
+    declared_prev = 0
     for d in p9.find("DisorderList"):
-        code = d.findtext("OrphaCode")
+        code = digits(d.findtext("OrphaCode"), "OrphaCode", "?")
+        declared_prev += int(d.find("DisorderPrevalenceAssociationList").get("count") or 0)
         for a in d.find("DisorderPrevalenceAssociationList"):
             p = a.find("Prevalence")
             if p is None:
-                continue
+                raise SystemExit(f"ORPHA:{code}: an epidemiology record carries no Prevalence element")
             src = ";".join(f'{x.findtext("ExternalReferenceSource/Source")}:{x.findtext("Reference")}'
                            for x in p.find("PrevalenceExternalReferenceSourceAssociationList"))
             w.writerow([code, d.findtext("Name"), need(p.findtext("PrevalenceType/Name"), "prevalence type", code),
@@ -731,6 +851,7 @@ with open("orphanet_prevalence.tsv", "w", newline="") as f:
                         p.findtext("CaseNumber"), p.findtext("FamilyNumber"),
                         p.findtext("Country/Name"), p.findtext("PrevalenceContinent/Name"),
                         p.findtext("OrphanetCalculation"), p.findtext("ExpertValidation"), src]); m += 1
+expect("product 9 records", m, declared_prev)
 print("epidemiology rows written:", m)
 
 # Name lookup on exact text, preferred terms and synonyms, case-insensitive.
@@ -771,12 +892,16 @@ release carry a type and a validating PMID but no `Gene` element at all, so a pa
 
 `orphanet_prevalence.tsv` is the fourth table and the reason to download product 9 at all: it
 carries the three things the API drops. `cases` and `families` hold the counts the API returns as
-nothing; `expert_validation` is the flag the API flattens to `Validated`; and `continent` is what
-places the rows the API returns with an empty geography — the last line of the run prints
-ORPHA:586's two, both `Europe`. Join it to `orphanet_names.tsv` on `orphacode` for a prevalence
-table across the whole registry, and keep `orphanet_calculation` beside any figure you quote:
-7,050 of the 17,269 values are Orphanet's own computation from published data rather than a
-number read from one source.
+nothing; `expert_validation` is the flag the API read as `Validated` on all 69 records sampled,
+including the one this file marks false; and `continent` is what places the rows the API returns
+with an empty geography — the last line of the run prints
+ORPHA:586's two, both `Europe`. It already carries the preferred term, so do **not** join it to
+`orphanet_names.tsv` on `orphacode` to get names: that table holds one row per name, synonyms
+included, so the join multiplies every observation by the number of names the disease has — 17,269
+prevalence rows become 46,852, and ORPHA:586's 62 become 186. If you need the synonyms, filter
+`name_kind == "preferred"` first, or join the other way and aggregate. Keep `orphanet_calculation`
+beside any figure you quote: 7,050 of the 17,269 values are Orphanet's own computation from
+published data rather than a number read from one source.
 
 ## Joining to other skills
 
@@ -799,8 +924,8 @@ number read from one source.
 **Data:** live Orphadata API (CC BY 4.0): cystic fibrosis (ORPHA:586), the genes CFTR, KMT2A and
 the previous symbol MLL, Marfan syndrome and its subtype (ORPHA:558 and ORPHA:284963), the
 retired code ORPHA:166068, a code that was never issued, and the two ORPHAcode indexes. **Run:**
-the block writes its own copy of the helper in a fresh directory and checks it; about thirty
-requests, so allow a few minutes. **Expect:** the invariants below hold across releases; the
+the block writes its own copy of the helper in a fresh directory and checks it; about forty
+requests, so allow several minutes. **Expect:** the invariants below hold across releases; the
 dated observations move when upstream rebuilds, and a change there is drift to investigate, not
 a failure.
 
@@ -824,8 +949,8 @@ class RequestFailed(Exception):
     """No usable answer: HTTP error, timeout, truncated body, or a body that is not Orphadata JSON."""
 
 
-def get(path, tries=3):
-    """Return the list of result records (dicts) for an API path, or raise NotFound / RequestFailed."""
+def _fetch(path, tries=3):
+    """Return (records, envelope) for an API path, or raise NotFound / RequestFailed."""
     url = API + urllib.parse.quote(path)
     for attempt in range(tries):
         try:
@@ -853,14 +978,20 @@ def get(path, tries=3):
                 continue
             raise RequestFailed(f"{path}: {type(e).__name__}: {e}") from None
     try:
-        results = json.loads(body)["data"]["results"]
+        data = json.loads(body)["data"]
+        results = data["results"]
     except (ValueError, KeyError, TypeError):
         raise RequestFailed(f"{path}: body is not Orphadata JSON") from None
     if isinstance(results, dict):
         results = [results]
     if not isinstance(results, list) or not results or not all(isinstance(x, dict) for x in results):
         raise RequestFailed(f"{path}: results missing, empty or not a list of records")
-    return results
+    return results, data
+
+
+def get(path, tries=3):
+    """The list of result records (dicts) for an API path, or NotFound / RequestFailed."""
+    return _fetch(path)[0]
 
 
 def _field(record, field, path):
@@ -874,14 +1005,32 @@ def _field(record, field, path):
     return record[field]
 
 
+def _text(record, field, path):
+    """A field that identifies something, so blank is not a value. Separate from _field because an
+    empty string passes a presence check and then fails every comparison silently — a gene symbol of
+    "" simply matches nothing, and the row it belongs to drops out of an answer that still looks
+    successful. No name, group, type, symbol, reference or source is blank anywhere in the
+    2026-12-14 files, so blank here means the payload is wrong, not that Orphanet holds nothing."""
+    value = _field(record, field, path)
+    if not isinstance(value, str) or not value.strip():
+        raise RequestFailed(f"{path}: field {field!r} is {value!r}, not a non-empty string")
+    return value
+
+
 def _records(record, field, path, allow_empty=False):
     """A field that must be a list of records. Whether EMPTY is an answer depends on the field, and
-    getting that wrong breaks real codes rather than catching bad ones. Orphadata says 'this disorder
-    has no genes / no epidemiology' with a 404, never with an empty DisorderGeneAssociation or
-    Prevalence — but it does say 'this disorder has no cross-references' with ExternalReference: [],
-    on 1,563 ORPHAcodes, 284 of them active, and 'this gene has no external ids' the same way on 2
-    associations. So presence is always required (a rename must stop the lookup) and emptiness is
-    allowed only where Orphadata uses it."""
+    getting it wrong in either direction is a defect: refuse a legitimate empty list and live codes
+    stop resolving; accept an illegitimate one and loss reads as absence. Each call site below is set
+    from a measured population, not from what the examples happen to touch:
+
+      DisorderFlag             non-empty  - it carries the status; length 2 on all 10 codes sampled
+      ExternalReference (code) EMPTY OK   - 1,563 of 11,700 codes in product 1, 284 of them active
+      ExternalReference (gene) EMPTY OK   - 2 of 8,577 associations in product 6 (e.g. PRDX1)
+      DisorderGeneAssociation  EMPTY OK   - ORPHA:1793332 answers 200 with [], 1 of 4,272
+      Prevalence               non-empty  - 0 of 10 sampled were empty; Orphadata uses a 404 instead
+
+    Presence is always required, so a renamed field stops the lookup. Where empty is legitimate the
+    client cannot tell a real empty list from a truncated one — that bound is stated in the body."""
     value = _field(record, field, path)
     if not isinstance(value, list) or not all(isinstance(x, dict) for x in value):
         raise RequestFailed(f"{path}: field {field!r} is not a list of records")
@@ -901,9 +1050,30 @@ def _one(records, code, path):
 def _indexed(kind, code):
     """Is this ORPHAcode listed in Orphadata's index of codes that have data of this kind?
     One request per kind per process. This is what lets a 404 mean 'nothing recorded' rather than
-    'something broke': the index is a second, independent statement about the same fact."""
+    'something broke' — but only if the index itself is sound, so it is checked before it is
+    believed: it must arrive at all (a 404 here is a failure of the index, not a statement about the
+    code asked for), its own __count must equal the number of rows received, and every code in it
+    must be an integer. A truncated or re-typed index would otherwise answer 'not listed' for
+    everything and turn this guard into the false absence it exists to prevent."""
+    path = INDEX[kind]
     if kind not in _INDEX_CACHE:
-        _INDEX_CACHE[kind] = {_field(r, "ORPHAcode", INDEX[kind]) for r in get(INDEX[kind])}
+        try:
+            rows, data = _fetch(path)
+        except NotFound:
+            raise RequestFailed(f"{path}: the index itself is not found; this says nothing about "
+                                "any particular ORPHAcode") from None
+        declared = data.get("__count")
+        if not isinstance(declared, int) or declared != len(rows):
+            raise RequestFailed(f"{path}: index declares __count={declared!r} but carries {len(rows)} "
+                                "rows; an incomplete index cannot license an empty answer")
+        codes = set()
+        for r in rows:
+            value = _field(r, "ORPHAcode", path)
+            if not isinstance(value, int) or isinstance(value, bool):
+                raise RequestFailed(f"{path}: index ORPHAcode {value!r} is {type(value).__name__}, "
+                                    "not an integer; membership would silently never match")
+            codes.add(value)
+        _INDEX_CACHE[kind] = codes
     return code in _INDEX_CACHE[kind]
 
 
@@ -928,11 +1098,11 @@ def disorder(code):
     if {"Active", "Inactive"} <= set(labels):
         raise RequestFailed(f"{path}: flagged both Active and Inactive ({labels}); status contradictory")
     return {
-        "orphacode": _field(r, "ORPHAcode", path), "name": _field(r, "Preferred term", path),
-        "group": _field(r, "Disorder Group", path),        # this endpoint alone spells it with a space
-        "type": _field(r, "Typology", path),
+        "orphacode": _field(r, "ORPHAcode", path), "name": _text(r, "Preferred term", path),
+        "group": _text(r, "Disorder Group", path),         # this endpoint alone spells it with a space
+        "type": _text(r, "Typology", path),
         "active": "Inactive" not in labels, "flags": [x for x in labels if x],
-        "xrefs": [{"source": _field(x, "Source", path), "id": _field(x, "Reference", path),
+        "xrefs": [{"source": _text(x, "Source", path), "id": _text(x, "Reference", path),
                    "relation": (_field(x, "DisorderMappingRelation", path) or "").split(" ")[0],
                    "status": _field(x, "DisorderMappingValidationStatus", path)}
                   for x in _records(r, "ExternalReference", path, allow_empty=True)],
@@ -949,18 +1119,21 @@ def _active(code):
 
 def _assoc(a, path):
     g = _field(a, "Gene", path)
+    if not isinstance(g, dict):
+        raise RequestFailed(f"{path}: Gene is {g!r}, not a record")
     refs = _records(g, "ExternalReference", path, allow_empty=True)     # empty on 2 of 8,577
-    ids = {_field(x, "Source", path): _field(x, "Reference", path) for x in refs}
-    return {"symbol": _field(g, "Symbol", path), "hgnc": ids.get("HGNC"), "ensembl": ids.get("Ensembl"),
-            "type": _field(a, "DisorderGeneAssociationType", path),
+    ids = {_text(x, "Source", path): _text(x, "Reference", path) for x in refs}
+    return {"symbol": _text(g, "Symbol", path), "hgnc": ids.get("HGNC"), "ensembl": ids.get("Ensembl"),
+            "type": _text(a, "DisorderGeneAssociationType", path),
             "status": _field(a, "DisorderGeneAssociationStatus", path),
-            "source": _field(a, "SourceOfValidation", path)}   # null throughout this release; product 6 has it
+            "source": _field(a, "SourceOfValidation", path)}   # null on all 75 sampled; product 6 has it
 
 
 def genes(code):
-    """Gene associations recorded on this active ORPHAcode. [] means Orphanet records none *on this
-    code*, confirmed against the index of codes that have genes — associations hang on the entity that
-    carries them, so a parent can be empty while its subtype is not (ORPHA:558 against ORPHA:284963)."""
+    """Gene associations recorded on this active ORPHAcode. [] has two legitimate causes and both are
+    answers, not errors: the index of codes that have genes does not list this one (ORPHA:558, whose
+    associations sit on its subtype ORPHA:284963), or Orphadata answers 200 with an empty list because
+    every association it holds names no gene (ORPHA:1793332, the only such code in this release)."""
     code = int(code)
     _active(code)
     path = f"/rd-associated-genes/orphacodes/{code}"
@@ -968,7 +1141,7 @@ def genes(code):
         r = _one(get(path), code, path)
     except NotFound:
         return _absent("genes", code, path)
-    return [_assoc(a, path) for a in _records(r, "DisorderGeneAssociation", path)]
+    return [_assoc(a, path) for a in _records(r, "DisorderGeneAssociation", path, allow_empty=True)]
 
 
 def diseases_for_gene(symbol):
@@ -989,8 +1162,8 @@ def diseases_for_gene(symbol):
         for a in _records(r, "DisorderGeneAssociation", path):
             # read the symbol rather than .get() it: a missing one would silently drop the row, and a
             # short list reported as success is the same failure as an empty one
-            if _field(_field(a, "Gene", path), "Symbol", path).upper() == wanted:
-                out.append({"orphacode": _field(r, "ORPHAcode", path), "name": _field(r, "Preferred term", path),
+            if _text(_field(a, "Gene", path), "Symbol", path).upper() == wanted:
+                out.append({"orphacode": _field(r, "ORPHAcode", path), "name": _text(r, "Preferred term", path),
                             "active": disorder(_field(r, "ORPHAcode", path))["active"], **_assoc(a, path)})
     if not out:      # a well-formed answer for this symbol must contain it at least once
         raise RequestFailed(f"{path}: answered, but no association names {wanted}")
@@ -1022,7 +1195,7 @@ def prevalence(code):
                 raise RequestFailed(f"{path}: ValMoy {raw!r} is not a number") from None
             if not math.isfinite(value):           # float('NaN') and float('inf') both parse
                 raise RequestFailed(f"{path}: ValMoy {raw!r} is not a finite number")
-        out.append({"type": _field(p, "PrevalenceType", path),
+        out.append({"type": _text(p, "PrevalenceType", path),
                     "class": _field(p, "PrevalenceClass", path),
                     "value": value, "unit": None if value is None else "per 100,000",
                     "country": _field(p, "PrevalenceGeographic", path) or None,
@@ -1049,8 +1222,10 @@ for source, ident in (("OMIM", "219700"), ("MONDO", "0009061"), ("ICD-11", "CA25
 
 assoc = o.genes(586)
 cftr = [g for g in assoc if g["symbol"] == "CFTR"]
-if not cftr or not cftr[0]["type"].startswith("Disease-causing germline mutation") or cftr[0]["hgnc"] != "1884":
-    fail(f"CFTR should be a disease-causing gene for ORPHA:586 with HGNC 1884, got {cftr}")
+MECHANISM = "Disease-causing germline mutation(s) (loss of function) in"
+if not cftr or cftr[0]["type"] != MECHANISM or cftr[0]["hgnc"] != "1884":
+    fail(f"ORPHA:586 CFTR should be {MECHANISM!r} with HGNC 1884, got "
+         f"{[(g['type'], g['hgnc']) for g in cftr]}")
 
 # The trap: the symbol endpoint matches a symbol exactly and upper case. The lookup is handed a
 # LOWER-case symbol on purpose — if the helper ever lower-cases it again, Orphadata answers 404,
@@ -1069,10 +1244,13 @@ except o.NotFound:
 
 # A not-found from the symbol endpoint must never arrive as an empty list of diseases. Both arms are
 # asserted: a symbol Orphanet does index, and two it does not.
-try:
-    o.get("/rd-associated-genes/genes/symbols/KMT2A")
+try:                                  # one request: the contrast is about the endpoint, not the rows
+    kmt2a = o.get("/rd-associated-genes/genes/symbols/KMT2A")
 except o.NotFound:
     fail("KMT2A stopped answering; the previous-symbol contrast below would be vacuous")
+named = {a["Gene"]["Symbol"] for r in kmt2a for a in r.get("DisorderGeneAssociation") or []}
+if "KMT2A" not in named:
+    fail(f"the KMT2A endpoint answered about something else; symbols named: {sorted(named)[:6]}")
 for unknown in ("ZZZZZZ", "MLL"):     # never a symbol; a previous symbol Orphanet files as KMT2A
     try:
         o.diseases_for_gene(unknown)
@@ -1098,8 +1276,13 @@ if bare["xrefs"] != [] or not bare["active"] or bare["group"] != "Subtype of dis
     fail(f"ORPHA:719914 should resolve as an active Subtype of disorder with no cross-references, "
          f"got group={bare['group']!r} active={bare['active']} xrefs={len(bare['xrefs'])}")
 prdx1 = [g for g in o.genes(79282) if g["symbol"] == "PRDX1"]
-if not prdx1 or prdx1[0]["hgnc"] is not None:
-    fail(f"ORPHA:79282 should carry PRDX1 with no HGNC id of its own, got {prdx1}")
+if not prdx1 or (prdx1[0]["hgnc"], prdx1[0]["ensembl"]) != (None, None):
+    fail(f"ORPHA:79282 should carry PRDX1 with an empty id list, got {prdx1}")
+# The other direction: Orphadata answers 200 with an empty association array for exactly one code,
+# so [] here is an answer. Requiring a non-empty list once broke this code for a whole release.
+if o.genes(1793332) != [] or not o._indexed("genes", 1793332):
+    fail("ORPHA:1793332 is listed in the gene index and answers with an empty association list; "
+         f"got {o.genes(1793332)}")
 
 prev = o.prevalence(586)
 types = {"Point prevalence", "Prevalence at birth", "Annual incidence", "Lifetime Prevalence",
@@ -1110,6 +1293,9 @@ if any(not p["class"] for p in prev):
     fail("an ORPHA:586 prevalence record is missing its class (3,646 records registry-wide have none)")
 if any((p["value"] is None) != (p["unit"] is None) for p in prev):
     fail("value and unit are set together, so a record with no estimate is never given a unit")
+units = {p["unit"] for p in prev if p["unit"] is not None}
+if units != {"per 100,000"}:          # the V3 guide's unit, by value: a wrong one still reads fine
+    fail(f"valued records should be labelled 'per 100,000', got {sorted(units)}")
 
 # The index is what makes an empty answer an answer. Assert it says what the helper relies on.
 for kind, code, expected in (("genes", 586, True), ("epidemiology", 586, True),
@@ -1177,50 +1363,68 @@ observed: the gene index lists 4272 ORPHAcodes and the epidemiology index 6828 (
 all checks passed
 ```
 
-**Invariants checked** — 23 assertions. The direct lookup returns ORPHA:586 itself, the active
+**Invariants checked** — 28 assertions. The direct lookup returns ORPHA:586 itself, the active
 `Disorder` Cystic fibrosis, mapped exactly (`E`) to OMIM 219700, MONDO 0009061 and ICD-11 CA25 —
 the identifiers by value, because an id of the right shape and the wrong value is what a weak
-check waves through. CFTR (HGNC 1884) is a disease-causing gene for 586. The gene lookup is handed
-a **lower-case** symbol and still finds 586, returns only CFTR rows with no ORPHAcode repeated,
-and carries each disease's status, while the raw upper-case path still answers and KMT2A still
-resolves. A symbol Orphanet does not index (`ZZZZZZ`, and the previous symbol `MLL`) raises
-`NotFound` rather than returning an empty list; four strings that are not symbols — including
-`../orphacodes/586` and `ſERPINA1`, whose upper-casing is `SERPINA1` — are refused before a
-request goes out. Every one of ORPHA:586's epidemiology records has a known type and a class
-(3,646 records registry-wide carry no class, so that half is pinned to this code, not
-generalised), and value and unit are set together so a record with no estimate is never labelled.
-The two indexes are asserted in both directions on three codes — 586 in both, 558 in epidemiology
-only, 284963 in genes only — because they are what licenses an empty answer; ORPHA:284963 carries
-exactly `FBN1` and ORPHA:558 exactly nothing. ORPHA:166068 is inactive, is *not* also flagged
-`Active`, and asking for its genes or epidemiology raises. A never-issued code raises `NotFound`,
-and a malformed path raises `RequestFailed` for exactly the bare-404 reason.
+check waves through. For the same reason CFTR's association is checked against the full mechanism
+string, not a prefix: loss of function and gain of function share one. The gene lookup is handed a
+**lower-case** symbol and still finds 586, returns only CFTR rows with no ORPHAcode repeated, and
+carries each disease's status; the raw upper-case path still answers; and the KMT2A answer is
+checked to be *about* KMT2A rather than merely non-empty. A symbol Orphanet does not index
+(`ZZZZZZ`, and the previous symbol `MLL`) raises `NotFound` rather than returning an empty list;
+four strings that are not symbols — including `../orphacodes/586` and `ſERPINA1`, whose
+upper-casing is `SERPINA1` — are refused before a request goes out.
 
-**Mutation coverage** — every guard in the helper was broken deliberately and watched to fire
-(2026-12-19). Thirteen mutations against the API side, all caught: lower-casing the symbol again;
-widening the symbol pattern to `.*`; catching `NotFound` and returning `[]`; reading the group
-under the spelling the other endpoints use; labelling a unit on a record with no value; dropping
-`Gene.Symbol` from one record of a six-record answer; setting `Gene` to null; dropping
-`ExternalReference`; renaming `DisorderMappingValidationStatus`, `SourceOfValidation` and the
-prevalence `Source`; `ValMoy` set to `"NaN"`; and injecting Orphadata's own not-found body on the
-gene-by-code and epidemiology endpoints for a code the index lists. Four mutations of the *data*
-rather than the code were also caught: replacing the subtype's `FBN1`, substituting a different
-seven-digit MONDO id, flagging ORPHA:166068 both `Active` and `Inactive`, and making KMT2A stop
-answering.
+Every one of ORPHA:586's epidemiology records has a known type and a class (3,646 records
+registry-wide carry no class, so that half is pinned to this code, not generalised), value and unit
+are set together so a record with no estimate is never labelled, and the unit is asserted as the
+literal `per 100,000` the V3 guide documents. Both directions of the empty-list policy are pinned:
+ORPHA:719914 resolves with `xrefs == []`, PRDX1 on ORPHA:79282 carries an empty id list, and
+ORPHA:1793332 is listed in the gene index *and* answers with an empty association list. The two
+indexes are asserted in both directions on three codes — 586 in both, 558 in epidemiology only,
+284963 in genes only — because they are what licenses an empty answer; ORPHA:284963 carries exactly
+`FBN1` and ORPHA:558 exactly nothing. ORPHA:166068 is inactive, is *not* also flagged `Active`, and
+asking for its genes or epidemiology raises. A never-issued code raises `NotFound`, and a malformed
+path raises `RequestFailed` for exactly the bare-404 reason.
 
-One clarification, because an earlier draft of this page described this loosely. Take the
-Active/Inactive guard out and three different breakages land in three different places: rename the
-flag field and `_records` stops on the missing field; rename the field *and* loosen the read to
-`.get()`, and every code reads as active until the ORPHA:166068 assertion catches it; rename the
-label **value** and the record is misclassified with no field missing at all — that last one is
-what the guard itself is for. All three fail the suite; only the third reaches the guard.
+**Mutation coverage** — every guard was broken deliberately and watched to fire (2026-12-19).
+Seventeen mutations of the helper and eight of the data, all caught, with the unmutated suite
+passing as the control:
 
-The file block's six guards were mutation-tested the same way, each against a copy of the real
+- *the symbol rule* — lower-casing it again; widening the pattern to `.*`; validating after
+  case-folding instead of before
+- *loss that looks like absence* — `Gene.Symbol` deleted, and separately set to `""`; `Gene` set to
+  null; `ExternalReference` deleted; `DisorderMappingValidationStatus`, `SourceOfValidation` and the
+  prevalence `Source` renamed; `ValMoy` set to `"NaN"`; `NotFound` caught and returned as `[]`
+- *the index oracle* — a detail 404 on a code the index lists, on both paths; the index truncated to
+  one row with its `__count` left intact; its codes re-typed as strings; the index itself 404ing
+- *wrong biology* — the subtype's `FBN1` replaced; a different seven-digit MONDO id; CFTR's
+  mechanism switched from loss to gain of function; the unit switched to `per 1,000,000`;
+  ORPHA:166068 flagged both `Active` and `Inactive`; KMT2A made to stop answering, and separately
+  made to return an unrelated payload; PRDX1 given an Ensembl id
+
+Three mutations are reported as *not* caught, because they cannot be: emptying a legitimately
+emptiable list (`ExternalReference` on a code or a gene, `DisorderGeneAssociation`) is
+indistinguishable from the real thing, and an internally consistent index that simply omits a code
+licenses a false absence. Those are the limits stated above, not gaps left open.
+
+One clarification, because an earlier draft of this page described it loosely. Take the
+Active/Inactive guard out and three breakages land in three places: rename the flag field and
+`_records` stops on the missing field; rename the field *and* loosen the read to `.get()`, and every
+code reads as active until the ORPHA:166068 assertion catches it; rename the label **value** and the
+record is misclassified with no field missing at all — that last one is what the guard itself is
+for. All three fail the suite; only the third reaches the guard.
+
+The file block's ten guards were mutation-tested the same way, each against a copy of the real
 product files: a pre-December (`JDBOR`) product 6 in cache is discarded and re-downloaded rather
-than parsed; a December-layout product 6 stamped with June's date stops the run naming both
-dates; a blanked gene symbol, a blanked prevalence type and a renamed `TargetDisorder` each stop
-the run naming the ORPHAcode; a non-numeric replacement code is refused; and with `Active`
-renamed it stops at `ORPHA:58: Active is '', not true or false`, where the lenient reading
-relabels all 11,700 codes. Unmutated files run clean, which is the control that keeps those six
+than parsed; a December-layout product 6 stamped with June's date stops the run naming both dates;
+stripping the release date from all three roots stops it too, rather than comparing three blanks
+and passing; a blanked gene symbol, a blanked prevalence type, a missing `OrphaCode`, a renamed
+`TargetDisorder` and a renamed `Prevalence` element each stop the run; a replacement code of `²`
+is refused, where `str.isdigit()` accepts it and `int()` would have written a number; a deleted
+gene association is caught by the row count against the file's own `count` attributes; and with
+`Active` renamed it stops at `ORPHA:58: Active is '', not true or false`, where the lenient reading
+relabels all 11,700 codes. Unmutated files run clean, which is the control that keeps those ten
 from being guards that always fire.
 
 ## Sources
