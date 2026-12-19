@@ -338,7 +338,7 @@ One request resolves the release, one downloads it. The JSON release is under 70
 the GBK bundle only when you need sequence.
 
 ```python
-import mibig as M
+import hashlib, mibig as M
 
 rs = M.releases()
 for r in rs:
@@ -348,18 +348,31 @@ newest = rs[-1]["version"]
 root, members = M.fetch_release(newest, "mibig_data")
 idx = M.load(root)
 
-# The archive's own gzip/xz trailer carries a CRC, so a cut download cannot unpack: that is
-# the truncation guard. This compares the release against the LIVE database instead, which is
-# a drift check, not a failure — a release legitimately lags as entries are curated.
-live = M.api("stats")["counts"]
+# MIBiG publishes no digest, so fingerprint what you pinned and record it yourself.
+digest = hashlib.sha256(open(f"mibig_data/mibig_json_{newest}.tar.gz", "rb").read()).hexdigest()
 print(f"release {newest}: {members} files in archive, {len(idx)} accessions indexed")
+print(f"sha256 {digest}")
+
+# A drift check, not a failure: a release legitimately lags the live database as entries
+# are curated, so report the delta rather than refusing on it.
+live = M.api("stats")["counts"]
 print(f"live database declares {live['total']} "
       f"(active {live['active']}, retired {live['retired']}, pending {live['pending']})")
 print(f"delta release-to-live: {live['total'] - len(idx)}")
 ```
 
 On 2026-12-19 this prints ten releases from 1.0 to 5.0, resolves 5.0, and reports 3,234 files,
-3,234 accessions and a delta of 0.
+3,234 accessions, sha256 `3efd985726766b0669f16b68626e41700bf86fabc613d0bebe64a2ea8c319bf4`
+(identical across two downloads) and a delta of 0. Pinning 4.0 instead gives 3,013 entries.
+
+**A cut download does fail, but not on the last few bytes**, and the boundary is worth knowing
+before you rely on it. Truncating the tail and reopening with `r:*`, measured on 2026-12-19:
+`mibig_json_5.0.tar.gz` still opens with all 3,234 members at −40 bytes and raises `EOFError`
+at −48; the gzip `mibig_json_4.0.tar.gz` still opens with all 3,013 at −32 and raises at −64.
+The tolerated window is trailing container padding, so **no truncation that loses a record
+passed silently** — every one that reached a member raised. That makes the end-of-stream
+marker a real guard against a cut transfer, and the file count plus the digest the guard
+against everything else. This was tested against truncation only, not a corrupted middle.
 
 Three other bundles sit beside the JSON. Their coverage is **not** the same, which the download
 page's "all entries" wording does not convey — measured on 2026-12-19:
@@ -608,6 +621,9 @@ covers it. Hand each other half off rather than re-deriving it here.
 - Lower-case or short accessions. `bgc0000001` and `BGC000001` are both misses.
 - `/api/v1/stats` and `/api/v1/repository` answer `404` to `HEAD` and `200` to `GET`. A
   HEAD-only reachability check reports them dead.
+- Treating "the archive opened" as "the download was complete". It opens with the last
+  40 bytes missing. Nothing is lost inside that window, but the count and the digest are what
+  actually tell you, not the fact that `tarfile` did not complain.
 
 ## Try it
 
