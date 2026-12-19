@@ -13,7 +13,7 @@ datasets: [https://downloads.yeastgenome.org/curation/chromosomal_feature/archiv
 allowed-tools: Read, Write, Edit, Bash
 verified:
   date: 2026-12-19
-  against: SGD dated archive snapshots - curation build 20261218 and GO build 20261215, every byte matching a sha256 measured on 2026-12-19 / 129 single-point guard mutations over 181 assertion sites, all 129 caught / Python 3.14.6 standard library / macOS 27.2.1
+  against: SGD dated archive snapshots - curation build 20261218 and GO build 20261215, every byte matching a sha256 measured on 2026-12-19 / 139 single-point guard mutations over 195 assertion sites, all 139 caught / Python 3.14.6 standard library / macOS 27.2.1
   executed: 7
   unverified: 0
 ---
@@ -322,6 +322,22 @@ EVIDENCE = re.compile(r"[A-Z]{2,4}")
 TAXON = re.compile(r"taxon:[0-9]+")
 DIGITS = re.compile(r"[0-9]{1,15}")                   # ASCII only: \d would match Arabic-Indic digits
 RELATION = re.compile(r"[|_ ]")                       # the three ways SGD joins words in a relation
+# SGD's API overloads HTTP 404: it is both "no such locus" and a transient failure on a locus that
+# exists. The body separates them, and it is route-dependent -- measured 2026-12-19 over 10 absent
+# identifiers per route. Keyed by the shape the route answers with, which is the same `expect` the
+# HTTP 200 check uses, so one value decides both.
+NO_SUCH_LOCUS = {
+    # locus/<id>: four bytes, no newline, served as text/html. Matched EXACTLY, because on this route
+    # the framework's own error page is what a transient 404 on a real locus carries, so anything but
+    # these four bytes has to fall through to the retry. b"null\n" and b'"null"' are therefore
+    # failures here too: neither is what SGD sends, and a loud retry costs less than a wrong absence.
+    dict: lambda body: body == b"null",
+    # locus/<id>/<detail>: the framework's status line, served as text/plain with five trailing
+    # newlines. Matched on the status line only -- on this route that page IS the absence answer, so a
+    # looser match cannot turn a failure into an absence, and a prefix survives the trailing
+    # whitespace and a framework version bump. api_go() carries what the body cannot: see its note.
+    list: lambda body: body.startswith(b"404 Not Found"),
+}
 
 
 class SGDError(Exception):
@@ -783,14 +799,16 @@ def go(s, sgdid):
 
 
 def api(path, attempts=ATTEMPTS, expect=None):
-    """One JSON document from SGD's /backend/ surface, or SGDError. 404 means SGD has no such locus
-    and is raised as Unresolved; a 5xx is the server failing and is retried, then raised -- never
-    returned as an empty answer. An empty list under HTTP 200 is SGD's answer and is returned.
+    """One JSON document from SGD's /backend/ surface, or SGDError. A 404 is raised as Unresolved
+    only when its body is SGD's own answer for that route (see NO_SUCH_LOCUS); every other 404 is the
+    server failing and is retried like a 5xx, then raised -- never returned as an empty answer. An
+    empty list under HTTP 200 is SGD's answer and is returned.
 
     `expect` names the shape the route answers with -- `list` for a `*_details` route, `dict` for a
-    locus document, taken from the path when it is not given. HTTP 200 carrying `null`, `false` or
-    `{}` is the server failing too: an empty list is the only empty SGD has. What this cannot check
-    is whether a well-formed document is the *right* locus; api_locus() and api_go() do that."""
+    locus document, taken from the path when it is not given, and it is also what picks the 404 body
+    to compare against. HTTP 200 carrying `null`, `false` or `{}` is the server failing too: an empty
+    list is the only empty SGD has. What this cannot check is whether a well-formed document is the
+    *right* locus; api_locus() and api_go() do that."""
     if not isinstance(attempts, int) or attempts < 1:
         raise ValueError(f"attempts must be a positive integer, not {attempts!r}")
     if expect is None:
@@ -813,16 +831,19 @@ def api(path, attempts=ATTEMPTS, expect=None):
                                    "false and {} are the server failing, not an empty answer")
                 return doc
         except urllib.error.HTTPError as e:
-            code, detail, came_from = e.code, e.read()[:120], e.url
+            code, body, came_from = e.code, e.read(8192), e.url
+            detail = body[:120]
             if came_from != url:
                 raise SGDError(f"{url}: HTTP {code} arrived from {came_from}, not the URL "
                                f"requested (body {detail!r}); a redirect that ends in an error "
                                "says nothing about this locus") from e
-            if code == 404:
-                raise Unresolved(f"{url}: HTTP 404, SGD has no such locus (body {detail!r})") from e
+            if code == 404 and NO_SUCH_LOCUS[expect](body):
+                raise Unresolved(f"{url}: HTTP 404 carrying SGD's own answer {detail!r}: SGD has no "
+                                 "such locus") from e
             if attempt == attempts:
-                raise SGDError(f"{url}: HTTP {code} on {attempts} attempts (body {detail!r}); "
-                               "the server failed, which is not an empty answer") from e
+                raise SGDError(f"{url}: HTTP {code} on {attempts} attempts (body {detail!r}); the "
+                               "server failed, which is not an empty answer -- a 404 whose body is "
+                               "not SGD's own for this route is a blip, not a missing gene") from e
         except (urllib.error.URLError, http.client.HTTPException, OSError) as e:
             if attempt == attempts:
                 raise SGDError(f"{url}: {type(e).__name__}: {e} on {attempts} attempts") from e
@@ -858,11 +879,29 @@ def api_go(sgdid):
     no prefix with the GAF's; `no_data` flags the ND evidence code. Use it for a Dubious ORF, whose
     rows the GAF omits entirely. Every row is checked to belong to the SGDID asked for, and the
     literal `PMID:None` SGD writes where there is no PubMed id -- 247 of 296 rows over six loci on
-    2026-12-19 -- is reported as no PubMed id rather than as a reference called None."""
+    2026-12-19 -- is reported as no PubMed id rather than as a reference called None.
+
+    A 404 on a `_details` route is the one case the body cannot settle: the framework page SGD serves
+    for a locus it does not have is also what a transient 404 would carry, and a transient 404 on a
+    real locus is measured behaviour. So an absence reported here is confirmed against the document
+    route, which answers the two cases differently -- if `locus/<id>` answers, the details route
+    failed and that is an SGDError, never an empty answer for a gene SGD has."""
     if not isinstance(sgdid, str) or not SGDID.fullmatch(sgdid):
         raise ValueError(f"not an SGDID: {sgdid!r}")
+    try:
+        rows = api(f"locus/{sgdid}/go_details", expect=list)
+    except Unresolved as absent:
+        try:
+            api_locus(sgdid)
+        except Unresolved:
+            raise absent from None                     # the locus really is not there
+        except SGDError as e:
+            raise SGDError(f"locus/{sgdid}/go_details: HTTP 404, and locus/{sgdid} could not be read "
+                           f"to tell an absence from a blip: {e}") from e
+        raise SGDError(f"locus/{sgdid}/go_details: HTTP 404, but locus/{sgdid} answers, so the "
+                       "details route failed rather than reporting no annotations") from absent
     out = []
-    for x in api(f"locus/{sgdid}/go_details", expect=list):
+    for x in rows:
         if not isinstance(x, dict):
             raise SGDError(f"locus/{sgdid}/go_details: a row is {type(x).__name__}, not an object")
         # `or {}` is safe on each of these: a missing key, a null and an empty object all leave the
@@ -1124,21 +1163,39 @@ Dubious ORFs; the API has three annotations for it, all `ND`, and it spells its 
 
 `https://www.yeastgenome.org/backend/` is what the SGD website itself calls. It is not a published,
 versioned API, it is not documented, and it may move; the files are the stable surface and the citable
-one. **It is also the surface where a wrong gene can arrive looking right**, so `api()` refuses a reply
-that did not arrive from the URL it asked for, refuses a 200 whose body is `null`, `false` or `{}`, and
-leaves the question of *which* locus a well-formed document describes to `api_locus()` and `api_go()`,
-which assert it. Five measured facts about it, 2026-12-19:
+one. **It is also the surface where a wrong gene, or a gene wrongly declared missing, can arrive looking
+right**, so `api()` refuses a reply that did not arrive from the URL it asked for, refuses a 200 whose
+body is `null`, `false` or `{}`, reads a 404 as an absence only when its body is SGD's own answer for
+that route, and leaves the question of *which* locus a well-formed document describes to `api_locus()`
+and `api_go()`, which assert it. Five measured facts about it, 2026-12-19:
 
-- **404 and empty are different, and the API keeps them apart.** An unknown locus answers HTTP 404 with
-  the four-byte body `null` under `Content-Type: text/html`. A known locus with nothing to report answers
-  HTTP 200 with `[]` — `locus/S000028422/phenotype_details` does exactly that. `api()` raises
-  `Unresolved` on the 404 and returns the empty list, and never confuses the two.
-- **It intermittently fails.** Three requests answered HTTP 500 with
+- **404 and empty are different, and so are the two kinds of 404.** A known locus with nothing to report
+  answers HTTP 200 with `[]` — `locus/S000028422/phenotype_details` does exactly that, and `api()`
+  returns it. The 404 is the harder one, because **SGD serves 404 both for a locus it does not have and,
+  intermittently, for one it does**. The body is what separates them, and which body means absence
+  depends on the route:
+
+  | route | SGD's own "no such locus" answer | measured |
+  |---|---|---|
+  | `locus/<id>` | HTTP 404, body exactly `null` — four bytes, no newline, `Content-Type: text/html` | 10 of 10 absent identifiers |
+  | `locus/<id>/<detail>` | HTTP 404, body `404 Not Found\n\nThe resource could not be found.` plus five newlines, `Content-Type: text/plain` | 10 of 10 absent identifiers |
+
+  The second body is the web framework's own error page, and it is what a **transient** 404 carries on
+  the document route: `locus/S000002812` — RPB7, a locus that plainly exists — answered 404 with that
+  page once, while 5 of 5 `curl` requests, and urllib under four different `User-Agent` and `Accept`
+  combinations, returned 200. It is not a client or header problem, and 24 further requests here did not
+  reproduce it. So `api()` raises `Unresolved` **only** when the 404 body is SGD's own answer for that
+  route; every other 404 is a transient failure, retried three times like a 5xx and then raised as
+  `SGDError`. Note that the content type cannot carry this: `null` is served as `text/html`, so the
+  header says "page" for the one body that is really SGD's app-level answer.
+- **It intermittently fails, as a 500 and as a 404.** Three requests answered HTTP 500 with
   `Internal Server Error ... (generated by waitress)` — `locus/S000001855`, `locus/act1` and `locus/TAR1`
   — and each of the three returned 200 when the identical URL was retried, while 30 consecutive requests
-  to `locus/S000002299` all returned 200. The day's total request count was not recorded, so there is no
-  failure rate here; what is established is that a 500 happens and does not reproduce. So `api()` retries
-  a 5xx three times and then raises, and never reports one as an absence.
+  to `locus/S000002299` all returned 200. The 404 case above is the same fault wearing a worse status
+  code. Neither has a measured rate: the day's total request count was not recorded, and the 404 was
+  seen once and not reproduced in 24 further requests. What is established is that both happen and
+  neither reproduces on demand. So `api()` retries both three times and then raises, and never reports
+  either as an absence.
 - **The GAF and the API disagree on Dubious ORFs, by design.** Over twelve genes chosen to span the
   awkward cases, the API's `phenotype_details` count equalled the file's row count for all twelve, and
   its `go_details` count equalled the GAF's for eleven. The twelfth was the Dubious ORF S000028675 — 3 GO
@@ -1168,6 +1225,16 @@ has no such locus. On top of that, `api_locus()` asserts the document's own `sgd
 requested, or, for a name, that the document carries that name in one of its two spellings. The two
 guards are independent: the first refuses the redirect, the second refuses a server that answers the
 right URL with the wrong gene.
+
+**What the 404 body cannot settle, and who settles it.** On a `_details` route the framework error page
+is SGD's genuine absence answer, so there the body cannot separate a real absence from a transient 404 —
+the discriminator that works on the document route is unavailable on this one. `api_go()` carries that
+gap rather than leaving it: when the details route reports absence, it asks `locus/<id>`, which answers
+the two cases differently. If the document route answers, the details route failed and `api_go()` raises
+`SGDError`; if the document route reports absence too, the locus really is not there and the
+`Unresolved` stands. That second request happens only on the failure path, so the normal case costs
+nothing, and if the confirming request itself fails `api_go()` says so and raises — it never reports an
+absence it could not confirm.
 
 ## Moving to a new snapshot
 
@@ -1285,6 +1352,22 @@ EVIDENCE = re.compile(r"[A-Z]{2,4}")
 TAXON = re.compile(r"taxon:[0-9]+")
 DIGITS = re.compile(r"[0-9]{1,15}")                   # ASCII only: \d would match Arabic-Indic digits
 RELATION = re.compile(r"[|_ ]")                       # the three ways SGD joins words in a relation
+# SGD's API overloads HTTP 404: it is both "no such locus" and a transient failure on a locus that
+# exists. The body separates them, and it is route-dependent -- measured 2026-12-19 over 10 absent
+# identifiers per route. Keyed by the shape the route answers with, which is the same `expect` the
+# HTTP 200 check uses, so one value decides both.
+NO_SUCH_LOCUS = {
+    # locus/<id>: four bytes, no newline, served as text/html. Matched EXACTLY, because on this route
+    # the framework's own error page is what a transient 404 on a real locus carries, so anything but
+    # these four bytes has to fall through to the retry. b"null\n" and b'"null"' are therefore
+    # failures here too: neither is what SGD sends, and a loud retry costs less than a wrong absence.
+    dict: lambda body: body == b"null",
+    # locus/<id>/<detail>: the framework's status line, served as text/plain with five trailing
+    # newlines. Matched on the status line only -- on this route that page IS the absence answer, so a
+    # looser match cannot turn a failure into an absence, and a prefix survives the trailing
+    # whitespace and a framework version bump. api_go() carries what the body cannot: see its note.
+    list: lambda body: body.startswith(b"404 Not Found"),
+}
 
 
 class SGDError(Exception):
@@ -1746,14 +1829,16 @@ def go(s, sgdid):
 
 
 def api(path, attempts=ATTEMPTS, expect=None):
-    """One JSON document from SGD's /backend/ surface, or SGDError. 404 means SGD has no such locus
-    and is raised as Unresolved; a 5xx is the server failing and is retried, then raised -- never
-    returned as an empty answer. An empty list under HTTP 200 is SGD's answer and is returned.
+    """One JSON document from SGD's /backend/ surface, or SGDError. A 404 is raised as Unresolved
+    only when its body is SGD's own answer for that route (see NO_SUCH_LOCUS); every other 404 is the
+    server failing and is retried like a 5xx, then raised -- never returned as an empty answer. An
+    empty list under HTTP 200 is SGD's answer and is returned.
 
     `expect` names the shape the route answers with -- `list` for a `*_details` route, `dict` for a
-    locus document, taken from the path when it is not given. HTTP 200 carrying `null`, `false` or
-    `{}` is the server failing too: an empty list is the only empty SGD has. What this cannot check
-    is whether a well-formed document is the *right* locus; api_locus() and api_go() do that."""
+    locus document, taken from the path when it is not given, and it is also what picks the 404 body
+    to compare against. HTTP 200 carrying `null`, `false` or `{}` is the server failing too: an empty
+    list is the only empty SGD has. What this cannot check is whether a well-formed document is the
+    *right* locus; api_locus() and api_go() do that."""
     if not isinstance(attempts, int) or attempts < 1:
         raise ValueError(f"attempts must be a positive integer, not {attempts!r}")
     if expect is None:
@@ -1776,16 +1861,19 @@ def api(path, attempts=ATTEMPTS, expect=None):
                                    "false and {} are the server failing, not an empty answer")
                 return doc
         except urllib.error.HTTPError as e:
-            code, detail, came_from = e.code, e.read()[:120], e.url
+            code, body, came_from = e.code, e.read(8192), e.url
+            detail = body[:120]
             if came_from != url:
                 raise SGDError(f"{url}: HTTP {code} arrived from {came_from}, not the URL "
                                f"requested (body {detail!r}); a redirect that ends in an error "
                                "says nothing about this locus") from e
-            if code == 404:
-                raise Unresolved(f"{url}: HTTP 404, SGD has no such locus (body {detail!r})") from e
+            if code == 404 and NO_SUCH_LOCUS[expect](body):
+                raise Unresolved(f"{url}: HTTP 404 carrying SGD's own answer {detail!r}: SGD has no "
+                                 "such locus") from e
             if attempt == attempts:
-                raise SGDError(f"{url}: HTTP {code} on {attempts} attempts (body {detail!r}); "
-                               "the server failed, which is not an empty answer") from e
+                raise SGDError(f"{url}: HTTP {code} on {attempts} attempts (body {detail!r}); the "
+                               "server failed, which is not an empty answer -- a 404 whose body is "
+                               "not SGD's own for this route is a blip, not a missing gene") from e
         except (urllib.error.URLError, http.client.HTTPException, OSError) as e:
             if attempt == attempts:
                 raise SGDError(f"{url}: {type(e).__name__}: {e} on {attempts} attempts") from e
@@ -1821,11 +1909,29 @@ def api_go(sgdid):
     no prefix with the GAF's; `no_data` flags the ND evidence code. Use it for a Dubious ORF, whose
     rows the GAF omits entirely. Every row is checked to belong to the SGDID asked for, and the
     literal `PMID:None` SGD writes where there is no PubMed id -- 247 of 296 rows over six loci on
-    2026-12-19 -- is reported as no PubMed id rather than as a reference called None."""
+    2026-12-19 -- is reported as no PubMed id rather than as a reference called None.
+
+    A 404 on a `_details` route is the one case the body cannot settle: the framework page SGD serves
+    for a locus it does not have is also what a transient 404 would carry, and a transient 404 on a
+    real locus is measured behaviour. So an absence reported here is confirmed against the document
+    route, which answers the two cases differently -- if `locus/<id>` answers, the details route
+    failed and that is an SGDError, never an empty answer for a gene SGD has."""
     if not isinstance(sgdid, str) or not SGDID.fullmatch(sgdid):
         raise ValueError(f"not an SGDID: {sgdid!r}")
+    try:
+        rows = api(f"locus/{sgdid}/go_details", expect=list)
+    except Unresolved as absent:
+        try:
+            api_locus(sgdid)
+        except Unresolved:
+            raise absent from None                     # the locus really is not there
+        except SGDError as e:
+            raise SGDError(f"locus/{sgdid}/go_details: HTTP 404, and locus/{sgdid} could not be read "
+                           f"to tell an absence from a blip: {e}") from e
+        raise SGDError(f"locus/{sgdid}/go_details: HTTP 404, but locus/{sgdid} answers, so the "
+                       "details route failed rather than reporting no annotations") from absent
     out = []
-    for x in api(f"locus/{sgdid}/go_details", expect=list):
+    for x in rows:
         if not isinstance(x, dict):
             raise SGDError(f"locus/{sgdid}/go_details: a row is {type(x).__name__}, not an object")
         # `or {}` is safe on each of these: a missing key, a null and an empty object all leave the
@@ -2487,10 +2593,74 @@ ok(sgd.api_go("S000002299") == [{"sgdid": "S000002299", "symbol": "RPO21", "qual
 api_serve(b'[{"locus":{"link":"/locus/S000002299"},"go":{"go_id":"GO:0003677"},'
           b'"qualifier":null,"experiment":{"display_name":"IDA"}}]')
 raises(sgd.SGDError, lambda: sgd.api_go("S000002299"), "a go_details row with a null qualifier", "qualifier None")
+# SGD overloads HTTP 404: its own answer that it has no such locus, and a transient failure on a
+# locus that does exist. The body is what separates them, and which body means absence depends on
+# the route. FRAME is the framework error page, measured 2026-12-19 on an absent locus's _details
+# route -- and observed on a *real* locus's document route, which is the failure this guards.
+FRAME = b"404 Not Found\n\nThe resource could not be found.\n\n\n\n\n"
+RPB7 = b'{"sgdid":"S000002812","format_name":"YDR404C","display_name":"RPB7"}'
+def api_route(handler):
+    """Reply per URL, so a door that consults a second route can be watched doing it."""
+    def fake(req, timeout=None):
+        calls.append(req.full_url)
+        code, body = handler(req.full_url)
+        if code != 200:
+            raise urllib.error.HTTPError(req.full_url, code, "x", {}, io.BytesIO(body))
+        return Resp(body, {}, 200, req.full_url)
+    urllib.request.urlopen = fake
 calls.clear()
 api_serve(b"null", code=404)
-raises(sgd.Unresolved, lambda: sgd.api("locus/x"), "a 404 with a null body", "404")
-ok(len(calls) == 1, "a 404 is not retried")
+raises(sgd.Unresolved, lambda: sgd.api("locus/x"), "a 404 carrying SGD's own four-byte null", "404")
+ok(len(calls) == 1, "a 404 that is SGD's own answer is not retried")
+calls.clear()
+api_serve(FRAME, code=404)
+e = raises(sgd.SGDError, lambda: sgd.api("locus/x"),
+           "a 404 carrying the framework error page on a document route", "not SGD's own for this route")
+ok(not isinstance(e, sgd.Unresolved),
+   "and it is NOT Unresolved: a blip on a real locus must not read as a missing gene")
+ok(len(calls) == 3, "that 404 is retried three times, like a 5xx")
+calls.clear()
+def api_seq(replies):
+    def fake(req, timeout=None):
+        calls.append(req.full_url)
+        code, body = replies.pop(0)
+        if code != 200:
+            raise urllib.error.HTTPError(req.full_url, code, "x", {}, io.BytesIO(body))
+        return Resp(body, {}, 200, req.full_url)
+    urllib.request.urlopen = fake
+api_seq([(404, FRAME), (200, RPB7)])
+ok(sgd.api_locus("S000002812")["display_name"] == "RPB7" and len(calls) == 2,
+   "a transient 404 is re-requested, and the second attempt's answer is returned")
+for body, what in [(b"null\n", "SGD's null with a trailing newline"),
+                   (b'"null"', 'the JSON string "null" rather than JSON null')]:
+    calls.clear()
+    api_serve(body, code=404)
+    e = raises(sgd.SGDError, lambda: sgd.api("locus/x"),
+               f"a 404 carrying {what}", "not SGD's own for this route")
+    ok(not isinstance(e, sgd.Unresolved) and len(calls) == 3,
+       f"{what} is treated as a blip, not an absence: the match is exact by choice")
+calls.clear()
+api_serve(FRAME, code=404)
+raises(sgd.Unresolved, lambda: sgd.api("locus/x/go_details"),
+       "the same framework page on a _details route, where it IS SGD's absence answer", "no such locus")
+ok(len(calls) == 1, "and that one is not retried, because on that route it is the answer")
+calls.clear()
+api_serve(b"null", code=404)
+e = raises(sgd.SGDError, lambda: sgd.api("locus/x/go_details"),
+           "a null body on a _details route, which never answers that way", "not SGD's own for this route")
+ok(not isinstance(e, sgd.Unresolved), "and it is not read as an absence either")
+calls.clear()
+api_route(lambda u: (404, FRAME) if u.endswith("/go_details") else (200, RPB7))
+e = raises(sgd.SGDError, lambda: sgd.api_go("S000002812"),
+           "a _details 404 on a locus whose own document answers", "the details route failed")
+ok(not isinstance(e, sgd.Unresolved)
+   and any(u.endswith("/locus/S000002812") for u in calls) and len(calls) == 2,
+   "api_go asked the document route to settle what the body could not, and refused the absence")
+calls.clear()
+api_route(lambda u: (404, FRAME) if u.endswith("/go_details") else (404, b"null"))
+raises(sgd.Unresolved, lambda: sgd.api_go("S000099999"),
+       "a _details 404 on a locus the document route also denies", "no such locus")
+ok(len(calls) == 2, "api_go confirmed the absence against the document route before reporting it")
 calls.clear()
 api_serve(b"Internal Server Error", code=500)
 raises(sgd.SGDError, lambda: sgd.api("locus/x"), "a 500 on every attempt", "not an empty answer")
@@ -2601,10 +2771,10 @@ PYEOF
 python3 -I tryit.py
 ```
 
-Expect 211 `ok` lines ending in `all checks passed`. On 2026-12-19 a cold run took 125 seconds, most of
+Expect 227 `ok` lines ending in `all checks passed`. On 2026-12-19 a cold run took 125 seconds, most of
 it downloading; with the four files already cached it takes about 32, most of that waiting on SGD's API.
-The 181 assertion sites in the block were checked against 129 single-point mutations of the helper,
-applied one at a time, and every one of the 129 made the run fail. Some fail at a named assertion, some
+The 195 assertion sites in the block were checked against 139 single-point mutations of the helper,
+applied one at a time, and every one of the 139 made the run fail. Some fail at a named assertion, some
 by raising mid-run, which fails the run too. Where a mutation would be caught by a neighbouring guard
 rather than the one it aims at, the assertion checks the refusal's *text* as well as its type, so a
 refusal arriving from the wrong place still fails.
