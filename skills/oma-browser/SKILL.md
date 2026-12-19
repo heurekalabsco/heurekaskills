@@ -325,6 +325,16 @@ def get(path, params=None, base=API):
     raise last
 
 
+def _unpaged(h, what):
+    """These endpoints return a whole collection in one reply: /orthologs/, /isoforms/,
+    /group/{nr}/ and /hog/.../members/ all sent no Link header on 2026-12-19, the largest case
+    checked being a 6,341-member HOG at LUCA (3.2 MB). If one ever starts paginating, a client
+    that does not look would keep a first page and call it the answer — so look."""
+    if h.get("Link"):
+        raise OmaError(f"{what} now sends a Link header ({h['Link']}) — it has started "
+                       f"paginating and must be followed to the end before its rows are used")
+
+
 def _str(d, key, where):
     v = d.get(key)
     if not isinstance(v, str) or not v:
@@ -437,7 +447,8 @@ def main_isoform(ident):
             raise OmaError(f"{e['omaid']} is the main isoform yet sits in no group and no HOG; "
                            f"OMA's orthology answers for it would be empty for an unknown reason")
         return e
-    d, _ = get(f"/protein/{e['entry_nr']}/isoforms/")
+    d, h = get(f"/protein/{e['entry_nr']}/isoforms/")
+    _unpaged(h, f"/protein/{e['entry_nr']}/isoforms/")
     if not isinstance(d, list) or not d:
         raise OmaError(f"{e['omaid']} is not the main isoform and /isoforms/ returned "
                        f"{type(d).__name__} of {len(d) if isinstance(d, list) else '?'}")
@@ -459,9 +470,7 @@ def orthologs(ident):
     rel = release()["release"]
     e = main_isoform(ident)
     d, h = get(f"/protein/{e['entry_nr']}/orthologs/")
-    if h.get("Link"):
-        raise OmaError(f"/protein/{e['entry_nr']}/orthologs/ now sends a Link header "
-                       f"({h['Link']}) — it has started paginating and must be followed")
+    _unpaged(h, f"/protein/{e['entry_nr']}/orthologs/")
     if not isinstance(d, list):
         raise OmaError(f"orthologs reply is {type(d).__name__}, not a list")
     out = []
@@ -519,7 +528,8 @@ def oma_group(ident):
     e = main_isoform(ident)
     if not e["oma_group"]:
         raise OmaError(f"{e['omaid']} is in no OMA group (oma_group 0)")
-    d, _ = get(f"/group/{e['oma_group']}/")
+    d, h = get(f"/group/{e['oma_group']}/")
+    _unpaged(h, f"/group/{e['oma_group']}/")
     if not isinstance(d, dict):
         raise OmaError("group reply is not an object")
     nr = _int(d, "group_nr", "group")
@@ -558,7 +568,8 @@ def hog_members(ident, level=None):
     # A multi-word level is form-encoded to level=Homo+sapiens, which OMA accepts (checked
     # against level=Homo%20sapiens: both answered "Homo sapiens" with the same member).
     p = {"level": level} if level is not None else None
-    d, _ = get(f"/hog/{urllib.parse.quote(e['oma_hog_id'], safe='')}/members/", p)
+    d, h = get(f"/hog/{urllib.parse.quote(e['oma_hog_id'], safe='')}/members/", p)
+    _unpaged(h, f"/hog/{e['oma_hog_id']}/members/")
     if not isinstance(d, dict):
         raise OmaError("hog members reply is not an object")
     hog_id, lv = _str(d, "hog_id", "hog"), _str(d, "level", "hog")
@@ -834,9 +845,17 @@ Four things in that output are the point of the page:
   157 of them. `main_isoform()` resolves it through `/protein/{entry}/isoforms/` (24 isoforms
   for this gene, exactly one of them main) and every orthology call goes through it.
 
-`/protein/{id}/orthologs/` does **not** paginate and silently ignores `per_page`: asking for
-`?per_page=5` still returned all 157 rows. The helper raises if a `Link` header ever appears on
-it, rather than quietly returning a first page.
+**Which endpoints page, and which do not.** Only `/pairs/{a}/{b}/`, `/genome/` and `/hog/` sent a
+`Link` header on 2026-12-19. `/protein/{id}/orthologs/`, `/protein/{id}/isoforms/`,
+`/group/{nr}/` and `/hog/{id}/members/` sent none, and return the whole collection in one reply —
+the largest case checked being the root HOG of human beta-actin (`HOG:F1075516` at `LUCA`), which
+came back as **6,341 members across 847 species in a single 3.2 MB reply** with no `Link` header.
+`/orthologs/` also **silently ignores `per_page`**: `?per_page=5` still returned all 157 rows.
+
+Absence of a header today is not a promise, so the helper looks for one on **all four** of those
+endpoints and raises if it appears, rather than keeping a first page and calling it the
+collection. That is the same defence `pairs()` applies in reverse, and it is checked on each of
+the four separately in `Try it`.
 
 ## The HOG, read at a level you name
 
@@ -975,7 +994,10 @@ retained.
 > `https://omabrowser.org/All.May2026/oma-groups.orthoXML.xml.gz`, which is HTTP 404. The file
 > is `oma-groups.orthoXML.gz`. `zenodo_file()` reads the record's file manifest first and
 > raises `NotFound` naming the record, the version and what the record does hold, so a vanished
-> or renamed pinned object fails loudly instead of being retried into silence.
+> or renamed pinned object fails loudly instead of being retried into silence. `Try it` checks
+> that **both ways** in one pass: the real name must resolve from record 23757651 with a size and
+> an md5, and only then is the wrong name required to raise — otherwise "the wrong name is
+> refused" would also be satisfied by a record the helper could not read at all.
 
 `species_file()` is the smallest useful case and the one every licence question runs through:
 it reads the manifest, downloads `oma-species.txt`, checks the bytes against the manifest's size
@@ -1097,8 +1119,8 @@ download.
 **Data:** the live OMA REST API (`omabrowser.org/api`, release All.May2026, no key) and
 `oma-species.txt` (415,680 bytes) from Zenodo record 23757651, version All.May2026.2 — both
 CC BY 4.0, both open to anyone. **Run:** the block writes the helper and its checks into a fresh
-directory and runs them; it needs network access and took **100 seconds** end to end on
-2026-12-19, most of that the 32-page `HUMAN`/`YEAST` walk. It makes about 70 requests and
+directory and runs them; it needs network access and took **98 and 100 seconds** end to end on
+two runs on 2026-12-19, most of that the 32-page `HUMAN`/`YEAST` walk. It makes about 70 requests and
 downloads 406 KB. The 112 stubbed checks run first and need no network at all.
 
 **Expect.** The stubbed part runs first and needs no network. It injects, one at a time, every
@@ -1119,7 +1141,10 @@ The live part checks invariants and dated observations separately.
   and every member sits inside it. `oma-species.txt` matches the md5 Zenodo publishes for it.
   Exactly one isoform of a gene is the main one. The relation type and the number of hits agree.
   An `m:1` pair is `1:n` from the other side, with more than one partner there. A malformed
-  taxonomic level and a malformed `orthologs()` result are both refused before any request.
+  taxonomic level and a malformed `orthologs()` result are both refused before any request. A
+  `Link` header appearing on any of the four endpoints that do not paginate raises on each of
+  them. The pinned-object check is two-sided — the real file name resolves from the record and
+  the wrong one raises, in the same pass.
 - **Observed values on 2026-12-19, release All.May2026** — these move when OMA rebuilds, so a
   mismatch is drift to investigate, not a bug. P04637 → HUMAN31534, 393 aa, OMA group 1458663,
   HOG `HOG:F0782425.2c.7a`; 157 orthologues across 143 species, 130 typed `1:1` and 27 `1:n`;
@@ -1276,6 +1301,16 @@ def get(path, params=None, base=API):
     raise last
 
 
+def _unpaged(h, what):
+    """These endpoints return a whole collection in one reply: /orthologs/, /isoforms/,
+    /group/{nr}/ and /hog/.../members/ all sent no Link header on 2026-12-19, the largest case
+    checked being a 6,341-member HOG at LUCA (3.2 MB). If one ever starts paginating, a client
+    that does not look would keep a first page and call it the answer — so look."""
+    if h.get("Link"):
+        raise OmaError(f"{what} now sends a Link header ({h['Link']}) — it has started "
+                       f"paginating and must be followed to the end before its rows are used")
+
+
 def _str(d, key, where):
     v = d.get(key)
     if not isinstance(v, str) or not v:
@@ -1388,7 +1423,8 @@ def main_isoform(ident):
             raise OmaError(f"{e['omaid']} is the main isoform yet sits in no group and no HOG; "
                            f"OMA's orthology answers for it would be empty for an unknown reason")
         return e
-    d, _ = get(f"/protein/{e['entry_nr']}/isoforms/")
+    d, h = get(f"/protein/{e['entry_nr']}/isoforms/")
+    _unpaged(h, f"/protein/{e['entry_nr']}/isoforms/")
     if not isinstance(d, list) or not d:
         raise OmaError(f"{e['omaid']} is not the main isoform and /isoforms/ returned "
                        f"{type(d).__name__} of {len(d) if isinstance(d, list) else '?'}")
@@ -1410,9 +1446,7 @@ def orthologs(ident):
     rel = release()["release"]
     e = main_isoform(ident)
     d, h = get(f"/protein/{e['entry_nr']}/orthologs/")
-    if h.get("Link"):
-        raise OmaError(f"/protein/{e['entry_nr']}/orthologs/ now sends a Link header "
-                       f"({h['Link']}) — it has started paginating and must be followed")
+    _unpaged(h, f"/protein/{e['entry_nr']}/orthologs/")
     if not isinstance(d, list):
         raise OmaError(f"orthologs reply is {type(d).__name__}, not a list")
     out = []
@@ -1470,7 +1504,8 @@ def oma_group(ident):
     e = main_isoform(ident)
     if not e["oma_group"]:
         raise OmaError(f"{e['omaid']} is in no OMA group (oma_group 0)")
-    d, _ = get(f"/group/{e['oma_group']}/")
+    d, h = get(f"/group/{e['oma_group']}/")
+    _unpaged(h, f"/group/{e['oma_group']}/")
     if not isinstance(d, dict):
         raise OmaError("group reply is not an object")
     nr = _int(d, "group_nr", "group")
@@ -1509,7 +1544,8 @@ def hog_members(ident, level=None):
     # A multi-word level is form-encoded to level=Homo+sapiens, which OMA accepts (checked
     # against level=Homo%20sapiens: both answered "Homo sapiens" with the same member).
     p = {"level": level} if level is not None else None
-    d, _ = get(f"/hog/{urllib.parse.quote(e['oma_hog_id'], safe='')}/members/", p)
+    d, h = get(f"/hog/{urllib.parse.quote(e['oma_hog_id'], safe='')}/members/", p)
+    _unpaged(h, f"/hog/{e['oma_hog_id']}/members/")
     if not isinstance(d, dict):
         raise OmaError("hog members reply is not an object")
     hog_id, lv = _str(d, "hog_id", "hog"), _str(d, "level", "hog")
@@ -2070,9 +2106,22 @@ def _absence():
     raises(oma.OmaError, oma.orthologs, "P04637", text="no group and no HOG")
     ok("a main isoform in neither a group nor a HOG raises rather than answering empty")
     # the orthologs endpoint is unpaginated today; if that changes, say so rather than truncate
-    use(Resp(VER), Resp(entry()), Resp([orth()], extra=link(next="https://omabrowser.org/x")))
-    raises(oma.OmaError, oma.orthologs, "P04637", text="started paginating")
-    ok("a Link header appearing on /orthologs/ raises instead of silently truncating")
+    L = {"extra": link(next="https://omabrowser.org/x")}
+    use(Resp(VER), Resp(entry()), Resp([orth()], **L))
+    raises(oma.OmaError, oma.orthologs, "P04637", text="/orthologs/ now sends a Link header")
+    iso2 = entry(omaid="HUMAN31536", nr=24438218, main=False, group=0, hog="")
+    use(Resp(VER), Resp(iso2), Resp([entry(seq=False)], **L))
+    raises(oma.OmaError, oma.orthologs, "ENSP00000269305", text="/isoforms/ now sends a Link header")
+    grp0 = {"group_nr": 1458663, "members": [entry(seq=False)]}
+    use(Resp(entry()), Resp(grp0, **L))
+    raises(oma.OmaError, oma.oma_group, "P04637", text="/group/1458663/ now sends a Link header")
+    use(Resp(entry()), Resp({"hog_id": "HOG:F0782425.2c.7a", "level": "Primates",
+                             "members": [entry(seq=False)]}, **L))
+    raises(oma.OmaError, oma.hog_members, "P04637",
+           text="HOG:F0782425.2c.7a/members/ now sends a Link header")
+    ok("a Link header appearing on /orthologs/, /isoforms/, /group/ or /hog/.../members/ raises "
+       "on each of them — none of those four paginates today, and a first page must never pass "
+       "for the whole collection if one starts")
 
 
 def _shapes():
@@ -2508,10 +2557,18 @@ def live():
            "and NCBI 431 genomes")
     finally:
         shutil.rmtree(d)
-    raises(oma.NotFound, oma.zenodo_file, oma.SPECIES_RECORD, "oma-groups.orthoXML.xml.gz",
-           text="carries 0 files")
-    ok("oma-groups.orthoXML.xml.gz, the name in OMA's own page metadata, is not in the record — "
-       "the file is oma-groups.orthoXML.gz, and the pinned-object check says so")
+    # Positive control first: the real name must RESOLVE from the same record in the same call,
+    # or "the wrong name raises" would also be satisfied by a record this helper cannot read.
+    real = oma.zenodo_file(oma.SPECIES_RECORD, "oma-groups.orthoXML.gz")
+    need(real["size"] > 10**8 and len(real["md5"]) == 32 and real["version"] == "All.May2026.2",
+         f"the real HOG file did not resolve: {real}")
+    e2 = raises(oma.NotFound, oma.zenodo_file, oma.SPECIES_RECORD, "oma-groups.orthoXML.xml.gz",
+                text="carries 0 files")
+    need("of 26" in str(e2), f"the refusal does not say the record was read whole: {e2}")
+    ok(f"the pinned-object check is two-sided — oma-groups.orthoXML.gz resolves from record "
+       f"{oma.SPECIES_RECORD} at {real['size']} bytes, md5 {real['md5'][:12]}…, while "
+       f"oma-groups.orthoXML.xml.gz (the name in OMA's own page metadata) is absent from the "
+       f"same 26-file record and raises NotFound")
 
 
 if __name__ == "__main__":
