@@ -1314,6 +1314,11 @@ ambiguous strings. A mismatch means the file changed under its pin, which would 
 version-stamped and expected to drift are the live checks — the API's answers, the 280 archived GAF
 files, the 1,383 keys under that prefix, and the 129 archived features files.
 
+**If a live API check fails, read the message before you read the skill.** SGD's `/backend/` surface
+intermittently answers a locus that exists with a 500 or a 404, and `api()` retries three times before
+raising. A failure that survives three attempts says the server was down for all three, not that the
+gene is missing — the one thing this block will never print is an absence it did not confirm.
+
 ```bash
 COLD=$(mktemp -d) || exit 1; cd "$COLD" || exit 1
 cat > sgd.py <<'PYEOF'
