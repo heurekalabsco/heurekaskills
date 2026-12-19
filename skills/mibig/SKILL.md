@@ -530,10 +530,11 @@ way to report something false. Counts over all 3,234 entries in 5.0:
 | `quality` | questionable 2,926, high 235, low 42, medium 31 | how far MIBiG's curation has got, **not** a verdict on the science. `questionable` is what 90% of entries carry and mostly marks annotation that predates the current standard |
 | `completeness` | unknown 2,272, complete 883, partial 79 | whether the recorded locus spans the whole pathway. Treating a `partial` or `unknown` cluster as a complete pathway is a scientific error, not a formatting one |
 
-Retired entries say why: the 378 carry `retirement_reasons`, led by `validation failed` (113),
-`Missing gene annotations` (47), `Missing compound name` (27) and `Entry is spread over
-multiple contigs` (19). Twenty-seven entries record no compound at all, and every one of them
-is retired — so for an active entry, an empty product list does not occur in 5.0.
+Retired entries say why: the 378 carry 382 `retirement_reasons` lines over 134 distinct
+reasons, led by `validation failed` (113), `Missing gene annotations` (47), `Missing compound
+name` (27) and `Entry is spread over multiple contigs` (19). Twenty-seven entries record no
+compound at all, and every one of them is retired — so for an active entry, an empty product
+list does not occur in 5.0.
 
 A retirement is often a redirect rather than a dead end. 92 entries carry `see_also`, 89 of
 them retired, and for a duplicate it names the surviving entry: `BGC0000061` is retired as
@@ -581,10 +582,13 @@ entry and assert no experiment at all. In the other direction, one active entry 
 `BGC0002816` — records `Knock-out studies` on its locus plus NMR and MS/MS on its compound,
 and carries no citation anywhere: no `references` on the locus evidence, empty `references`
 on both compound evidence records, and no `legacy_references` key. Three methods asserted
-with nothing to check them against. The compound side is separately evidenced: 3,594
-`compounds[].evidence` records name how the structure was established — NMR 1,689, mass
-spectrometry 1,033, MS/MS 418, chemical derivatisation 108, X-ray 59, total synthesis 50 —
-which is evidence about the molecule, not about which genes make it.
+with nothing to check them against.
+
+The compound side is separately evidenced, and that evidence is about the molecule rather than
+about which genes make it. All 3,594 `compounds[].evidence` records, by method: NMR 1,689,
+mass spectrometry 1,033, MS/MS 418, `Other` 199, chemical derivatisation 108, X-ray
+crystallography 59, total synthesis 50, and 38 reading `Experimental values match with
+authentic standard`.
 
 ```python
 import collections, json, mibig as M
