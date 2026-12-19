@@ -2660,14 +2660,30 @@ mkdir -p Data/dbgap/terms
 # host and an explicit :443 although the origin is identical — the same false alarm the
 # Python blocks had, and it is just as wrong here.
 same_origin() {                       # same_origin <url> <expected-host>
-  local u=${1%%\?*} scheme host
+  local u=${1%%\?*} scheme authority host port
   scheme=$(printf '%s' "$u" | sed -E 's#^([A-Za-z]+)://.*#\1#' | tr 'A-Z' 'a-z')
-  host=$(printf '%s' "$u" | sed -E 's#^[A-Za-z]+://##; s#/.*$##' | tr 'A-Z' 'a-z')
+  authority=$(printf '%s' "$u" | sed -E 's#^[A-Za-z]+://##; s#/.*$##' | tr 'A-Z' 'a-z')
+  case "$authority" in *@*) return 1 ;; esac   # userinfo is never ours
+  # Split host from port BEFORE touching the trailing dot. Stripping it from the whole
+  # authority never sees the dot in `host.:443`, so that spelling — which curl keeps in
+  # url_effective, and which the Python rule accepts — was refused here as foreign.
+  host=${authority%%:*}
+  port=${authority#"$host"}; port=${port#:}
   host=${host%.}                      # a trailing dot names the same host
-  case "$host" in *@*) return 1 ;; esac   # userinfo is never ours
   [ "$scheme" = https ] || return 1
-  case "$host" in "$2" | "$2":443) return 0 ;; *) return 1 ;; esac
+  [ "$host" = "$2" ] || return 1
+  case "$port" in "" | 443) return 0 ;; *) return 1 ;; esac
 }
+
+# Controls for the rule itself. There are two implementations of one rule, in two languages,
+# and the only way that stays one rule is if each side checks the spellings the other accepts.
+# `HOST.:443` is the spelling they disagreed on.
+if ! same_origin 'https://DBGAP.NCBI.NLM.NIH.GOV.:443/aa/wga.cgi' dbgap.ncbi.nlm.nih.gov; then
+  echo 'same_origin refuses a legitimate origin spelled HOST.:443' >&2; exit 1
+fi
+if same_origin 'https://dbgap.ncbi.nlm.nih.gov.evil.example/aa' dbgap.ncbi.nlm.nih.gov; then
+  echo 'same_origin accepts a host that merely starts with ours' >&2; exit 1
+fi
 
 # The Data Use Certification — the actual contract — is public before you apply. When a study
 # has no DUC the server answers HTTP 200 anyway, with a 10 KB HTML page reading "Cannot find
@@ -3212,6 +3228,13 @@ assert set(ftp401) != set(cons401), "and they must disagree about consent"
 # directory's index, so zero var_reports is a fact about the study. The stylesheet count is
 # reported, not asserted: an index with no stylesheets at all is still a real empty index.
 assert reports == [], ("phs000215 publishes no var_report", reports)
+# The bash blocks carry the same origin rule written in another language, so each side checks
+# the spellings the other accepts — otherwise "one rule" is two rules that happen to agree.
+# These two are controls on the rule, not observations about dbGaP.
+assert within("https://DBGAP-API.NCBI.NLM.NIH.GOV.:443/fhir/x1?x", FHIR_ROOT), \
+    "a trailing dot with an explicit port is the same origin"
+assert not within("https://dbgap-api.ncbi.nlm.nih.gov.evil.example/fhir/x1", FHIR_ROOT), \
+    "a host that merely starts with ours is not the same origin"
 # 4d asserts a sum, so it must have rows to sum: `0 == 0 < 4718` satisfies the chain while
 # proving nothing. Require the per-group rows to exist and to be non-empty first.
 assert grp313 and all(n > 0 for n in grp313.values()), ("no non-empty .cN rows parsed", grp313)
