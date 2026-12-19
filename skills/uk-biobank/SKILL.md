@@ -13,7 +13,7 @@ datasets: ['https://biobank.ndph.ox.ac.uk/showcase/scdown.cgi?fmt=txt&id=1']
 allowed-tools: Read, Write, Edit, Bash
 verified:
   date: 2026-12-19
-  against: Showcase schema 1 max version 2025-09-20, 11,821 fields, 4,164,390 bytes, sha256 2d7b5f39…10210cc6, byte-identical on the primary, the crystal mirror and the /ukb path / schema 3 410 rows cp1252, schema 9 12 rows, schema 2 858, schema 13 362, coding 143 2,923 / verification run spans 2026-12-18 and 2026-12-19 and the catalogue did not change between them; dates in the body say which day each measurement was taken / all 7 fenced blocks re-run end to end against the live Showcase 2026-12-19, every recorded output byte-identical, Try it writes nothing / slot counts reported as DECLARED throughout, including inside shape — all five category-1839 fields declare Defined (4) and populate three instances, 30904 and 30069 are marked restricted, and no open source says an unpopulated declared slot is emitted, so the delivered width is unpublished and 15 and 20 are both candidates / categories 2000 and 2002-2005 against label.cgi — only 2000 lists nothing, the others list 11/22/8/10 / Olink headcount cross-checked against the UKB-PPP QC companion doc, 54,054 individuals / label.cgi listing == live ids on all 22 categories holding a retired field, field.cgi scrape a superset on all 22 / MUTATION COVERAGE — 38 of 38 assertions in Try it fire under at least one mutation and hold under 11 benign changes; 32 of 32 SystemExit guards in the other four blocks fire under an injected body; three assertions that could not fire were deleted across rounds rather than counted / truncation measured both ways — a cut connection raises IncompleteRead, chunked or not, but a properly terminated short answer does not, and this host sends no Content-Length, so each loader carries a row-count floor counted on rows that begin with an id, and the page states what the floor and the manifest digests cannot establish / access and fees pages answer HTTP 403 to automated clients and were read via the Internet Archive — apply-for-access snapshot 2026-11-19 page stamp 18 November 2026, fees snapshot 2026-12-09 page stamp 26 November 2026 with all ten money figures verbatim and the covers column a paraphrase; AMS read live 2026-12-18, still closed / Python 3.13.18 standard library only / curl 8.5.0
+  against: Showcase schema 1 max version 2025-09-20, 11,821 fields, 4,164,390 bytes, sha256 2d7b5f39…10210cc6, byte-identical on the primary, the crystal mirror and the /ukb path / schema 3 410 rows cp1252, schema 9 12 rows, schema 2 858, schema 13 362, coding 143 2,923 / verification run spans 2026-12-18 and 2026-12-19 and the catalogue did not change between them; dates in the body say which day each measurement was taken / all 7 fenced blocks re-run end to end against the live Showcase 2026-12-19, every recorded output byte-identical, Try it writes nothing / slot counts reported as DECLARED throughout, including inside shape — all five category-1839 fields declare Defined (4) and populate three instances, 30904 and 30069 are marked restricted, and no open source says an unpopulated declared slot is emitted, so the delivered width is unpublished and 15 and 20 are both candidates / categories 2000 and 2002-2005 against label.cgi — only 2000 lists nothing, the others list 11/22/8/10 / Olink headcount cross-checked against the UKB-PPP QC companion doc, 54,054 individuals / label.cgi listing == live ids on all 22 categories holding a retired field, field.cgi scrape a superset on all 22 / MUTATION COVERAGE — 39 of 39 assertions in Try it fire under at least one mutation and hold under 11 benign changes; 36 of 36 SystemExit guards in the other four blocks fire under an injected body; two redundant assertions were deleted across rounds, each still enforced by a stronger one that remains / truncation measured both ways — a cut connection raises IncompleteRead, chunked or not, but a properly terminated short answer does not, and this host sends no Content-Length, so each loader carries a row-count floor counted on rows that carry an id — whitespace-only lines parse as rows and cleared an earlier floor, so every loader now rejects a row whose key column is not an id — and the page states what the floor and the manifest digests cannot establish / access and fees pages answer HTTP 403 to automated clients and were read via the Internet Archive — apply-for-access snapshot 2026-11-19 page stamp 18 November 2026, fees snapshot 2026-12-09 page stamp 26 November 2026 with all ten money figures verbatim and the covers column a paraphrase; AMS read live 2026-12-18, still closed / Python 3.13.18 standard library only / curl 8.5.0
   executed: 7
   unverified: 0
 ---
@@ -86,7 +86,11 @@ fetch() {                                     # $1 = url, $2 = destination
   # Count lines that START WITH A FIELD ID, not all lines: `grep -c ''` counts blank ones
   # too, so a short body padded with newlines cleared a line-count floor and reached `mv`.
   # This also matches what the Python loaders see, since csv skips blank rows.
-  rows=$(grep -c '^[0-9]' "$tmp")
+  # `|| true`: grep -c prints 0 and EXITS 1 when nothing matches, which under `set -e`
+  # killed the script at the assignment — a zero-row body failed silently, with no
+  # diagnostic and no .part cleanup. Trading a diagnosed failure for a silent one is the
+  # one direction this block must never move in.
+  rows=$(grep -c '^[0-9]' "$tmp" || true)
   if [ "$rows" -lt 10000 ]; then
     echo "FAIL: $1 returned $rows data rows, under the 10000 floor — a short answer" >&2
     rm -f "$tmp"; return 1
@@ -151,7 +155,11 @@ So every loader below also carries a **row-count floor**, which is the only chec
 comes from outside the body. Be clear about what it buys, because it is less than it looks:
 
 - It catches a short answer that drops a useful fraction of the table, and nothing else. A
-  short answer that clears the floor is not detectable here.
+  short answer that clears the floor is not detectable *from the count*. What does catch one
+  is checking a fact you expect the table to contain: a 10,000-row prefix of schema 1 clears
+  the floor exactly and then fails `## Try it` on the orphan category, because the embargoed
+  field ids live near the end of the file. That is the argument for asserting specific
+  contents rather than a size alone.
 - **It cannot tell a truncation from a real shrinkage.** A table that legitimately fell below
   the floor would be reported as a short answer. That is the trade — the catalogue has only
   grown in this skill's records, so a floor well under the current count costs nothing — but
@@ -296,9 +304,17 @@ def load(sid, encoding, key):
         raise SystemExit(f"schema {sid}: no {key!r} column; got {list(rows[0])[:4]}")
     if any(v is None for v in rows[-1].values()):
         raise SystemExit(f"schema {sid}: last row is short of columns — truncated download")
+    # Every row must carry an id. csv keeps a whitespace-only line as a row whose key is
+    # blank, so such a body cleared a row-count floor while answering nothing — the same
+    # failure the floor exists to stop, through padding the floor cannot see. Every key
+    # column in schemas 1, 3 and 9 is all-digits on the live files.
+    blank = next((r for r in rows if not (r[key] or "").strip().isdigit()), None)
+    if blank is not None:
+        raise SystemExit(f"schema {sid}: a row's {key} is {blank[key]!r}, not an id — "
+                         "the body is padded or malformed, not a smaller table")
     if len(rows) < FLOOR.get(str(sid), 1):
         raise SystemExit(f"schema {sid}: {len(rows):,} rows, under the {FLOOR[str(sid)]:,} "
-                         "floor — a short answer from the server, not a small table")
+                         "floor — too short to be this table; see the floor note above")
     return rows
 
 fields = load(1, "utf-8", "field_id")       # data-field properties
@@ -576,9 +592,12 @@ def check(raw, what, encoding, key, floor):
         raise SystemExit(f"{what}: no {key!r} column; got {list(rows[0])[:4]}")
     if any(v is None for v in rows[-1].values()):
         raise SystemExit(f"{what}: last row is short of columns — the download was truncated")
+    blank = next((r for r in rows if not (r[key] or "").strip().isdigit()), None)
+    if blank is not None:                      # a whitespace-only line parses as a row
+        raise SystemExit(f"{what}: a row's {key} is {blank[key]!r}, not an id — padded body")
     if len(rows) < floor:
-        raise SystemExit(f"{what}: {len(rows):,} rows, under the {floor:,} floor — a short "
-                         "answer from the server, not a small table")
+        raise SystemExit(f"{what}: {len(rows):,} rows, under the {floor:,} floor — too short "
+                         "for this table; see the floor note above")
     return rows
 
 fields = {f["field_id"]: f for f in load(1, "utf-8", "field_id")}
@@ -610,8 +629,13 @@ def shape(field_id):
         print(f"  instance {f['instance_id']} means: {inst.get(f['instance_id'], '?')[:96]}")
     # -1 is the sentinel for "not published". 0 is a published count of zero, and the two
     # must not print the same way: one is an absent fact, the other is a fact.
+    # Both columns carry -1 on the same rows, so both have to be labelled, not just the
+    # one. Printing `item_count -1` beside "count not published" leaks the sentinel as a
+    # number from the same function that just named it.
     if n < 0:
-        print(f"  participants {n} (-1 sentinel: count not published)  item_count {items}")
+        print(f"  participants {n} (-1 sentinel)  item_count "
+              f"{items if items >= 0 else str(items) + ' (-1 sentinel)'}  "
+              "— neither is published")
     elif n == 0:
         print(f"  participants 0 (published, and really zero)  item_count {items:,}")
     else:
@@ -667,8 +691,9 @@ repeated at a second visit for a minority — 488,513 people, 507,961 values, so
 259 ICD-10 codes per person, 16 on average. `40000` is a *variable* instance, where the
 index is a registry report. `30069` declares 1,664 slots against 19,074 populated items over
 1,124 participants — and because it is `item_type 20` those slots are **files** to move,
-which is the budget that bites; the dataset itself gets a column saying the field is
-available, not the images. `30900` declares 4 slots of *record-inventory count*, which is
+which is the budget that bites. The dataset gets *something* saying the field is available
+rather than the images themselves — the guide says "there will be a column for it" without
+saying whether that is one column or one per slot, so this page does not put a number on it. `30900` declares 4 slots of *record-inventory count*, which is
 data that does arrive, next to a Data Portal table of 142,000,000+ rows that does not —
 and three of its four declared instances are populated, which is why the output says
 declared and not delivered. `23651` is the reason the zero case is printed separately: its
@@ -714,7 +739,7 @@ ids that do not exist**, so status code is not a validity test — validate agai
 catalogue you already downloaded.
 
 ```python
-import csv, io, urllib.request
+import csv, io, re, urllib.request
 
 SHOWCASE = "https://biobank.ndph.ox.ac.uk/showcase"
 
@@ -736,13 +761,20 @@ if not rows or "field_id" not in rows[0]:
     raise SystemExit(f"schema 1: not the field catalogue; got {list(rows[0])[:4] if rows else 'no rows'}")
 if any(v is None for v in rows[-1].values()):
     raise SystemExit("schema 1: last row is short of columns — truncated download")
+# A whitespace-only line is not a blank line: csv keeps it as a row whose field_id is
+# blank. Such rows counted toward the floor below, and this lookup then exited 0 reporting
+# fields that exist as absent — the exact defect the floor was added to stop.
+blank = next((r for r in rows if not (r["field_id"] or "").strip().isdigit()), None)
+if blank is not None:
+    raise SystemExit(f"schema 1: a row's field_id is {blank['field_id']!r}, not an id — "
+                     "the body is padded or malformed, not a smaller catalogue")
 # The floor matters most here. A server that answers 200 with the header and the first few
 # thousand rows passes every check above, and this lookup would then report a field that
 # exists as absent — the download failure wearing the answer's clothes. 11,821 rows on
 # 2026-12-18; the floor is well under any count this skill has seen.
 if len(rows) < 10_000:
-    raise SystemExit(f"schema 1: {len(rows):,} rows, under the 10,000 floor — a short "
-                     "answer from the server, not a small catalogue")
+    raise SystemExit(f"schema 1: {len(rows):,} rows, under the 10,000 floor — too short "
+                     "for this catalogue; see the floor note above")
 known = {f["field_id"]: f["title"] for f in rows}
 
 def resolve(field_id):
@@ -765,11 +797,15 @@ for fid, expect in [("23400", False), ("99999999", True)]:
         "utf-8", "replace")
     if "Data-Field" not in body and "Field is not in database" not in body:
         raise SystemExit(f"field.cgi?id={fid}: not a field page — a failed fetch, not an answer")
-    # And the page for the field we asked for. A complete page for a DIFFERENT field also
-    # has a marker and a closing tag, so without this the probe reports the wrong field's
-    # answer under this field's heading.
-    if "Field is not in database" not in body and f"Data-Field {fid}" not in body:
-        raise SystemExit(f"field.cgi?id={fid}: page does not name Data-Field {fid} — wrong page")
+    # And the page for the field we asked for, read from the title the server echoes.
+    # Searching the whole body for "Data-Field <id>" accepted a complete page for a
+    # DIFFERENT field once that string appeared anywhere in its prose, and skipping the
+    # check on missing-field pages accepted one naming a different id altogether. Both
+    # page types carry the requested id in <title>, so that is where to read it.
+    titled = re.search(r"<title>[^<]*Data-Field\s+(\d+)\s*</title>", body)
+    if titled is None or titled.group(1) != fid:
+        raise SystemExit(f"field.cgi?id={fid}: title names "
+                         f"{titled.group(1) if titled else 'no field'} — wrong page")
     # And a complete one. A half-delivered page for a real field also lacks the marker, so
     # the probe would report the right answer for the wrong reason.
     if not body.rstrip().endswith("</html>"):
@@ -920,14 +956,16 @@ fi
 # A header-only body passes both checks above and then makes every gene look absent from
 # the panel — a download failure answering the question. 2,923 assay rows on 2026-12-18.
 # Rows that start with a coding id, so newline padding cannot clear the floor.
-assays=$(grep -c '^[0-9]' olink_assays.tsv.part)
+assays=$(grep -c '^[0-9]' olink_assays.tsv.part || true)   # || true: see the schema block
 if [ "$assays" -lt 2000 ]; then
   echo "FAIL: coding 143 returned $assays rows, under the 2000 floor — a short answer" >&2
   rm -f olink_assays.tsv.part; exit 1
 fi
 mv olink_assays.tsv.part olink_assays.tsv
 
-grep -c '' olink_assays.tsv       # not wc -l: codown.cgi output has no trailing newline
+# Rows, not lines. `wc -l` undercounts by one because codown.cgi sends no trailing
+# newline, and `grep -c ''` overcounts by any blank line the body happens to carry.
+grep -c '^[0-9]' olink_assays.tsv
 head -3 olink_assays.tsv
 # A gene symbol that is not on the panel is an answer, not a failure — say which it is,
 # so a zero-match search can never be mistaken for a download that went wrong.
@@ -935,10 +973,10 @@ grep -E "^[0-9]+\s(GDF15|LEP|IL6|APOE);" olink_assays.tsv \
   || echo "none of those gene symbols appears in coding 143 (the file itself parsed)"
 ```
 
-Printed 2026-12-19 — 2,924 lines, so 2,923 rows, one per protein:
+Printed 2026-12-19 — 2,923 rows, one per protein:
 
 ```
-2924
+2923
 coding	meaning
 1	A1BG;Alpha-1B-glycoprotein
 2	AAMDC;Mth938 domain-containing protein
@@ -1044,9 +1082,12 @@ def fetch(url, dest, encoding, key, floor):
         raise SystemExit(f"{url}: no {key!r} column; got {list(rows[0])[:4]}")
     if any(v is None for v in rows[-1].values()):
         raise SystemExit(f"{url}: last row is short of columns — truncated download")
+    blank = next((r for r in rows if not (r[key] or "").strip().isdigit()), None)
+    if blank is not None:                      # a whitespace-only line parses as a row
+        raise SystemExit(f"{url}: a row's {key} is {blank[key]!r}, not an id — padded body")
     if len(rows) < floor:
-        raise SystemExit(f"{url}: {len(rows):,} rows, under the {floor:,} floor — a short "
-                         "answer from the server, not a small table")
+        raise SystemExit(f"{url}: {len(rows):,} rows, under the {floor:,} floor — too short "
+                         "for this table; see the floor note above")
     manifest["downloads"].append({"url": url, "path": dest, "bytes": len(raw),
                                   "sha256": hashlib.sha256(raw).hexdigest(),
                                   "encoding": encoding})
@@ -1076,18 +1117,21 @@ for f in fields:
     n_inst = (hi - lo + 1) if f["instanced"] != "0" else 1
     alo, ahi = int(f["array_min"]), int(f["array_max"])
     n_arr = (ahi - alo + 1) if f["arrayed"] == "1" else 1
-    n = int(f["num_participants"])
+    n, items = int(f["num_participants"]), int(f["item_count"])
+    sentinel = n < 0 or items < 0
     rows.append({
         "field_id": f["field_id"],
         "title": f["title"],
         "category_id": f["main_category"],
         "category": cname,
-        "num_participants": "" if n < 0 else n,   # -1 means "not published", not zero
-        "n_is_sentinel": n < 0,
-        # item_count carries -1 on exactly the same rows, so blank it the same way. Left
-        # raw, this column shipped a -1 that anything summing the CSV would subtract —
-        # the same defect as reading the sentinel as a count, one step downstream.
-        "item_count": "" if int(f["item_count"]) < 0 else int(f["item_count"]),
+        # ONE condition for both columns. They carry -1 on the same 270 rows today, but
+        # writing that as two separate tests made the agreement a coincidence the CSV
+        # relied on: a published zero in one and a sentinel in the other produced a
+        # populated item_count on a row flagged n_is_sentinel. Either column being a
+        # sentinel blanks both and sets the flag, so the flag always describes both.
+        "num_participants": "" if sentinel else n,   # -1 means "not published", not zero
+        "n_is_sentinel": sentinel,
+        "item_count": "" if sentinel else items,
         "units": f["units"],
         "value_type": VALUE_TYPE.get(f["value_type"], f["value_type"]),
         "item_type": ITEM_TYPE.get(f["item_type"], f["item_type"]),
@@ -1208,8 +1252,9 @@ sit Data Portal tables — `1072` `olink_data` is 142,000,000+ rows — that no 
 accounts for. And 20 is the **declared** total, not the width you would be served: every one
 of the five populates three of its four instances, and `30904`'s four slots are restricted.
 The populated-items column is the other half of the picture, and the two never substitute
-for each other: they are not even the same unit. 20 is a count of columns, 173,452 is a
-count of values, and the delivered width is a third number that nothing open states.
+for each other: they are not even the same unit. 20 is a count of **declared slots**,
+173,452 is a count of values, and the delivered column width is a third number that nothing
+open states.
 
 The error path is worth exercising too. `QUERY = r"metabolomic aging clock"` exits 1 with
 `no field matched …`, because titles name **measurements, not constructs** — a clock, a
@@ -1279,8 +1324,11 @@ Biobank pages say so, and they are the two a reader would land on:
 `www.ukbiobank.ac.uk` answers HTTP 403 to automated clients, so the *Apply for access* and
 *Fees* pages were read through the Internet Archive rather than directly: the snapshot of
 2026-11-19 carries the page's own stamp **18 November 2026** and the wording above verbatim.
-An archive capture lags the live page, so a later revision may exist that this reading does
-not cover — the stamp dates the capture, not today.
+Two different dates, and they are not interchangeable: **the page's own stamp is
+18 November 2026 and the Internet Archive captured it on 19 November 2026.** The stamp is
+UK Biobank's claim about when they last edited it; the capture date is when that text was
+preserved. A capture lags the live page, so a revision after 19 November would not appear
+here at all — open the page in a browser before relying on either date.
 The AMS notice was read live on 2026-12-18 and still refuses new applications. So both
 readings are recent and they agree — and **the date the intention names has now arrived**
 while the AMS notice has not changed. Treat "late 2026" as a published intention whose
@@ -1410,6 +1458,9 @@ def schema(sid, encoding, key):
     assert rows, f"schema {sid}: header row only — truncated download"
     assert key in rows[0], f"schema {sid}: no {key!r} column; got {list(rows[0])[:4]}"
     assert not any(v is None for v in rows[-1].values()), f"schema {sid}: last row truncated"
+    # A whitespace-only line parses as a row with a blank key and counts toward the floor.
+    bad = next((r[key] for r in rows if not (r[key] or "").strip().isdigit()), None)
+    assert bad is None, f"schema {sid}: a row's {key} is {bad!r}, not an id — padded body"
     # A well-formed prefix of the table clears every check above. Only a size expectation
     # from outside the body catches that, and this host sends no Content-Length.
     assert len(rows) >= FLOOR[sid], f"schema {sid}: {len(rows):,} rows, under the floor"
@@ -1650,8 +1701,10 @@ that fires when UK Biobank tidies its own text is a false alarm.
   which reads as the data not being there rather than as a failure to fetch it. The floor is
   the one check that is not about the body's shape, and *Downloading the catalogue* explains
   why it has to be, and what it still cannot catch: a well-formed prefix of the table
-  satisfies every other condition. The Python blocks count parsed rows, which skips blank
-  lines; the shell blocks count lines beginning with an id, for the same reason.
+  satisfies every other condition. Both sides count rows that carry an id: the shell blocks match lines beginning with
+  one, and the Python blocks reject any parsed row whose key column is not one. Counting
+  parsed rows alone was not enough — `csv` drops a blank line but keeps a whitespace-only
+  line as a row with a blank key, and 15,000 of those cleared the floor.
 - `num_participants` carries **`-1` specifically, and no other negative value**.
   `any(v < 0)` was not enough: it passed a catalogue in which every `-1` had become `-2`,
   while this page names `-1` as the sentinel in four places, and a second negative code would
@@ -1696,9 +1749,11 @@ that fires when UK Biobank tidies its own text is a false alarm.
   into a one-column table named `<!DOCTYPE HTML>` without raising. Status codes are not a
   validity test on this host, for the schema download any more than for `field.cgi`. The
   probe catches an `HTTPError` and re-raises it as a failure of *this* claim: `urlopen`
-  raises on a 4xx, so `assert bad.status == 200` could never fail and was doing no work —
-  if the endpoint ever starts using status codes properly, that is news about this page,
-  not an exception to let through.
+  raises on a 4xx, so a bare `assert bad.status == 200` was unreachable for exactly the
+  statuses worth catching and a 404 surfaced as an opaque `HTTPError`. It was never
+  unreachable in general — an injected HTTP **203** fires it, which is why the assertion is
+  kept alongside the `try`/`except` rather than replaced by it. If the endpoint ever starts
+  using status codes properly, that is news about this page, not an exception to let through.
 - NMR metabolomics and Protein biomarkers each resolve to exactly one category id, and each
   has at least one field with a published count — the maximum is taken over published counts
   only, so a category gone all-sentinel fails rather than reporting `-1` as its largest n.
