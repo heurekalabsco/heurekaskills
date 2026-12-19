@@ -303,8 +303,10 @@ def _fetch(path, tries=3):
 
 
 def get(path, tries=3):
-    """The list of result records (dicts) for an API path, or NotFound / RequestFailed."""
-    return _fetch(path)[0]
+    """The list of result records (dicts) for an API path, or NotFound / RequestFailed.
+    `tries` is passed through: a caller asking for one attempt must get one, or a single-shot
+    path cannot be tested and the parameter is decoration."""
+    return _fetch(path, tries)[0]
 
 
 def _field(record, field, path):
@@ -647,7 +649,7 @@ cross-references, 74.3 MB), product 6 (gene associations, 36.3 MB) and product 9
 block names a marker element per product and refuses anything else.
 
 The block downloads into the current directory and writes four tables plus an exact name lookup.
-Five of its checks are there because of how this goes wrong rather than for tidiness:
+Six of its checks are there because of how this goes wrong rather than for tidiness:
 
 - **A cached file from the previous release is refused, not reused.** The December layout renamed
   the root element from `JDBOR` to `NJDBOR` *and* the elements under it, but a June file still
@@ -658,19 +660,28 @@ Five of its checks are there because of how this goes wrong rather than for tidi
   release carry the same date and differ by a few hours, and a December index joined to June data
   is wrong in a way no column reveals. The date itself is checked first, because a missing one
   leaves three blanks that compare equal and pass.
-- **Every table is counted against what the file says it holds.** Each `DisorderList`,
-  `SynonymList`, `DisorderGeneAssociationList` and `DisorderPrevalenceAssociationList` declares a
-  `count`, and the run stops unless the rows written match it. This is the check that catches a
-  renamed element: renaming one `Prevalence` node does not raise anything, it just stops matching,
-  and the export finishes one row short of 17,269 looking entirely successful.
+- **Every table is counted against what the file says it holds — the parents as well as the rows.**
+  Each `DisorderList`, `SynonymList`, `DisorderGeneAssociationList` and
+  `DisorderPrevalenceAssociationList` declares a `count`, and the run stops unless what was written
+  matches. This is the check that catches a renamed element: renaming one `Prevalence` node raises
+  nothing, it just stops matching, and the export finishes one row short of 17,269 looking entirely
+  successful. Counting only the rows leaves the other half open — delete a whole `<Disorder>` and
+  every child count still agrees with itself while the disease is simply gone, which is why the
+  disorders are counted too.
 - **A field that must be present is never written blank.** A blank cell in a TSV is
   indistinguishable from a value Orphanet does not hold, so a missing ORPHAcode, gene symbol,
   association type, prevalence type, inactivity reason or replacement code stops the run and names
   the code. An association carrying no `Gene` element at all is a real case (two of them), so that
   one is counted and reported rather than fatal.
-- **An identifier must be written in ASCII digits.** `str.isdigit()` is `True` for `²` and `\d`
-  matches `٣`, which `int()` then reads as 3 — so a replacement ORPHAcode that is not a code at
-  all would reach the TSV looking like one.
+- **An identifier must be written in ASCII digits, and normalised once.** `str.isdigit()` is
+  `True` for `²` and `\d` matches `٣`, which `int()` then reads as 3 — so a replacement ORPHAcode
+  that is not a code at all would reach the TSV looking like one. Leading zeros are stripped at
+  parse and the same normalised value is written everywhere, because a key normalised on one side
+  of a join and not the other (`383` here, `0383` there) joins to nothing and raises nothing.
+- **The join keys are checked against the name table before the run ends.** Every `orphacode` the
+  other three tables write must exist in `orphanet_names.tsv`, since that is the join this page
+  recommends. It is the control that would have caught the normalisation slip above, and it costs
+  one pass over four files.
 
 ```python
 import csv, re, urllib.request, xml.etree.ElementTree as ET
@@ -744,8 +755,10 @@ def digits(value, what, code):
 
 
 def expect(label, written, declared):
-    """What the file says it holds, against what we wrote. A renamed element does not raise — it
-    simply stops matching, and the export completes one row short. Nothing else notices."""
+    """What the file says it holds, against what we wrote — for the parent elements as well as the
+    rows under them. A renamed or removed element does not raise, it simply stops matching, and the
+    export completes short. Counting only the rows leaves the other half open: delete a whole
+    <Disorder> and every child count still agrees with itself, while the disease is gone."""
     if written != declared:
         raise SystemExit(f"{label}: wrote {written} rows but the file declares {declared}; "
                          "an element this block reads has been renamed or removed")
@@ -790,7 +803,7 @@ with open("orphanet_retired.tsv", "w", newline="") as f:
     for d in p1.find("DisorderList"):
         if status(d):
             continue
-        code = d.findtext("OrphaCode")
+        code = digits(d.findtext("OrphaCode"), "OrphaCode", "?")   # the same normalised key as above
         declared_moved += int(d.find("DisorderDisorderAssociationList").get("count") or 0)
         for a in d.find("DisorderDisorderAssociationList"):
             w.writerow([code, d.findtext("Name"), need(d.findtext("ReasonForInactivity/Name"), "reason", code),
@@ -804,12 +817,13 @@ print("retired codes with a replacement:", moved)
 # all — only the API carries it, and every one of the 75 associations sampled there on 2026-12-19
 # read `Assessed`.
 p6 = fetch("en_product6.xml", "DisorderGeneAssociationList")
-n = dropped = 0
+n = dropped = seen6 = 0
 with open("orphanet_gene_disease.tsv", "w", newline="") as f:
     w = csv.writer(f, delimiter="\t")
     w.writerow(["orphacode", "disease", "symbol", "hgnc", "association_type", "source_of_validation"])
     declared_assoc = 0
     for d in p6.find("DisorderList"):
+        seen6 += 1
         code = digits(d.findtext("OrphaCode"), "OrphaCode", "?")
         declared_assoc += int(d.find("DisorderGeneAssociationList").get("count") or 0)
         for a in d.find("DisorderGeneAssociationList"):
@@ -823,6 +837,7 @@ with open("orphanet_gene_disease.tsv", "w", newline="") as f:
                         hgnc and "HGNC:" + hgnc, need(a.findtext("Type/Name"), "association type", code),
                         a.findtext("SourceOfValidation")])
             n += 1
+expect("product 6 disorders", seen6, int(p6.find("DisorderList").get("count")))
 expect("product 6 associations", n + dropped, declared_assoc)
 print("gene associations written:", n, "| associations with no gene, dropped:", dropped)
 
@@ -831,13 +846,14 @@ print("gene associations written:", n, "| associations with no gene, dropped:", 
 # Orphanet's own Europe-wide and Worldwide estimates. A record carries a country or a continent,
 # never both, and 107 of the 17,269 carry neither.
 p9 = fetch("en_product9_prev.xml", "DisorderPrevalenceAssociationList")
-m = 0
+m = seen9 = 0
 with open("orphanet_prevalence.tsv", "w", newline="") as f:
     w = csv.writer(f, delimiter="\t")
     w.writerow(["orphacode", "disease", "type", "class", "average_per_100k", "cases", "families",
                 "country", "continent", "orphanet_calculation", "expert_validation", "sources"])
     declared_prev = 0
     for d in p9.find("DisorderList"):
+        seen9 += 1
         code = digits(d.findtext("OrphaCode"), "OrphaCode", "?")
         declared_prev += int(d.find("DisorderPrevalenceAssociationList").get("count") or 0)
         for a in d.find("DisorderPrevalenceAssociationList"):
@@ -851,8 +867,23 @@ with open("orphanet_prevalence.tsv", "w", newline="") as f:
                         p.findtext("CaseNumber"), p.findtext("FamilyNumber"),
                         p.findtext("Country/Name"), p.findtext("PrevalenceContinent/Name"),
                         p.findtext("OrphanetCalculation"), p.findtext("ExpertValidation"), src]); m += 1
+expect("product 9 disorders", seen9, int(p9.find("DisorderList").get("count")))
 expect("product 9 records", m, declared_prev)
 print("epidemiology rows written:", m)
+
+# Every key written by the other three tables must exist in the names table, because the page tells
+# you to join on it. This is the check that catches a key normalised on one side and not the other:
+# a padded ORPHAcode written as 0383 here and 383 there joins to nothing and raises nothing.
+with open("orphanet_names.tsv") as f:
+    known = {r["orphacode"] for r in csv.DictReader(f, delimiter="\t")}
+for table, column in (("orphanet_retired.tsv", "orphacode"), ("orphanet_retired.tsv", "target_orphacode"),
+                      ("orphanet_gene_disease.tsv", "orphacode"), ("orphanet_prevalence.tsv", "orphacode")):
+    with open(table) as f:
+        missing = sorted({r[column] for r in csv.DictReader(f, delimiter="\t")} - known)
+    if missing:
+        raise SystemExit(f"{table}.{column}: {len(missing)} key(s) absent from orphanet_names.tsv, "
+                         f"so the join the body recommends would silently drop them: {missing[:5]}")
+print("join keys checked against orphanet_names.tsv: all present")
 
 # Name lookup on exact text, preferred terms and synonyms, case-insensitive.
 want = "mucoviscidosis"
@@ -876,6 +907,7 @@ en_product6.xml | release 2026-12-14 08:14:04 | licence CC-BY-4.0
 gene associations written: 8577 | associations with no gene, dropped: 2
 en_product9_prev.xml | release 2026-12-14 08:15:36 | licence CC-BY-4.0
 epidemiology rows written: 17269
+join keys checked against orphanet_names.tsv: all present
 mucoviscidosis -> [('586', 'synonym', 'True')]
 ORPHA:586 rows with no country -> [('Prevalence at birth', 'Europe', '19.3912'), ('Point prevalence', 'Europe', '11.1319')]
 ```
@@ -898,8 +930,12 @@ with an empty geography — the last line of the run prints
 ORPHA:586's two, both `Europe`. It already carries the preferred term, so do **not** join it to
 `orphanet_names.tsv` on `orphacode` to get names: that table holds one row per name, synonyms
 included, so the join multiplies every observation by the number of names the disease has — 17,269
-prevalence rows become 46,852, and ORPHA:586's 62 become 186. If you need the synonyms, filter
-`name_kind == "preferred"` first, or join the other way and aggregate. Keep `orphanet_calculation`
+prevalence rows become 46,852, and ORPHA:586's 62 become 186. It expands the same way in either
+direction, because the duplication is on the name side. If you want the synonyms alongside each
+observation, **collapse the name table to one row per ORPHAcode first** — a preferred term and a
+list of synonyms — and join that: 17,269 observations stay 17,269 and ORPHA:586 keeps both of its
+synonyms. Filtering to `name_kind == "preferred"` also preserves all 17,269, but it throws the
+synonyms away, which is the thing you were joining for. Keep `orphanet_calculation`
 beside any figure you quote: 7,050 of the 17,269 values are Orphanet's own computation from
 published data rather than a number read from one source.
 
@@ -990,8 +1026,10 @@ def _fetch(path, tries=3):
 
 
 def get(path, tries=3):
-    """The list of result records (dicts) for an API path, or NotFound / RequestFailed."""
-    return _fetch(path)[0]
+    """The list of result records (dicts) for an API path, or NotFound / RequestFailed.
+    `tries` is passed through: a caller asking for one attempt must get one, or a single-shot
+    path cannot be tested and the parameter is decoration."""
+    return _fetch(path, tries)[0]
 
 
 def _field(record, field, path):
@@ -1388,7 +1426,7 @@ asking for its genes or epidemiology raises. A never-issued code raises `NotFoun
 path raises `RequestFailed` for exactly the bare-404 reason.
 
 **Mutation coverage** — every guard was broken deliberately and watched to fire (2026-12-19).
-Seventeen mutations of the helper and eight of the data, all caught, with the unmutated suite
+Eighteen mutations of the helper and eight of the data, all caught, with the unmutated suite
 passing as the control:
 
 - *the symbol rule* — lower-casing it again; widening the pattern to `.*`; validating after
@@ -1398,6 +1436,8 @@ passing as the control:
   prevalence `Source` renamed; `ValMoy` set to `"NaN"`; `NotFound` caught and returned as `[]`
 - *the index oracle* — a detail 404 on a code the index lists, on both paths; the index truncated to
   one row with its `__count` left intact; its codes re-typed as strings; the index itself 404ing
+- *the retry budget* — a scripted 503 then 200 with `tries=1`: one request and `RequestFailed`, not
+  two and a success. A wrapper that drops the parameter makes a single-shot path untestable
 - *wrong biology* — the subtype's `FBN1` replaced; a different seven-digit MONDO id; CFTR's
   mechanism switched from loss to gain of function; the unit switched to `per 1,000,000`;
   ORPHA:166068 flagged both `Active` and `Inactive`; KMT2A made to stop answering, and separately
@@ -1415,17 +1455,19 @@ code reads as active until the ORPHA:166068 assertion catches it; rename the lab
 record is misclassified with no field missing at all — that last one is what the guard itself is
 for. All three fail the suite; only the third reaches the guard.
 
-The file block's ten guards were mutation-tested the same way, each against a copy of the real
-product files: a pre-December (`JDBOR`) product 6 in cache is discarded and re-downloaded rather
-than parsed; a December-layout product 6 stamped with June's date stops the run naming both dates;
-stripping the release date from all three roots stops it too, rather than comparing three blanks
-and passing; a blanked gene symbol, a blanked prevalence type, a missing `OrphaCode`, a renamed
-`TargetDisorder` and a renamed `Prevalence` element each stop the run; a replacement code of `²`
-is refused, where `str.isdigit()` accepts it and `int()` would have written a number; a deleted
-gene association is caught by the row count against the file's own `count` attributes; and with
-`Active` renamed it stops at `ORPHA:58: Active is '', not true or false`, where the lenient reading
-relabels all 11,700 codes. Unmutated files run clean, which is the control that keeps those ten
-from being guards that always fire.
+The file block's guards were mutation-tested the same way, each against a copy of the real product
+files — fourteen mutations, all caught. A pre-December (`JDBOR`) product 6 in cache is discarded and
+re-downloaded rather than parsed; a December-layout product 6 stamped with June's date stops the run
+naming both dates; stripping the release date from all three roots stops it too, rather than
+comparing three blanks and passing; a blanked gene symbol, a blanked prevalence type, a missing
+`OrphaCode`, a renamed `TargetDisorder` and a renamed `Prevalence` element each stop the run; a
+replacement code of `²` is refused, where `str.isdigit()` accepts it and `int()` would have written
+a number; a deleted gene association and **a deleted whole `<Disorder>` in each of the three
+products** are caught by the counts against the file's own `count` attributes; writing a padded key
+on one side of a join is caught by the key check; and with `Active` renamed it stops at
+`ORPHA:58: Active is '', not true or false`, where the lenient reading relabels all 11,700 codes.
+Unmutated files run clean, which is the control that keeps those guards from being ones that always
+fire.
 
 ## Sources
 
