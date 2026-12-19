@@ -1451,9 +1451,11 @@ python3 -I tryit.py
 ```
 
 Expect **70** `ok` lines ending in `all checks passed` — 70 assertions from 65 call sites, one
-of which is a six-case loop. Cold runs on 2026-12-18 took 18 to 193 seconds; the spread is
-download time and whatever else the machine is doing, not the checks, which take about four
-seconds of CPU in total.
+of which is a six-case loop. Six cold runs of this version on 2026-12-18 took 121, 128, 137,
+179, 187 and 193 seconds. Nearly all of that is the 21 MB download, whose throughput varied several
+fold across the day; the checks themselves are about four seconds of CPU. Earlier figures on
+this page came from shorter versions of the block and have been dropped rather than carried
+over.
 
 Every guard above was mutation-tested on 2026-12-18. **35 single-check mutations** of the
 helper — dropping a raise, widening a predicate, returning an empty result instead of raising,
