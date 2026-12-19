@@ -1,6 +1,6 @@
 ---
 name: uk-biobank
-description: Search UK Biobank's openly published field catalogue — 11,821 variables in 410 categories with participant counts, units, the instanced/arrayed shape that decides how many columns a field becomes, and the 172 retired fields the website hides but the download still carries — and report what an access application requires, applications being paused as of August 2026. Never fetches participant data.
+description: Search UK Biobank's openly published field catalogue — 11,821 variables in 410 categories with participant counts, units, the instanced/arrayed shape that decides how many columns a field becomes, and the 172 retired fields the website hides but the download still carries — and report what an access application requires, applications paused as of December 2026. Never fetches participant data.
 category: data
 license: CC-BY-4.0
 author: Heureka Labs
@@ -13,7 +13,7 @@ datasets: ['https://biobank.ndph.ox.ac.uk/showcase/scdown.cgi?fmt=txt&id=1']
 allowed-tools: Read, Write, Edit, Bash
 verified:
   date: 2026-12-18
-  against: Showcase schema 1 (field catalogue) max version 2025-09-20, 11,821 fields, 4,164,390 bytes, sha256 unchanged since 2026-08-18 / schema 3 (categories) 410 rows / schema 9 (instancing) 12 rows / coding 143 (Olink assays) 2,923 rows / re-run 2026-12-18 for the seven corrections from the 2026-12-12 audit — every documented output reproduced after them, including the shape arithmetic, the retired-vs-listed identity check, the 517-row extract and both error paths / the three strengthened Try it assertions were mutation-tested against the inputs that had been passing them / crystal mirror re-checked 2026-12-18, byte-identical to the primary / access and fees text rests on its 2026-08-18 browser reading; application status (paused, reopening aimed for late 2026) re-checked 2026-12-12, not re-reachable this run / Python 3.13.18, standard library only / curl 8.5.0
+  against: Showcase schema 1 (field catalogue) max version 2025-09-20, 11,821 fields, 4,164,390 bytes, sha256 2d7b5f39…10210cc6, byte-identical on the primary, the crystal mirror and the /ukb path on 2026-12-18 / schema 3 (categories) 410 rows, cp1252 / schema 9 (instancing) 12 rows / coding 143 2,923 rows / all 7 fenced blocks re-run end to end against the live Showcase on 2026-12-18, every recorded output byte-identical / column model rebuilt from UK Biobank's own item_type and Records glossary entries, the Data Access Guide's F-I.A main-dataset header format, field 30900's live page (Records, Defined (4), 55,290 items) and record table 1072 (4 columns, 142,000,000+ rows); the live field pages for 23400, 41270, 40000, 30069 and 30900 agree with the slot arithmetic / categories 2000 and 2002-2005 re-checked against label.cgi — only 2000 lists nothing, the other four list 11/22/8/10 live fields / Olink headcount cross-checked against the UKB-PPP QC companion doc, 54,054 individuals / label.cgi listing-table == live ids holds on all 22 categories holding a retired field, and the field.cgi scrape is a superset on all 22 / every Try it assertion mutation-tested in both directions, 25 of 25 expectations met; HTTP 404/429/500/503, empty, HTML-at-200 and truncated bodies injected into all 7 blocks / the AMS login page was re-read live 2026-12-18 and still refuses new applications; www.ukbiobank.ac.uk answered HTTP 403 to this run's client, so the apply-for-access and fees text still rests on its 2026-08-18 browser reading and the body says so / Python 3.13.18, standard library only / curl 8.5.0
   executed: 7
   unverified: 0
 ---
@@ -57,14 +57,32 @@ exists at a useful sample size — which is exactly what the catalogue answers f
 One CGI endpoint serves every schema table as TSV. Schema 1 is the field catalogue.
 
 ```bash
-curl -sS "https://biobank.ndph.ox.ac.uk/showcase/scdown.cgi?fmt=txt&id=1" -o primary.tsv
-curl -sS "https://biobank.ctsu.ox.ac.uk/crystal/scdown.cgi?fmt=txt&id=1" -o mirror.tsv
+set -eu
+
+# Two failure modes, and plain `curl -sS` reports neither. A 404/429/500/503 body gets
+# saved as if it were the catalogue, and `wc -c`/`shasum` then describe the error page —
+# with the two mirrors agreeing, because they failed the same way. And this host answers
+# HTTP 200 with an HTML error page, so --fail alone is not enough: check the first line.
+fetch() {                                     # $1 = url, $2 = destination
+  if ! curl -sS --fail "$1" -o "$2"; then
+    echo "FAIL: HTTP error fetching $1 — no file written" >&2
+    rm -f "$2"; return 1
+  fi
+  if ! head -1 "$2" | grep -q '^field_id'; then
+    echo "FAIL: $1 answered 200 but the first line is not the schema 1 header:" >&2
+    head -c 120 "$2" >&2; echo >&2
+    rm -f "$2"; return 1
+  fi
+}
+
+fetch "https://biobank.ndph.ox.ac.uk/showcase/scdown.cgi?fmt=txt&id=1" primary.tsv
+fetch "https://biobank.ctsu.ox.ac.uk/crystal/scdown.cgi?fmt=txt&id=1" mirror.tsv
 wc -c primary.tsv mirror.tsv
 shasum -a 256 primary.tsv mirror.tsv
 cut -f1,2,13,24 primary.tsv | head -3
 ```
 
-Printed 2026-08-18:
+Printed 2026-12-18:
 
 ```
  4164390 primary.tsv
@@ -84,11 +102,20 @@ is down. A third path, `biobank.ndph.ox.ac.uk/ukb/scdown.cgi`, served the same f
 table id — `Content-Type: text/html`, body "Sorry, internal error prevents download of
 schema". Fed to a TSV parser that trusts the status code, it yields ~40 rows whose sole
 column is named `<!DOCTYPE HTML>`, with no exception raised. `codown.cgi` behaves the same
-way. Every loader below checks the first bytes rather than the status.
+way. So the status code is necessary and not sufficient, in both directions:
+
+- Without `--fail` (or an equivalent), `curl` writes a 404/429/500/503 body to the output
+  file and exits 0. `wc -c` and `shasum` then describe the error page, and the two mirrors
+  **agree with each other**, because they failed the same way — which is exactly the
+  comparison above that is supposed to prove the mirror is sound.
+- With `--fail` and nothing else, the HTML-at-200 case still gets through.
+
+Every block below does both: fail on the status, then check that the body starts with the
+header the table is supposed to have. A failed download must never look like empty data.
 
 The tables worth knowing, all at `scdown.cgi?fmt=txt&id=<n>`:
 
-| id | table | rows on 2026-08-18 | why you want it |
+| id | table | rows on 2026-12-18 | why you want it |
 |---|---|---|---|
 | 1 | data field properties | 11,821 | the catalogue itself |
 | 3 | categories | 410 | `main_category` is an integer — this names it |
@@ -130,7 +157,7 @@ code you have never seen appears:
 
 Three of those need more than a lookup:
 
-**`value_type` is the shape of one value.** On the 2026-08-18 snapshot: 4,951 continuous,
+**`value_type` is the shape of one value.** On the 2026-12-18 snapshot: 4,951 continuous,
 3,698 categorical-single, 1,345 date, 1,008 integer, 533 text, 171 categorical-multiple,
 85 time, 30 compound. No `201 blob` field existed, though the code is documented.
 
@@ -142,12 +169,13 @@ ones — 3,818 coded as integers and 51 as strings (single choice splits 3,664 i
 whether the codes behind the labels are integers or strings, which is what you need to
 join against the coding in schema 2. For anything else it carries no information.
 
-**`item_type` tells you whether the field is even a column in your extract**, and this
-is the one that quietly breaks analysis plans. `0 data` (11,271 fields) lands in the
-tabular dataset. `20 bulk` (424) is a separate per-participant file download — DICOMs,
-VCFs, accelerometer records. `30 record` (112) lives in a Data Portal record table, not
-in the tabular extract at all. `10 sample` (14) refers to physical material. A plan that
-assumes every field is a column will mis-size 550 of them.
+**`item_type` tells you what one slot of the field actually holds**, and this is the one
+that quietly breaks analysis plans. The counts on this snapshot: `0 data` 11,271 fields,
+`20 bulk` 424, `30 record` 112, `10 sample` 14. What each means is set out under
+*What a column is* below; the short version is that `20 bulk` is a file you fetch with a
+separate client and `30 record` unlocks a Data Portal table whose rows never enter the
+main dataset — so sizing 550 of these fields as ordinary measured columns misstates both
+the width of your dataset and the volume you have to move.
 
 The last three columns are fee tiers, and only one of them is populated. `cost_do` is
 `0` for all 11,821 fields. `cost_on` — the tier for analysis on the Research Analysis
@@ -185,16 +213,32 @@ from collections import defaultdict
 
 SHOWCASE = "https://biobank.ndph.ox.ac.uk/showcase"
 
-def load(sid, encoding):
+def load(sid, encoding, key):
+    """`key` is a column the table must have. Checking it is the point: a 200 response
+    whose body is empty, HTML or truncated parses to zero rows, and zero rows reaching
+    the caller reads as 'the catalogue has nothing', which is a different claim entirely."""
     raw = urllib.request.urlopen(f"{SHOWCASE}/scdown.cgi?fmt=txt&id={sid}", timeout=300).read()
+    if not raw.strip():
+        raise SystemExit(f"schema {sid}: empty body with HTTP 200 — a failed download")
     # scdown.cgi answers HTTP 200 with an HTML error page for an unknown table id.
-    if raw.lstrip()[:9].lower().startswith(b"<!doctype"):
-        raise SystemExit(f"schema {sid}: server returned HTML, not TSV — check the table id")
-    return list(csv.DictReader(io.StringIO(raw.decode(encoding)),
-                              delimiter="\t", quoting=csv.QUOTE_NONE))
+    if raw.lstrip()[:1] == b"<":
+        raise SystemExit(f"schema {sid}: HTML body with HTTP 200 — check the table id")
+    # scdown.cgi output ends in a newline. A body that does not was cut short, and a cut
+    # inside the last column leaves every row looking complete.
+    if not raw.endswith(b"\n"):
+        raise SystemExit(f"schema {sid}: no trailing newline — the download was truncated")
+    rows = list(csv.DictReader(io.StringIO(raw.decode(encoding)),
+                               delimiter="\t", quoting=csv.QUOTE_NONE))
+    if not rows:
+        raise SystemExit(f"schema {sid}: header row only — a truncated download")
+    if key not in rows[0]:
+        raise SystemExit(f"schema {sid}: no {key!r} column; got {list(rows[0])[:4]}")
+    if any(v is None for v in rows[-1].values()):
+        raise SystemExit(f"schema {sid}: last row is short of columns — truncated download")
+    return rows
 
-fields = load(1, "utf-8")     # data-field properties
-cats   = load(3, "cp1252")    # category id -> title
+fields = load(1, "utf-8", "field_id")       # data-field properties
+cats   = load(3, "cp1252", "category_id")   # category id -> title
 cat_name = {c["category_id"]: c["title"] for c in cats}
 MARK = {"4": " RETIRED", "1": " view-only"}   # availability; "0" is full
 
@@ -311,9 +355,14 @@ live replacement, and three of those differ by an order of magnitude in n:
 Whole categories can be dead. Category `2000` "Hospital inpatient" holds 36 fields in
 schema 1, with `num_participants` up to 413,163 — and **all 36 are retired, so its
 Showcase page lists none of them**. A query on `hospital inpatient|episodes containing`
-returns 86 fields of which 86 are retired. Categories `2002`–`2005` are largely the same
-story: the summary-diagnosis and summary-operation fields were superseded by the
-first-occurrence and record-level tables.
+returns 86 fields of which 86 are retired.
+
+Categories `2002`–`2005` are only *partly* the same story, and the difference matters. Their
+summary-diagnosis, summary-maternity, summary-psychiatric and summary-operation fields were
+superseded by the first-occurrence and record-level tables, which is why that query sweeps up
+50 more retired ids. But each of those four categories still lists live fields on the
+Showcase: 11, 22, 8 and 10 of them on 2026-12-18. `2000` is the dead one; the other four are
+mixed. See *Get the files* for the per-category table.
 
 The ground truth is one HTTP request away, and it is worth making once for any category
 you plan to build on: `label.cgi?id=<category_id>` lists the live fields, so
@@ -364,31 +413,82 @@ an *instance*. The index does **not** universally mean "visit":
 **`arrayed`** means one participant can have many values *at the same instance* —
 a list, not a repeat measure. `arrayed = 1` on 550 fields.
 
-Slots a field becomes are the product of the two, named `<field_id>-<instance>.<array>`.
-Whether those slots are *columns* depends on `item_type`: only `0 data` lands in the
-tabular extract, so the same arithmetic counts files for a `20 bulk` field and record-table
-entries for a `30 record` one. Print the unit, not just the number:
+### What a column is
+
+The slot arithmetic is the same for every field and it is published: a field becomes
+`instances x array indices` slots, and the main dataset's column headers are, in UK
+Biobank's words, "in the format `F-I.A` where `F` is the Data-Field number, `I` is the
+instance index and `A` is the array index" (Data Access Guide, *The structure of a main
+dataset*). So the product **is** the column count for any field whose values are in the
+main dataset, and `instance_min`/`instance_max`/`array_min`/`array_max` give it exactly.
+
+What differs by `item_type` is what one slot holds, and that is where a budget goes wrong.
+UK Biobank's own glossary defines the four:
+
+| `item_type` | the Showcase's definition | one slot is | where the payload is |
+|---|---|---|---|
+| `0 data` | "data values, of elementary types or with simple structures" | a measured value | the main dataset, column `F-I.A` |
+| `10 sample` | "inventory information corresponding to biological samples held by UK Biobank" | a reference to stored material | nowhere — the material is physical |
+| `20 bulk` | "large complex objects, typically binary files ... which cannot be decomposed into smaller chunks" | one file | a separate repository, fetched with `ukbfetch` |
+| `30 record` | "inventory information describing the number of (records) held" | a count of records held | a Data Portal table, not the dataset |
+
+Two consequences that the arithmetic alone will not tell you, both from UK Biobank's
+published documentation rather than from the catalogue:
+
+- A **bulk** field's slots are *files*, and `ukbfetch` works from a list of
+  `eid  <field>_<instance>_<array>` pairs — one line per slot that exists. The main dataset
+  does not carry them as data: "If you have a bulk data field in your application basket,
+  there will be a column for it in your main dataset; however only the field ID will be
+  present rather than the actual contents of the bulk data." So a bulk field's product is a
+  file budget and a transfer budget, not a column of measurements.
+- A **record** field's own slots *are* values and do arrive: field `30900`'s Showcase page
+  reports 55,290 items over 53,039 participants across four declared instances, with a
+  published distribution — it is the inventory count the glossary describes. What stays
+  outside the dataset is the table it unlocks: "Record-level data is tabular data that is
+  too complex in structure to fit into a main UKB dataset", reached through the Data Portal.
+  Record table `1072` `olink_data`, which `30900` unlocks, is four columns and
+  142,000,000+ rows on its own page. **Blanking a record field's column count is therefore
+  an undercount**, and so is treating its record table as if the slot product described it.
+
+Print the unit with the number, never the number alone:
 
 ```python
 import csv, io, urllib.request
 
 SHOWCASE = "https://biobank.ndph.ox.ac.uk/showcase"
 
-def load(sid, encoding):
+def load(sid, encoding, key):
     raw = urllib.request.urlopen(f"{SHOWCASE}/scdown.cgi?fmt=txt&id={sid}", timeout=300).read()
-    if raw.lstrip()[:9].lower().startswith(b"<!doctype"):   # HTTP 200 + HTML error page
-        raise SystemExit(f"schema {sid}: server returned HTML, not TSV — check the table id")
-    return list(csv.DictReader(io.StringIO(raw.decode(encoding)),
-                              delimiter="\t", quoting=csv.QUOTE_NONE))
+    return check(raw, f"schema {sid}", encoding, key)
 
-fields = {f["field_id"]: f for f in load(1, "utf-8")}
-inst   = {i["instance_id"]: " ".join(i["descript"].split()) for i in load(9, "utf-8")}
+def check(raw, what, encoding, key):
+    """HTTP 200 is not a success on this host, and a body that parses to nothing must
+    never reach the caller as an empty table — that reads as 'the data is not there'."""
+    if not raw.strip():
+        raise SystemExit(f"{what}: empty body with HTTP 200 — a failed download, not an empty table")
+    if raw.lstrip()[:1] == b"<":            # <!DOCTYPE HTML> or a bare <html> error page
+        raise SystemExit(f"{what}: HTML body with HTTP 200 — check the table id")
+    if not raw.endswith(b"\n"):            # scdown.cgi output always ends in a newline
+        raise SystemExit(f"{what}: no trailing newline — the download was truncated")
+    rows = list(csv.DictReader(io.StringIO(raw.decode(encoding)),
+                               delimiter="\t", quoting=csv.QUOTE_NONE))
+    if not rows:
+        raise SystemExit(f"{what}: header row only — a truncated download, not an empty table")
+    if key not in rows[0]:
+        raise SystemExit(f"{what}: no {key!r} column; got {list(rows[0])[:4]}")
+    if any(v is None for v in rows[-1].values()):
+        raise SystemExit(f"{what}: last row is short of columns — the download was truncated")
+    return rows
 
-# item_type decides what a slot IS. Only `0 data` becomes a column in the tabular extract.
-SLOT = {"0":  "tabular extract columns",
-        "10": "sample references (not extract columns)",
-        "20": "bulk file slots (not extract columns)",
-        "30": "record-table slots (not extract columns)"}
+fields = {f["field_id"]: f for f in load(1, "utf-8", "field_id")}
+inst   = {i["instance_id"]: " ".join(i["descript"].split())
+          for i in load(9, "utf-8", "instance_id")}
+
+# item_type decides what a slot IS. The arithmetic is the same for all four.
+SLOT = {"0":  "columns of measured values in the main dataset",
+        "10": "references to stored biological samples",
+        "20": "bulk files (the dataset carries a presence column, not the files)",
+        "30": "record-inventory columns (the records are in a Data Portal table)"}
 
 def shape(field_id):
     f = fields[field_id]
@@ -404,13 +504,17 @@ def shape(field_id):
     print(f"  slot names: {field_id}-{lo}.{alo} ... {field_id}-{hi}.{ahi}")
     if f["instanced"] != "0":
         print(f"  instance {f['instance_id']} means: {inst.get(f['instance_id'], '?')[:96]}")
-    if n > 0:
+    # -1 is the sentinel for "not published". 0 is a published count of zero, and the two
+    # must not print the same way: one is an absent fact, the other is a fact.
+    if n < 0:
+        print(f"  participants {n} (-1 sentinel: count not published)  item_count {items}")
+    elif n == 0:
+        print(f"  participants 0 (published, and really zero)  item_count {items:,}")
+    else:
         print(f"  participants {n:,}  item_count {items:,}"
               f"  -> {items / n:.2f} values per participant with data")
-    else:
-        print(f"  participants {n} (sentinel — not published)  item_count {items:,}")
 
-for fid in ["23400", "41270", "40000", "30069"]:
+for fid in ["23400", "41270", "40000", "30069", "30900", "23651"]:
     shape(fid); print()
 ```
 
@@ -418,38 +522,56 @@ Printed 2026-12-18:
 
 ```
 23400  Total Cholesterol
-  instanced=1 arrayed=0  -> 2 instance(s) x 1 array slot(s) = 2 tabular extract columns
+  instanced=1 arrayed=0  -> 2 instance(s) x 1 array slot(s) = 2 columns of measured values in the main dataset
   slot names: 23400-0.0 ... 23400-1.0
   instance 2 means: All participants attended an initial assessment centre. A proportion were invited several years
   participants 488,513  item_count 507,961  -> 1.04 values per participant with data
 
 41270  Diagnoses - ICD10
-  instanced=0 arrayed=1  -> 1 instance(s) x 259 array slot(s) = 259 tabular extract columns
+  instanced=0 arrayed=1  -> 1 instance(s) x 259 array slot(s) = 259 columns of measured values in the main dataset
   slot names: 41270-0.0 ... 41270-0.258
   participants 448,651  item_count 7,276,575  -> 16.22 values per participant with data
 
 40000  Date of death
-  instanced=2 arrayed=0  -> 2 instance(s) x 1 array slot(s) = 2 tabular extract columns
+  instanced=2 arrayed=0  -> 2 instance(s) x 1 array slot(s) = 2 columns of measured values in the main dataset
   slot names: 40000-0.0 ... 40000-1.0
   instance 9000001 means: Death registry reports
   participants 56,961  item_count 57,021  -> 1.00 values per participant with data
 
 30069  Cell images
-  instanced=2 arrayed=1  -> 16 instance(s) x 104 array slot(s) = 1664 bulk file slots (not extract columns)
+  instanced=2 arrayed=1  -> 16 instance(s) x 104 array slot(s) = 1664 bulk files (the dataset carries a presence column, not the files)
   slot names: 30069-0.0 ... 30069-15.103
   instance 693 means: Used to group together items related to the same case report.
   participants 1,124  item_count 19,074  -> 16.97 values per participant with data
+
+30900  Number of proteins measured
+  instanced=1 arrayed=0  -> 4 instance(s) x 1 array slot(s) = 4 record-inventory columns (the records are in a Data Portal table)
+  slot names: 30900-0.0 ... 30900-3.0
+  instance 2 means: All participants attended an initial assessment centre. A proportion were invited several years
+  participants 53,039  item_count 55,290  -> 1.04 values per participant with data
+
+23651  Measurement Quality Flagged
+  instanced=1 arrayed=0  -> 1 instance(s) x 1 array slot(s) = 1 columns of measured values in the main dataset
+  slot names: 23651-0.0 ... 23651-0.0
+  instance 2 means: All participants attended an initial assessment centre. A proportion were invited several years
+  participants 0 (published, and really zero)  item_count 0
 ```
 
-Read those four together and the whole model falls out. `23400` is one measurement
+Read those six together and the whole model falls out. `23400` is one measurement
 repeated at a second visit for a minority — 488,513 people, 507,961 values, so about
 19,400 repeats. `41270` is not visit-indexed at all: a single instance slot holding up to
 259 ICD-10 codes per person, 16 on average. `40000` is a *variable* instance, where the
 index is a registry report. `30069` combines instancing and arraying and becomes 1,664
-slots for 1,124 participants — but it is `item_type 20`, so those slots are
-**per-participant files, not extract columns**, and no tabular dataset ever gets 1,664
-columns wider. Compute the budget before requesting either one; just do not add the two
-kinds together.
+slots for 1,124 participants — and because it is `item_type 20` those are 1,664 **files**
+to move, which is the budget that bites; the dataset itself gets a column saying the field
+is available, not the images. `30900` is `item_type 30` and becomes 4 columns of a
+*record-inventory count* that do arrive in the dataset, next to a Data Portal table of
+142,000,000+ rows that does not. `23651` is the reason the zero case is printed separately:
+its count is a published zero, which is a fact about the field, not a missing one.
+
+The one arithmetic rule: the slot product is a per-field column count wherever the field is
+delivered, so it is addable **within** an `item_type` and never across. Columns, files and
+record tables are three budgets, and summing them produces a number that describes nothing.
 
 `item_count / num_participants` is the cheapest sanity check available: near 1.0 means
 one value per person, well above 1 means the field is genuinely multi-valued. Both columns
@@ -457,15 +579,21 @@ carry `-1` on the same 270 fields and `0` on the same 12, so the ratio never sil
 divides by a fake count — but neither column can be summed.
 
 The independent check on all of this is the field's own showcase page, which declares the
-shape in its header table: `Instances` reads `Singular`, `Defined (N)` or `Variable (N)`
-and `Array` reads `No` or `Yes (N)`, alongside `Participants` and `Item count`. Those four
-were compared against this arithmetic on nineteen fields spanning every `value_type`, both
-`item_type 20` bulk and `item_type 30` record, `array_min = 1`, the registry-indexed
-instancing schemes and the retired and embargoed ends of the catalogue, and they agreed
-every time. One nuance the arithmetic cannot see: declared slots are not populated slots.
-`30900` declares `Defined (4)`, and its page then breaks out **3** instances, because
-nobody was measured at instance 1. Four is still the right column budget; three is the
-right number of timepoints.
+shape in its header table: `Instances` reads `Singular`, `Defined (N)` or `Variable (N)`,
+`Array` reads `No` or `Yes (N)`, and `Item Type` reads `Data`, `Sample`, `Bulk` or
+`Records`, alongside `Participants` and `Item count`. Fetched 2026-12-18, the five fields
+above all agree with this arithmetic: `23400` Data / Defined (2) / Array No, `41270` Data /
+Singular / Array Yes (259), `40000` Data / Variable (2) / Array No, `30069` Bulk /
+Variable (16) / Array Yes (104), `30900` Records / Defined (4) / Array No — and
+`Participants` and `Item count` match schema 1 on all five. An earlier run of this skill
+compared nineteen fields the same way, spanning every `value_type`, `array_min = 1`, the
+registry-indexed instancing schemes and the retired and embargoed ends of the catalogue,
+and found no disagreement either; that wider comparison has not been repeated since.
+
+One nuance the arithmetic cannot see: declared slots are not populated slots. `30900`
+declares `Defined (4)`, and its page then breaks out **3** instances — 52,995 at instance 0,
+1,172 at instance 2 and 1,123 at instance 3 — because nobody was measured at instance 1.
+Four is still the right column budget; three is the right number of timepoints.
 
 ## Resolving a field to its showcase page
 
@@ -479,14 +607,24 @@ import csv, io, urllib.request
 SHOWCASE = "https://biobank.ndph.ox.ac.uk/showcase"
 
 raw = urllib.request.urlopen(f"{SHOWCASE}/scdown.cgi?fmt=txt&id=1", timeout=300).read()
-# scdown.cgi answers HTTP 200 with an HTML error page, and a TSV parser accepts it without
-# raising. Skip this guard and the rows carry no `field_id`, so the lookup below dies on
-# `KeyError: 'field_id'` — an error that says nothing about what actually went wrong.
-if raw.lstrip()[:9].lower().startswith(b"<!doctype"):
-    raise SystemExit("schema 1: server returned HTML, not TSV — check the table id")
-known = {f["field_id"]: f["title"] for f in
-         csv.DictReader(io.StringIO(raw.decode("utf-8")), delimiter="\t",
-                        quoting=csv.QUOTE_NONE)}
+# Every guard here exists because this lookup answers "is this field real?" — so a bad
+# download must never reach it. scdown.cgi answers HTTP 200 with an HTML error page, and a
+# TSV parser accepts that without raising; an empty or truncated body parses to no rows at
+# all. Either way `known` ends up empty and every field you ask about is reported absent
+# from the catalogue, with exit 0. A download failure would read as the field not existing.
+if not raw.strip():
+    raise SystemExit("schema 1: empty body with HTTP 200 — a failed download")
+if raw.lstrip()[:1] == b"<":
+    raise SystemExit("schema 1: HTML body with HTTP 200 — check the table id")
+if not raw.endswith(b"\n"):              # scdown.cgi output always ends in a newline
+    raise SystemExit("schema 1: no trailing newline — the download was truncated")
+rows = list(csv.DictReader(io.StringIO(raw.decode("utf-8")), delimiter="\t",
+                           quoting=csv.QUOTE_NONE))
+if not rows or "field_id" not in rows[0]:
+    raise SystemExit(f"schema 1: not the field catalogue; got {list(rows[0])[:4] if rows else 'no rows'}")
+if any(v is None for v in rows[-1].values()):
+    raise SystemExit("schema 1: last row is short of columns — truncated download")
+known = {f["field_id"]: f["title"] for f in rows}
 
 def resolve(field_id):
     """field.cgi answers HTTP 200 for ids that do not exist, so validate locally."""
@@ -534,7 +672,7 @@ assay list, while *category* 143 is "Cannabis use".
 ## Traps confirmed on the live file
 
 - **`num_participants` is a sentinel column, not a count.** 270 fields carry `-1` and
-  12 carry `0` on the 2026-08-18 snapshot. `-1` means the count is not published — the
+  12 carry `0` on the 2026-12-18 snapshot. `-1` means the count is not published — the
   showcase page renders those fields' participant count as the word `pending`, so it is
   not "nobody". `item_count` carries `-1` on exactly the same 270 rows. Summing or
   averaging either raw column silently subtracts.
@@ -600,7 +738,7 @@ ids: `23400` Total Cholesterol (n=488,513), `23407` Total Triglycerides (488,513
 (479,247), `23480` Glycoprotein Acetyls (488,514).
 
 Note the number. The published NMR biomarker atlas is titled for 118,461 individuals; the
-catalogue on 2026-08-18 reports ~488,500 for those same fields, roughly four times as
+catalogue on 2026-12-18 reports ~488,500 for those same fields, roughly four times as
 many. **The catalogue is the current answer and a paper is a historical one** — which is
 exactly why you read `num_participants` rather than inheriting an n from the literature.
 Category 221 is the paired QC layer — all 249 titles end `, QC Flag`, all are
@@ -627,13 +765,30 @@ The assay list is open, though, which answers "is my protein on the panel?" with
 application. It is coding 143:
 
 ```bash
-curl -sS "https://biobank.ndph.ox.ac.uk/showcase/codown.cgi?id=143" -o olink_assays.tsv
-grep -c '' olink_assays.tsv
+set -eu
+
+# --fail, or an HTTP error body gets counted as assay rows. `codown.cgi` also answers 200
+# with an HTML error page, so check the header line as well.
+if ! curl -sS --fail "https://biobank.ndph.ox.ac.uk/showcase/codown.cgi?id=143" \
+     -o olink_assays.tsv; then
+  echo "FAIL: HTTP error fetching coding 143 — no file written" >&2
+  rm -f olink_assays.tsv; exit 1
+fi
+if ! head -1 olink_assays.tsv | grep -q '^coding'; then
+  echo "FAIL: coding 143 answered 200 but the first line is not its header:" >&2
+  head -c 120 olink_assays.tsv >&2; echo >&2
+  rm -f olink_assays.tsv; exit 1
+fi
+
+grep -c '' olink_assays.tsv       # not wc -l: codown.cgi output has no trailing newline
 head -3 olink_assays.tsv
-grep -E "^[0-9]+\s(GDF15|LEP|IL6|APOE);" olink_assays.tsv
+# A gene symbol that is not on the panel is an answer, not a failure — say which it is,
+# so a zero-match search can never be mistaken for a download that went wrong.
+grep -E "^[0-9]+\s(GDF15|LEP|IL6|APOE);" olink_assays.tsv \
+  || echo "none of those gene symbols appears in coding 143 (the file itself parsed)"
 ```
 
-Printed 2026-12-18 — 2,924 lines, so 2,923 assays:
+Printed 2026-12-18 — 2,924 lines, so 2,923 rows, one per protein:
 
 ```
 2924
@@ -649,12 +804,27 @@ coding	meaning
 `meaning` is `GENE;description`, and the integer `coding` is the protein id used inside
 the `olink_data` table. Split on `;` to get a gene-symbol lookup. For an organ-specific
 proteomic clock this file answers **which of your marker set is on the panel at all**, and
-`30900`'s n=53,039 bounds the cohort that has any Olink data. It does not give a per-marker
-n, and nothing open does: coding 143 is two columns, `coding` and `meaning`, with no counts
-in it, and `30900` is one headcount for the assay as a whole. How many people have a usable
-value for *your* protein — after per-assay QC, per-plate exclusions and the UKB-PPP
-consortium subset of 6,230 — is inside `olink_data`, which needs an approved application.
-Size the panel from this file; do not size a marker from it.
+nothing more. It gives no per-marker n: it is two columns, `coding` and `meaning`, with no
+counts in it.
+
+**Be careful what `30900`'s n=53,039 is a headcount of.** It is the number of participants
+carrying a value for *that field* — the inventory count of protein measurements — in
+catalogue version 2025-09-20. It is **not** the size of the Olink release, and quoting it as
+one understates the resource. UK Biobank's own QC companion document for the November data
+release reports **54,054 individuals** across 666 plates in the UKB-version dataset,
+measuring 2,941 analytes over 2,923 unique proteins, and describes the sub-cohort as 46,595
+randomised-baseline participants plus 1,268 from the COVID-19 repeat-imaging study plus
+6,376 consortium-selected. Two different numbers, both published, counting two different
+things: cite the catalogue figure as the catalogue's, and the QC document for the released
+dataset's own headcount. (The catalogue's `30903` says 6,230 consortium-selected against the
+QC document's 6,376 pre-selected, for the same reason.)
+
+Nor is a per-marker n one query away once you do have access. Record table `1072`
+`olink_data` has exactly four columns — `eid`, `ins_index`, `protein_id`, `result` — so a
+count conditioned on per-plate exclusions or on the consortium subset needs `30901`, `30902`
+and `30903` and the Olink QC resources listed on field `30900`'s own page as well, all of
+them behind an approved application. Size the panel from coding 143; do not size a marker
+from it.
 
 ## Get the files
 
@@ -666,13 +836,17 @@ category names. Every code column is decoded to a label, the `-1` sentinel is pr
 a flag rather than coerced to a number, and a manifest records the SHA-256 of each source
 file so a later rebuild is comparable.
 
-Two things this writes deserve their names. `columns_in_extract` is filled **only for
-`item_type 0`**, because only those fields become columns; a bulk or record field's
-instance x array product is counted in `non_tabular_slots` instead, so the two can never
-be summed into a column budget that includes files. And a query that matches nothing
-removes the previous run's CSV and manifest before it exits, because the raw TSVs have
-already been rewritten by then and a stale extract sitting beside fresh source files is
-the one state a reader cannot detect.
+Two things this writes deserve their names. `slots` is `instances x array indices` for
+every field, always filled, and `slot_is` says what one of them holds — see *What a column
+is* above. The per-category summary then adds slots **within** an `item_type` and never
+across, so a column budget and a file budget stay two numbers. Leaving `slots` blank for
+bulk and record fields would be the other error: a record field's inventory count does
+arrive in the dataset, and a bulk field's slot count is the file budget you have to move.
+
+And nothing is written until all three schema tables have been downloaded *and* validated
+*and* the query has matched at least one field. Writing as each download lands left a
+503 on the second table with the first already overwritten, beside a previous query's CSV
+and manifest, and nothing on disk to say they disagreed.
 
 ```python
 import csv, hashlib, io, json, os, re, urllib.request
@@ -686,32 +860,55 @@ VALUE_TYPE = {"11": "integer", "21": "categorical single", "22": "categorical mu
               "101": "compound", "201": "blob"}
 ITEM_TYPE  = {"0": "data (tabular)", "10": "sample", "20": "bulk (files)",
               "30": "record (portal table)"}
+# What one instance x array slot holds, per item_type. UK Biobank's own definitions.
+SLOT_IS    = {"0":  "column of measured values in the main dataset",
+              "10": "reference to a stored biological sample",
+              "20": "bulk file, fetched separately from the dataset",
+              "30": "column holding a record-inventory count; records are in a portal table"}
 STABILITY  = {"0": "complete", "1": "updateable", "2": "accruing", "3": "variable"}
 INSTANCED  = {"0": "no", "1": "defined", "2": "variable"}
 AVAILABLE  = {"0": "full", "1": "view-only", "4": "retired"}
 
-os.makedirs(OUT, exist_ok=True)
 CSV_PATH      = f"{OUT}/ukb_fields_filtered.csv"
 MANIFEST_PATH = f"{OUT}/manifest.json"
 manifest = {"source": SHOWCASE, "query": QUERY, "files": [], "downloads": []}
 
-def fetch(url, dest, encoding):
+def fetch(url, dest, encoding, key):
+    """Download and validate. Writes nothing: see the staging below.
+
+    `key` is a column the table must carry. Without that check a 200 response whose body
+    is empty, HTML or truncated parses to zero rows and then flows on as a catalogue with
+    nothing in it — which this script would report as a query that matched no field. An
+    error must not be able to look like an absence of data."""
     raw = urllib.request.urlopen(url, timeout=300).read()
-    if raw.lstrip()[:9].lower().startswith(b"<!doctype"):   # HTTP 200 + HTML error page
-        raise SystemExit(f"{url} returned HTML, not TSV — check the table id")
-    with open(dest, "wb") as fh:
-        fh.write(raw)
+    if not raw.strip():
+        raise SystemExit(f"{url}: empty body with HTTP 200 — a failed download")
+    if raw.lstrip()[:1] == b"<":                   # <!DOCTYPE HTML> or a bare <html> page
+        raise SystemExit(f"{url}: HTML body with HTTP 200 — check the table id")
+    if not raw.endswith(b"\n"):                    # scdown.cgi output ends in a newline
+        raise SystemExit(f"{url}: no trailing newline — the download was truncated")
+    rows = list(csv.DictReader(io.StringIO(raw.decode(encoding)),
+                               delimiter="\t", quoting=csv.QUOTE_NONE))
+    if not rows:
+        raise SystemExit(f"{url}: header row only — a truncated download")
+    if key not in rows[0]:
+        raise SystemExit(f"{url}: no {key!r} column; got {list(rows[0])[:4]}")
+    if any(v is None for v in rows[-1].values()):
+        raise SystemExit(f"{url}: last row is short of columns — truncated download")
     manifest["downloads"].append({"url": url, "path": dest, "bytes": len(raw),
                                   "sha256": hashlib.sha256(raw).hexdigest(),
                                   "encoding": encoding})
-    print(f"  {len(raw):>10,} bytes  {dest}")
-    return list(csv.DictReader(io.StringIO(raw.decode(encoding)),
-                              delimiter="\t", quoting=csv.QUOTE_NONE))
+    return raw, dest, rows
 
-print("downloading:")
-fields = fetch(f"{SHOWCASE}/scdown.cgi?fmt=txt&id=1", f"{OUT}/schema_1_fields.tsv", "utf-8")
-cats   = fetch(f"{SHOWCASE}/scdown.cgi?fmt=txt&id=3", f"{OUT}/schema_3_categories.tsv", "cp1252")
-insts  = fetch(f"{SHOWCASE}/scdown.cgi?fmt=txt&id=9", f"{OUT}/schema_9_instancing.tsv", "utf-8")
+# Download and validate all three before touching the disk. An HTTP failure, or an error
+# body, partway through must leave the previous run's files exactly as they were.
+staged = [fetch(f"{SHOWCASE}/scdown.cgi?fmt=txt&id=1", f"{OUT}/schema_1_fields.tsv",
+                "utf-8",  "field_id"),
+          fetch(f"{SHOWCASE}/scdown.cgi?fmt=txt&id=3", f"{OUT}/schema_3_categories.tsv",
+                "cp1252", "category_id"),
+          fetch(f"{SHOWCASE}/scdown.cgi?fmt=txt&id=9", f"{OUT}/schema_9_instancing.tsv",
+                "utf-8",  "instance_id")]
+fields, cats, insts = (rows for _, _, rows in staged)
 
 cat_name = {c["category_id"]: c["title"] for c in cats}
 inst_txt = {i["instance_id"]: " ".join(i["descript"].split())[:120] for i in insts}
@@ -744,10 +941,11 @@ for f in fields:
         "instances": n_inst,
         "instance_meaning": inst_txt.get(f["instance_id"], "") if f["instanced"] != "0" else "",
         "array_slots": n_arr,
-        # Only item_type 0 lands in the tabular extract. For 10/20/30 the same product is
-        # a count of samples, files or record-table entries — never a column.
-        "columns_in_extract": n_inst * n_arr if f["item_type"] == "0" else "",
-        "non_tabular_slots": "" if f["item_type"] == "0" else n_inst * n_arr,
+        # The product is the same arithmetic for every field; item_type says what one slot
+        # holds. Never blank: a record field's inventory count is a real dataset column,
+        # and a bulk field's product is the file budget.
+        "slots": n_inst * n_arr,
+        "slot_is": SLOT_IS.get(f["item_type"], f"item_type {f['item_type']} slot"),
         "encoding_id": f["encoding_id"],
         "rap_cost_tier": f["cost_on"],
         "debut": f["debut"][:10],
@@ -756,16 +954,19 @@ for f in fields:
     })
 
 if not rows:
-    # The three raw TSVs have already been rewritten with this run's download. A previous
-    # query's CSV and manifest left beside them describe a different query under a fresh
-    # timestamp, and nothing on disk says so — so clear them rather than exit over them.
-    cleared = [q for q in (CSV_PATH, MANIFEST_PATH) if os.path.exists(q)]
-    for q in cleared:
-        os.remove(q)
-    raise SystemExit(f"no field matched /{QUERY}/ — widen it. Titles name measurements, "
-                     "not constructs, so a derived quantity has no field to match."
-                     + (f" Removed {len(cleared)} stale output(s) from an earlier query; "
-                        "the raw TSVs are this run's." if cleared else ""))
+    # Nothing has been written, so the previous run's four files are still a consistent
+    # set describing their own query. This is a real zero, not a failed download: the
+    # catalogue parsed, carried its `field_id` column, and no title or category matched.
+    raise SystemExit(f"no field matched /{QUERY}/ in {len(fields):,} catalogue fields — "
+                     "widen it. Titles name measurements, not constructs, so a derived "
+                     "quantity has no field to match. Nothing on disk was changed.")
+
+print("downloaded and validated; writing:")
+os.makedirs(OUT, exist_ok=True)
+for raw, dest, _ in staged:
+    with open(dest, "wb") as fh:
+        fh.write(raw)
+    print(f"  {len(raw):>10,} bytes  {dest}")
 
 rows.sort(key=lambda r: (r["category"], int(r["field_id"])))
 csv_path = CSV_PATH
@@ -789,42 +990,57 @@ for cid, cname in sorted({(r['category_id'], r['category']) for r in rows},
                          key=lambda t: int(t[0])):
     sub = [r for r in rows if r["category_id"] == cid]
     ns = [r["num_participants"] for r in sub if r["num_participants"] != ""]
-    cols = sum(r["columns_in_extract"] for r in sub if r["columns_in_extract"] != "")
-    slots = sum(r["non_tabular_slots"] for r in sub if r["non_tabular_slots"] != "")
+    def slots_for(*codes):
+        return sum(r["slots"] for r in sub if r["item_type"] in {ITEM_TYPE[c] for c in codes})
+    # Dataset width is item_type 0 and 30 together: both deliver a value per slot. Bulk
+    # slots are files and sample slots are physical material, so they are their own budgets.
+    cols, rec = slots_for("0", "30"), slots_for("30")
+    files, samples = slots_for("20"), slots_for("10")
     dead = sum(r["availability"] == "retired" for r in sub)
     # "max n 0" would be a lie for a category whose every field carries the sentinel.
     nmax = f"{max(ns):,}" if ns else "unpublished"
     print(f"  cat {cid:>5}  {cname[:34]:34} {len(sub):>4} fields  "
-          f"max n {nmax:>11}  {cols:>5} extract columns"
-          + (f"  + {slots} non-tabular slots" if slots else "")
+          f"max n {nmax:>11}  {cols:>5} dataset columns"
+          + (f" ({rec} of them record inventory, whose tables are not in the dataset)" if rec else "")
+          + (f"  + {files} bulk files" if files else "")
+          + (f"  + {samples} sample refs" if samples else "")
           + (f"  {dead} RETIRED" if dead else ""))
 ```
 
 Printed 2026-12-18:
 
 ```
-downloading:
+downloaded and validated; writing:
    4,164,390 bytes  Data/ukb_catalogue/schema_1_fields.tsv
      176,100 bytes  Data/ukb_catalogue/schema_3_categories.tsv
        1,530 bytes  Data/ukb_catalogue/schema_9_instancing.tsv
 
 517 fields matched /nmr|olink|protein biomarker/ -> Data/ukb_catalogue/ukb_fields_filtered.csv
 catalogue version: 2025-09-20
-  cat   220  NMR metabolomics                    251 fields  max n     488,514    502 extract columns
-  cat   221  NMR metabolomics QC indicators      249 fields  max n     412,098    345 extract columns
-  cat   222  NMR metabolomics processing          12 fields  max n     488,521     21 extract columns
-  cat  1839  Protein biomarkers                    5 fields  max n      53,039     12 extract columns  + 8 non-tabular slots
+  cat   220  NMR metabolomics                    251 fields  max n     488,514    502 dataset columns
+  cat   221  NMR metabolomics QC indicators      249 fields  max n     412,098    345 dataset columns
+  cat   222  NMR metabolomics processing          12 fields  max n     488,521     21 dataset columns
+  cat  1839  Protein biomarkers                    5 fields  max n      53,039     20 dataset columns (8 of them record inventory, whose tables are not in the dataset)
 ```
 
-Five files on disk: the three raw schema tables, the filtered CSV (517 rows, 187,796
+Five files on disk: the three raw schema tables, the filtered CSV (517 rows, 211,088
 bytes, 76 of them flagged `n_is_sentinel`), and `manifest.json`. Keep the raw TSVs — the
 catalogue is rebuilt continuously and the `version` column moves per field, so a
 checksummed copy is the only way to tell a real change from a mis-parse later.
 
+Read the Protein biomarkers line as the worked derivation. Five fields, each `Defined (4)`
+and `Array No`, so each is 4 x 1 = 4 slots and the category is 20 columns of the main
+dataset. Eight of those twenty are `30900` and `30904`, whose slots carry record-inventory
+counts; behind them sit Data Portal tables — `1072` `olink_data` is 142,000,000+ rows — that
+no amount of column budget accounts for. Twenty is the right dataset width and 142 million
+is the right table size, and neither substitutes for the other.
+
 The error path is worth exercising too. `QUERY = r"metabolomic aging clock"` exits 1 with
 `no field matched …`, because titles name **measurements, not constructs** — a clock, a
 risk score you intend to derive, or a phenotype definition has no field to match. Search
-for the inputs instead. Conversely `QUERY = r"c-reactive protein"` returns 7 fields across
+for the inputs instead, and note that the message says how many catalogue fields it looked
+through: a query that genuinely matches nothing and a download that failed must never give
+the same answer. Conversely `QUERY = r"c-reactive protein"` returns 7 fields across
 Blood biochemistry (n up to 469,326) and its processing category, so plenty of names you
 would assume are absent are simply spelled UK Biobank's way.
 
@@ -834,19 +1050,35 @@ summary rather than the CSV:
 
 ```
 86 fields matched /hospital inpatient|episodes containing/
-  cat  2000  Hospital inpatient                   36 fields  max n     413,163      1 extract columns  + 35 non-tabular slots  36 RETIRED
-  cat  2002  Summary Diagnoses                    10 fields  max n     409,809      0 extract columns  + 10 non-tabular slots  10 RETIRED
-  cat  2003  Summary Maternity                    23 fields  max n     195,756      0 extract columns  + 23 non-tabular slots  23 RETIRED
-  cat  2004  Summary Psychiatric                   6 fields  max n     365,945      0 extract columns  + 6 non-tabular slots  6 RETIRED
-  cat  2005  Summary Operations                   11 fields  max n     409,747      2 extract columns  + 9 non-tabular slots  11 RETIRED
+  cat  2000  Hospital inpatient                   36 fields  max n     413,163     36 dataset columns (35 of them record inventory, whose tables are not in the dataset)  36 RETIRED
+  cat  2002  Summary Diagnoses                    10 fields  max n     409,809     10 dataset columns (10 of them record inventory, whose tables are not in the dataset)  10 RETIRED
+  cat  2003  Summary Maternity                    23 fields  max n     195,756     23 dataset columns (23 of them record inventory, whose tables are not in the dataset)  23 RETIRED
+  cat  2004  Summary Psychiatric                   6 fields  max n     365,945      6 dataset columns (6 of them record inventory, whose tables are not in the dataset)  6 RETIRED
+  cat  2005  Summary Operations                   11 fields  max n     409,747     11 dataset columns (9 of them record inventory, whose tables are not in the dataset)  11 RETIRED
 ```
 
-Eighty-six for eighty-six, at cohort-scale participant counts, and every one of those
-categories shows an empty field list on the Showcase website. Without the `RETIRED` count
-this reads as the richest result in the skill. Read the second column too: 83 of the 86 are
-record-table fields, so even if they were live they would never have been extract columns.
-A summary that counted every slot as a column said `36 extract columns` for a category
-holding one.
+Eighty-six for eighty-six, at cohort-scale participant counts. Without the `RETIRED` count
+this reads as the richest result in the skill, and 83 of the 86 are record fields, so the
+substance was never in the dataset either — it is in portal tables you would have to query
+separately.
+
+**Then read what the Showcase actually shows, because the summary does not say.** A regex
+result describes the rows it matched, not the categories those rows sit in, and only one of
+these five categories is dead. Checked against `label.cgi` on 2026-12-18:
+
+| category | in schema 1 | retired | matched this query | listed on `label.cgi` |
+|---|---|---|---|---|
+| `2000` Hospital inpatient | 36 | 36 | 36 | **0** |
+| `2002` Summary Diagnoses | 21 | 10 | 10 | 11 |
+| `2003` Summary Maternity | 45 | 23 | 23 | 22 |
+| `2004` Summary Psychiatric | 14 | 6 | 6 | 8 |
+| `2005` Summary Operations | 21 | 11 | 11 | 10 |
+
+Category `2000` is the one with an empty Showcase page. The other four still list live
+fields — and one of them is `41270` Diagnoses - ICD10, the tabular example used earlier in
+this page, which is live in category `2002` and which this query never saw. Reading
+"every one of these categories is empty" off the summary would have been wrong about four
+of the five. Re-query by `main_category` before concluding that a category is dead.
 
 ## Requesting access
 
@@ -857,20 +1089,23 @@ UK Biobank website, linked under *Sources*; where this section and those disagre
 are right and this is stale.
 
 **Applications are closed. Do not start this process expecting it to complete.** Two UK
-Biobank pages said so on 2026-08-18, and they are the two a reader would land on:
+Biobank pages say so, and they are the two a reader would land on:
 
-- Access Management System login page: "We are currently not accepting new applications
-  to UK Biobank, as the UKB-RAP remains closed. We will share an update via the Researcher
-  Community as soon as new applications reopen."
-- *Apply for access* (page's own stamp 1 July 2026): "Applications are currently paused
-  whilst necessary changes are made to the UK Biobank Research Analysis Platform, and our
-  priority is restoring access to compliant researchers on ongoing projects." followed by
-  "**We intend to accept new applications in late 2026.**"
+- Access Management System login page, **re-read live on 2026-12-18**: "We are currently
+  not accepting new applications to UK Biobank, as the UKB-RAP remains closed. We will share
+  an update via the Researcher Community as soon as new applications reopen."
+- *Apply for access* (page's own stamp 1 July 2026, read 2026-08-18): "Applications are
+  currently paused whilst necessary changes are made to the UK Biobank Research Analysis
+  Platform, and our priority is restoring access to compliant researchers on ongoing
+  projects." followed by "**We intend to accept new applications in late 2026.**"
 
-So there is a published intention but no open door and no committed date. Everything below
-describes the route as published, for deciding whether to queue for it — re-read both
-pages before planning a timeline. This is a dated observation of a state expected to
-change, and the catalogue work above is the part you can do today regardless.
+Those two readings are not equally fresh, and the gap matters. The AMS statement is current
+as of 2026-12-18 and still says no new applications. The "late 2026" intention comes from a
+page last read on 2026-08-18: `www.ukbiobank.ac.uk` answered HTTP 403 to this run's client,
+so that page and the fees page below could not be re-read, and **the date it names has now
+arrived** without the AMS notice changing. Treat "late 2026" as an intention whose current
+status is unknown to this skill, not as a schedule — re-read both pages in a browser before
+planning a timeline. The catalogue work above is the part you can do today regardless.
 
 **Who may apply.** Any bona fide researcher, for health-related research in the public
 interest, from academia, charity, government or commercial industry, in any country, all
@@ -916,7 +1151,8 @@ servicing an application, not the cost of building the resource. The structure i
 tiers** by dataset size, charged for an initial 3-year period and renewable, exclusive of
 VAT, plus a per-additional-institution fee. Sample and re-contact applications are priced
 case by case. **The tier amounts are on the fees page, not in the Access Procedures PDF.**
-As that page carried them on 2026-08-18 (its own stamp: 14 April 2026):
+As that page carried them on 2026-08-18 (its own stamp: 14 April 2026) — it was not
+re-readable on 2026-12-18, see above, so check the figures yourself before quoting them:
 
 | | first 3 years | per year extension | covers |
 |---|---|---|---|
@@ -966,17 +1202,25 @@ from collections import Counter
 
 SHOWCASE = "https://biobank.ndph.ox.ac.uk/showcase"
 
-def schema(sid, encoding):
+def schema(sid, encoding, key):
     """Showcase schema tables are TSV. Encoding differs per table — see below."""
     raw = urllib.request.urlopen(f"{SHOWCASE}/scdown.cgi?fmt=txt&id={sid}", timeout=180).read()
+    # Every one of these guards stops a failed download from arriving as an empty table.
     # scdown.cgi answers HTTP 200 with an HTML error page for a table id it does not know.
-    assert not raw.lstrip()[:9].lower().startswith(b"<!doctype"), f"schema {sid}: HTML, not TSV"
+    assert raw.strip(), f"schema {sid}: empty body with HTTP 200"
+    assert raw.lstrip()[:1] != b"<", f"schema {sid}: HTML, not TSV"
+    # scdown.cgi output always ends in a newline; a body that does not was cut short.
+    assert raw.endswith(b"\n"), f"schema {sid}: no trailing newline — truncated download"
     text = raw.decode(encoding)
     # QUOTE_NONE: 8,756 literal double-quote characters live inside titles and notes.
-    return raw, list(csv.DictReader(io.StringIO(text), delimiter="\t", quoting=csv.QUOTE_NONE))
+    rows = list(csv.DictReader(io.StringIO(text), delimiter="\t", quoting=csv.QUOTE_NONE))
+    assert rows, f"schema {sid}: header row only — truncated download"
+    assert key in rows[0], f"schema {sid}: no {key!r} column; got {list(rows[0])[:4]}"
+    assert not any(v is None for v in rows[-1].values()), f"schema {sid}: last row truncated"
+    return raw, rows
 
-raw_fields, fields = schema(1, "utf-8")      # data-field properties — valid UTF-8
-raw_cats,   cats   = schema(3, "cp1252")     # categories — NOT UTF-8, cp1252
+raw_fields, fields = schema(1, "utf-8",  "field_id")     # data-field properties — UTF-8
+raw_cats,   cats   = schema(3, "cp1252", "category_id")  # categories — NOT UTF-8, cp1252
 
 COLUMNS = ["field_id", "title", "availability", "stability", "private", "value_type",
            "base_type", "item_type", "strata", "instanced", "arrayed", "sexed", "units",
@@ -997,13 +1241,24 @@ n = [int(f["num_participants"]) for f in fields]
 print("num_participants == -1  :", sum(v == -1 for v in n), "(sentinel, not a count)")
 print("num_participants ==  0  :", sum(v == 0 for v in n))
 print("largest num_participants:", max(n))
+# Assert the two things the paragraph above claims. Without these a catalogue in which
+# every -1 had become a real number, or one truncated to a third of the cohort, passed.
+assert any(v < 0 for v in n), "no negative counts — num_participants is no longer a sentinel"
+assert max(n) > 400_000, f"largest count is {max(n):,} — truncated file or mis-aligned columns"
 
 # main_category is an integer id, and not every id used by a field exists in schema 3.
 orphan = sorted({f["main_category"] for f in fields} - set(cat_name))
 print("main_category ids used but absent from schema 3:", orphan)
 
-print("instanced:", dict(sorted(Counter(f["instanced"] for f in fields).items())),
-      " arrayed:", dict(sorted(Counter(f["arrayed"] for f in fields).items())))
+inst_codes = Counter(f["instanced"] for f in fields)
+arr_codes  = Counter(f["arrayed"] for f in fields)
+print("instanced:", dict(sorted(inst_codes.items())),
+      " arrayed:", dict(sorted(arr_codes.items())))
+# The documented code sets. A new code is the thing to catch, so assert a subset rather
+# than equality — UK Biobank dropping a code in use is drift, not a broken skill.
+assert set(inst_codes) <= {"0", "1", "2"}, dict(inst_codes)
+assert set(arr_codes) <= {"0", "1"}, dict(arr_codes)
+assert len(inst_codes) > 1 and len(arr_codes) > 1, "the two columns no longer vary"
 
 # The orphan category is half LINKED and half UNLINKED — the distinction that decides
 # whether an imaging file can be joined to a participant at all.
@@ -1015,7 +1270,17 @@ print("category 1000 titles    :", dict(prefixes))
 # would hide the linkage distinction this check exists to defend.
 assert set(prefixes) == {"EMBARGOED UNLINKED", "EMBARGOED LINKED"}, dict(prefixes)
 assert len(set(prefixes.values())) == 1, dict(prefixes)
-assert len(orphans) == 126, len(orphans)
+# NOT `len(orphans) == 126`. UK Biobank adds imaging fields, and a pair added under both
+# prefixes preserves everything this check defends while failing a fixed total — a false
+# alarm on a benign rebuild. The structural claim is the twinning: each `1…` UNLINKED id
+# has a `2…` LINKED counterpart, which is what makes "read one and generalise" wrong.
+assert orphans, "the orphan category is empty — re-check the join before trusting it"
+unlinked = {f["field_id"] for f in orphans if f["title"].startswith("EMBARGOED UNLINKED")}
+linked   = {f["field_id"] for f in orphans if f["title"].startswith("EMBARGOED LINKED")}
+twinless = sorted(u for u in unlinked if not (u[:1] == "1" and "2" + u[1:] in linked))
+print("orphan id twins         :", f"{len(unlinked) - len(twinless)}/{len(unlinked)} "
+      f"UNLINKED ids have a LINKED twin")
+assert not twinless, f"UNLINKED ids with no LINKED twin: {twinless[:5]}"
 
 # RETIRED FIELDS ARE IN THE DOWNLOAD AND NOT ON THE WEBSITE. A search that ignores
 # `availability` silently offers dead field ids, sometimes under the live field's own title.
@@ -1035,7 +1300,11 @@ assert "189" in shadowed, "the retired half of the Townsend pair is gone"
 assert "22189" in by_id, "the live half of the Townsend pair has left the catalogue"
 assert by_id["22189"]["availability"] != "4", "22189 is now retired too"
 assert by_id["189"]["title"] == by_id["22189"]["title"], "the pair no longer shares a title"
-assert by_id["189"]["num_participants"] == by_id["22189"]["num_participants"]
+# Equality alone is satisfied by both halves carrying -1, and this page quotes n=501,315
+# for both — so require a published count first, then require the two to agree.
+pair_n = {k: int(by_id[k]["num_participants"]) for k in ("189", "22189")}
+assert all(v > 0 for v in pair_n.values()), f"the pair's count is not published: {pair_n}"
+assert pair_n["189"] == pair_n["22189"], pair_n
 assert "22189" not in shadowed
 
 # Ground truth for that: the Showcase's own category page lists live fields only.
@@ -1054,8 +1323,8 @@ print(f"category 126 Liver MRI  : schema 1 has {len(in_cat)}, its Showcase page 
 # had stopped being ground truth for what is live.
 assert listed == live_ids, sorted(listed ^ live_ids)
 
-# 126 passes with either method, so it cannot detect the method rotting. 149 and 150 can:
-# a `field.cgi?id=` scrape returns 29 and 7 there against a true 28 and 5.
+# 126 passes with either method, so it cannot detect the method rotting. On 2026-12-18 a
+# `field.cgi?id=` scrape returned 29 and 7 on 149 and 150 against a true 28 and 5.
 for cat in ("149", "150"):
     p = urllib.request.urlopen(f"{SHOWCASE}/label.cgi?id={cat}", timeout=180).read().decode(
         "utf-8", "replace")
@@ -1064,9 +1333,17 @@ for cat in ("149", "150"):
             and f["availability"] != "4"}
     scraped = set(re.findall(r"field\.cgi\?id=(\d+)", p))
     print(f"category {cat:<3}             : table {len(tbl)} == live {len(live)} (same ids), "
-          f"prose scrape would say {len(scraped)}")
+          f"prose scrape says {len(scraped)}")
+    # The invariant is this one: the listing table IS the set of live ids.
     assert tbl == live, (cat, sorted(tbl ^ live))
-    assert len(scraped) > len(live), f"cat {cat} no longer distinguishes the two methods"
+    # NOT `len(scraped) > len(live)`. UK Biobank editing a cross-reference out of a
+    # category description is a benign change that would collapse the scrape to the
+    # listing and fail that test while nothing was wrong. What must always hold is
+    # containment: every listed field is linked on its own page.
+    assert scraped >= tbl, (cat, sorted(tbl - scraped))
+    if len(scraped) == len(tbl):
+        print(f"{'':25}  (cat {cat} no longer has prose cross-references — the two methods "
+              f"agree here now, so use 150 or another category to show the difference)")
 
 # scdown.cgi is an HTTP-200-with-an-error-body endpoint. The status code proves nothing.
 bad = urllib.request.urlopen(f"{SHOWCASE}/scdown.cgi?fmt=txt&id=9999", timeout=60)
@@ -1079,52 +1356,78 @@ assert bad.status == 200 and body.lstrip()[:9].lower().startswith(b"<!doctype")
 # The two deliverables: where NMR metabolomics and Olink proteomics actually live.
 for probe in ("NMR metabolomics", "Protein biomarkers"):
     ids = [cid for cid, t in cat_name.items() if t == probe]
+    assert len(ids) == 1, (probe, ids)
     hits = [f for f in fields if f["main_category"] in ids]
-    best = max(hits, key=lambda f: int(f["num_participants"]))
+    assert hits, f"category {ids} is empty — the deliverable has moved"
+    # Only published counts can produce a maximum; a sentinel is not a small number.
+    counted = [f for f in hits if int(f["num_participants"]) >= 0]
+    assert counted, f"{probe}: no field in it carries a published count"
+    best = max(counted, key=lambda f: int(f["num_participants"]))
     print(f"{probe:20} category {ids} | {len(hits):4} fields | "
           f"max n = {int(best['num_participants']):,} (field {best['field_id']})")
+assert len([f for f in fields if cat_name.get(f["main_category"]) == "Protein biomarkers"]) < 10, \
+    "Protein biomarkers now holds 10+ fields — check whether Olink became tabular fields"
 ```
 
 **Expect**
 
-Invariants — these hold across rebuilds, and a failure means this skill is wrong:
+Invariants — these hold across rebuilds, a failure means this skill is wrong, and **every
+one of them is asserted in the block above**. A bullet here with no `assert` behind it is
+decoration, so if you add one, add the assertion with it.
 
 - Schema 1 parses as TSV with **exactly the 29 columns** in `COLUMNS`, in that order.
   The assertion is the test; the documentation still lists a 28th column named `tier`.
 - Schema 1 decodes as UTF-8 and schema 3 **does not** — swap the two encodings and the
   `cp1252` line raises `UnicodeDecodeError`. This is the trap the block exists to pin.
-- `num_participants` contains negative values, so it is a sentinel column. Its maximum is
-  above 400,000, because some field covers nearly the whole cohort — a maximum well below
-  that means the file is truncated or the columns are mis-aligned.
+- **Every response is checked for being a response at all**: non-empty, not HTML, ending in
+  the trailing newline `scdown.cgi` always sends, parsing to at least one row, and carrying
+  the key column. A download that fails on this host can return HTTP 200, and without those
+  five checks it arrives as a catalogue with nothing in it — which reads as the data not
+  being there rather than as a failure to fetch it.
+- `num_participants` contains negative values, so it is a sentinel column — asserted, not
+  just printed. Its maximum is above 400,000, because some field covers nearly the whole
+  cohort; a maximum well below that means the file is truncated or the columns are
+  mis-aligned, and that too is asserted.
 - `orphan` is non-empty: at least one `main_category` used by a field is absent from
   schema 3, so a category join must tolerate misses.
-- `instanced` takes values `0`, `1`, `2` and `arrayed` takes `0`, `1` — never anything
-  else, and they vary independently.
-- **Category 1000 splits evenly between `EMBARGOED UNLINKED` and `EMBARGOED LINKED`.**
-  The assertion names both prefixes. An earlier version of this skill said all 126 were
-  unlinked, which reversed the linkage claim for 63 imaging fields — and the check written
-  to catch that only compared group *sizes*, so it passed on a single undifferentiated
-  group of 126 under any prefix at all, which is the one shape that would hide the claim
-  being wrong again.
+- `instanced` takes values within `{0, 1, 2}` and `arrayed` within `{0, 1}`, and both vary.
+  Asserted as a subset, deliberately: a code UK Biobank *stops* using is drift, while a code
+  it starts using is a gap in this skill's lookup tables.
+- **Category 1000 splits evenly between `EMBARGOED UNLINKED` and `EMBARGOED LINKED`, and
+  every UNLINKED id has a LINKED twin.** The assertion names both prefixes. An earlier
+  version of this skill said all 126 were unlinked, which reversed the linkage claim for 63
+  imaging fields — and the check written to catch that only compared group *sizes*, so it
+  passed on a single undifferentiated group of 126 under any prefix at all, the one shape
+  that would hide the claim being wrong again. The total is *not* asserted: UK Biobank adds
+  imaging fields, and a twinned pair added under both prefixes is a benign rebuild that a
+  fixed count of 126 would report as a failure. The twinning is the structural claim, and it
+  is what makes reading one prefix and generalising wrong.
 - **`shadowed` is non-empty and contains `189`, and `22189` is present, live, and carries
-  the same title and the same count.** Retired fields sit in the download under the live
-  field's own title, and `189`/`22189` are the pair that proves it — same title, same
-  n=501,315, one of them dead. The pair is asserted on both halves: `22189` missing from
-  `shadowed` is also what you would see if it had drifted to a different count while the
-  skill went on quoting one n for both. If this list ever empties, do not assume the problem
-  went away; check `availability` before believing it.
+  the same title and the same count — a count that is published.** Retired fields sit in the
+  download under the live field's own title, and `189`/`22189` are the pair that proves it.
+  Equality of the two counts is asserted *after* requiring both to be real counts, because
+  two sentinels are also equal: this page quotes n=501,315 for both halves, and a pair whose
+  count had stopped being published would satisfy a bare equality test while making that
+  quoted number unsourced.
 - **The field ids `label.cgi?id=126` lists are exactly the live ids in schema 1.** 11 − 4
   = 7, and the same seven. This is the ground truth that the Showcase website hides retired
-  fields and the download does not, and it holds on all 22 categories that contain one.
-  Comparing the two counts is not enough: a page that listed a retired field and dropped a
-  live one would balance, and that substitution is the failure that would mean `label.cgi`
-  had stopped being ground truth.
+  fields and the download does not, and on 2026-12-18 it held on all 22 categories that
+  contain a retired field. Comparing the two counts is not enough: a page that listed a
+  retired field and dropped a live one would balance, and that substitution is the failure
+  that would mean `label.cgi` had stopped being ground truth.
+- **Every field the listing table shows is also linked somewhere on the page**, which is
+  what separates the table parse from a `field.cgi?id=` scrape. The scrape being *larger* is
+  not asserted: a category description losing a cross-reference is UK Biobank editing its own
+  prose, and a check that fails on that is a false alarm. Containment is the invariant; the
+  scrape count is printed as an observation, with a note if the two methods stop differing.
 - **`scdown.cgi?fmt=txt&id=9999` returns HTTP 200 with HTML**, and a TSV parser turns it
   into a one-column table named `<!DOCTYPE HTML>` without raising. Status codes are not a
   validity test on this host, for the schema download any more than for `field.cgi`.
-- NMR metabolomics and Protein biomarkers each resolve to exactly one category id, and
-  Protein biomarkers holds fewer than 10 fields — the Olink values are a portal record
-  table, not per-protein fields.
+- NMR metabolomics and Protein biomarkers each resolve to exactly one category id, each has
+  at least one field with a published count, and Protein biomarkers holds fewer than 10
+  fields — the Olink values are a portal record table, not per-protein fields. All three
+  asserted; the maximum is taken over published counts only, so a category gone all-sentinel
+  fails rather than reporting `-1` as its largest n.
 
 Observed 2026-12-18 against catalogue version **2025-09-20** — these move whenever UK
 Biobank rebuilds, so a mismatch is drift to investigate, not a failure:
@@ -1140,12 +1443,13 @@ largest num_participants: 501938
 main_category ids used but absent from schema 3: ['1000']
 instanced: {'0': 4605, '1': 7198, '2': 18}  arrayed: {'0': 11271, '1': 550}
 category 1000 titles    : {'EMBARGOED UNLINKED': 63, 'EMBARGOED LINKED': 63}
+orphan id twins         : 63/63 UNLINKED ids have a LINKED twin
 availability            : {'0': 11592, '1': 54, '4': 172, '7': 3}
 retired fields          : 172
 retired under a live field's exact title: 11 ['189', '20033', '20034', '20074'] ...
 category 126 Liver MRI  : schema 1 has 11, its Showcase page lists 7, difference 4 retired
-category 149             : table 28 == live 28 (same ids), prose scrape would say 29
-category 150             : table 5 == live 5 (same ids), prose scrape would say 7
+category 149             : table 28 == live 28 (same ids), prose scrape says 29
+category 150             : table 5 == live 5 (same ids), prose scrape says 7
 scdown.cgi?id=9999      : HTTP 200, text/html, parses as 1 column named '<!DOCTYPE HTML>'
 NMR metabolomics     category ['220'] |  251 fields | max n = 488,514 (field 23480)
 Protein biomarkers   category ['1839'] |    5 fields | max n = 53,039 (field 30900)
@@ -1156,6 +1460,13 @@ Protein biomarkers   category ['1839'] |    5 fields | max n = 53,039 (field 309
 - Showcase — https://biobank.ndph.ox.ac.uk/showcase/
 - Schema index (every downloadable table and its column definitions) — https://biobank.ndph.ox.ac.uk/showcase/schema.cgi
 - Schema 1 column definitions and code meanings — https://biobank.ndph.ox.ac.uk/showcase/schema.cgi?id=1
+- Showcase glossary — the definitions of `item_type`, Records, Bulk, Blob, Instances, Array
+  and Secure Repository quoted above — https://biobank.ndph.ox.ac.uk/showcase/help.cgi?cd=GLOSSARY
+- Data Access Guide — main-dataset structure (`F-I.A` column headers), bulk files and
+  `ukbfetch`, the Data Portal — https://uk-biobank.gitbook.io/data-access-guide/
+- Record table 1072 `olink_data` — columns and row count — https://biobank.ndph.ox.ac.uk/showcase/rectab.cgi?id=1072
+- UKB-PPP Olink NPX quality control summary, November data release (54,054 individuals,
+  2,941 analytes, 2,923 proteins) — https://biobank.ndph.ox.ac.uk/showcase/ukb/docs/PPP_Phase_1_QC_dataset_companion_doc.pdf
 - Mirror — https://biobank.ctsu.ox.ac.uk/crystal/
 - Access Procedures v2.1 (July 2022) — https://www.ukbiobank.ac.uk/wp-content/uploads/2026/05/Access-procedures.pdf
 - Apply for access — https://www.ukbiobank.ac.uk/use-our-data/apply-for-access/
