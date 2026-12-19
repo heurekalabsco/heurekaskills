@@ -13,7 +13,7 @@ datasets: [https://dl.secondarymetabolites.org/mibig/mibig_json_5.0.tar.gz, http
 allowed-tools: Read, Write, Edit, Bash
 verified:
   date: 2026-12-19
-  against: MIBiG release 5.0 (mibig_json_5.0.tar.gz posted 2026-Dec-02, 680504 bytes, sha256 3efd985726766b0669f16b68626e41700bf86fabc613d0bebe64a2ea8c319bf4, 3234 entries), mibig_gbk_5.0.tar.gz and mibig_prot_seqs_5.0.fasta, the MIBiG API build of 2026-04-13 reporting api 4.0alpha1, and the published MIBiG JSON schemas / Python 3.14.6 standard library only / macOS
+  against: MIBiG release 5.0 (mibig_json_5.0.tar.gz posted 2026-Dec-02, 680504 bytes, sha256 3efd985726766b0669f16b68626e41700bf86fabc613d0bebe64a2ea8c319bf4, 3234 entries), mibig_gbk_5.0.tar.gz and mibig_prot_seqs_5.0.fasta, the MIBiG API build of 2026-04-13 reporting api 4.0alpha1, and the MIBiG JSON schemas served at meta.secondarymetabolites.org / Python 3.14.6 standard library only / macOS
   executed: 6
   unverified: 0
 ---
@@ -433,11 +433,14 @@ Four things in that record will mislead a parser:
 The 3,234 accessions run from `BGC0000001` to `BGC0003386` with **152 numbers in that range
 issued to nothing**, so iterating the range is not the same as iterating the catalogue.
 
-MIBiG's published schemas are a second source for field meanings, and they do not match the
-distributed files everywhere: the schema spells three keys `retirementReasons`, `seeAlso`,
-`toAdd`/`toDelete` where the files use `retirement_reasons`, `see_also` and `to_add`/`to_delete`;
-its `completeness` enum reads `unknown | incomplete | complete` where the files carry
-`partial`; and its locus-method enum omits one value the files use. Read the files.
+MIBiG publishes its schemas at `https://meta.secondarymetabolites.org/schemas/mibig/`, and
+they are a second source for field meanings — but they do not match the distributed files
+everywhere. Read against the served copies on 2026-12-19: the schema spells four keys
+`retirementReasons`, `seeAlso`, `toAdd` and `toDelete` where the files use
+`retirement_reasons`, `see_also`, `to_add` and `to_delete`; its `completeness` enum reads
+`unknown | incomplete | complete` where the files carry `partial`; and its locus-method enum
+omits `Synthetic-bioinformatic natural product (syn-BNP)`, which one entry uses. Take field
+names and values from the files, and the field *meanings* from the schema.
 
 ## Find the cluster that makes a compound
 
@@ -753,7 +756,9 @@ which is the point.
 - Release downloads — `https://dl.secondarymetabolites.org/mibig/`
 - Live statistics and index — `https://mibig.secondarymetabolites.org/api/v1/stats` and
   `/api/v1/repository`
-- Published JSON schemas — `https://github.com/mibig-secmet/schema`
+- Published JSON schemas, served — `https://meta.secondarymetabolites.org/schemas/mibig/entry.json`
+  and its siblings `locus.json`, `compound.json`, `genes.json`, `taxonomy.json`; the source is
+  `https://github.com/mibig-secmet/schema`
 - GenBank data usage statement — `https://www.ncbi.nlm.nih.gov/genbank/`
 - MIBiG 5.0, *Nucleic Acids Research*, first published 2026-12-12, `doi:10.1093/nar/gkag1161` —
   the release this page was measured against
