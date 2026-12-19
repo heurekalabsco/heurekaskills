@@ -13,7 +13,7 @@ datasets: ['https://www.ebi.ac.uk/pride/ws/archive/v3/search/projects?keyword=li
 allowed-tools: Read, Write, Edit, Bash
 verified:
   date: 2026-12-19
-  against: PRIDE Archive REST API v3, api-docs info.version 3.0, OpenAPI 3.0.1 / Python 3.14.6 standard library only / curl 8.7.1 / 9 of the 11 fenced blocks re-run 2026-12-19, each reproducing its recorded output byte for byte. Every failure path was mutation-tested by replaying injected 404, 429, 500, 503, HTML, bare null, bare list and read-timeout responses through the page's own code and confirming the assertion or guard fires, with a passing control beside each — 23 cases on the accession resolver, 11 on the embargo scan, 9 on the checksum parsers, 9 on the protein lookup, 8 on the file classifier, 7 on the file-type assertions, 6 on the listing-completeness assertion, 5 on the published-MD5 assertion and 4 on the search header. A second pass on 2026-12-19 added a positive control to the embargo scan and scaled the filter-count tolerance, each mutation-tested in both directions — 10 further cases on the embargo scan, including the uniform NOT_FOUND that passed before the control existed, and 6 on the filter counts; the facet block was re-run after its missing-dimension guard was added and still reproduces its recorded output byte for byte
+  against: PRIDE Archive REST API v3, api-docs info.version 3.0, OpenAPI 3.0.1 / Python 3.14.6 standard library only / curl 8.7.1 / 9 of the 11 fenced blocks re-run 2026-12-19, each reproducing its recorded output byte for byte except one line of the resolver's table, where PAD000052's title ends in a space at its 60-character truncation and the page carries no trailing whitespace anywhere. Every failure path was mutation-tested by replaying injected 404, 429, 500, 503, HTML, bare null, bare list and read-timeout responses through the page's own code and confirming the assertion or guard fires, with a passing control beside each — 23 cases on the accession resolver, 11 on the embargo scan, 9 on the checksum parsers, 9 on the protein lookup, 8 on the file classifier, 7 on the file-type assertions, 6 on the listing-completeness assertion, 5 on the published-MD5 assertion and 4 on the search header. A third pass added two guards to the resolver and re-ran its block live — a denial is not issued while PRIDE's own /status is down, and ProteomeCentral naming PRIDE as host against a PRIDE 404 is reported as the disagreement it is rather than as a public dataset; 6 further cases, 4 mutations and 2 controls. A second pass on 2026-12-19 added a positive control to the embargo scan and scaled the filter-count tolerance, each mutation-tested in both directions — 10 further cases on the embargo scan, including the uniform NOT_FOUND that passed before the control existed, and 6 on the filter counts; the facet block was re-run after its missing-dimension guard was added and still reproduces its recorded output byte for byte
   executed: 9
   unverified: 2
   unverified_reason: audit_listing and Try it both enumerate PXD055605 (8,741 files), and on 2026-12-19 EBI served that project's /files/all and /files/checksum at minutes per request — one did not complete in 30 minutes, the other in 60 — while /projects/count took 31 s in the same window and the file host refused connections twice. Re-run both when the service recovers; nothing in either block changed except the assertions, which were mutation-tested offline against the page's own text
@@ -159,6 +159,18 @@ def where_is(accession):
             return (px.get("repository") or "?", "embargoed",
                     "accession is valid — data embargoed, not yet released")
         if err == "NoSuchIdentifier":
+            # The only state that tells an author to go and correct something, so it
+            # is the one that must not rest on a single instrument. ProteomeCentral
+            # mints the accessions and is the authority on whether one was reserved —
+            # PRIDE's NOT_FOUND cannot corroborate it, because NOT_FOUND covers "held
+            # elsewhere" too. What PRIDE's answer does establish is that the endpoint
+            # was up: by this point a PRIDE-held accession has already returned, so a
+            # working /status can only have said NOT_FOUND, and `status is None` means
+            # it failed. Do not deny an accession with half the resolution missing.
+            if status is None:
+                return ("?", "unresolved",
+                        "ProteomeCentral says NoSuchIdentifier, but PRIDE /status did "
+                        "not answer — one endpoint is not enough to deny an accession")
             return "none", "never issued", (px.get("description") or "no record")[:70]
         return "?", "unresolved", f"ProteomeCentral 404, error_code={err!r}; {note}"
     if code != 200:
@@ -171,10 +183,19 @@ def where_is(accession):
     summary = px.get("datasetSummary")
     if not isinstance(summary, dict) or not summary.get("hostingRepository"):
         return "?", "unresolved", f"ProteomeCentral 200 without a hostingRepository; {note}"
+    repo = str(summary["hostingRepository"])
+    if repo.upper() == "PRIDE":
+        # The mirror of the /status=PUBLIC case above. Control only reaches here after
+        # PRIDE's /projects 404'd and its /status did not say PRIVATE, so a third party
+        # attributing the dataset to PRIDE contradicts PRIDE's own two endpoints. A
+        # public PRIDE dataset returned from the first request; this is a disagreement
+        # about who holds the data, and reporting it as "public at PRIDE" sends the
+        # reader to fetch something PRIDE says it does not have.
+        return ("PRIDE", "unresolved",
+                f"ProteomeCentral attributes this to PRIDE, but PRIDE's /projects 404s; {note}")
     link = next((l["value"] for l in (px.get("fullDatasetLinks") or [])
                  if isinstance(l, dict) and "URI" in (l.get("name") or "")), "")
-    return (summary["hostingRepository"], "public",
-            (px.get("title") or "")[:34] + ("  " + link if link else ""))
+    return repo, "public", (px.get("title") or "")[:34] + ("  " + link if link else "")
 
 for acc in ["PXD050610", "PXD074038", "PAD000052", "PXD082693", "PXD073836",
             "PXD067722", "PXD082740", "PXD082748", "PXD999999999"]:
@@ -220,12 +241,33 @@ came back:
 | PROXI `404` with the body `null` | `AttributeError` escapes | `unresolved` |
 | a read timeout on PROXI | `TimeoutError` escapes | `unresolved` |
 | `/projects` 404 while `/status` says `PUBLIC` | `never issued` | `unresolved`, naming the contradiction |
+| PROXI `NoSuchIdentifier` while PRIDE's `/status` did not answer | `never issued` | `unresolved` |
+| PROXI naming **PRIDE** as host while `/projects` 404s | `('PRIDE', 'public', …)` | `unresolved`, naming the disagreement |
 
 The error code is checked against the HTTP status that carried it, because an
 `error_code` in a `503` means the request failed — not that the identifier was never
 reserved. And an unparsed body is never read as a missing field: `{}`, `null` and an
 HTML gateway page used to arrive as "ProteomeCentral has no record", which is a claim
 about the accession assembled out of a claim about the network.
+
+**`never issued` additionally requires that PRIDE's own `/status` answered — and the
+reason is not that the two sources agree.** They cannot: PRIDE's `NOT_FOUND` covers
+*held by another repository* as well as *never issued*, which is the ambiguity this
+whole section exists to describe, so it corroborates nothing on its own. What a
+`/status` answer establishes is that the endpoint was up. By the time the resolver
+reaches ProteomeCentral, a PRIDE-held accession has already returned, so a working
+`/status` can only have said `NOT_FOUND`; if it said nothing at all, half the
+resolution is missing. Denying somebody's accession is the strongest claim this
+function makes and the only one that sends an author to change something, so it is the
+one claim that does not get made with an instrument down.
+
+**And the attribution is checked against PRIDE's own answer.** If ProteomeCentral
+returns a dataset record naming **PRIDE** as the hosting repository, while PRIDE's
+`/projects` has 404'd and its `/status` has not said `PRIVATE`, those are two parties
+disagreeing about who holds the data — not a public PRIDE dataset. A public PRIDE
+dataset returns from the very first request. This is the mirror of the `/status=PUBLIC`
+row above, and reporting it as `('PRIDE', 'public', …)` would send a reader to fetch
+something PRIDE says it does not have.
 
 With ProteomeCentral forced to `503` and again unreachable, `PXD082740` still resolves
 as PRIDE-held and embargoed, because `/status` is consulted before ProteomeCentral
