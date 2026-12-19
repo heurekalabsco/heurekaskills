@@ -9,12 +9,12 @@ tags: [public-data, protein-interaction, ppi, uniprot]
 covers: [complex portal, complexportal, macromolecular complex, protein complex, stable complex, assembly, subunit, stoichiometry, copy number, heterotetramer, heteropentamer, kinetochore, ndc80, haemoglobin, hemoglobin, nicotinic acetylcholine receptor, ribosome, proteasome, spliceosome, cpx accession, humap, predicted complex, machine learning prediction, complextab, psi-mi, uniprot accession, chebi, gene ontology cellular component, human, yeast]
 papers: [PMID:39558156, PMID:34718729]
 access: [open]
-datasets: ["https://www.ebi.ac.uk/intact/complex-ws/complex/CPX-2158", "https://www.ebi.ac.uk/intact/complex-ws/find?proteinAcs=P17787", "https://www.ebi.ac.uk/intact/complex-ws/search/ndc80?first=0&number=25", "https://ftp.ebi.ac.uk/pub/databases/intact/complex/current/complextab/9606.tsv", "https://ftp.ebi.ac.uk/pub/databases/intact/complex/current/complextab/9606_predicted.tsv", "https://ftp.ebi.ac.uk/pub/databases/intact/complex/current/release-metadata.json"]
+datasets: ["https://www.ebi.ac.uk/intact/complex-ws/complex/CPX-2158", "https://www.ebi.ac.uk/intact/complex-ws/find?proteinAcs=P17787", "https://www.ebi.ac.uk/intact/complex-ws/find?proteinAcs=Q15554,P54274,Q96AP0,Q9BSI4", "https://www.ebi.ac.uk/intact/complex-ws/search/ndc80?first=0&number=25", "https://ftp.ebi.ac.uk/pub/databases/intact/complex/2026-11-20/complextab/9606.tsv", "https://ftp.ebi.ac.uk/pub/databases/intact/complex/2026-11-20/complextab/9606_predicted.tsv", "https://ftp.ebi.ac.uk/pub/databases/intact/complex/2026-11-20/SHA256SUMS", "https://ftp.ebi.ac.uk/pub/databases/intact/complex/current/release-metadata.json"]
 allowed-tools: Read, Write, Edit, Bash
 verified:
   date: 2026-12-19
-  against: Complex Portal release 2026-11-20 (baseline 2026-10-17, exports generated 2026-11-23), read over the complex-ws web service and the ComplexTab FTP tree / Python 3.14 standard library only / macOS arm64, no key
-  executed: 9
+  against: Complex Portal release 2026-11-20 pinned by date (baseline 2026-10-17, exports generated 2026-11-23), read over the complex-ws web service and the ComplexTab FTP tree with every table checked against the published SHA-256 manifest / Python 3.14 standard library only / macOS arm64, no key
+  executed: 10
   unverified: 0
 ---
 
@@ -35,9 +35,9 @@ machine, and what is in it*.
 
 Two populations live in the same catalogue and must never be merged. Curated complexes are
 assembled by a curator from experimental and literature evidence. **ML-predicted complexes** —
-from hu.MAP for human and YeastMAP for yeast — are machine predictions, they carry no
-stoichiometry at all, and they get retracted between releases. Every route below says which
-you are holding.
+from hu.MAP and MuSIC for human, YeastMAP for yeast — are machine predictions, they carry no
+stoichiometry at all, and they get retracted between releases. Every route below says which you
+are holding.
 
 **Nothing to obtain.** No key, no account, no registration, no click-through. The licence is
 set out in the resource's own About page under *License and Privacy*, whose text is served as
@@ -68,11 +68,14 @@ carves its records out of the CC0 grant.)
 Two base URLs, and the first one is the trap:
 
 ```
-https://www.ebi.ac.uk/intact/complex-ws          # the web service lives under the IntAct path
-https://ftp.ebi.ac.uk/pub/databases/intact/complex/current
+https://www.ebi.ac.uk/intact/complex-ws              # the service lives under the IntAct path
+https://ftp.ebi.ac.uk/pub/databases/intact/complex/2026-11-20
 ```
 
-There is no `complexportal-ws`. Everything below uses the Python standard library.
+There is no `complexportal-ws`. The FTP path names a **dated release** rather than `current/`,
+for the reason set out under *Get the files*: `current/` moves, and a manifest and a data file
+fetched from it minutes apart can belong to different releases. Everything below uses the Python
+standard library.
 
 ## Never scrape the website
 
@@ -93,18 +96,21 @@ help page, `ftp.ebi.ac.uk` truncates long reads, and a query for a nonexistent p
 200 with zero rows.
 
 ```python
-import csv, http.client, io, json, re, time, urllib.error, urllib.parse, urllib.request
+import csv, hashlib, http.client, io, json, re, time, urllib.error, urllib.parse, urllib.request
 
+RELEASE = "2026-11-20"                   # pin it; `current` moves under you
 WS = "https://www.ebi.ac.uk/intact/complex-ws"
-FTP = "https://ftp.ebi.ac.uk/pub/databases/intact/complex/current"
+FTP = f"https://ftp.ebi.ac.uk/pub/databases/intact/complex/{RELEASE}"
 
 def fetch(url, want, timeout=300, attempts=5):
     """Return the whole body, or raise. A short read is retried, never returned."""
     for i in range(attempts):
         try:
             with urllib.request.urlopen(url, timeout=timeout) as r:
-                ctype, declared = r.headers.get("Content-Type", ""), r.headers.get("Content-Length")
-                body = r.read()
+                served, ctype = r.geturl(), r.headers.get("Content-Type", "")
+                declared, body = r.headers.get("Content-Length"), r.read()
+            if urllib.parse.urlsplit(served)[:2] != urllib.parse.urlsplit(url)[:2]:
+                raise RuntimeError(f"{url}: redirected to {served} — refusing another origin")
             if declared is not None and len(body) != int(declared):
                 raise http.client.IncompleteRead(body, int(declared) - len(body))
             break
@@ -138,6 +144,8 @@ def complex_record(cpx):
         raise RuntimeError(f"{cpx}: server returned a {type(doc).__name__}, not a record")
     if doc.get("complexAc") != cpx:
         raise RuntimeError(f"{cpx}: server returned {doc.get('complexAc')!r}")
+    if not doc.get("participants"):
+        raise RuntimeError(f"{cpx}: no participants — every complex in the catalogue has at least one")
     return doc
 
 print(complex_record("CPX-2158")["name"])
@@ -154,18 +162,26 @@ All three failed with `HTTP 404` on 2026-12-19, and the 404 body is 77 bytes of 
 reader that parses the body without checking the status gets a parse error, and one that
 catches the parse error and returns an empty list has invented an absence.
 
-Four properties of `fetch` and `complex_record` matter, and each was mutation-tested in the
-block further down:
+Five properties of `fetch` and `complex_record` matter, and each was mutation-tested in the
+blocks further down:
 
 - **The content type is checked, not just the status.** A 200 carrying `text/html` is a
   failure, because the service root and every website path answer exactly that.
-- **`Content-Length` is compared against what arrived.** `ftp.ebi.ac.uk` cut a read of
-  `9606.tsv` at 4,271,724 of 5,362,905 bytes during this verification. Python's own
-  `IncompleteRead` caught that one, but the explicit check is what makes a short read
-  impossible to mistake for a short file. Note its limit: `complex-ws` answers larger pages
-  with a chunked transfer and **no** `Content-Length`, and one of those was cut too, at 359,785
-  bytes mid-page. For those the retry below is the first guard and `json.loads` is the second —
-  a truncated JSON body raises rather than parsing short.
+- **A redirect off the origin is refused.** `urlopen` follows a `302` wherever it points, and a
+  valid-looking JSON page from another host reads as an answer: a redirect to a second local
+  server returned `{"totalNumberOfResults": 0}` and a pager without this guard reported zero
+  complexes. Comparing `r.geturl()` against the scheme and host requested costs nothing and is
+  the only thing standing between a reader and somebody else's reply. A same-origin redirect
+  still follows.
+- **`Content-Length` is compared against what arrived — a backstop, not the main guard.** Be
+  clear about what this does and does not catch. `ftp.ebi.ac.uk` cut a read of `9606.tsv` at
+  4,271,724 of 5,362,905 bytes during this verification, and `complex-ws` cut a chunked page at
+  359,785 bytes. In both cases `http.client` raised `IncompleteRead` inside `r.read()` **before**
+  this comparison ran, so the comparison is a second line that `urllib` usually pre-empts. It
+  catches nothing at all when the transfer is chunked, because there is no declared length. **The
+  truncation it cannot catch is a body that ends on a complete record**, and for the ComplexTab
+  tables the guard that does catch that is the published SHA-256 digest — see *Which complexes
+  hold my protein* below, where the reader refuses to parse a table without one.
 - **Transport failures retry; HTTP status failures do not.** `http.client.HTTPException` is in
   the retry set precisely because of that chunked truncation; `HTTPError` is re-raised at once,
   because a 429 or a 503 is an answer about the request and hammering it five times is the wrong
@@ -237,10 +253,11 @@ same set. Measured on release 2026-11-20, for `P04637` (TP53):
 
 All nine extra `search` hits mention TP53 in their **Description** field and nowhere else —
 SAGA in two variants, NuA4, TFIID and five ubiquitin ligases — so none of them has TP53 in its
-composition. Using
-`search` to answer "which complexes contain X" over-reports by 45% on this accession. The eight
-`find` misses are the ML-predicted complexes, which `find` does not search at all: every one of
-the 3 matches for TP53 and all 8 for CHRNB2 came back with `predictedComplex: false`.
+composition. State that as a rate, because the counts alone understate it: **9 of 20 returned
+rows are false positives, a 45% false-positive share, and 20 results against 11 true members is
+an 82% overcount.** The eight `find` misses are the ML-predicted complexes, which `find` does
+not search at all: every one of the 3 matches for TP53 and all 8 for CHRNB2 came back with
+`predictedComplex: false`.
 
 `find` is the right route for the live question, and it has two shapes of trap.
 
@@ -254,9 +271,19 @@ def find(*accessions):
             raise RuntimeError(f"find: response has no {key!r}")
     if doc["proteins"] != list(accessions):
         raise RuntimeError(f"find: asked for {accessions}, server echoed {doc['proteins']}")
-    # A complex "holds" the query set only when nothing from it is missing.
-    whole = doc["exactMatches"] + [m for m in doc["partialMatches"]
-                                   if not m["proteinMissingInComplex"]]
+    whole = []
+    for m in doc["exactMatches"] + doc["partialMatches"]:
+        missing, matching = m.get("proteinMissingInComplex"), m.get("matchingProteins")
+        # `not None` is True, so a null match list would pass for "nothing missing".
+        if not isinstance(missing, list) or not isinstance(matching, list):
+            raise RuntimeError(f"{m.get('complexAc')}: match lists are "
+                               f"{type(missing).__name__}/{type(matching).__name__}, not lists")
+        if missing:
+            continue
+        if {a.strip() for a in matching} != set(accessions):
+            raise RuntimeError(f"{m.get('complexAc')}: nothing missing, yet it matches "
+                               f"{matching} rather than {list(accessions)}")
+        whole.append(m)
     return doc, whole
 
 doc, whole = find("Q15554", "P54274", "Q96AP0", "Q9BSI4")      # shelterin subunits
@@ -276,9 +303,17 @@ while `partialMatches` held two entries, only one of which contains all four.
 **A `partialMatch` is not necessarily a complex containing your proteins.** The two match types
 differ in a way the name hides: `PARTIAL_MATCH_SUBSET_OF_COMPLEX` means your set sits inside the
 complex, while `PARTIAL_MATCH_OTHER` means only some of your proteins do. The shelterin query
-returned `CPX-484` as a `PARTIAL_MATCH_OTHER` matching one of four accessions and missing three.
-Filter on `proteinMissingInComplex` being empty, as `find` does above, rather than on the match
-type string.
+returned `CPX-484` as a `PARTIAL_MATCH_OTHER` matching one of four accessions and missing three —
+`Q8IY92` was in the complex and `P54274`, `Q96AP0` and `Q9BSI4` were not. Filter on
+`proteinMissingInComplex` being empty, as `find` does above, rather than on the match type string.
+
+**Check the type of those two lists before trusting them.** `not m["proteinMissingInComplex"]` is
+the obvious filter and it is wrong: `not None` is also `True`, so a hit whose
+`proteinMissingInComplex` is `null` passes for "nothing missing". Fed such a record — nothing
+missing, nothing matching — the obvious filter accepted a complex that contains none of the
+query. `find` above requires both lists to *be* lists and requires `matchingProteins` to cover
+the query set exactly, so the same record raises instead. Neither shape has been seen from the
+live service; the point is that one of them cannot be told from a real answer after the fact.
 
 ### The two routes want opposite spellings of the same identifier
 
@@ -301,10 +336,33 @@ COLUMNS = ["#Complex ac", "Recommended name", "Aliases for complex", "Taxonomy i
            "Complex properties", "Complex assembly", "Ligand", "Disease", "Agonist",
            "Antagonist", "Comment", "Source", "Expanded participant list"]
 
-def complextab(taxid, predicted=False):
-    """One ComplexTab file as dicts. A changed schema raises; it never returns fewer rows."""
+def digests():
+    """The pinned release's manifest, as {served path: sha256}."""
+    sums = {}
+    for line in fetch(f"{FTP}/SHA256SUMS", "").decode("utf-8").splitlines():
+        digest, _, path = line.partition("  ")
+        if len(digest) != 64 or not path.strip():
+            raise RuntimeError(f"SHA256SUMS: cannot parse {line[:60]!r}")
+        sums[path.strip()] = digest
+    if not sums:
+        raise RuntimeError("SHA256SUMS: no entries")
+    return sums
+
+def complextab_bytes(taxid, predicted=False, sha256=None):
+    """Download one ComplexTab table and check it against its published digest."""
     name = f"{taxid}_predicted.tsv" if predicted else f"{taxid}.tsv"
+    if not sha256:
+        raise RuntimeError(f"{name}: refusing an unverified table — pass "
+                           f"sha256=digests()['complextab/{name}']")
     body = fetch(f"{FTP}/complextab/{name}", "tab-separated")
+    got = hashlib.sha256(body).hexdigest()
+    if got != sha256:
+        raise RuntimeError(f"{name}: sha256 {got} against published {sha256} — a short read or "
+                           f"a different release, either way not a shorter catalogue")
+    return name, body
+
+def parse_complextab(body, name="complextab"):
+    """Verified bytes to dicts. A changed schema raises; it never returns fewer rows."""
     rows = list(csv.reader(io.StringIO(body.decode("utf-8")), delimiter="\t"))
     if rows[0] != COLUMNS:
         raise RuntimeError(f"{name}: header is {rows[0]}")
@@ -316,23 +374,36 @@ def complextab(taxid, predicted=False):
         raise RuntimeError(f"{name}: header only, no complexes")
     return out
 
+def complextab(taxid, predicted=False, sha256=None):
+    """One ComplexTab table, checked against its published digest. No digest, no table."""
+    name, body = complextab_bytes(taxid, predicted, sha256)
+    return parse_complextab(body, name)
+
 PART = re.compile(r"([^|()]+)\((\d+)\)")
 
 def parts(row, column=COLUMNS[4]):
-    """[(id, copies)]. copies == 0 means the stoichiometry was not curated, not zero copies."""
+    """[(id, copies)]. copies == 0 means not curated. Rejects anything it cannot account for."""
     field = row[column]
-    if field == "-":
-        raise RuntimeError(f"{row['#Complex ac']}: {column} is '-', which the format forbids")
-    pairs = PART.findall(field)
-    if len(pairs) != field.count("|") + 1:
-        raise RuntimeError(f"{row['#Complex ac']}: cannot parse {field!r}")
-    return [(i, int(n)) for i, n in pairs]
+    # `== "-"` misses " - " and "   "; a blank field is not an empty complex.
+    if not field.strip() or field.strip() == "-":
+        raise RuntimeError(f"{row['#Complex ac']}: {column} is {field!r}, which the format forbids")
+    out = []
+    for member in field.split("|"):
+        m = PART.fullmatch(member.strip())      # fullmatch, so trailing garbage cannot hide
+        if not m:
+            raise RuntimeError(f"{row['#Complex ac']}: cannot account for member {member!r}")
+        ident = m.group(1).strip()              # strip, so " P17787" still equals "P17787"
+        if not ident:
+            raise RuntimeError(f"{row['#Complex ac']}: blank identifier in {member!r}")
+        out.append((ident, int(m.group(2))))
+    return out
 
 def holds(row, accession):
     """True when the complex lists this accession, or one of its chains or isoforms."""
     return any(i == accession or i.startswith(accession + "-") for i, _ in parts(row))
 
-curated = complextab(9606)
+sums = digests()                                  # one 4.6 MB manifest for the whole release
+curated = complextab(9606, sha256=sums["complextab/9606.tsv"])
 ACC = "P17787"                                    # CHRNB2
 
 exact = [r for r in curated if any(i == ACC for i, _ in parts(r))]
@@ -342,6 +413,11 @@ for r in chains:
     print(f"  {r['#Complex ac']:<10} {r['Complex assembly']:<16} {r['Recommended name']}")
     print("      ", ", ".join(f"{i} x{n}" if n else f"{i} (uncurated)" for i, n in parts(r)))
 ```
+
+`complextab` is split in three on purpose. `complextab_bytes` downloads and checks the digest,
+`parse_complextab` turns verified bytes into rows, and `complextab` is the two together for the
+common case. *Get the files* below needs the bytes as well as the rows — to write them to disk —
+and without the split it would download every table twice.
 
 That printed `0` for the exact match and `8` for the chain-aware one. Two of the eight are the
 same two subunits in different ratios — `CPX-168` is 3×α4 with 2×β2 and `CPX-2180` is 2×α4 with
@@ -364,6 +440,15 @@ Measured on release 2026-11-20: 593 of the 2,533 curated human complexes (23%) c
 every participant, and **all 15,282 predicted human complexes do**. Decide what an uncurated
 stoichiometry means for your analysis before you aggregate, and report the count.
 
+**The table holds one number where the web service holds a range, and the number it keeps is the
+maximum.** `CPX-2158` has `minValue` equal to `maxValue` on every participant, but ranges exist:
+`CPX-37` (calprotectin) reports `minValue: 0, maxValue: 1` for manganese, and ComplexTab writes
+that participant as `CHEBI:29035(1)`. So in the tables a participant that *may be absent* is
+indistinguishable from one always present in a single copy, and `(0)` is doing two jobs — "never
+curated", where the service returns `null`, and nothing else; the lower bound of a range is lost
+rather than written as `(0)`. When a floor matters, read `stochiometry` from the service, not the
+table.
+
 Column 19, *Expanded participant list*, is the one to reach for when a complex contains another
 complex — 94 curated human rows name a `CPX-` participant, and column 19 resolves those to
 their proteins. It is **not** a superset of column 5: the README says it "lists only UniProt
@@ -374,6 +459,14 @@ Across the human curated table 383 rows differ between the two columns — 94 of
 `CPX-` participant and the other 289 differ only because a non-protein was dropped. Read
 column 5 for composition, column 19 for protein-level membership, and never treat one as the
 other.
+
+Two relations hold across all 5,367 curated rows and are worth knowing before you compare the
+columns. **Column 19 is not a subset of column 5**: in 132 rows it names a protein column 5 does
+not, because expanding a sub-complex brings that complex's own subunits in. And **its copy
+numbers are sums, not copies**: where a complex and its sub-complex share a subunit the counts
+add, so `CPX-26429` carries `P14678(2)` in column 5 and `P14678(4)` in column 19. A shared
+identifier's count in column 19 was never *lower* than in column 5 in any row, which is the
+relation to assert if you need one; equality is not it.
 
 ## Curated and ML-predicted must stay apart
 
@@ -388,7 +481,7 @@ machine-readable ways to tell, and they agreed exactly on release 2026-11-20:
 | web service | `predictedComplex: false`, `evidenceType.confidenceScore` 3–5 | `predictedComplex: true`, `confidenceScore` 1–2 |
 
 ```python
-predicted = complextab(9606, predicted=True)
+predicted = complextab(9606, predicted=True, sha256=sums["complextab/9606_predicted.tsv"])
 ML = {"ECO:0008004", "ECO:0007653"}
 eco = lambda r: r["Evidence Code"].split("(")[0]
 
@@ -408,8 +501,13 @@ print("predicted rows with no description                  :",
 That printed 2,533 and 15,282, zero cross-contamination either way, zero shared accessions,
 and 15,215 predicted rows with no name and 15,282 with no description. The ComplexTab README
 says columns 2 and 10 "should never be empty ('-')" — the curated files honour that on every
-row and the predicted files honour it on none, so **a pipeline that requires a name silently
-drops the entire predicted set**. The source database in column 18 is
+row, and the predicted files honour column 10 on none and column 2 on 67. That 67 is the number
+to hold on to, because it makes the failure worse rather than better: **a pipeline that requires
+a recommended name does not drop the predicted set, it keeps 67 of 15,282 rows — and all 67 are
+MuSIC, none are hu.MAP.** A name-only filter therefore returns a 0.44% sample drawn entirely
+from one of the two prediction sources, which reads as a small predicted set rather than as a
+broken filter. Filter on the evidence code or the file, never on the presence of a name. The
+source database in column 18 is
 `psi-mi:"MI:2424"(HuMap)` for 14,965 predicted human rows and `psi-mi:"MI:2430"(MuSIC)` for
 317; the 2,533 curated human rows are IntAct (1,605), UniProt (760), ceitec (154), bhf-ucl (8),
 NTNU (2), PDBe (2) and matrixdb (2). Across all 28 curated species files the evidence codes are
@@ -495,6 +593,21 @@ print("paged and deduplicated:", len(search_all("ndc80")))
   slowest and least reliable thing in the service; see *What this page could not verify* for how
   far it was pushed.
 
+**Choosing between the two routes, with both limits in one place.** Neither is complete, and the
+gaps are different in kind, so pick on which gap you can live with:
+
+| | `search` paged to completion | the ComplexTab tables |
+|---|---|---|
+| covers | all 21,162 complexes the index holds | 21,161 — `CPX-26556` is absent |
+| reliability | chunked pages get cut; a full pull is slow and sometimes does not finish | one digest-checked download per species |
+| addressable by | free-text query and facets | NCBI taxid, and curated/predicted by file |
+| verifiable | reconcile the paged total against `first=0` | SHA-256 against the published manifest |
+
+Use the tables for anything that has to be complete and reproducible, and reconcile their
+accession count against `release-metadata.json` so the one omission stays a known one rather
+than a surprise. Use `search` when the question is a name or a facet, when you need the single
+complex the tables omit, or when you want the index's own count to check a table against.
+
 Five facets, passed as `facets=` and filtered with `filters=`, all exercised on release
 2026-11-20: `species_f` (28 species, 17,816 human), `predicted_complex_f` (15,794 true, 5,368
 false), `confidence_score_f` (1 to 5), `ptype_f` — participant type, where every one of the
@@ -511,8 +624,9 @@ sapiens")` narrowed that to 2,534, which is how the ComplexTab gap below was fou
 
 Everything above rests on the claim that a failure cannot come back looking like an empty
 result. That claim is testable, and an assertion that has never been seen to fail is not
-evidence. This block serves each fault from a local socket and checks both directions: every
-fault must raise, and every benign change must not.
+evidence. This block serves each fault from a local socket and checks both directions: all
+fourteen faults must raise — **and each must raise for its own reason**, so that one over-broad
+guard cannot be doing all the work — and all five benign changes must not.
 
 ```python
 import http.client, http.server, json, threading, urllib.error, urllib.parse, urllib.request
@@ -521,8 +635,10 @@ def fetch(url, want, timeout=20, attempts=1):
     for i in range(attempts):
         try:
             with urllib.request.urlopen(url, timeout=timeout) as r:
-                ctype, declared = r.headers.get("Content-Type", ""), r.headers.get("Content-Length")
-                body = r.read()
+                served, ctype = r.geturl(), r.headers.get("Content-Type", "")
+                declared, body = r.headers.get("Content-Length"), r.read()
+            if urllib.parse.urlsplit(served)[:2] != urllib.parse.urlsplit(url)[:2]:
+                raise RuntimeError(f"{url}: redirected to {served} — refusing another origin")
             if declared is not None and len(body) != int(declared):
                 raise http.client.IncompleteRead(body, int(declared) - len(body))
             break
@@ -553,6 +669,8 @@ def complex_record(cpx, base):
         raise RuntimeError(f"{cpx}: server returned a {type(doc).__name__}, not a record")
     if doc.get("complexAc") != cpx:
         raise RuntimeError(f"{cpx}: server returned {doc.get('complexAc')!r}")
+    if not doc.get("participants"):
+        raise RuntimeError(f"{cpx}: no participants — the catalogue holds no such complex")
     return doc
 
 def stoichiometry(p):
@@ -582,6 +700,7 @@ CASES = {
     "empty object":         (200, J, b"{}", 0, True),
     "a different complex":  (200, J, enc({**GOOD, "complexAc": "CPX-9999"}), 0, True),
     "stoichiometry respelt": (200, J, enc({**GOOD, "participants": [{"identifier": "P69905", "stoichiometry": "minValue: 2, maxValue: 2"}]}), 0, True),
+    "no participants":      (200, J, enc({**GOOD, "participants": []}), 0, True),
     "unchanged":            (200, J, enc(GOOD), 0, False),
     "charset dropped":      (200, "application/json", enc(GOOD), 0, False),
     "a new field added":    (200, J, enc({**GOOD, "newFieldUpstreamAdded": 7}), 0, False),
@@ -607,7 +726,7 @@ srv = http.server.HTTPServer(("127.0.0.1", 0), Handler)
 threading.Thread(target=srv.serve_forever, daemon=True).start()
 base = f"http://127.0.0.1:{srv.server_address[1]}"
 
-wrong = []
+why = {}
 for case, (*_, must_raise) in CASES.items():
     state["case"] = case
     try:
@@ -615,15 +734,30 @@ for case, (*_, must_raise) in CASES.items():
         stoichiometry(doc["participants"][0])
         raised = None
     except Exception as e:
-        raised = f"{type(e).__name__}: {str(e)[:56]}"
-    if bool(raised) != must_raise:
-        wrong.append(case)
+        raised = f"{type(e).__name__}: {e}"
+    why[case] = raised
+    assert bool(raised) == must_raise, (
+        f"{case}: expected {'a refusal' if must_raise else 'no refusal'}, got {raised or 'a value'}")
     print(f"  {case:<23} {'must raise' if must_raise else 'must pass ':<11}"
-          f" {'raised  ' if raised else 'returned'}  "
-          f"{'ok' if bool(raised) == must_raise else 'DEFECT'}  {raised or ''}")
+          f" {'raised  ' if raised else 'returned'}  ok  {(raised or '')[:56]}")
 srv.shutdown()
-assert not wrong, f"these did not behave as required: {wrong}"
-print("OK: 13 faults raise, 5 benign changes do not")
+
+# Refused is not enough: each fault must be refused for its own reason, or a single
+# over-broad guard could be doing all the work and none of these would be tested.
+assert why["404 not found"].startswith("HTTPError"), "a 404 must surface as an HTTP status, not a parse error"
+assert why["429 rate limited"].startswith("HTTPError") and "429" in why["429 rate limited"]
+assert why["503 unavailable"].startswith("HTTPError") and "503" in why["503 unavailable"]
+assert "expected json" in why["HTML served as 200"], "an HTML 200 must be refused on content type"
+assert "empty body" in why["empty body"], "an empty body must be named as such"
+assert "not JSON" in why["truncated JSON"], "a truncated body must be refused by the parser"
+assert "IncompleteRead" in why["short read"], \
+    "an overstated Content-Length is caught by http.client inside r.read(), before the explicit check"
+assert "decoded to null" in why["null body"], "a null body is not an empty answer"
+assert "not a record" in why["empty list"], "a list where a record belongs is a shape error"
+assert "no participants" in why["no participants"], "an empty participant list must be named"
+assert "CPX-9999" in why["a different complex"], "the wrong record must be named in the refusal"
+assert "stochiometry" in why["stoichiometry respelt"], "the respelt key must be named in the refusal"
+print("OK: 14 faults raise, each for its own reason; 5 benign changes do not raise")
 ```
 
 The benign half matters as much as the fault half. A guard tight enough to reject a new field,
@@ -631,13 +765,130 @@ a dropped `charset`, a reordered body or a genuinely uncurated stoichiometry wou
 off within a month of upstream's next release, and then none of the faults would be caught
 either.
 
+### The reply that is well formed and still short
+
+Every case above is malformed somewhere a check can see. The harder shape is a reply that is
+valid JSON, complete at every record boundary, carries the accession you asked for — and is
+simply missing part of the answer. **No structural check can catch that**, and saying otherwise
+is how a page gives false confidence. Two of the three such shapes here are caught by comparing
+against a second source, and one is caught on a single response because the catalogue has no
+instance of it: every one of the 21,161 complexes has at least one participant, so an empty
+participant list is a fault rather than a fact. This block separates the three and shows which
+check does the work, with no network involved:
+
+```python
+def stoichiometry(p):
+    if "stochiometry" not in p:
+        raise KeyError("participant carries no 'stochiometry' key")
+    raw = p["stochiometry"]
+    return None if raw is None else (int(raw.split("minValue:")[1].split(",")[0]),
+                                     int(raw.split("maxValue:")[1]))
+
+def accepts_structurally(doc):
+    """Everything a single response can be asked about CPX-2158."""
+    if not isinstance(doc, dict):
+        raise RuntimeError("not a record")
+    if doc.get("complexAc") != "CPX-2158":
+        raise RuntimeError(f"wrong record: {doc.get('complexAc')!r}")
+    if not doc.get("participants"):
+        raise RuntimeError("a complex with no participants — the catalogue holds none")
+    for p in doc["participants"]:
+        stoichiometry(p)
+    return doc
+
+def agrees_with_table(doc, table):
+    """The cross-source check. This is what a short-but-valid record runs into."""
+    got = {p["identifier"]: (stoichiometry(p) or (0, 0))[1] for p in doc["participants"]}
+    if got != table:
+        raise RuntimeError(f"web service {got} against ComplexTab {table}")
+    return got
+
+def page_is_whole(page):
+    """`size` is the length of `elements`; `totalNumberOfResults` is the answer's size."""
+    seen = {e["complexAC"] for e in page["elements"]}
+    if len(seen) != page["totalNumberOfResults"]:
+        raise RuntimeError(f"paged {len(seen)} of {page['totalNumberOfResults']}")
+    return seen
+
+def table_covers_the_release(rows, index_count):
+    """ComplexTab runs at most one complex behind the index; more than that is a short read."""
+    if not 0 <= index_count - len(rows) <= 1:
+        raise RuntimeError(f"{len(rows)} rows against {index_count} complexes in the index")
+    return len(rows)
+
+def part(ident, copies):
+    return {"identifier": ident, "stochiometry": f"minValue: {copies}, maxValue: {copies}"}
+
+TABLE = {"CHEBI:30413": 4, "P68871": 2, "P69905": 2}          # CPX-2158 in 9606.tsv
+WHOLE = {"complexAc": "CPX-2158",
+         "participants": [part("CHEBI:30413", 4), part("P68871", 2), part("P69905", 2)]}
+SHORT = {"complexAc": "CPX-2158", "participants": [part("P69905", 2)]}   # HBB and haem gone
+EMPTY = {"complexAc": "CPX-2158", "participants": []}
+
+def outcome(fn, *args):
+    """Return None when fn accepted its input, or the refusal it raised."""
+    try:
+        fn(*args)
+        return None
+    except Exception as e:
+        return f"{type(e).__name__}: {e}"
+
+SHORT_PAGE = {"size": 3, "totalNumberOfResults": 23,
+              "elements": [{"complexAC": f"CPX-{i}"} for i in (806, 807, 808)]}
+WHOLE_PAGE = {"size": 2, "totalNumberOfResults": 2,
+              "elements": [{"complexAC": "CPX-806"}, {"complexAC": "CPX-807"}]}
+
+seen = {
+    "short record, structural check":      outcome(accepts_structurally, SHORT),
+    "short record, cross-source check":    outcome(agrees_with_table, SHORT, TABLE),
+    "whole record, structural check":      outcome(accepts_structurally, WHOLE),
+    "whole record, cross-source check":    outcome(agrees_with_table, WHOLE, TABLE),
+    "no participants, structural check":   outcome(accepts_structurally, EMPTY),
+    "short page of whole elements":        outcome(page_is_whole, SHORT_PAGE),
+    "a page that is the whole answer":     outcome(page_is_whole, WHOLE_PAGE),
+    "table truncated on a row boundary":   outcome(table_covers_the_release, [None] * 17000, 17816),
+    "table one complex behind the index":  outcome(table_covers_the_release, [None] * 17815, 17816),
+}
+for label, refusal in seen.items():
+    print(f"  {label:<36} {'refused ' if refusal else 'accepted'}  {(refusal or '')[:58]}")
+
+# The point of the block: the structural check cannot see a short record, and the
+# cross-source check can. Both halves have to hold or the lesson is wrong.
+assert seen["short record, structural check"] is None, \
+    "a record missing two of three participants is not malformed — nothing on it is wrong"
+assert "against ComplexTab" in seen["short record, cross-source check"], \
+    "the cross-source check is what catches a short record"
+assert seen["whole record, structural check"] is None, "the whole record must pass"
+assert seen["whole record, cross-source check"] is None, "the whole record must agree with the table"
+assert "no participants" in seen["no participants, structural check"], \
+    "an empty participant list IS catchable on one response: no complex in the catalogue has none"
+assert "paged 3 of 23" in seen["short page of whole elements"], \
+    "a short page of complete elements is caught by reconciling against totalNumberOfResults"
+assert seen["a page that is the whole answer"] is None, "a complete page must not be refused"
+assert "17000 rows against 17816" in seen["table truncated on a row boundary"], \
+    "a table truncated on a row boundary is caught by reconciling against the index"
+assert seen["table one complex behind the index"] is None, \
+    "the one known ComplexTab omission must not read as a short read"
+print("OK: a short-but-valid reply is invisible to structural checks and caught by the "
+      "cross-source ones; 4 short-answer faults refused, 5 honest replies accepted")
+```
+
+The lesson the middle two lines carry: `accepts_structurally` **returns** a record that is
+missing two of three participants, because nothing about that record is wrong on its face. The
+`Try it` below therefore asserts the web service's composition of `CPX-2158` against the
+ComplexTab row's, participant for participant, and asserts the `find` result for `P17787`
+against the chain-aware table match as a **set of accessions** rather than a count. Those are the
+assertions that would fire, and a count would not: three complexes instead of eight is caught by
+a count, but the wrong three are not.
+
 ## Get the files
 
 The whole catalogue is on the FTP tree over HTTPS, one directory per release plus a `current`
-pointer:
+pointer. **Use the dated directory, not `current`:**
 
 ```
-https://ftp.ebi.ac.uk/pub/databases/intact/complex/current/
+https://ftp.ebi.ac.uk/pub/databases/intact/complex/2026-11-20/      # pinned
+https://ftp.ebi.ac.uk/pub/databases/intact/complex/current/         # moves
 ```
 
 | path | release 2026-11-20 | contents |
@@ -650,48 +901,94 @@ https://ftp.ebi.ac.uk/pub/databases/intact/complex/current/
 | `CORRECTION_NOTICE.txt` | 2.4 KB | what this release withdrew and why |
 | `SHA256SUMS` | 42,303 lines, 4.6 MB | a checksum for every file in the tree |
 
-`current/` moves. Dated directories are kept — 77 of them, back to `2014-03-28/` — so pin one
-when a result has to be reproducible. Release 2026-11-20 is
-`https://ftp.ebi.ac.uk/pub/databases/intact/complex/2026-11-20/`, and its baseline
-`2026-10-17/` is still there with the records this release withdrew.
+Dated directories are kept — 77 of them, back to `2014-03-28/` — and `2026-11-20/` holds the
+identical layout, the same 42,303-entry `SHA256SUMS` and the same table digests as `current/`
+did on 2026-12-19, so pinning costs nothing. Its baseline `2026-10-17/` is still there with the
+records this release withdrew. `current/` is for finding out what the newest release *is*, by
+reading its `release-metadata.json`; the moment you download data, name the release.
 
-**Verify every download against `SHA256SUMS`.** `ftp.ebi.ac.uk` reset or truncated a read
-repeatedly during this verification, and a truncated TSV parses cleanly into fewer complexes.
-The checksum turns that into a failure:
+**Pin the release and verify every download against `SHA256SUMS`.** Three things have to hold
+before a local copy can be called a copy of a release, and a verifier that skips any of them
+will certify a subset. Reading from `current/` is the first mistake: it moves, so the manifest
+you fetch and the files you fetch can come from different releases. The dated directory cannot
+drift, and its `release-metadata.json` names itself, so you can check that the release you got
+is the release you asked for.
 
 ```python
-import hashlib, pathlib
+import hashlib, pathlib, re
 
-OUT = pathlib.Path("complexportal/2026-11-20")
+OUT = pathlib.Path(f"complexportal/{RELEASE}")
 OUT.mkdir(parents=True, exist_ok=True)
+META = ["release-metadata.json", "CORRECTION_NOTICE.txt", "released_complexes.txt"]
 
-sums = {}
-for line in fetch(f"{FTP}/SHA256SUMS", "").decode("utf-8").splitlines():
-    digest, _, path = line.partition("  ")
-    sums[path] = digest
-print("checksums published:", len(sums))
+# 1. The release must say it is the release you pinned.
+meta = get_json(f"{FTP}/release-metadata.json")
+if meta["release_identifier"] != RELEASE:
+    raise RuntimeError(f"{FTP} calls itself {meta['release_identifier']!r}, not {RELEASE!r}")
 
-index = sorted(p for p in sums if p.startswith("complextab/") and p.endswith(".tsv"))
-for path in index + ["release-metadata.json", "CORRECTION_NOTICE.txt", "released_complexes.txt"]:
-    body = fetch(f"{FTP}/{path}", "")
-    got = hashlib.sha256(body).hexdigest()
-    if got != sums[path]:
-        raise RuntimeError(f"{path}: sha256 {got} against published {sums[path]}")
+# 2. The inventory must come from somewhere other than the manifest you are about to trust.
+listing = fetch(f"{FTP}/complextab/", "html").decode("utf-8", "replace")
+on_disk = {f"complextab/{n}" for n in re.findall(r'href="([^"/]+\.tsv)"', listing)}
+sums = digests()
+in_manifest = {q for q in sums if q.startswith("complextab/") and q.endswith(".tsv")}
+if on_disk != in_manifest:
+    raise RuntimeError(f"manifest and directory disagree: only in manifest "
+                       f"{sorted(in_manifest - on_disk)}, only on disk {sorted(on_disk - in_manifest)}")
+absent = [m for m in META if m not in sums]
+if absent:
+    raise RuntimeError(f"manifest does not cover {absent}")
+print(f"release {RELEASE}: {len(sums)} published digests, {len(in_manifest)} ComplexTab tables, "
+      f"manifest agrees with the directory")
+
+# 3. Every table through the digest check, keeping the accessions for the reconciliation.
+seen, per_file = set(), {}
+for path in sorted(in_manifest):
+    tsv = path.split("/")[1]
+    taxid, is_pred = tsv[:-4].replace("_predicted", ""), tsv.endswith("_predicted.tsv")
+    name, body = complextab_bytes(taxid, predicted=is_pred, sha256=sums[path])
+    rows = parse_complextab(body, name)          # the bytes are fetched and checked once
+    per_file[name] = len(rows)
+    seen |= {r["#Complex ac"] for r in rows}
     dest = OUT / path
     dest.parent.mkdir(parents=True, exist_ok=True)
     dest.write_bytes(body)
+for m in META:
+    body = fetch(f"{FTP}/{m}", "")
+    if hashlib.sha256(body).hexdigest() != sums[m]:
+        raise RuntimeError(f"{m}: sha256 mismatch against the manifest")
+    (OUT / m).write_bytes(body)
 
-rows = sum(sum(1 for _ in open(OUT / p, encoding="utf-8")) - 1 for p in index)
-pred = sum(sum(1 for _ in open(OUT / p, encoding="utf-8")) - 1 for p in index if "_predicted" in p)
-print(f"wrote {len(index)} ComplexTab files to {OUT}, every checksum verified")
-print(f"complexes on disk: {rows} ({rows - pred} curated, {pred} predicted)")
+# 4. Reconcile what you parsed against what the release says it holds.
+released = meta["counts"]["released_complexes"]
+gap = released - len(seen)
+if not 0 <= gap <= 1:
+    raise RuntimeError(f"parsed {len(seen)} distinct accessions against {released} released — "
+                       f"a gap of {gap}, not the one known omission")
+curated_rows = sum(n for f, n in per_file.items() if "_predicted" not in f)
+print(f"wrote {len(in_manifest)} tables and {len(META)} metadata files to {OUT}")
+print(f"distinct accessions: {len(seen)} of {released} released (gap {gap}); "
+      f"{curated_rows} curated, {sum(per_file.values()) - curated_rows} predicted")
 ```
 
-That wrote 30 tables holding 21,161 complexes — 5,367 curated and 15,794 predicted — and every
-one of the 33 checksums matched. `fetch` is called with an empty `want` here because
-`SHA256SUMS` and `CORRECTION_NOTICE.txt` are not reliably served with a content type; the
-checksum is the stronger guard, and it is the one that has to hold. Reuse the `fetch` defined
-in *Read it so an error cannot look like an absence* above.
+Each of the four steps was tested against the shape it exists to refuse. Metadata naming a
+later release, a manifest listing one of two tables, a manifest missing a metadata file, a
+parse holding 17,000 of 21,162 accessions and a parse holding *more* accessions than the release
+reports were all refused; the pinned release, the complete manifest, the one known omission and
+a complete parse were all accepted. Without step 4 in particular, a manifest covering a subset
+of the tables produces "every checksum verified" over a fraction of the catalogue, which is a
+worse outcome than no verification at all, because it is the line a reader believes.
+
+`fetch` is called with an empty `want` for the metadata files because `SHA256SUMS` and
+`CORRECTION_NOTICE.txt` are not reliably served with a content type; the digest is the guard
+that matters there, and it is checked.
+
+On release 2026-11-20 that printed, live:
+
+```
+release 2026-11-20: 42303 published digests, 30 ComplexTab tables, manifest agrees with the directory
+wrote 30 tables and 3 metadata files to complexportal/2026-11-20
+distinct accessions: 21161 of 21162 released (gap 1); 5367 curated, 15794 predicted
+```
 
 **The ComplexTab tree is one complex short of the release.** 21,161 rows against the 21,162 that
 `release-metadata.json`, `released_complexes.txt` and the Solr index all report. The gap is
@@ -702,33 +999,48 @@ served normally by `complex/CPX-26556` while appearing in none of the 30 tables.
 tables as near-complete rather than complete, and reconcile their row count against
 `release-metadata.json` whenever completeness matters.
 
-**The XML exports are not addressable by accession, and the two disagree on both naming and
-count.** Their files are named by a slug of the complex name — `20s_proteasome_human.xml`, and
-one is literally `./foxo3:14-3-3_zeta_human.xml` — so there is no `CPX-26556.xml` to fetch. The
-species directories are spelt differently between them: `psi25/Homo_sapiens/` and
-`psi25/Homo_sapiens_predicted/` against `psi30/human/` and `psi30/human_predicted/`, the latter
-using UniProt mnemonics. For curated human, `psi25/` holds 2,440 files and `psi30/` holds 2,534,
-against 2,533 ComplexTab rows and the 2,534 the index reports. The predicted human directories
-hold 15,282 files in both, matching the table exactly. Because the filenames are name slugs,
-these sets could not be matched to the tables record by record, and the 94-file shortfall in
-`psi25/` is not explained here — two complexes sharing a name slug would collide, and one file
-is suffixed `-1` as if something de-duplicates. Use ComplexTab when the unit of work is a
-complex accession.
+**The XML files on the FTP tree are not addressable by accession, and the two trees disagree on
+both naming and count.** Their filenames are slugs of the complex name —
+`20s_proteasome_human.xml`, and one is literally `./foxo3:14-3-3_zeta_human.xml` — so there is no
+`complextab`-style `CPX-26556.xml` to fetch from the tree. The species directories are spelt
+differently between them: `psi25/Homo_sapiens/` and `psi25/Homo_sapiens_predicted/` against
+`psi30/human/` and `psi30/human_predicted/`, the latter using UniProt mnemonics, so a path built
+for one tree 404s on the other. For curated human, `psi25/` holds 2,440 files and `psi30/` holds
+2,534, against 2,533 ComplexTab rows and the 2,534 the index reports. The predicted human
+directories hold 15,282 files in both, matching the table exactly. Because the filenames are name
+slugs these sets could not be matched to the tables record by record, and the 94-file shortfall
+in `psi25/` is not explained here — two complexes sharing a name slug would collide, and one file
+is suffixed `-1` as if something de-duplicates.
+
+**The web service does serve XML by accession**, which is the route to reach for when you want
+one complex rather than a tree. `GET export/{CPX}` returns MI-JSON by default and PSI-MI XML on
+`format=xml25` or `format=xml30`: `export/CPX-2158?format=xml30` returned 244,944 bytes of XML,
+and `export/CPX-26556?format=xml30` returned 45,714 bytes — so **the one complex missing from
+ComplexTab is reachable here**. One caveat makes this route dangerous for membership questions:
+**`export/` answers an absent accession with HTTP 200 and `{"data":[]}`**, not the 404 that
+`complex/` gives, so on this route an empty success and a typo look the same. Check the
+accession against `complex/{CPX}` first, which does 404, and use ComplexTab when the unit of work
+is a set of accessions rather than one.
 
 ## Try it
 
-**Data.** Complex Portal release 2026-11-20 — the haemoglobin HbA record `CPX-2158` and the
-nicotinic receptor subunit `P17787` over `complex-ws`, plus the human curated and predicted
-ComplexTab tables (10.6 MB together). Open, CC0, no account; all six declared URLs confirmed
-reachable with a JSON or TSV content type and a real body on 2026-12-19.
+**Data.** Complex Portal release **2026-11-20**, pinned by date rather than read from
+`current/` — the haemoglobin HbA record `CPX-2158`, the nicotinic receptor subunit `P17787` and
+the four shelterin subunits over `complex-ws`, plus the release manifest and the human curated
+and predicted ComplexTab tables (about 15 MB together: 4.6 MB of `SHA256SUMS` and 10.6 MB of
+tables). Open, CC0, no account; all six declared URLs confirmed reachable with a JSON or TSV
+content type and a real body on 2026-12-19. The manifest is not optional here — the tables are
+refused unless their published digest matches, because a table that ends on a complete row is
+otherwise a shorter catalogue rather than an error.
 
 **Run.** Nothing else need be set up; the block writes nothing to disk.
 
 ```python
-import csv, http.client, io, json, re, time, urllib.error, urllib.parse, urllib.request
+import csv, hashlib, http.client, io, json, re, time, urllib.error, urllib.parse, urllib.request
 
+RELEASE = "2026-11-20"                   # pin it; `current` moves under you
 WS = "https://www.ebi.ac.uk/intact/complex-ws"
-FTP = "https://ftp.ebi.ac.uk/pub/databases/intact/complex/current"
+FTP = f"https://ftp.ebi.ac.uk/pub/databases/intact/complex/{RELEASE}"
 COLUMNS = ["#Complex ac", "Recommended name", "Aliases for complex", "Taxonomy identifier",
            "Identifiers (and stoichiometry) of molecules in complex", "Evidence Code",
            "Experimental evidence", "Go Annotations", "Cross references", "Description",
@@ -739,8 +1051,10 @@ def fetch(url, want, timeout=300, attempts=5):
     for i in range(attempts):
         try:
             with urllib.request.urlopen(url, timeout=timeout) as r:
-                ctype, declared = r.headers.get("Content-Type", ""), r.headers.get("Content-Length")
-                body = r.read()
+                served, ctype = r.geturl(), r.headers.get("Content-Type", "")
+                declared, body = r.headers.get("Content-Length"), r.read()
+            if urllib.parse.urlsplit(served)[:2] != urllib.parse.urlsplit(url)[:2]:
+                raise RuntimeError(f"{url}: redirected to {served} — refusing another origin")
             if declared is not None and len(body) != int(declared):
                 raise http.client.IncompleteRead(body, int(declared) - len(body))
             break
@@ -773,6 +1087,8 @@ def complex_record(cpx):
         raise RuntimeError(f"{cpx}: server returned a {type(doc).__name__}, not a record")
     if doc.get("complexAc") != cpx:
         raise RuntimeError(f"{cpx}: server returned {doc.get('complexAc')!r}")
+    if not doc.get("participants"):
+        raise RuntimeError(f"{cpx}: no participants — the catalogue holds no such complex")
     return doc
 
 def stoichiometry(p):
@@ -815,13 +1131,40 @@ def find(*accessions):
             raise RuntimeError(f"find: response has no {key!r}")
     if doc["proteins"] != list(accessions):
         raise RuntimeError(f"find: asked for {accessions}, server echoed {doc['proteins']}")
-    whole = doc["exactMatches"] + [m for m in doc["partialMatches"]
-                                   if not m["proteinMissingInComplex"]]
+    whole = []
+    for m in doc["exactMatches"] + doc["partialMatches"]:
+        missing, matching = m.get("proteinMissingInComplex"), m.get("matchingProteins")
+        # `not None` is True, so a null match list would pass for "nothing missing".
+        if not isinstance(missing, list) or not isinstance(matching, list):
+            raise RuntimeError(f"{m.get('complexAc')}: match lists are "
+                               f"{type(missing).__name__}/{type(matching).__name__}, not lists")
+        if missing:
+            continue
+        if {a.strip() for a in matching} != set(accessions):
+            raise RuntimeError(f"{m.get('complexAc')}: nothing missing, yet it matches "
+                               f"{matching} rather than {list(accessions)}")
+        whole.append(m)
     return doc, whole
 
-def complextab(taxid, predicted=False):
+def digests():
+    sums = {}
+    for line in fetch(f"{FTP}/SHA256SUMS", "").decode("utf-8").splitlines():
+        digest, _, path = line.partition("  ")
+        if len(digest) != 64 or not path.strip():
+            raise RuntimeError(f"SHA256SUMS: cannot parse {line[:60]!r}")
+        sums[path.strip()] = digest
+    if not sums:
+        raise RuntimeError("SHA256SUMS: no entries")
+    return sums
+
+def complextab(taxid, predicted=False, sha256=None):
     name = f"{taxid}_predicted.tsv" if predicted else f"{taxid}.tsv"
+    if not sha256:
+        raise RuntimeError(f"{name}: refusing an unverified table")
     body = fetch(f"{FTP}/complextab/{name}", "tab-separated")
+    got = hashlib.sha256(body).hexdigest()
+    if got != sha256:
+        raise RuntimeError(f"{name}: sha256 {got} against published {sha256}")
     rows = list(csv.reader(io.StringIO(body.decode("utf-8")), delimiter="\t"))
     if rows[0] != COLUMNS:
         raise RuntimeError(f"{name}: header is {rows[0]}")
@@ -837,12 +1180,18 @@ PART = re.compile(r"([^|()]+)\((\d+)\)")
 
 def parts(row, column=COLUMNS[4]):
     field = row[column]
-    if field == "-":
-        raise RuntimeError(f"{row['#Complex ac']}: {column} is '-', which the format forbids")
-    pairs = PART.findall(field)
-    if len(pairs) != field.count("|") + 1:
-        raise RuntimeError(f"{row['#Complex ac']}: cannot parse {field!r}")
-    return [(i, int(n)) for i, n in pairs]
+    if not field.strip() or field.strip() == "-":
+        raise RuntimeError(f"{row['#Complex ac']}: {column} is {field!r}, which the format forbids")
+    out = []
+    for member in field.split("|"):
+        m = PART.fullmatch(member.strip())
+        if not m:
+            raise RuntimeError(f"{row['#Complex ac']}: cannot account for member {member!r}")
+        ident = m.group(1).strip()
+        if not ident:
+            raise RuntimeError(f"{row['#Complex ac']}: blank identifier in {member!r}")
+        out.append((ident, int(m.group(2))))
+    return out
 
 def holds(row, accession):
     return any(i == accession or i.startswith(accession + "-") for i, _ in parts(row))
@@ -870,11 +1219,17 @@ real = search("ndc80")
 nonsense = search("zzzzzznotaproteinname")
 paged = search_all("ndc80")
 past_end = search("ndc80", first=10_000, number=10)
+index_human = search("*", first=0, number=1,
+                     filters='species_f:("Homo sapiens")')["totalNumberOfResults"]
 
-curated = complextab(9606)
-predicted = complextab(9606, predicted=True)
+sums = digests()
+curated = complextab(9606, sha256=sums["complextab/9606.tsv"])
+predicted = complextab(9606, predicted=True, sha256=sums["complextab/9606_predicted.tsv"])
 
 doc, whole = find(ACC)
+SHEL = ("Q15554", "P54274", "Q96AP0", "Q9BSI4")        # shelterin subunits
+shel, shel_whole = find(*SHEL)
+dup = get_json(f"{WS}/search/ndc80?first=0&number=501")  # deliberately over the 500 cap
 cur_hits = [r for r in curated if holds(r, ACC)]
 pred_hits = [r for r in predicted if holds(r, ACC)]
 exact_only = [r for r in curated if any(i == ACC for i, _ in parts(r))]
@@ -893,8 +1248,9 @@ expanded = dict(parts(row, COLUMNS[18]))
 
 ML = {"ECO:0008004", "ECO:0007653"}
 eco = lambda r: r["Evidence Code"].split("(")[0]
-print(f"human ComplexTab: {len(curated)} curated, {len(predicted)} predicted; "
-      f"{sum(1 for r in curated if all(n == 0 for _, n in parts(r)))} curated rows carry no stoichiometry")
+print(f"human ComplexTab: {len(curated)} curated, {len(predicted)} predicted against "
+      f"{index_human} in the index; "
+      f"{sum(1 for r in curated if all(n == 0 for _, n in parts(r)))} carry no stoichiometry")
 
 assert errors["cpx-2158"] == 404, f"a lower-case accession must be an error, got {errors['cpx-2158']}"
 assert errors["CPX-99999999"] == 404, "an absent accession must be an error, not an empty record"
@@ -913,6 +1269,21 @@ assert past_end["totalNumberOfResults"] != real["totalNumberOfResults"], \
 assert doc["exactMatches"] == [], "exactMatches is empty here; reading it alone reports no complexes"
 assert len(whole) > 0, "find returned no complex containing CHRNB2"
 assert all(not m["proteinMissingInComplex"] for m in whole), "a whole match cannot be missing a protein"
+assert {m["complexAc"] for m in whole} == {r["#Complex ac"] for r in cur_hits}, \
+    "find and ComplexTab must name the same complexes, not merely the same number of them"
+
+assert shel["exactMatches"] == [], "shelterin is a subset of its complex, so exactMatches is empty"
+assert len(shel["partialMatches"]) > len(shel_whole), \
+    "at least one shelterin partial match must be missing part of the query"
+assert any(m["proteinMissingInComplex"] for m in shel["partialMatches"]), \
+    "a PARTIAL_MATCH_OTHER carries a non-empty proteinMissingInComplex — that is the whole trap"
+assert all({a.strip() for a in m["matchingProteins"]} == set(SHEL) for m in shel_whole), \
+    "a whole match must match every protein asked for"
+
+assert dup["size"] >= dup["totalNumberOfResults"], \
+    "size is the length of elements and can only exceed the answer, never fall short of it"
+assert len({e["complexAC"] for e in dup["elements"]}) == real["totalNumberOfResults"], \
+    "above number=500 the element list may repeat; the distinct set is still the whole answer"
 
 assert chain_ids, "ComplexTab no longer names a mature chain for CHRNB2"
 assert by_chain["exactMatches"] == [] and by_chain["partialMatches"] == [], \
@@ -921,14 +1292,20 @@ assert len(exact_only) == 0 and len(cur_hits) > 0, \
     "a bare-accession exact match over ComplexTab must miss what the chain-aware match finds"
 
 assert api_stoich["P69905"] and api_stoich["P68871"], "haemoglobin stoichiometry is curated"
+assert all(v[0] == v[1] for v in api_stoich.values() if v), \
+    f"{CPX}'s curated copy numbers are exact; a range here means reading max alone loses the floor"
 assert {i: n[1] for i, n in api_stoich.items() if n} == tsv_stoich, \
     f"web service {api_stoich} disagrees with ComplexTab {tsv_stoich}"
 assert all(p.get("stoichiometry") is None for p in hba["participants"]), \
     "the correctly spelt key now exists — this page reads 'stochiometry'"
+assert not any(i.startswith("CPX-") for i in tsv_stoich), \
+    f"{CPX} gained a sub-complex participant — the subset relation below holds only without one"
 assert set(expanded) < set(tsv_stoich), \
-    "the expanded participant list must drop the non-protein participants"
-assert all(i.startswith(("CHEBI:", "URS", "CPX-")) for i in set(tsv_stoich) - set(expanded)), \
+    "with no sub-complex to expand, the expanded list is a strict subset of the composition"
+assert all(i.startswith(("CHEBI:", "URS")) for i in set(tsv_stoich) - set(expanded)), \
     "only non-UniProt ids may be dropped from the expanded list"
+assert all(expanded[i] >= tsv_stoich[i] for i in expanded), \
+    "expanding a sub-complex can only add copies of a shared subunit, never remove them"
 
 assert {r["#Complex ac"] for r in curated}.isdisjoint({r["#Complex ac"] for r in predicted}), \
     "a complex may not be both curated and predicted"
@@ -938,6 +1315,8 @@ assert all(all(n == 0 for _, n in parts(r)) for r in predicted), \
     "predicted complexes carry no stoichiometry"
 assert len(curated) + len(predicted) <= meta["counts"]["released_complexes"], \
     "the per-species files cannot hold more than the release"
+assert 0 <= index_human - (len(curated) + len(predicted)) <= 1, \
+    f"human tables hold {len(curated) + len(predicted)} against {index_human} in the index — a short read"
 
 print("OK: errors raise, zero is controlled, pages reconcile, the two routes disagree as documented")
 ```
@@ -954,7 +1333,18 @@ print("OK: errors raise, zero is controlled, pages reconcile, the two routes dis
   `totalNumberOfResults` the **first** page reported, and a page past the end reports a total of
   zero that differs from it.
 - `find` for a single protein returns an empty `exactMatches` and a non-empty set of whole
-  matches, every one of which has an empty `proteinMissingInComplex`.
+  matches, every one of which has an empty `proteinMissingInComplex`, and `find`'s whole-match
+  set for `P17787` is **the same set of accessions** the chain-aware ComplexTab match returns —
+  not merely the same number of them.
+- The shelterin query returns more partial matches than whole ones, and at least one of them
+  carries a non-empty `proteinMissingInComplex`; every whole match matches all four accessions.
+- A request with `number=501` reports a `size` no smaller than `totalNumberOfResults`, and its
+  distinct `complexAc` set is still the whole answer — so the duplication inflates `elements`
+  without changing what the answer is.
+- Every curated copy number on `CPX-2158` has `minValue` equal to `maxValue`, so reading the
+  maximum alone loses nothing *for this record*.
+- `CPX-2158` has no sub-complex participant, which is the precondition for the strict-subset
+  relation below; the expanded column's copy numbers are never lower than the composition's.
 - The ComplexTab table names at least one mature chain of `P17787`; a bare-accession exact match
   finds none of its complexes while the chain-aware match finds some; and `find` given the chain
   accession returns nothing at all.
@@ -963,7 +1353,7 @@ print("OK: errors raise, zero is controlled, pages reconcile, the two routes dis
 - `participant["stoichiometry"]` — the correct spelling — is `None` on every participant, and
   `stochiometry` is the key that carries the value.
 - The expanded participant list is a strict subset of the composition column, and everything it
-  drops is a ChEBI, RNAcentral or `CPX-` identifier.
+  drops is a ChEBI or RNAcentral identifier.
 - No accession appears in both the human curated and the human predicted table; every row of the
   predicted table carries `ECO:0008004` or `ECO:0007653` and no row of the curated table does;
   and every row of the predicted table has `(0)` for every participant.
@@ -985,7 +1375,7 @@ P17787: find -> 8 curated | ComplexTab -> 8 curated, 8 predicted | bare-accessio
     CPX-2180 | Neuronal nicotinic acetylcholine receptor complex, 2xalpha4-3xbeta2 | P17787-PRO_0000000379 x3, P43681-PRO_0000000351 x2
     CPX-2192 | Neuronal nicotinic acetylcholine receptor complex, alpha3-alpha6-beta2-beta3 | P17787-PRO_0000000379 (uncurated), P32297-PRO_0000000346 (uncurated), Q05901-PRO_0000000383 (uncurated), Q15825-PRO_0000000360 (uncurated)
     CPX-2193 | Neuronal nicotinic acetylcholine receptor complex, alpha3-beta2 | P17787-PRO_0000000379 (uncurated), P32297-PRO_0000000346 (uncurated)
-human ComplexTab: 2533 curated, 15282 predicted; 593 curated rows carry no stoichiometry
+human ComplexTab: 2533 curated, 15282 predicted against 17816 in the index; 593 carry no stoichiometry
 OK: errors raise, zero is controlled, pages reconcile, the two routes disagree as documented
 ```
 
@@ -993,13 +1383,18 @@ Curation continues, so every count above rises; the predicted set also falls whe
 pass is corrected, as it did between 2026-10-17 and 2026-11-20.
 
 **One example is not a test.** The method here was run across more than one record before being
-written down: `CPX-2158` (small, stoichiometry curated), `CPX-900` (21 participants, no
-stoichiometry anywhere, systematic name with no multipliers), `CPX-915` (TFIID, 14 participants
-all curated), `CPX-37` (three ChEBI ions dropped from the expanded list), `CPX-17` and `CPX-20`
-(an RNAcentral participant dropped the same way), `CPX-1265` and 93 other rows whose composition
-names another complex, `CPX-26830` (the yeast prediction the correction notice protects), and
-`CPX-26556` (served by the web service, absent from every table). The ComplexTab reader was run
-over all 30 species files, 21,161 rows, and every checksum verified.
+written down, and several of the warnings above exist because a second record contradicted the
+first: `CPX-2158` (small, stoichiometry curated), `CPX-900` (21 participants, no stoichiometry
+anywhere, systematic name with no multipliers), `CPX-915` (TFIID, 14 participants all curated),
+`CPX-37` (three ChEBI ions dropped from the expanded list — **and the 0-to-1 range that showed
+the table keeps only the maximum**), `CPX-17` and `CPX-20` (an RNAcentral participant dropped the
+same way), `CPX-1265` and 93 other rows whose composition names another complex, `CPX-26429` and
+`CPX-26506` (**the two rows whose expanded column holds a higher copy number than its
+composition**, which is why equality is not the relation to assert), `CPX-168` and `CPX-2180` (the
+same two subunits in opposite ratios), `CPX-26830` (the yeast prediction the correction notice
+protects), and `CPX-26556` (absent from every table, served by `complex/` and by
+`export/?format=xml30`). The ComplexTab reader was run over all 30 species files, 21,161 rows,
+every digest verified against the published manifest.
 
 ## What this page could not verify
 
@@ -1016,14 +1411,17 @@ over all 30 species files, 21,161 rows, and every checksum verified.
 - **Why `CPX-26556` is missing from the ComplexTab tree.** Measured and reproduced, not
   explained. It may be a release-pipeline gap rather than a policy, and it may be fixed without
   notice.
-- **Whether the XML exports hold the same complexes as the tables.** `psi30/human/` has 2,534
+- **Whether the FTP XML trees hold the same complexes as the tables.** `psi30/human/` has 2,534
   files, the number the index reports, and `psi25/Homo_sapiens/` has 2,440. A count match is not
-  an identity match, and because the files are named by complex-name slug rather than accession
+  an identity match, and because those files are named by complex-name slug rather than accession
   the sets could not be compared record by record. The 94-file shortfall in `psi25/` was counted,
-  not explained.
+  not explained. This is about the FTP trees only — the `export/{CPX}` route *is* accession-keyed
+  and was confirmed to serve both `CPX-2158` and `CPX-26556` as XML 3.0.
 - **Whether the `number > 500` duplication affects the faceted counts.** `totalNumberOfResults`
-  and the facet counts agreed with the tables on every species checked, but the duplication is a
-  server defect and its blast radius was not mapped beyond `elements`.
+  and the facet counts agreed with the tables on every species checked **except human, where the
+  index reports 2,534 curated and ComplexTab holds 2,533** — the `CPX-26556` omission below, not
+  a counting defect. The duplication is a server defect and its blast radius was not mapped
+  beyond `elements`.
 - **A complete multi-page `search_all` run.** Page 1 of the curated human query (500 of 2,534)
   was read repeatedly, and an unhardened reader was seen to fail on page 2 with
   `http.client.IncompleteRead` at 359,785 bytes — which is the behaviour the retry exists for.
@@ -1053,6 +1451,15 @@ over all 30 species files, 21,161 rows, and every checksum verified.
   `/orthologs/`, `/complex-simplified/` and `/protein-covariation/` path with no argument
   answer 200 with an HTML help page listing that method's example calls. Useful to read, and
   the reason the content-type check above is not optional.
+- **`export/{CPX}` answers an absent accession with 200 and `{"data":[]}`**, where `complex/{CPX}`
+  answers 404. Two routes to the same record disagree about what "no such complex" looks like, and
+  on one of them it looks like success.
+- **A whitespace value is not an empty value.** `field == "-"` passes `" - "` and `"   "` straight
+  through, and an identifier with a trailing space fails an equality match against the bare
+  accession — `holds` missed `P17787` when the table said `P17787 ` until `parts` began stripping.
+  Use `field.strip()` in every emptiness test in your own code, and strip identifiers before
+  comparing them. Nothing in the live tables carries such a value today; the cost of assuming so
+  is a silent zero.
 - Europe PMC's `fullTextXML` route, the usual way to read the resource's own paper, returned
   500 and then 503 throughout this verification. The paper was read from NCBI's
   `efetch.fcgi?db=pmc` instead; both serve the same CC BY article.
