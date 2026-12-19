@@ -13,7 +13,7 @@ datasets: [https://search.clinicalgenome.org/kb/gene-validity/download, https://
 allowed-tools: Read, Write, Edit, Bash
 verified:
   date: 2026-12-19
-  against: ClinGen gene-validity and dosage downloads with FILE CREATED 2026-12-19 (3,764 validity curations, 1,720 dosage genes) / ClinGen FTP index and the GRCh38 and GRCh37 gene and region curation lists generated 19 Dec 2026 (1,553 and 1,555 gene rows, 516 region rows), four dosage BEDs and ClinGen_recurrent_CNV_V2.1-hg38.bed / actionability summ feeds for Adult (156 documents) and Pediatric (136) / ClinGen Allele Registry API (x-car-version 5.1.0) / NCBI efetch on NC_000017.11 and NC_000017.10 / Python 3.14.6 standard library / macOS arm64, no key
+  against: ClinGen gene-validity and dosage downloads with FILE CREATED 2026-12-19 (3,764 validity curations, 1,720 dosage genes) / ClinGen FTP index (32 files) and archive index (2,208 dated directories) and the GRCh38 and GRCh37 gene and region curation lists generated 19 Dec 2026 (1,553 and 1,555 gene rows, 516 region rows each build), all eight dosage BEDs (1,552 / 1,345 / 352 / 92 rows on GRCh38) and ClinGen_recurrent_CNV_V2.1-hg38.bed (181 rows) and -hg37.bed (190) / actionability summ feeds for Adult (156 documents) and Pediatric (136), their scored TSV exports, and the per-document routes / ClinGen Allele Registry API (x-car-version 5.1.1) / NCBI efetch on NC_000017.11 and NC_000017.10 / Python 3.14.6 standard library / macOS arm64, no key
   executed: 7
   unverified: 0
 ---
@@ -72,12 +72,21 @@ thereto." So every download this skill reads was checked column by column on 202
   its report URLs, and gene and disease identifiers (HGNC, NCBI Gene, MONDO). None of them
   carries DECIPHER's %HI, gnomAD's pLI or LOEUF, or a UniProt description — those are on the
   gene pages, which this skill does not read.
-- The **actionability** feed is the exception. Every disease entry in it carries an OMIM MIM
-  number, and 322 of the 334 disease labels in the Adult feed are in OMIM's all-capitals
-  preferred-title form, while ClinGen's own title for the same document is not (none of the 156
-  is all-capitals). `actionability()` therefore returns ClinGen's title and the MONDO id, and
-  drops `geneOmim`, `omim` and the all-capitals `label`. If you need the OMIM title or MIM
-  number, take it from OMIM under OMIM's terms.
+- The **actionability** feed is the exception, and the one place this skill removes something
+  rather than passing it on. All 334 disease entries in the Adult feed and all 340 in the
+  Pediatric one carry an OMIM MIM number, and the `label` beside it is OMIM's preferred title
+  (322 of the Adult 334 entirely in capitals, the other 12 capitals around a `CoA` or a `cblA`).
+  ClinGen's own title for the same document is none of those: not one of the 292 is in that
+  form. The feed also carries `geneOmim` on every gene entry and `disOmim` inside every outcome
+  scoring block.
+
+  So `strip_omim()` removes `omim`, `geneOmim`, `disOmim` and the `label` beside them **before
+  the body is parsed**, which puts the removal ahead of every output rather than only in front
+  of the return value: the cached file is the stripped body, its sidecar says so, and no error
+  message can quote a field that is no longer there. `actionability()` returns ClinGen's title
+  and the MONDO id. If you need the OMIM title or MIM number, take it from OMIM under OMIM's
+  terms. The gene curation list carries one OMIM identifier too — FUS's haploinsufficiency
+  disease id is `OMIM:1` — and `dosage_list()` returns it as the bare prefix `OMIM:`.
 
 The ClinGen logo is also excluded: it "cannot be used without prior approval of the ClinGen
 Steering Committee". Don't embed it.
@@ -140,7 +149,7 @@ GRCh37:
 | `haplo_evaluated`, `triplo_evaluated` | Whether ClinGen recorded a score on that axis at all. |
 | `haplo_description`, `triplo_description` | ClinGen's wording, checked against the score. |
 | `haplo_pmids`, `triplo_pmids` | Up to six PMIDs per axis — the evidence ClinGen cites. |
-| `haplo_disease_id`, `triplo_disease_id` | A disease CURIE, or `None`. Of the 1,217 gene rows that carry one, 1,216 are MONDO ids and one, FUS, is `OMIM:1`. Filter on the prefix. |
+| `haplo_disease_id`, `triplo_disease_id` | A MONDO id, or `None` where ClinGen records none. One gene row is not a MONDO id — FUS's haploinsufficiency disease id is `OMIM:1` — and that one comes back as the bare prefix `OMIM:`, because the identifier is OMIM's and not ClinGen's to pass on. Check the prefix before using the value. |
 | `date_evaluated`, `build` | When ClinGen last evaluated the row, and which build the interval is on. |
 
 **The FTP files word the same scores differently from the CSV**, so the two cannot be compared as
@@ -164,7 +173,10 @@ values above 3.
 
 **Three facts, three different results.** Score 0 ("No evidence available") and score 40
 ("Dosage sensitivity unlikely") both mean ClinGen *evaluated* the gene, and `haplo_evaluated` is
-`True` for both. `None` with `evaluated` `False` means ClinGen recorded no score on that axis. A
+`True` for both — but they are not the same answer, and calling either one "negative" loses the
+difference: 0 records that no evidence has been reported, and 40 that ClinGen weighed what was
+reported and judged dosage sensitivity unlikely. `None` with `evaluated` `False` means ClinGen
+recorded no score on that axis. A
 gene ClinGen has never curated is not in the file at all, so `overlapping()` cannot return it —
 RBM8A, which has a `Definitive` validity curation for thrombocytopenia-absent radius syndrome, is
 in neither dosage file. Collapsing any pair of the three into "no data" loses the finding.
@@ -186,6 +198,21 @@ evaluated on that axis has no row in that axis's BED, and the undocumented `-1` 
 empty score. Use the TSV to tell "not evaluated" from "evaluated and negative"; use a BED when
 you want a file for `bedtools` or a genome browser.
 
+**The two gene BEDs are the same genes at the same coordinates with different scores**, so a
+body read on the wrong axis returns a real-looking number that is the other axis's answer. AGRN
+is `chr1 1020119 1056116 AGRN 30` in the haploinsufficiency file and
+`chr1 1020119 1056116 AGRN 0` in the triplosensitivity one. Nothing in the rows tells them
+apart; the track name does, so `dosage_bed()` requires each file to carry its own
+(`ClinGen Gene Curation Haploinsufficiency Scores`, and three more) and refuses the others.
+
+**Because they are the same curation set in two shapes, each file can see what the other is
+missing.** `cross_check()` matches every BED row to a curation-list row with the same interval
+and the same score, and requires every curation-list row with no BED row to be one ClinGen has
+not evaluated on that axis. On 2026-12-19 that was 1,552 matched and 1 unevaluated (MAP1B) for
+haploinsufficiency on GRCh38, and 1,345 matched and 208 unevaluated for triplosensitivity. It
+is the only check here that can catch a complete row dropped from the middle of a file: see
+"Get the files".
+
 **Chromosome names are not consistently cased.** The unlikely-region BEDs carry `Chr14` and
 `Chr2`, and the recurrent-CNV BED carries `chrx` on 14 of its 181 rows. A case-sensitive match
 drops those rows silently, so the helper folds the case and then checks the chromosome against
@@ -204,9 +231,11 @@ columns carry nothing, and the helper refuses the file if either starts to.
 
 **The version is in the filename and nowhere else.** `recurrent_cnvs()` resolves it from the
 directory index, because releases prune files and a pinned URL eventually 404s — ClinGen's FTP
-`README` says as much. Do not take the version from the track line inside the file: on
-2026-12-19 `ClinGen_recurrent_CNV_V2.1-hg38.bed` announces itself as
-`ClinGen_recurrent_CNV_V2.0-hg38`. `listing()` caches the index like every other file, so a
+`README` says as much, and announced on 18 March 2026 that V2.0 would stay "for the short term".
+Do not take the version from the track line inside the file: on 2026-12-19
+`ClinGen_recurrent_CNV_V2.1-hg38.bed` announces itself as `ClinGen_recurrent_CNV_V2.0-hg38`, and
+the GRCh37 file of the same version calls itself `ClinGen Recurrent CNV` with no version in it at
+all. `listing()` caches the index like every other file, so a
 cached index keeps resolving to the version that was newest when you fetched it: delete the
 cache, or pass a fresh `cache_dir`, when you want to pick up a release.
 
@@ -220,8 +249,22 @@ file held 80 regions and 101 breakpoints and the GRCh37 file 85 and 105.
 
 A BED's `db=` is the other place the two builds are spelled inconsistently: every dosage BED says
 `db=hg19` for GRCh37, while the recurrent-CNV *filenames* say `hg37` and the TSV build line says
-`GRCh37 (hg19)`. The helper keeps the two vocabularies apart and checks each file against the
-build it was asked for.
+`GRCh37 (hg19)`. And the two recurrent-CNV files name their build in different places and nowhere
+in common — the GRCh38 file carries no `db=` at all and says `hg38` only inside its track name,
+the GRCh37 file says `db="hg19"` and carries no build in its name. So `parse_cnv_bed()` checks
+every build token on the track line rather than one attribute: at least one, and every one of
+them a spelling of the build asked for. A line saying `db=hg19` with `hg38` in its description
+names two builds and is refused; `db=hg380` is a token no build uses, so it names none.
+
+**Chromosome bounds will not catch a build swap.** GRCh38 coordinates fit inside the GRCh37
+chromosome lengths almost everywhere: of the 181 rows in the GRCh38 recurrent-CNV file, only the
+14 on `chrx` fall outside GRCh37, and the other 167 read as a valid GRCh37 file. The track line
+is the guard; the coordinates are not.
+
+**The curation lists state their build in one `#` line, and it has to be the only one.** A file
+carrying both builds' lines satisfies "one of them says GRCh38" whichever build it really holds,
+so `parse_dosage_tsv()` requires exactly one `#Genomic Locations are reported on …` line and
+requires it to name the build asked for.
 
 **Clinical actionability** (`actionability`). One record per curation document per age group:
 
@@ -230,11 +273,16 @@ build it was asked for.
 | `doc_id`, `age_group` | ClinGen's `AC…` id, and `Adult` or `Pediatric`. One document can be released in both, at different release numbers. |
 | `status` | `Released` or `Retracted`. Both are in the feed. |
 | `disease` | ClinGen's own title for the document. |
-| `genes` | `[{symbol, mondo_ids}]`, or `None` where ClinGen records no gene list. `None` is not `[]`. |
-| `release_number`, `release_date` | The release. `release_number` is absent on 5 of the 156 Adult documents and 1 of the 136 Pediatric ones. |
+| `genes` | `[{symbol, mondo_ids}]`, or `None` where ClinGen records no gene list. `None` is not `[]`: the key is **absent** on those documents, never null and never empty, and an explicit `null` raises `LayoutChanged` rather than being read as the same thing. |
+| `release_number`, `release_date`, `release_day` | The release. `release_number` is absent on 5 of the 156 Adult documents and 1 of the 136 Pediatric ones. `release_date` is the feed's own `Wed, 04 Nov 2026 00:00:00 -0000` form; `release_day` is that date parsed, and a date that will not parse or is in the future is refused. |
 | `curation_type` | `Gene-Condition` or `Variant-Condition`. |
 | `outcomes_present` | Whether the summary carries an outcome block. |
 | `report` | The report page on ClinGen's site. |
+
+The records come back **sorted by document id**. The feed does not serve them in a stable order:
+two requests seconds apart returned the same 156 Adult documents arranged differently, so a
+position in the reply means nothing, and a caller diffing two runs would read the reordering as
+a change. The document *set* was identical on every request we compared.
 
 Region-level dosage is in `dosage_list("region")`; the actionability *scores* are not covered,
 for the reason under "Clinical actionability" below.
@@ -363,8 +411,23 @@ BED_FILES = {"haplo_gene": ("ClinGen_haploinsufficiency_gene_{build}.bed", 1400)
              "triplo_gene": ("ClinGen_triplosensitivity_gene_{build}.bed", 1200),
              "haplo_unlikely_region": ("ClinGen_haploinsufficiency_unlikely_region_{build}.bed", 300),
              "triplo_unlikely_region": ("ClinGen_triplosensitivity_unlikely_region_{build}.bed", 80)}
+# The four dosage BEDs hold the same shape and, between the two gene files, the same intervals
+# with different scores. The track name is the only thing in the body that says which file it
+# is, so each file is required to carry its own. Both builds of a file carry the same name.
+BED_TRACK_NAMES = {"haplo_gene": "ClinGen Gene Curation Haploinsufficiency Scores",
+                   "triplo_gene": "ClinGen Gene Curation Triplosensitivity Scores",
+                   "haplo_unlikely_region":
+                       "ClinGen Region Haploinsufficiency Dosage Sensitivity Unlikely Scores",
+                   "triplo_unlikely_region":
+                       "ClinGen Region Triplosensitivity Dosage Sensitivity Unlikely Scores"}
+BED_TRACK_RE = re.compile(r"track name='([^']*)' db=(\S+)")
 CNV_FILE_RE = re.compile(r"ClinGen_recurrent_CNV_V([0-9]+(?:\.[0-9]+)*)-(hg[0-9]+)\.bed")
 CNV_MIN_ROWS = 150
+# Every spelling of a build that appears anywhere in these files, and a token pattern that
+# matches a whole token only: `hg380` is not `hg38`.
+BUILD_TOKENS = {"GRCh38": frozenset({"hg38", "grch38"}),
+                "GRCh37": frozenset({"hg19", "hg37", "grch37"})}
+BUILD_TOKEN_RE = re.compile(r"\b(?:hg[0-9]+|grch[0-9]+)\b", re.IGNORECASE)
 # The orange rows are recurrent regions and the black ones segmental-duplication breakpoints.
 # The GRCh37 file uses two shades of orange for the regions; GRCh38 uses one.
 CNV_KIND = {"255,111,0": "region", "255,102,0": "region", "0,0,0": "breakpoint"}
@@ -398,6 +461,12 @@ AC_MIN_DOCS = {"Adult": 120, "Pediatric": 100}
 AC_STATUS = ("Released", "Retracted")
 AC_TYPES = ("Gene-Condition", "Variant-Condition")
 DOC_RE = re.compile(r"AC[0-9]+")
+# OMIM identifiers, at every depth the feed carries them: on a gene entry, on a disease entry,
+# and inside the outcome scoring blocks. A `label` beside one of these is OMIM's preferred
+# title. ClinGen's curated content is CC0; OMIM's is not ClinGen's to pass on.
+AC_OMIM_KEYS = ("omim", "disOmim", "geneOmim")
+AC_DATE_RE = re.compile(r"[A-Z][a-z]{2}, ([0-9]{2}) ([A-Z][a-z]{2}) ([0-9]{4}) "
+                        r"[0-9]{2}:[0-9]{2}:[0-9]{2} [+-][0-9]{4}")
 
 HGNC_RE = re.compile(r"HGNC:[1-9][0-9]*")
 MONDO_RE = re.compile(r"MONDO:[0-9]{7}")
@@ -452,19 +521,35 @@ class InvalidInput(ClinGenError):
         self.error_type = error_type
 
 
+def _arrived(url, final):
+    """The URL that answered, having checked it is the one we asked. urllib follows redirects
+    without telling the caller, so a 302 to another host answers 200 with a body this code
+    would otherwise parse and cache under ClinGen's own URL. A guard on the URL sent proves
+    nothing about where the bytes came from: the host that answered is the provenance."""
+    if not isinstance(final, str):
+        raise ClinGenError(f"{url}: the reply does not say which URL answered")
+    asked, got = urllib.parse.urlsplit(url), urllib.parse.urlsplit(final)
+    if (asked.scheme, asked.netloc) != (got.scheme, got.netloc):
+        raise ClinGenError(f"{url}: asked {asked.scheme}://{asked.netloc}, answered by "
+                           f"{got.scheme}://{got.netloc} ({final})")
+    return final
+
+
 def _open(url, accept):
+    """Fetch one URL. Returns (headers or HTTPError, body, the URL that answered)."""
     req = urllib.request.Request(url, headers={"User-Agent": UA, "Accept": accept})
     last = None
     for attempt in range(4):
         try:
             with urllib.request.urlopen(req, timeout=120) as r:
-                status, headers, body = r.status, r.headers, r.read()
+                status, headers, body, final = r.status, r.headers, r.read(), r.url
+            final = _arrived(url, final)
             if status != 200:
                 raise ClinGenError(f"{url}: HTTP {status}")
             expect = headers.get("Content-Length")
             if expect is not None and int(expect) != len(body):
                 raise ClinGenError(f"{url}: got {len(body)} bytes, Content-Length {expect}")
-            return headers, body
+            return headers, body, final
         except urllib.error.HTTPError as e:
             try:
                 body = e.read()
@@ -473,7 +558,8 @@ def _open(url, accept):
             if e.code in (429, 500, 502, 503, 504):
                 last = ClinGenError(f"{url}: HTTP {e.code}")
             else:
-                return e, body          # 4xx: the caller decides what it means
+                # 4xx: the caller decides what it means, but only if ClinGen said it.
+                return e, body, _arrived(url, e.url)
         except (OSError, http.client.HTTPException) as e:
             last = ClinGenError(f"{url}: {type(e).__name__}: {e}")
         time.sleep(2 * (attempt + 1))
@@ -577,19 +663,36 @@ def _cached(path, url, parse_fn):
         return None
 
 
-def _download(url, accept, path, parse_fn, cache_dir):
+def _download(url, accept, path, parse_fn, cache_dir, sanitise=None, length_required=False):
     """Fetch, verify, then cache. A cached copy that fails verification is fetched again, and
-    nothing is written until the reply has parsed."""
+    nothing is written until the reply has parsed.
+
+    `sanitise` rewrites the body before anything else reads it, so the bytes parsed, the bytes
+    cached and the bytes digested are one and the same. `length_required` refuses a reply with
+    no Content-Length from a URL that always serves one: without the header a body truncated
+    on a row boundary is invisible, and the sha256 below is computed from the bytes that
+    arrived, so it records a short body rather than catching one.
+    """
     os.makedirs(cache_dir, exist_ok=True)
     hit = _cached(path, url, parse_fn)
     if hit is not None:
         return hit
-    headers, raw = _open(url, accept)
+    headers, raw, final = _open(url, accept)
     if isinstance(headers, urllib.error.HTTPError):
         raise ClinGenError(f"{url}: HTTP {headers.code}")
-    result = parse_fn(raw)
-    meta = {"url": url, "size": len(raw), "sha256": hashlib.sha256(raw).hexdigest()}
-    for target, data in ((path, raw), (_sidecar(path), json.dumps(meta).encode())):
+    served = headers.get("Content-Length")
+    if length_required and served is None:
+        raise ClinGenError(f"{url}: no Content-Length. This URL always serves one, and without "
+                           f"it a body cut short on a row boundary cannot be detected")
+    stored = raw if sanitise is None else sanitise(raw)
+    result = parse_fn(stored)
+    meta = {"url": url, "answered_by": final,
+            "accessed": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds"),
+            "served_length": None if served is None else int(served),
+            "size": len(stored), "sha256": hashlib.sha256(stored).hexdigest(),
+            "stored": "the bytes served" if sanitise is None else
+                      "the bytes served, with the OMIM-derived fields removed"}
+    for target, data in ((path, stored), (_sidecar(path), json.dumps(meta).encode())):
         fd, tmp = tempfile.mkstemp(dir=cache_dir, prefix=".part-")
         try:
             with os.fdopen(fd, "wb") as f:
@@ -608,7 +711,7 @@ def curations(kind, cache_dir=".clingen"):
         raise ValueError("kind must be 'validity' or 'dosage'")
     return _download(FILES[kind], "text/csv, text/plain",
                      os.path.join(cache_dir, f"clingen_{kind}.csv"),
-                     lambda raw: parse(raw, kind), cache_dir)
+                     lambda raw: parse(raw, kind), cache_dir, length_required=True)
 
 
 def _hgnc(hgnc_id):
@@ -635,6 +738,24 @@ def dosage(hgnc_id, cache_dir=".clingen"):
 
 
 # ---------- dosage on the genome (ClinGen FTP) ----------
+
+def _track_build(line, build, what):
+    """Refuse a file whose own track line does not name the build asked for, and only it.
+
+    There is no one attribute to read. A dosage BED says `db=hg38` or `db=hg19`; the GRCh38
+    recurrent-CNV file carries no `db` at all and names `hg38` only inside its track name; the
+    GRCh37 one says `db="hg19"` and carries no build in its name. So the check is on every
+    build token the line holds: at least one, and every one of them a spelling of this build.
+    A line saying `db=hg19` with `hg38` in its description names two builds and is refused, and
+    `db=hg380` is a token this build does not use, so it names none.
+    """
+    found = {t.lower() for t in BUILD_TOKEN_RE.findall(line)}
+    if not found:
+        raise LayoutChanged(f"{what}: track line names no genome build: {line!r}")
+    if not found <= BUILD_TOKENS[build]:
+        raise LayoutChanged(f"{what}: track line names {sorted(found)}, and {build} is written "
+                            f"{sorted(BUILD_TOKENS[build])}: {line!r}")
+
 
 def _chrom(name, build):
     """'chr7', 'Chr7', 'chrx' -> '7', 'X'. ClinGen's BED files disagree about case: the
@@ -669,9 +790,11 @@ def _location(value, build):
 def _score(score_text, description, what):
     """(score, description, evaluated) for one dosage column.
 
-    Score 0 ('No evidence available') and score 40 ('Dosage sensitivity unlikely') are
-    ClinGen's answers, so `evaluated` is True for both. `evaluated` is False only where
-    ClinGen recorded no score at all.
+    Score 0 ('No evidence available') and score 40 ('Dosage sensitivity unlikely') are both
+    ClinGen's answers, so `evaluated` is True for both, but they are not the same answer: 0
+    records that no evidence has been reported and 40 that ClinGen weighed the evidence and
+    judged dosage sensitivity unlikely. `evaluated` is False only where ClinGen recorded no
+    score at all.
     """
     if score_text in FTP_SCORES:
         if description != FTP_SCORES[score_text]:
@@ -686,13 +809,20 @@ def _score(score_text, description, what):
 
 
 def _disease_id(value, what):
-    """A Disease ID column: a CURIE, or None where ClinGen records none. Nearly every one is a
-    MONDO id; filter on the prefix rather than assuming it."""
+    """A Disease ID column as a MONDO id, or None where ClinGen records none.
+
+    One row in the gene list is not a MONDO id: FUS carries an OMIM identifier. An OMIM
+    identifier is not ClinGen's to pass on — ClinGen's own attribution page says Johns Hopkins
+    owns the OMIM copyright — so a non-MONDO CURIE comes back as its bare prefix with the local
+    identifier dropped. The row is still reported; only OMIM's number is withheld.
+    """
     if value == "":
         return None
+    if MONDO_RE.fullmatch(value):
+        return value
     if not DISEASE_ID_RE.fullmatch(value):
         raise LayoutChanged(f"{what}: bad disease id {value!r}")
-    return value
+    return value.split(":", 1)[0] + ":"
 
 
 def _tsv_date(line, what):
@@ -733,9 +863,14 @@ def parse_dosage_tsv(raw, kind, build):
     if meta[-1][1:].split("\t") != header:
         raise LayoutChanged(f"{what}: header changed: {meta[-1][1:]!r}")
     # The file states its own build. Checking it is the only guard against having fetched the
-    # other build's file, whose name differs by four characters.
-    if not any(line.startswith(f"#Genomic Locations are reported on {build} (") for line in meta):
-        raise LayoutChanged(f"{what}: no build line for {build}; wrong file?")
+    # other build's file, whose name differs by four characters. It has to be the only build
+    # line in the file: a file carrying both builds' lines satisfies "one of them says GRCh38"
+    # whichever build it really holds, and says nothing about the coordinates below.
+    stated = [line for line in meta if line.startswith("#Genomic Locations are reported on ")]
+    if len(stated) != 1:
+        raise LayoutChanged(f"{what}: {len(stated)} build lines, expected exactly one: {stated}")
+    if not stated[0].startswith(f"#Genomic Locations are reported on {build} ("):
+        raise LayoutChanged(f"{what}: build line is {stated[0]!r}, asked for {build}")
     generated = _tsv_date(meta[1], what)
     rows = [line.split("\t") for line in lines if line and not line.startswith("#")]
     if any(len(r) != len(header) for r in rows):
@@ -781,14 +916,28 @@ def parse_dosage_tsv(raw, kind, build):
     return generated, out
 
 
-def parse_dosage_bed(raw, build, min_rows):
-    """Parse a 5-column ClinGen dosage BED. Coordinates are 0-based half-open, as BED is."""
+def parse_dosage_bed(raw, kind, build):
+    """Parse a 5-column ClinGen dosage BED. Coordinates are 0-based half-open, as BED is.
+
+    The track line is the file's only statement of which file it is, and the four dosage BEDs
+    are interchangeable in shape: the haploinsufficiency and triplosensitivity gene files hold
+    the same genes at the same coordinates with different scores (AGRN is 30 in one and 0 in
+    the other on 2026-12-19), so a body accepted on the wrong axis returns a real-looking score
+    that is the other axis's answer. Both the track name and `db=` are therefore required to be
+    exactly the ones this file carries, which is also why `db=hg380` is not `db=hg38`.
+    """
+    template, min_rows = BED_FILES[kind]
     lines = _text(raw, "dosage BED").splitlines()
-    if not lines or not lines[0].startswith("track name="):
-        raise LayoutChanged(f"dosage BED: first line is {lines[:1]}")
-    if f"db={BED_DB[build]}" not in lines[0]:
-        raise LayoutChanged(f"dosage BED: track line does not say db={BED_DB[build]}: {lines[0]!r}")
-    out = []
+    m = BED_TRACK_RE.fullmatch(lines[0]) if lines else None
+    if m is None:
+        raise LayoutChanged(f"dosage BED: first line is not a track line: {lines[:1]}")
+    if m.group(1) != BED_TRACK_NAMES[kind]:
+        raise LayoutChanged(f"dosage BED: track is {m.group(1)!r}, but {kind} is "
+                            f"{BED_TRACK_NAMES[kind]!r}; wrong file?")
+    if m.group(2) != BED_DB[build]:
+        raise LayoutChanged(f"dosage BED: track says db={m.group(2)!r}, "
+                            f"{build} is db={BED_DB[build]!r}")
+    out, seen = [], set()
     for line in lines[1:]:
         if line == "":
             continue
@@ -806,6 +955,12 @@ def parse_dosage_bed(raw, build, min_rows):
             score, evaluated = None, False
         else:
             raise LayoutChanged(f"dosage BED: unknown score {cells[4]!r} for {cells[3]}")
+        # One row per name per interval. A repeated row would pass a one-way comparison against
+        # the curation list while standing in for the row it displaced.
+        if (chrom, start0, end0, cells[3]) in seen:
+            raise LayoutChanged(f"dosage BED: duplicate row for {cells[3]} at "
+                                f"chr{chrom}:{start0}-{end0}")
+        seen.add((chrom, start0, end0, cells[3]))
         out.append({"chrom": chrom, "start0": start0, "end0": end0, "name": cells[3],
                     "score": score, "evaluated": evaluated, "build": build})
     if len(out) < min_rows:
@@ -822,6 +977,10 @@ def parse_cnv_bed(raw, build):
     The two builds' files are not the same shape. GRCh38 puts the column header on its own `#`
     line and names the track after the file; GRCh37 glues the header to the track line after a
     run of tabs, names the track `ClinGen Recurrent CNV` with no version, and sets `db="hg19"`.
+    So the two builds name the build in different places and nowhere in common: the GRCh38 file
+    carries no `db` at all and says `hg38` only inside the track name, and the GRCh37 file says
+    `db="hg19"` and carries no build in its name. The build check is therefore on every build
+    token the track line holds, not on one attribute — see `_track_build`.
     """
     lines = _text(raw, "recurrent CNV BED").splitlines()
     if not lines or not lines[0].startswith("track"):
@@ -832,11 +991,9 @@ def parse_cnv_bed(raw, build):
         flag = attrs.get("itemRGB")
     if flag != "On":
         raise LayoutChanged(f"recurrent CNV BED: track line does not set itemRgb: {lines[0]!r}")
-    db = attrs.get("db")
-    if db is not None and db != BED_DB[build]:
-        raise LayoutChanged(f"recurrent CNV BED: track says db={db!r}, asked for {build}")
+    _track_build(lines[0], build, "recurrent CNV BED")
     track = attrs.get("name", "")
-    out = []
+    out, seen = [], set()
     for line in lines[1:]:
         if line == "" or line.startswith("#"):
             continue
@@ -854,10 +1011,16 @@ def parse_cnv_bed(raw, build):
         if cells[4] != "0" or cells[5] != ".":
             raise LayoutChanged(f"recurrent CNV BED: {cells[3]} has score {cells[4]!r} "
                                 f"strand {cells[5]!r}; the columns now carry something")
-        out.append({"chrom": chrom, "start0": start0, "end0": end0, "name": cells[3].strip(),
+        name = cells[3].strip()
+        if (chrom, start0, end0, name) in seen:
+            raise LayoutChanged(f"recurrent CNV BED: duplicate row for {name} at "
+                                f"chr{chrom}:{start0}-{end0}")
+        seen.add((chrom, start0, end0, name))
+        out.append({"chrom": chrom, "start0": start0, "end0": end0, "name": name,
                     "kind": CNV_KIND[cells[8]], "build": build})
     if len(out) < CNV_MIN_ROWS:
-        raise LayoutChanged(f"recurrent CNV BED: only {len(out)} rows")
+        raise LayoutChanged(f"recurrent CNV BED: only {len(out)} rows on {build}; expected at "
+                            f"least {CNV_MIN_ROWS}")
     return track, out
 
 
@@ -878,7 +1041,7 @@ def listing(cache_dir=".clingen"):
     """The FTP file set today. Releases prune files and the version is in the filename, so
     resolve a recurrent-CNV version from here instead of pinning a URL."""
     return _download(FTP, "text/html", os.path.join(cache_dir, "ftp_index.html"),
-                     parse_listing, cache_dir)
+                     parse_listing, cache_dir)        # a directory index is chunked: no length
 
 
 def dosage_list(kind="gene", build="GRCh38", cache_dir=".clingen"):
@@ -893,7 +1056,8 @@ def dosage_list(kind="gene", build="GRCh38", cache_dir=".clingen"):
         raise ValueError(f"build must be one of {BUILDS}")
     name = TSV_FILES[kind].format(build=build)
     return _download(FTP + name, "text/tab-separated-values", os.path.join(cache_dir, name),
-                     lambda raw: parse_dosage_tsv(raw, kind, build), cache_dir)
+                     lambda raw: parse_dosage_tsv(raw, kind, build), cache_dir,
+                     length_required=True)
 
 
 def dosage_bed(kind="haplo_gene", build="GRCh38", cache_dir=".clingen"):
@@ -903,10 +1067,10 @@ def dosage_bed(kind="haplo_gene", build="GRCh38", cache_dir=".clingen"):
         raise ValueError(f"kind must be one of {tuple(BED_FILES)}")
     if build not in BUILDS:
         raise ValueError(f"build must be one of {BUILDS}")
-    template, min_rows = BED_FILES[kind]
-    name = template.format(build=build)
+    name = BED_FILES[kind][0].format(build=build)
     return _download(FTP + name, "text/plain", os.path.join(cache_dir, name),
-                     lambda raw: parse_dosage_bed(raw, build, min_rows), cache_dir)
+                     lambda raw: parse_dosage_bed(raw, kind, build), cache_dir,
+                     length_required=True)
 
 
 def cnv_versions(build="GRCh38", cache_dir=".clingen"):
@@ -927,7 +1091,9 @@ def recurrent_cnvs(build="GRCh38", version=None, cache_dir=".clingen"):
     """Recurrent CNV regions and breakpoints. Returns (version, track_name, records).
 
     With no version, the newest on the FTP today. `track_name` is what the file calls itself
-    and is not the version: on 2026-12-19 the V2.1 files still announce themselves as V2.0.
+    and is not the version: on 2026-12-19 the GRCh38 V2.1 file announces itself as
+    `ClinGen_recurrent_CNV_V2.0-hg38`, and the GRCh37 V2.1 file calls itself
+    `ClinGen Recurrent CNV` with no version in it at all.
     """
     available = cnv_versions(build, cache_dir)
     if version is None:
@@ -939,17 +1105,19 @@ def recurrent_cnvs(build="GRCh38", version=None, cache_dir=".clingen"):
                                f"available: {[v for v, _ in available]}")
         name = match[0]
     track, recs = _download(FTP + name, "text/plain", os.path.join(cache_dir, name),
-                            lambda raw: parse_cnv_bed(raw, build), cache_dir)
+                            lambda raw: parse_cnv_bed(raw, build), cache_dir,
+                            length_required=True)
     return version, track, recs
 
 
 def _interval(region, build):
-    """A caller's region string as (chrom, start0, end0). 1-based and inclusive, as ClinGen
-    writes a Genomic Location."""
+    """A caller's region string as (chrom, start0, end0). 1-based and inclusive on both ends,
+    as ClinGen writes a Genomic Location: the first base of a BED row at start 145686999 is
+    145687000 here."""
     if build not in BUILDS:
         raise ValueError(f"build must be one of {BUILDS}")
     if not isinstance(region, str):
-        raise ValueError(f"expected a region like 'chr1:145686999-147917509', got {region!r}")
+        raise ValueError(f"expected a region like 'chr1:145687000-147917509', got {region!r}")
     try:
         loc = _location(region.strip(), build)
     except LayoutChanged as e:
@@ -963,31 +1131,142 @@ def overlapping(region, kind="gene", build="GRCh38", cache_dir=".clingen"):
     """Every dosage-curated gene (or region) overlapping `region`, in position order.
 
     `region` is 1-based and inclusive on both ends, written as ClinGen writes a Genomic
-    Location: 'chr1:145686999-147917509'. Returns (generated_date, records).
+    Location: 'chr1:145687000-147917509'. Returns (generated_date, build, records), and the
+    build is in the answer because an empty result carries no record to read it from: the same
+    coordinates are a different place on each build, and a query in the other build's
+    coordinates usually returns nothing rather than failing. CSF2RA is at
+    chrX:1268814-1325218 on GRCh38 and chrX:1387707-1444111 on GRCh37.
 
-    A gene scored 0 or 40 is in the result with that score. ClinGen looked and the answer was
-    negative, which is a different fact from the gene not being curated at all: a gene with no
-    curation never appears in the list, and `overlapping` cannot return it.
+    Score 0 means ClinGen evaluated the gene and recorded no evidence, and 40 means it
+    evaluated it and judged dosage sensitivity unlikely; both are answers and both are in the
+    result with that score. A gene ClinGen has never curated is not in the list at all, so
+    `overlapping` cannot return it, and that absence is not a third kind of negative answer.
     """
     chrom, start0, end0 = _interval(region, build)
     generated, recs = dosage_list(kind, build, cache_dir)
     hits = [r for r in recs if r["location"] is not None and r["location"][0] == chrom
             and r["location"][1] < end0 and start0 < r["location"][2]]
-    return generated, sorted(hits, key=lambda r: (r["location"][1], r["location"][2], r["key"]))
+    hits.sort(key=lambda r: (r["location"][1], r["location"][2], r["key"]))
+    return generated, build, hits
+
+
+def cross_check(build="GRCh38", cache_dir=".clingen"):
+    """Check the gene curation list against both gene BEDs: one curation set in two shapes.
+
+    A complete row dropped from the middle of one of these files leaves a file that passes
+    every check inside it — the layout is intact, every row is the right width, the dates and
+    vocabulary are ClinGen's, and the count is still above the floor. ClinGen publishes no
+    per-file digest and no declared row count, and a locally computed sha256 records the bytes
+    that arrived rather than the bytes that should have, so nothing in one file can see a row
+    missing from it. The other file that carries the same row can.
+
+    Every BED row must be a curation-list row with the same interval and the same score, and
+    every curation-list row with no BED row must be one ClinGen has not evaluated on that axis
+    (a BED has one score column, so an unevaluated gene has no row in it).
+
+    Returns {'haplo': (matched, unevaluated), 'triplo': (matched, unevaluated)}.
+    """
+    _, rows = dosage_list("gene", build, cache_dir)
+    placed = {(r["location"][0], r["location"][1], r["location"][2], r["key"]): r
+              for r in rows if r["location"] is not None}
+    if len(placed) != len(rows):
+        raise LayoutChanged(f"{build} gene curation list: {len(rows) - len(placed)} rows have no "
+                            f"interval, or two rows share one")
+    out = {}
+    for axis, kind in (("haplo", "haplo_gene"), ("triplo", "triplo_gene")):
+        bed = dosage_bed(kind, build, cache_dir)
+        seen = set()
+        for b in bed:
+            key = (b["chrom"], b["start0"], b["end0"], b["name"])
+            row = placed.get(key)
+            if row is None:
+                raise LayoutChanged(f"{build} {axis}: BED row {b['name']} at chr{b['chrom']}:"
+                                    f"{b['start0']}-{b['end0']} has no curation-list row")
+            if (row[f"{axis}_score"], row[f"{axis}_evaluated"]) != (b["score"], b["evaluated"]):
+                raise LayoutChanged(f"{build} {axis}: {b['name']} is {b['score']} in the BED and "
+                                    f"{row[f'{axis}_score']} in the curation list")
+            seen.add(key)
+        missing = [r for k, r in placed.items() if k not in seen and r[f"{axis}_evaluated"]]
+        if missing:
+            raise LayoutChanged(f"{build} {axis}: {len(missing)} scored curation-list rows have "
+                                f"no BED row, starting with {missing[0]['key']} "
+                                f"({missing[0][f'{axis}_score']})")
+        out[axis] = (len(seen), len(placed) - len(seen))
+    return out
 
 
 # ---------- clinical actionability ----------
+
+def _brief(value, limit=80):
+    """A feed value as it may appear in an error message. A string is truncated and anything
+    else is named by its type rather than copied out: a malformed document can carry an
+    OMIM-derived field under any key, and an error message is an output like any other."""
+    if value is None or isinstance(value, (bool, int, float)):
+        return repr(value)
+    if isinstance(value, str):
+        return repr(value if len(value) <= limit else value[:limit] + "...")
+    return f"<{type(value).__name__}>"
+
+
+def _without_omim(node):
+    """Every OMIM-derived field removed, at any depth.
+
+    ClinGen's curated content is CC0, but the actionability feed also carries OMIM's
+    identifiers and preferred titles, and ClinGen's attribution page says Johns Hopkins owns
+    the OMIM copyright. There is no grant covering a downstream user for those fields, so they
+    are removed from the body before anything else reads it — before the result is built,
+    before an error message quotes a document, and before the body is cached. A `label` beside
+    one of the OMIM keys is OMIM's preferred title; a `label` anywhere else in the feed is
+    ClinGen's own wording for an outcome or an intervention and is kept.
+    """
+    if isinstance(node, list):
+        return [_without_omim(v) for v in node]
+    if isinstance(node, dict):
+        omim_here = any(k in node for k in AC_OMIM_KEYS)
+        return {k: _without_omim(v) for k, v in node.items()
+                if k not in AC_OMIM_KEYS and not (omim_here and k == "label")}
+    return node
+
+
+def strip_omim(raw):
+    """The actionability body with the OMIM-derived fields removed. A body that is not JSON
+    comes back unchanged, for `parse_actionability` to report."""
+    try:
+        docs = json.loads(raw)
+    except ValueError:
+        return raw
+    return json.dumps(_without_omim(docs), indent=2).encode()
+
+
+def _ac_date(value, what):
+    """A release date in the feed's own RFC-822-ish form, as an ISO date."""
+    m = AC_DATE_RE.fullmatch(value) if isinstance(value, str) else None
+    if m is None:
+        raise LayoutChanged(f"{what}: release date {_brief(value)}")
+    try:
+        day = datetime.date(int(m.group(3)), MONTHS[m.group(2)], int(m.group(1)))
+    except (KeyError, ValueError):
+        raise LayoutChanged(f"{what}: impossible release date {_brief(value)}")
+    if day > datetime.date.today() + datetime.timedelta(days=1):
+        raise LayoutChanged(f"{what}: release date {day} is in the future")
+    return day.isoformat()
+
 
 def parse_actionability(raw, group):
     """Parse one age group's actionability summary feed.
 
     The age group is a path segment, and an unrecognised one answers 200 with the Adult feed,
     so each document's own `context` key is checked against the group that was asked for.
+
+    The OMIM-derived fields are removed first, so no result, message or cached copy can carry
+    one. Nothing else is dropped: every clinical field is required to be present and of the
+    documented type rather than read with a default, because a key that has gone missing and a
+    condition ClinGen records nothing for are different facts.
     """
     if raw == b"":
         raise ClinGenError(f"actionability {group}: empty body")
     try:
-        docs = json.loads(raw)
+        docs = _without_omim(json.loads(raw))
     except ValueError as e:
         raise ClinGenError(f"actionability {group}: not JSON ({e})")
     if not isinstance(docs, list):
@@ -1001,44 +1280,68 @@ def parse_actionability(raw, group):
             raise LayoutChanged(f"actionability {group}: a document is {type(d).__name__}")
         doc_id = d.get("docId")
         if not (isinstance(doc_id, str) and DOC_RE.fullmatch(doc_id)):
-            raise LayoutChanged(f"actionability {group}: bad docId {doc_id!r}")
+            raise LayoutChanged(f"actionability {group}: bad docId {_brief(doc_id)}")
         if doc_id in seen:
             raise LayoutChanged(f"actionability {group}: duplicate document {doc_id}")
         seen.add(doc_id)
         ctx = d.get("context")
         if not isinstance(ctx, dict) or list(ctx) != [group]:
-            got = list(ctx) if isinstance(ctx, dict) else ctx
-            raise LayoutChanged(f"actionability: {doc_id} is keyed {got!r}, asked for {group}")
+            got = list(ctx) if isinstance(ctx, dict) else _brief(ctx)
+            raise LayoutChanged(f"actionability: {doc_id} is keyed {got}, asked for {group}")
         c = ctx[group]
         if not isinstance(c, dict):
             raise LayoutChanged(f"actionability {group}: {doc_id} context is not an object")
         if d.get("curationType") not in AC_TYPES:
-            raise LayoutChanged(f"actionability {group}: {doc_id} type {d.get('curationType')!r}")
+            raise LayoutChanged(f"actionability {group}: {doc_id} type "
+                                f"{_brief(d.get('curationType'))}")
+        # ClinGen's own title for the document. Not OMIM's: none of the 292 titles is in OMIM's
+        # all-capitals preferred-title form, and the OMIM titles have been removed above.
+        title = d.get("disease")
+        if not (isinstance(title, str) and title.strip()):
+            raise LayoutChanged(f"actionability {group}: {doc_id} title {_brief(title)}")
         status = c.get("status")
         if not isinstance(status, dict):
             raise LayoutChanged(f"actionability {group}: {doc_id} has no status object")
         if status.get("overall") not in AC_STATUS:
-            raise LayoutChanged(f"actionability {group}: {doc_id} status {status.get('overall')!r}")
+            raise LayoutChanged(f"actionability {group}: {doc_id} status "
+                                f"{_brief(status.get('overall'))}")
         release = c.get("release")
-        if not isinstance(release, dict) or not isinstance(release.get("date"), str):
-            raise LayoutChanged(f"actionability {group}: {doc_id} has no release date")
-        raw_genes = c.get("genes")
-        if raw_genes is None:
+        if not isinstance(release, dict):
+            raise LayoutChanged(f"actionability {group}: {doc_id} has no release object")
+        release_date = _ac_date(release.get("date"), f"actionability {group}: {doc_id}")
+        # Absent on 5 of the 156 Adult documents and 1 of the 136 Pediatric ones. Absent is the
+        # documented state; a present-but-empty or non-string number is a layout change.
+        number = release.get("number")
+        if "number" in release and not (isinstance(number, str) and number.strip()):
+            raise LayoutChanged(f"actionability {group}: {doc_id} release number {_brief(number)}")
+        meta = d.get("metadata")
+        if not isinstance(meta, dict) or not isinstance(meta.get("lastUpdated"), str):
+            raise LayoutChanged(f"actionability {group}: {doc_id} metadata is {_brief(meta)}")
+        outcomes = c.get("outcomes")
+        if outcomes is not None and not isinstance(outcomes, list):
+            raise LayoutChanged(f"actionability {group}: {doc_id} outcomes is {_brief(outcomes)}")
+        # The key is absent on the documents ClinGen records no gene list for — it is never
+        # null and never []. Reading it with a default would make a key that had gone missing
+        # from every document look like 292 documents with no genes.
+        if "genes" not in c:
             genes = None                     # ClinGen records no gene list for this document
-        elif isinstance(raw_genes, list):
+        elif isinstance(raw_genes := c["genes"], list):
             genes = []
             for g in raw_genes:
                 if not isinstance(g, dict):
                     raise LayoutChanged(f"actionability {group}: {doc_id} gene entry is not an object")
                 symbol = g.get("gene")
                 if not (isinstance(symbol, str) and symbol != "" and symbol == symbol.strip()):
-                    raise LayoutChanged(f"actionability {group}: {doc_id} gene {symbol!r}")
-                diseases = g.get("diseases")
-                if diseases is None:
-                    diseases = []
+                    raise LayoutChanged(f"actionability {group}: {doc_id} gene {_brief(symbol)}")
+                # Every gene entry in both feeds carries this key. Defaulting it to [] would
+                # turn a schema change into a document with no conditions.
+                if "diseases" not in g:
+                    raise LayoutChanged(f"actionability {group}: {doc_id} gene {symbol} has no "
+                                        f"diseases key")
+                diseases = g["diseases"]
                 if not isinstance(diseases, list):
                     raise LayoutChanged(f"actionability {group}: {doc_id} diseases is "
-                                        f"{type(diseases).__name__}")
+                                        f"{_brief(diseases)}")
                 mondo = []
                 for dis in diseases:
                     if not isinstance(dis, dict):
@@ -1046,23 +1349,24 @@ def parse_actionability(raw, group):
                     digits = dis.get("preferredMondo")
                     if digits is None:
                         continue             # ClinGen has no MONDO id for this condition
-                    curie = f"MONDO:{digits}"
-                    if not MONDO_RE.fullmatch(curie):
+                    if not (isinstance(digits, str) and MONDO_RE.fullmatch(f"MONDO:{digits}")):
                         raise LayoutChanged(f"actionability {group}: {doc_id} preferredMondo "
-                                            f"{digits!r}")
-                    mondo.append(curie)
+                                            f"{_brief(digits)}")
+                    mondo.append(f"MONDO:{digits}")
                 genes.append({"symbol": symbol, "mondo_ids": mondo})
         else:
-            raise LayoutChanged(f"actionability {group}: {doc_id} genes is "
-                                f"{type(raw_genes).__name__}")
+            raise LayoutChanged(f"actionability {group}: {doc_id} genes is {_brief(c['genes'])}")
         out.append({
             "doc_id": doc_id, "age_group": group, "curation_type": d["curationType"],
-            "disease": d.get("disease"), "status": status["overall"],
-            "release_number": release.get("number"), "release_date": release["date"],
-            "last_updated": (d.get("metadata") or {}).get("lastUpdated"),
-            "genes": genes, "outcomes_present": isinstance(c.get("outcomes"), list),
+            "disease": title, "status": status["overall"],
+            "release_number": number, "release_date": release["date"],
+            "release_day": release_date, "last_updated": meta["lastUpdated"],
+            "genes": genes, "outcomes_present": isinstance(outcomes, list),
             "report": AC_REPORT.format(group=group, doc_id=doc_id)})
-    return out
+    # The feed does not serve the documents in a stable order: two requests seconds apart return
+    # the same 156 documents arranged differently, so a position in the reply means nothing and a
+    # caller diffing two runs would read a reordering as a change. Sorted by document id.
+    return sorted(out, key=lambda r: (len(r["doc_id"]), r["doc_id"]))
 
 
 def actionability(group, cache_dir=".clingen"):
@@ -1070,13 +1374,18 @@ def actionability(group, cache_dir=".clingen"):
 
     Nothing is filtered: a Retracted document is returned with status 'Retracted' so a caller
     cannot mistake it for a withdrawn record that was never there.
+
+    What is dropped is OMIM's: every disease entry in this feed carries a MIM number, and the
+    `label` beside it is OMIM's preferred title. They are removed from the body before it is
+    parsed, so the cached file holds the feed without them, and the file's sidecar says so.
     """
     if group not in AGE_GROUPS:
         raise ValueError(f"group must be one of {AGE_GROUPS}; an unrecognised group answers "
                          f"200 with the Adult feed")
     return _download(AC.format(group=group), "application/json",
                      os.path.join(cache_dir, f"clingen_actionability_{group}.json"),
-                     lambda raw: parse_actionability(raw, group), cache_dir)
+                     lambda raw: parse_actionability(raw, group), cache_dir,
+                     sanitise=strip_omim)      # the feed is cached without OMIM's fields
 
 
 # ---------- reference bases (NCBI) ----------
@@ -1088,7 +1397,7 @@ def ref_bases(accession, start0, end0):
         raise ValueError(f"bad interval [{start0}, {end0})")
     q = urllib.parse.urlencode({"db": "nuccore", "id": accession, "seq_start": start0 + 1,
                                 "seq_stop": end0, "rettype": "fasta", "retmode": "text"})
-    resp, raw = _open(f"{EFETCH}?{q}", "text/plain")
+    resp, raw, _ = _open(f"{EFETCH}?{q}", "text/plain")
     if isinstance(resp, urllib.error.HTTPError):
         raise ClinGenError(f"NCBI efetch {accession}: HTTP {resp.code}")
     lines = raw.decode("ascii", "replace").strip().splitlines()
@@ -1211,7 +1520,7 @@ def _describes(ca, requested_hgvs, genomic, all_hgvs):
 
 
 def _allele_reply(url, requested_ca=None, requested_hgvs=None):
-    resp, raw = _open(url, "application/json")
+    resp, raw, _ = _open(url, "application/json")
     status = resp.code if isinstance(resp, urllib.error.HTTPError) else 200
     try:
         doc = json.loads(raw.decode("utf-8-sig"))
@@ -1345,11 +1654,29 @@ pass the HGNC id, which `ncbi-gene` or HGNC itself resolves.
 **`Refuted` and `No Known Disease Relationship` go the other way.** They are curations, so they
 come back in the list like any other classification, with a MONDO id, a mode of inheritance, a
 date, an expert panel and a report URL. On 2026-12-19 the file held 49 `Refuted` and 50
-`No Known Disease Relationship` curations across 91 genes. A gene whose only curation is one of
-those has a **non-empty** `validity()` result, and it is the opposite of unstudied: a panel read
-the literature and concluded the association does not hold. Reporting it as "not found" throws
-away the most decision-relevant answer ClinGen publishes, and no code path here collapses the two
-— the empty list means ClinGen has not curated the gene, and that is the only thing it means.
+`No Known Disease Relationship` curations across 91 genes, and for 56 of those 91 there is no
+other curation. A gene whose only curation is one of those has a **non-empty** `validity()`
+result, and it is the opposite of unstudied: a panel read the literature and wrote down what it
+found. Reporting it as "not found" throws away the most decision-relevant answer ClinGen
+publishes, and no code path here collapses the two — the empty list means ClinGen has not curated
+the gene, and that is the only thing it means.
+
+**The two are not the same finding, though**, and ClinGen's
+[classification definitions](https://www.clinicalgenome.org/docs/gene-disease-validity-classification-information/)
+keep them apart:
+
+- `Refuted` sits under *contradictory evidence*: "Evidence refuting the initial reported evidence
+  for the role of the gene in the specified disease has been reported and significantly outweighs
+  any evidence supporting the role." A panel weighed both sides and came down against.
+- `No Known Disease Relationship` is a searched absence: "Evidence for a causal role in the
+  monogenic disease of interest … has not been reported within the literature". ClinGen renamed it
+  from `No Reported Evidence` in August 2019 at the Gene Curation Coalition's suggestion, and the
+  older name is the clearer one. These can be candidate genes from linkage, animal models or
+  pathway membership — the definition says so — and a claim with minimal evidence goes to
+  `Limited`, `Disputed` or `Refuted` instead.
+
+So "a panel concluded the association does not hold" is `Refuted`. For
+`No Known Disease Relationship`, report that nobody has reported evidence for it.
 
 ## Dosage across an interval
 
@@ -1359,13 +1686,13 @@ about each?
 ```python
 import clingen as cg
 
-generated, genes = cg.overlapping("chr1:145686999-147917509")       # 1q21.1, BP2 to BP4
-print("gene curations on GRCh38, file of", generated)
+generated, build, genes = cg.overlapping("chr1:145687000-147917509")   # 1q21.1, BP2 to BP4
+print(f"gene curations on {build}, file of", generated)
 for r in genes:
     c, s0, e0 = r["location"]
     print(f'  {r["key"]:<6} chr{c}:{s0 + 1}-{e0:<10} haplo {str(r["haplo_score"]):>4}  '
           f'triplo {str(r["triplo_score"]):>4}  {r["haplo_description"]}')
-_, regions = cg.overlapping("chr1:145686999-147917509", "region")
+_, _, regions = cg.overlapping("chr1:145687000-147917509", "region")
 for r in regions:
     print(f'  {r["key"]:<11} haplo {str(r["haplo_score"]):>4}  '
           f'triplo {str(r["triplo_score"]):>4}  {r["region_name"]}')
@@ -1389,8 +1716,19 @@ gene curations on GRCh38, file of 2026-12-19
 recurrent CNV 2.1 (the file calls itself ClinGen_recurrent_CNV_V2.0-hg38): 80 regions, 101 breakpoints
 ```
 
-Four things in that answer are easy to get wrong:
+Five things in that answer are easy to get wrong:
 
+- **The query is 1-based, and the BED row it comes from is 0-based.** ClinGen's recurrent-CNV BED
+  writes the proximal 1q21.1 region as `chr1 145686999 146048495`, and 145686999 is a 0-based
+  half-open start: the region's first base is 145687000. `overlapping()` takes the interval the
+  way ClinGen writes a `Genomic Location` and the way a CNV is reported — 1-based and inclusive on
+  both ends — so the example passes 145687000. Passing the BED's own number instead returns the
+  same seven rows here, which is exactly why it is worth saying: the mistake is silent.
+- **The two files name this region differently.** The recurrent-CNV BED calls it
+  "1q21.1 recurrent (TAR syndrome) region (proximal, BP2-BP3) (includes RBM8A)" and the region
+  curation list, which is what `overlapping("…", "region")` reads and what is printed above,
+  calls it "(proximal, BP1-BP3 or BP2-BP3)". Both are ClinGen's, measured on 2026-12-19. Quote
+  the file you read.
 - **The gene-level and region-level answers disagree, and both are right.** The best
   haploinsufficiency evidence on any gene here is GJA5's "little evidence" (score 1), while the
   distal region `ISCA-37421` has "sufficient evidence" (score 3). ClinGen curates a recurrent CNV
@@ -1406,10 +1744,12 @@ Four things in that answer are easy to get wrong:
   dosage sensitivity there is unlikely. Four of every five rows in the region file are population
   regions like it.
 
-`overlapping()` takes the interval 1-based and inclusive, as ClinGen writes a `Genomic Location`
-and as a CNV is reported, and refuses a region outside the chromosome's length on that build.
-Pass `build="GRCh37"` for the other build; the answer names the build it used, and a GRCh37
-answer can have more rows than a GRCh38 one for the same curations (see below).
+`overlapping()` refuses a region outside the chromosome's length on that build. Pass
+`build="GRCh37"` for the other build; a GRCh37 answer can have more rows than a GRCh38 one for the
+same curations (see below). **The build is the second value it returns**, because the records are
+the only other place it appears and an empty answer has none: the same coordinates are a different
+place on each build, and a query in the other build's coordinates usually comes back empty rather
+than failing. `chrX:1387707-1387707` returns CSF2RA on GRCh37 and nothing on GRCh38.
 
 ```python
 import clingen as cg
@@ -1439,12 +1779,24 @@ are working on, and name the build in every answer.
 ## Clinical actionability
 
 ClinGen's actionability panels assess gene–condition pairs for whether an intervention changes
-the outcome. **This skill retrieves the index of those assessments, not their scores.** The index
-is a stable JSON feed; the scored report's only machine route is a JSON-LD document whose own
-metadata reads "AC-Sepio.Beta-1 (Unofficial)" and "an initial prototype … has not been reviewed
-nor finalized … We expect it to differ significantly from the final schema". A score read out of
-that today is a score that may not mean the same thing next month, so the skill links the report
-page and leaves the five-dimension scoring to a reader who opens it.
+the outcome. **This skill retrieves the index of those assessments, not their scores.**
+
+The scores are public, and this page said otherwise until 2026-12-19. ClinGen's
+[downloads page](https://search.clinicalgenome.org/kb/downloads) links scored TSV exports for
+both age groups, and they work: `…/ac/Adult/api/summ/scoring?format=tsv&excludeNotScored=true`
+returned 1,770,006 bytes and 3,885 rows on 2026-12-19, with the five dimensions in
+`prelim-severity`, `prelim-likelihood`, `prelim-natureOfIntervention`, `prelim-effectiveness`
+and their `final-` counterparts, plus `…/summ/assertion?format=tsv&assertionType=all` and
+`…/summ?format=tsv`. There is also a JSON-LD route whose own metadata reads "AC-Sepio.Beta-1
+(Unofficial)" and "an initial prototype … has not been reviewed nor finalized … We expect it to
+differ significantly from the final schema".
+
+The skill still stops at the index, for two reasons it can state rather than one it got wrong.
+The scoring TSV is one row per scorer per intervention — 3,885 rows for 156 documents, with
+preliminary and final columns that disagree — so a reader who wants a document's score needs the
+scoring SOP, not a parser. And those exports carry `geneOmim` and `omim` columns, so they land a
+downstream user in exactly the question this skill answers for the index. Fetch them yourself if
+you want the scores; the `report` field gives you the page.
 
 ```python
 import collections
@@ -1459,7 +1811,8 @@ for group in ("Adult", "Pediatric"):
           f'{sum(1 for r in recs if not r["outcomes_present"])} with no outcome block')
 for r in cg.actionability("Adult"):
     if r["genes"] is not None and any(g["symbol"] == "SDHB" for g in r["genes"]):
-        print(f'  {r["doc_id"]}  {r["status"]:<9} release {r["release_number"]}  {r["disease"]}')
+        print(f'  {r["doc_id"]}  {r["status"]:<9} release {r["release_number"]}  '
+              f'{r["release_day"]}  {r["disease"]}')
 ```
 
 Output on 2026-12-19:
@@ -1467,8 +1820,8 @@ Output on 2026-12-19:
 ```text
 Adult: 156 documents {'Released': 151, 'Retracted': 5}, 269 genes, 2 with no gene list, 29 with no outcome block
 Pediatric: 136 documents {'Released': 136}, 283 genes, 1 with no gene list, 22 with no outcome block
-  AC130  Retracted release 2.0.0  Hereditary Paragangliomas- Pheochromocytoma Syndrome (Paragangliomas 4)
-  AC150  Released  release 2.0.0  Hereditary Paraganglioma-Pheochromocytoma Syndromes
+  AC130  Retracted release 2.0.0  2019-04-04  Hereditary Paragangliomas- Pheochromocytoma Syndrome (Paragangliomas 4)
+  AC150  Released  release 2.0.0  2026-10-22  Hereditary Paraganglioma-Pheochromocytoma Syndromes
 ```
 
 SDHB is in two Adult documents, and one of them is retracted. **`actionability()` filters
@@ -1484,8 +1837,11 @@ Three other things the feed does:
   nothing; the helper refuses a group outside `("Adult", "Pediatric")` *and* checks each
   document's own `context` key against the group it asked for. Omitting the group entirely 404s,
   so a missing group fails loudly and a misspelt one does not.
-- **`genes` can be `null`, which is not `[]`.** Two Adult documents record no gene list. The
-  helper keeps `None` for that, so it cannot be iterated by accident.
+- **`genes` is an absent key, not a null and not `[]`.** Two Adult documents and one Pediatric
+  one record no gene list, and on those the key is simply not there. The helper returns `None`
+  for that, so it cannot be iterated by accident, keeps `[]` as `[]` if ClinGen ever writes one
+  (that would be ClinGen's own empty answer), and raises `LayoutChanged` on an explicit `null` —
+  a fourth state that does not occur today and should be looked at rather than guessed at.
 - **`status.assertion` is `Incomplete` on all 292 documents** in both feeds, so it is not a
   verdict about anything. `status.overall` is the field that distinguishes them.
 
@@ -1547,19 +1903,49 @@ documented JSON raises `ClinGenError`.
 | Actionability index | `https://actionability.clinicalgenome.org/ac/Adult/api/summ` | 646,020 B, 156 documents |
 
 Swap `GRCh38` for `GRCh37` in the FTP names, and `Adult` for `Pediatric` in the feed. The FTP
-also carries unlikely-region BEDs for both axes, the recurrent CNVs as `.aed` for ChAS, a
-`mondo_titles.tsv`, two BigBeds and an `archive/`; `listing()` returns the set as it is today.
+index listed 32 files on 2026-12-19: those above, unlikely-region BEDs for both axes, the
+recurrent CNVs as `.aed` for ChAS, V2.0 of the recurrent-CNV BED and `.aed` alongside V2.1, a
+`mondo_titles.tsv` and two BigBeds. `listing()` returns the set as it is today.
 
-Everything but the recurrent-CNV map is **regenerated daily**, and no dated archive is offered,
-so a pinned copy is the one you cache. Each file states its own date — `FILE CREATED: <date>` on
-the CSVs, `#19 Dec,2026` on the TSVs — and the helper returns it with the records. Record it
-alongside any result. The CSVs have a 4-line title block, the header on line 5, and `+++`
-separator rows on lines 4 and 6. The TSVs put their metadata and header in `#` lines, including
-the one line that states the build; the BEDs lead with a `track` line.
+Everything but the recurrent-CNV map is **regenerated daily** — the FTP `README` says so — and
+`https://ftp.clinicalgenome.org/archive/` keeps a **dated directory per day**: 2,208 of them on
+2026-12-19, from `20201201/` to `20261218/`. The newest held 32 files, the oldest 13, so the file
+set has grown and an old date is not a drop-in substitute for a new one. Neither the `README` nor
+the index says the archive is there. The helper reads only the current directory; the archived
+copies are ordinary files served the same way — `archive/20261218/ClinGen_gene_curation_list_GRCh38.tsv`
+is 251,991 bytes, 1,553 rows, dated `#18 Dec,2026` — so a dated copy can be parsed with
+`parse_dosage_tsv()` directly.
 
-The FTP serves a `Content-Length`, so a truncated file is caught by the transport check. The
-actionability feed does **not**, so there a truncated reply is caught by the JSON failing to
-parse plus a document-count floor.
+Each file states its own date — `FILE CREATED: <date>` on the CSVs, `#19 Dec,2026` on the TSVs —
+and the helper returns it with the records. Record it alongside any result. The CSVs have a
+4-line title block, the header on line 5, and `+++` separator rows on lines 4 and 6. The TSVs put
+their metadata and header in `#` lines, including the one line that states the build; the BEDs
+lead with a `track` line.
+
+**What catches a truncated file, and what does not.** Measured on 2026-12-19: the two download
+CSVs and every FTP file serve a `Content-Length`, and the FTP directory index and both
+actionability feeds do not. So the transport catches a short body on the files that declare their
+length, and `_download` now refuses a file from one of those URLs if the header is missing
+altogether — without it a short body is undetectable, and the sha256 in the sidecar is computed
+from the bytes that arrived, so it would record the short body rather than catch it. The sidecar
+says which length was served.
+
+That leaves the case a length cannot see: **a complete row dropped from the middle of a file**,
+with the rest well-formed. Such a file passes the title and header checks, the per-row width
+check, the vocabulary and date checks and the row-count floor, and if the server's own length
+matches what it sent, the transport too. ClinGen publishes no per-file digest and no declared row
+count, so nothing inside one file can see it.
+
+- For the **gene curation list and the two gene BEDs**, `cross_check()` can: they are one
+  curation set in two shapes, and a row missing from either is a row the other still has. Drop
+  one and it names the gene.
+- For the **two download CSVs and the region list** there is no sibling file, and we have not
+  found anything that catches it. A dropped row there is a gene that silently has no curation:
+  the example above would return `[]` for a gene whose only `No Known Disease Relationship`
+  curation had gone. If that matters to you, fetch yesterday's copy from `archive/` and compare
+  the counts.
+- The **actionability feed** serves no length at all, so a truncated reply is caught by the JSON
+  failing to parse plus a document-count floor, and a dropped document is caught by neither.
 
 ## Joining to other skills
 
@@ -1650,8 +2036,23 @@ BED_FILES = {"haplo_gene": ("ClinGen_haploinsufficiency_gene_{build}.bed", 1400)
              "triplo_gene": ("ClinGen_triplosensitivity_gene_{build}.bed", 1200),
              "haplo_unlikely_region": ("ClinGen_haploinsufficiency_unlikely_region_{build}.bed", 300),
              "triplo_unlikely_region": ("ClinGen_triplosensitivity_unlikely_region_{build}.bed", 80)}
+# The four dosage BEDs hold the same shape and, between the two gene files, the same intervals
+# with different scores. The track name is the only thing in the body that says which file it
+# is, so each file is required to carry its own. Both builds of a file carry the same name.
+BED_TRACK_NAMES = {"haplo_gene": "ClinGen Gene Curation Haploinsufficiency Scores",
+                   "triplo_gene": "ClinGen Gene Curation Triplosensitivity Scores",
+                   "haplo_unlikely_region":
+                       "ClinGen Region Haploinsufficiency Dosage Sensitivity Unlikely Scores",
+                   "triplo_unlikely_region":
+                       "ClinGen Region Triplosensitivity Dosage Sensitivity Unlikely Scores"}
+BED_TRACK_RE = re.compile(r"track name='([^']*)' db=(\S+)")
 CNV_FILE_RE = re.compile(r"ClinGen_recurrent_CNV_V([0-9]+(?:\.[0-9]+)*)-(hg[0-9]+)\.bed")
 CNV_MIN_ROWS = 150
+# Every spelling of a build that appears anywhere in these files, and a token pattern that
+# matches a whole token only: `hg380` is not `hg38`.
+BUILD_TOKENS = {"GRCh38": frozenset({"hg38", "grch38"}),
+                "GRCh37": frozenset({"hg19", "hg37", "grch37"})}
+BUILD_TOKEN_RE = re.compile(r"\b(?:hg[0-9]+|grch[0-9]+)\b", re.IGNORECASE)
 # The orange rows are recurrent regions and the black ones segmental-duplication breakpoints.
 # The GRCh37 file uses two shades of orange for the regions; GRCh38 uses one.
 CNV_KIND = {"255,111,0": "region", "255,102,0": "region", "0,0,0": "breakpoint"}
@@ -1685,6 +2086,12 @@ AC_MIN_DOCS = {"Adult": 120, "Pediatric": 100}
 AC_STATUS = ("Released", "Retracted")
 AC_TYPES = ("Gene-Condition", "Variant-Condition")
 DOC_RE = re.compile(r"AC[0-9]+")
+# OMIM identifiers, at every depth the feed carries them: on a gene entry, on a disease entry,
+# and inside the outcome scoring blocks. A `label` beside one of these is OMIM's preferred
+# title. ClinGen's curated content is CC0; OMIM's is not ClinGen's to pass on.
+AC_OMIM_KEYS = ("omim", "disOmim", "geneOmim")
+AC_DATE_RE = re.compile(r"[A-Z][a-z]{2}, ([0-9]{2}) ([A-Z][a-z]{2}) ([0-9]{4}) "
+                        r"[0-9]{2}:[0-9]{2}:[0-9]{2} [+-][0-9]{4}")
 
 HGNC_RE = re.compile(r"HGNC:[1-9][0-9]*")
 MONDO_RE = re.compile(r"MONDO:[0-9]{7}")
@@ -1739,19 +2146,35 @@ class InvalidInput(ClinGenError):
         self.error_type = error_type
 
 
+def _arrived(url, final):
+    """The URL that answered, having checked it is the one we asked. urllib follows redirects
+    without telling the caller, so a 302 to another host answers 200 with a body this code
+    would otherwise parse and cache under ClinGen's own URL. A guard on the URL sent proves
+    nothing about where the bytes came from: the host that answered is the provenance."""
+    if not isinstance(final, str):
+        raise ClinGenError(f"{url}: the reply does not say which URL answered")
+    asked, got = urllib.parse.urlsplit(url), urllib.parse.urlsplit(final)
+    if (asked.scheme, asked.netloc) != (got.scheme, got.netloc):
+        raise ClinGenError(f"{url}: asked {asked.scheme}://{asked.netloc}, answered by "
+                           f"{got.scheme}://{got.netloc} ({final})")
+    return final
+
+
 def _open(url, accept):
+    """Fetch one URL. Returns (headers or HTTPError, body, the URL that answered)."""
     req = urllib.request.Request(url, headers={"User-Agent": UA, "Accept": accept})
     last = None
     for attempt in range(4):
         try:
             with urllib.request.urlopen(req, timeout=120) as r:
-                status, headers, body = r.status, r.headers, r.read()
+                status, headers, body, final = r.status, r.headers, r.read(), r.url
+            final = _arrived(url, final)
             if status != 200:
                 raise ClinGenError(f"{url}: HTTP {status}")
             expect = headers.get("Content-Length")
             if expect is not None and int(expect) != len(body):
                 raise ClinGenError(f"{url}: got {len(body)} bytes, Content-Length {expect}")
-            return headers, body
+            return headers, body, final
         except urllib.error.HTTPError as e:
             try:
                 body = e.read()
@@ -1760,7 +2183,8 @@ def _open(url, accept):
             if e.code in (429, 500, 502, 503, 504):
                 last = ClinGenError(f"{url}: HTTP {e.code}")
             else:
-                return e, body          # 4xx: the caller decides what it means
+                # 4xx: the caller decides what it means, but only if ClinGen said it.
+                return e, body, _arrived(url, e.url)
         except (OSError, http.client.HTTPException) as e:
             last = ClinGenError(f"{url}: {type(e).__name__}: {e}")
         time.sleep(2 * (attempt + 1))
@@ -1864,19 +2288,36 @@ def _cached(path, url, parse_fn):
         return None
 
 
-def _download(url, accept, path, parse_fn, cache_dir):
+def _download(url, accept, path, parse_fn, cache_dir, sanitise=None, length_required=False):
     """Fetch, verify, then cache. A cached copy that fails verification is fetched again, and
-    nothing is written until the reply has parsed."""
+    nothing is written until the reply has parsed.
+
+    `sanitise` rewrites the body before anything else reads it, so the bytes parsed, the bytes
+    cached and the bytes digested are one and the same. `length_required` refuses a reply with
+    no Content-Length from a URL that always serves one: without the header a body truncated
+    on a row boundary is invisible, and the sha256 below is computed from the bytes that
+    arrived, so it records a short body rather than catching one.
+    """
     os.makedirs(cache_dir, exist_ok=True)
     hit = _cached(path, url, parse_fn)
     if hit is not None:
         return hit
-    headers, raw = _open(url, accept)
+    headers, raw, final = _open(url, accept)
     if isinstance(headers, urllib.error.HTTPError):
         raise ClinGenError(f"{url}: HTTP {headers.code}")
-    result = parse_fn(raw)
-    meta = {"url": url, "size": len(raw), "sha256": hashlib.sha256(raw).hexdigest()}
-    for target, data in ((path, raw), (_sidecar(path), json.dumps(meta).encode())):
+    served = headers.get("Content-Length")
+    if length_required and served is None:
+        raise ClinGenError(f"{url}: no Content-Length. This URL always serves one, and without "
+                           f"it a body cut short on a row boundary cannot be detected")
+    stored = raw if sanitise is None else sanitise(raw)
+    result = parse_fn(stored)
+    meta = {"url": url, "answered_by": final,
+            "accessed": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds"),
+            "served_length": None if served is None else int(served),
+            "size": len(stored), "sha256": hashlib.sha256(stored).hexdigest(),
+            "stored": "the bytes served" if sanitise is None else
+                      "the bytes served, with the OMIM-derived fields removed"}
+    for target, data in ((path, stored), (_sidecar(path), json.dumps(meta).encode())):
         fd, tmp = tempfile.mkstemp(dir=cache_dir, prefix=".part-")
         try:
             with os.fdopen(fd, "wb") as f:
@@ -1895,7 +2336,7 @@ def curations(kind, cache_dir=".clingen"):
         raise ValueError("kind must be 'validity' or 'dosage'")
     return _download(FILES[kind], "text/csv, text/plain",
                      os.path.join(cache_dir, f"clingen_{kind}.csv"),
-                     lambda raw: parse(raw, kind), cache_dir)
+                     lambda raw: parse(raw, kind), cache_dir, length_required=True)
 
 
 def _hgnc(hgnc_id):
@@ -1922,6 +2363,24 @@ def dosage(hgnc_id, cache_dir=".clingen"):
 
 
 # ---------- dosage on the genome (ClinGen FTP) ----------
+
+def _track_build(line, build, what):
+    """Refuse a file whose own track line does not name the build asked for, and only it.
+
+    There is no one attribute to read. A dosage BED says `db=hg38` or `db=hg19`; the GRCh38
+    recurrent-CNV file carries no `db` at all and names `hg38` only inside its track name; the
+    GRCh37 one says `db="hg19"` and carries no build in its name. So the check is on every
+    build token the line holds: at least one, and every one of them a spelling of this build.
+    A line saying `db=hg19` with `hg38` in its description names two builds and is refused, and
+    `db=hg380` is a token this build does not use, so it names none.
+    """
+    found = {t.lower() for t in BUILD_TOKEN_RE.findall(line)}
+    if not found:
+        raise LayoutChanged(f"{what}: track line names no genome build: {line!r}")
+    if not found <= BUILD_TOKENS[build]:
+        raise LayoutChanged(f"{what}: track line names {sorted(found)}, and {build} is written "
+                            f"{sorted(BUILD_TOKENS[build])}: {line!r}")
+
 
 def _chrom(name, build):
     """'chr7', 'Chr7', 'chrx' -> '7', 'X'. ClinGen's BED files disagree about case: the
@@ -1956,9 +2415,11 @@ def _location(value, build):
 def _score(score_text, description, what):
     """(score, description, evaluated) for one dosage column.
 
-    Score 0 ('No evidence available') and score 40 ('Dosage sensitivity unlikely') are
-    ClinGen's answers, so `evaluated` is True for both. `evaluated` is False only where
-    ClinGen recorded no score at all.
+    Score 0 ('No evidence available') and score 40 ('Dosage sensitivity unlikely') are both
+    ClinGen's answers, so `evaluated` is True for both, but they are not the same answer: 0
+    records that no evidence has been reported and 40 that ClinGen weighed the evidence and
+    judged dosage sensitivity unlikely. `evaluated` is False only where ClinGen recorded no
+    score at all.
     """
     if score_text in FTP_SCORES:
         if description != FTP_SCORES[score_text]:
@@ -1973,13 +2434,20 @@ def _score(score_text, description, what):
 
 
 def _disease_id(value, what):
-    """A Disease ID column: a CURIE, or None where ClinGen records none. Nearly every one is a
-    MONDO id; filter on the prefix rather than assuming it."""
+    """A Disease ID column as a MONDO id, or None where ClinGen records none.
+
+    One row in the gene list is not a MONDO id: FUS carries an OMIM identifier. An OMIM
+    identifier is not ClinGen's to pass on — ClinGen's own attribution page says Johns Hopkins
+    owns the OMIM copyright — so a non-MONDO CURIE comes back as its bare prefix with the local
+    identifier dropped. The row is still reported; only OMIM's number is withheld.
+    """
     if value == "":
         return None
+    if MONDO_RE.fullmatch(value):
+        return value
     if not DISEASE_ID_RE.fullmatch(value):
         raise LayoutChanged(f"{what}: bad disease id {value!r}")
-    return value
+    return value.split(":", 1)[0] + ":"
 
 
 def _tsv_date(line, what):
@@ -2020,9 +2488,14 @@ def parse_dosage_tsv(raw, kind, build):
     if meta[-1][1:].split("\t") != header:
         raise LayoutChanged(f"{what}: header changed: {meta[-1][1:]!r}")
     # The file states its own build. Checking it is the only guard against having fetched the
-    # other build's file, whose name differs by four characters.
-    if not any(line.startswith(f"#Genomic Locations are reported on {build} (") for line in meta):
-        raise LayoutChanged(f"{what}: no build line for {build}; wrong file?")
+    # other build's file, whose name differs by four characters. It has to be the only build
+    # line in the file: a file carrying both builds' lines satisfies "one of them says GRCh38"
+    # whichever build it really holds, and says nothing about the coordinates below.
+    stated = [line for line in meta if line.startswith("#Genomic Locations are reported on ")]
+    if len(stated) != 1:
+        raise LayoutChanged(f"{what}: {len(stated)} build lines, expected exactly one: {stated}")
+    if not stated[0].startswith(f"#Genomic Locations are reported on {build} ("):
+        raise LayoutChanged(f"{what}: build line is {stated[0]!r}, asked for {build}")
     generated = _tsv_date(meta[1], what)
     rows = [line.split("\t") for line in lines if line and not line.startswith("#")]
     if any(len(r) != len(header) for r in rows):
@@ -2068,14 +2541,28 @@ def parse_dosage_tsv(raw, kind, build):
     return generated, out
 
 
-def parse_dosage_bed(raw, build, min_rows):
-    """Parse a 5-column ClinGen dosage BED. Coordinates are 0-based half-open, as BED is."""
+def parse_dosage_bed(raw, kind, build):
+    """Parse a 5-column ClinGen dosage BED. Coordinates are 0-based half-open, as BED is.
+
+    The track line is the file's only statement of which file it is, and the four dosage BEDs
+    are interchangeable in shape: the haploinsufficiency and triplosensitivity gene files hold
+    the same genes at the same coordinates with different scores (AGRN is 30 in one and 0 in
+    the other on 2026-12-19), so a body accepted on the wrong axis returns a real-looking score
+    that is the other axis's answer. Both the track name and `db=` are therefore required to be
+    exactly the ones this file carries, which is also why `db=hg380` is not `db=hg38`.
+    """
+    template, min_rows = BED_FILES[kind]
     lines = _text(raw, "dosage BED").splitlines()
-    if not lines or not lines[0].startswith("track name="):
-        raise LayoutChanged(f"dosage BED: first line is {lines[:1]}")
-    if f"db={BED_DB[build]}" not in lines[0]:
-        raise LayoutChanged(f"dosage BED: track line does not say db={BED_DB[build]}: {lines[0]!r}")
-    out = []
+    m = BED_TRACK_RE.fullmatch(lines[0]) if lines else None
+    if m is None:
+        raise LayoutChanged(f"dosage BED: first line is not a track line: {lines[:1]}")
+    if m.group(1) != BED_TRACK_NAMES[kind]:
+        raise LayoutChanged(f"dosage BED: track is {m.group(1)!r}, but {kind} is "
+                            f"{BED_TRACK_NAMES[kind]!r}; wrong file?")
+    if m.group(2) != BED_DB[build]:
+        raise LayoutChanged(f"dosage BED: track says db={m.group(2)!r}, "
+                            f"{build} is db={BED_DB[build]!r}")
+    out, seen = [], set()
     for line in lines[1:]:
         if line == "":
             continue
@@ -2093,6 +2580,12 @@ def parse_dosage_bed(raw, build, min_rows):
             score, evaluated = None, False
         else:
             raise LayoutChanged(f"dosage BED: unknown score {cells[4]!r} for {cells[3]}")
+        # One row per name per interval. A repeated row would pass a one-way comparison against
+        # the curation list while standing in for the row it displaced.
+        if (chrom, start0, end0, cells[3]) in seen:
+            raise LayoutChanged(f"dosage BED: duplicate row for {cells[3]} at "
+                                f"chr{chrom}:{start0}-{end0}")
+        seen.add((chrom, start0, end0, cells[3]))
         out.append({"chrom": chrom, "start0": start0, "end0": end0, "name": cells[3],
                     "score": score, "evaluated": evaluated, "build": build})
     if len(out) < min_rows:
@@ -2109,6 +2602,10 @@ def parse_cnv_bed(raw, build):
     The two builds' files are not the same shape. GRCh38 puts the column header on its own `#`
     line and names the track after the file; GRCh37 glues the header to the track line after a
     run of tabs, names the track `ClinGen Recurrent CNV` with no version, and sets `db="hg19"`.
+    So the two builds name the build in different places and nowhere in common: the GRCh38 file
+    carries no `db` at all and says `hg38` only inside the track name, and the GRCh37 file says
+    `db="hg19"` and carries no build in its name. The build check is therefore on every build
+    token the track line holds, not on one attribute — see `_track_build`.
     """
     lines = _text(raw, "recurrent CNV BED").splitlines()
     if not lines or not lines[0].startswith("track"):
@@ -2119,11 +2616,9 @@ def parse_cnv_bed(raw, build):
         flag = attrs.get("itemRGB")
     if flag != "On":
         raise LayoutChanged(f"recurrent CNV BED: track line does not set itemRgb: {lines[0]!r}")
-    db = attrs.get("db")
-    if db is not None and db != BED_DB[build]:
-        raise LayoutChanged(f"recurrent CNV BED: track says db={db!r}, asked for {build}")
+    _track_build(lines[0], build, "recurrent CNV BED")
     track = attrs.get("name", "")
-    out = []
+    out, seen = [], set()
     for line in lines[1:]:
         if line == "" or line.startswith("#"):
             continue
@@ -2141,10 +2636,16 @@ def parse_cnv_bed(raw, build):
         if cells[4] != "0" or cells[5] != ".":
             raise LayoutChanged(f"recurrent CNV BED: {cells[3]} has score {cells[4]!r} "
                                 f"strand {cells[5]!r}; the columns now carry something")
-        out.append({"chrom": chrom, "start0": start0, "end0": end0, "name": cells[3].strip(),
+        name = cells[3].strip()
+        if (chrom, start0, end0, name) in seen:
+            raise LayoutChanged(f"recurrent CNV BED: duplicate row for {name} at "
+                                f"chr{chrom}:{start0}-{end0}")
+        seen.add((chrom, start0, end0, name))
+        out.append({"chrom": chrom, "start0": start0, "end0": end0, "name": name,
                     "kind": CNV_KIND[cells[8]], "build": build})
     if len(out) < CNV_MIN_ROWS:
-        raise LayoutChanged(f"recurrent CNV BED: only {len(out)} rows")
+        raise LayoutChanged(f"recurrent CNV BED: only {len(out)} rows on {build}; expected at "
+                            f"least {CNV_MIN_ROWS}")
     return track, out
 
 
@@ -2165,7 +2666,7 @@ def listing(cache_dir=".clingen"):
     """The FTP file set today. Releases prune files and the version is in the filename, so
     resolve a recurrent-CNV version from here instead of pinning a URL."""
     return _download(FTP, "text/html", os.path.join(cache_dir, "ftp_index.html"),
-                     parse_listing, cache_dir)
+                     parse_listing, cache_dir)        # a directory index is chunked: no length
 
 
 def dosage_list(kind="gene", build="GRCh38", cache_dir=".clingen"):
@@ -2180,7 +2681,8 @@ def dosage_list(kind="gene", build="GRCh38", cache_dir=".clingen"):
         raise ValueError(f"build must be one of {BUILDS}")
     name = TSV_FILES[kind].format(build=build)
     return _download(FTP + name, "text/tab-separated-values", os.path.join(cache_dir, name),
-                     lambda raw: parse_dosage_tsv(raw, kind, build), cache_dir)
+                     lambda raw: parse_dosage_tsv(raw, kind, build), cache_dir,
+                     length_required=True)
 
 
 def dosage_bed(kind="haplo_gene", build="GRCh38", cache_dir=".clingen"):
@@ -2190,10 +2692,10 @@ def dosage_bed(kind="haplo_gene", build="GRCh38", cache_dir=".clingen"):
         raise ValueError(f"kind must be one of {tuple(BED_FILES)}")
     if build not in BUILDS:
         raise ValueError(f"build must be one of {BUILDS}")
-    template, min_rows = BED_FILES[kind]
-    name = template.format(build=build)
+    name = BED_FILES[kind][0].format(build=build)
     return _download(FTP + name, "text/plain", os.path.join(cache_dir, name),
-                     lambda raw: parse_dosage_bed(raw, build, min_rows), cache_dir)
+                     lambda raw: parse_dosage_bed(raw, kind, build), cache_dir,
+                     length_required=True)
 
 
 def cnv_versions(build="GRCh38", cache_dir=".clingen"):
@@ -2214,7 +2716,9 @@ def recurrent_cnvs(build="GRCh38", version=None, cache_dir=".clingen"):
     """Recurrent CNV regions and breakpoints. Returns (version, track_name, records).
 
     With no version, the newest on the FTP today. `track_name` is what the file calls itself
-    and is not the version: on 2026-12-19 the V2.1 files still announce themselves as V2.0.
+    and is not the version: on 2026-12-19 the GRCh38 V2.1 file announces itself as
+    `ClinGen_recurrent_CNV_V2.0-hg38`, and the GRCh37 V2.1 file calls itself
+    `ClinGen Recurrent CNV` with no version in it at all.
     """
     available = cnv_versions(build, cache_dir)
     if version is None:
@@ -2226,17 +2730,19 @@ def recurrent_cnvs(build="GRCh38", version=None, cache_dir=".clingen"):
                                f"available: {[v for v, _ in available]}")
         name = match[0]
     track, recs = _download(FTP + name, "text/plain", os.path.join(cache_dir, name),
-                            lambda raw: parse_cnv_bed(raw, build), cache_dir)
+                            lambda raw: parse_cnv_bed(raw, build), cache_dir,
+                            length_required=True)
     return version, track, recs
 
 
 def _interval(region, build):
-    """A caller's region string as (chrom, start0, end0). 1-based and inclusive, as ClinGen
-    writes a Genomic Location."""
+    """A caller's region string as (chrom, start0, end0). 1-based and inclusive on both ends,
+    as ClinGen writes a Genomic Location: the first base of a BED row at start 145686999 is
+    145687000 here."""
     if build not in BUILDS:
         raise ValueError(f"build must be one of {BUILDS}")
     if not isinstance(region, str):
-        raise ValueError(f"expected a region like 'chr1:145686999-147917509', got {region!r}")
+        raise ValueError(f"expected a region like 'chr1:145687000-147917509', got {region!r}")
     try:
         loc = _location(region.strip(), build)
     except LayoutChanged as e:
@@ -2250,31 +2756,142 @@ def overlapping(region, kind="gene", build="GRCh38", cache_dir=".clingen"):
     """Every dosage-curated gene (or region) overlapping `region`, in position order.
 
     `region` is 1-based and inclusive on both ends, written as ClinGen writes a Genomic
-    Location: 'chr1:145686999-147917509'. Returns (generated_date, records).
+    Location: 'chr1:145687000-147917509'. Returns (generated_date, build, records), and the
+    build is in the answer because an empty result carries no record to read it from: the same
+    coordinates are a different place on each build, and a query in the other build's
+    coordinates usually returns nothing rather than failing. CSF2RA is at
+    chrX:1268814-1325218 on GRCh38 and chrX:1387707-1444111 on GRCh37.
 
-    A gene scored 0 or 40 is in the result with that score. ClinGen looked and the answer was
-    negative, which is a different fact from the gene not being curated at all: a gene with no
-    curation never appears in the list, and `overlapping` cannot return it.
+    Score 0 means ClinGen evaluated the gene and recorded no evidence, and 40 means it
+    evaluated it and judged dosage sensitivity unlikely; both are answers and both are in the
+    result with that score. A gene ClinGen has never curated is not in the list at all, so
+    `overlapping` cannot return it, and that absence is not a third kind of negative answer.
     """
     chrom, start0, end0 = _interval(region, build)
     generated, recs = dosage_list(kind, build, cache_dir)
     hits = [r for r in recs if r["location"] is not None and r["location"][0] == chrom
             and r["location"][1] < end0 and start0 < r["location"][2]]
-    return generated, sorted(hits, key=lambda r: (r["location"][1], r["location"][2], r["key"]))
+    hits.sort(key=lambda r: (r["location"][1], r["location"][2], r["key"]))
+    return generated, build, hits
+
+
+def cross_check(build="GRCh38", cache_dir=".clingen"):
+    """Check the gene curation list against both gene BEDs: one curation set in two shapes.
+
+    A complete row dropped from the middle of one of these files leaves a file that passes
+    every check inside it — the layout is intact, every row is the right width, the dates and
+    vocabulary are ClinGen's, and the count is still above the floor. ClinGen publishes no
+    per-file digest and no declared row count, and a locally computed sha256 records the bytes
+    that arrived rather than the bytes that should have, so nothing in one file can see a row
+    missing from it. The other file that carries the same row can.
+
+    Every BED row must be a curation-list row with the same interval and the same score, and
+    every curation-list row with no BED row must be one ClinGen has not evaluated on that axis
+    (a BED has one score column, so an unevaluated gene has no row in it).
+
+    Returns {'haplo': (matched, unevaluated), 'triplo': (matched, unevaluated)}.
+    """
+    _, rows = dosage_list("gene", build, cache_dir)
+    placed = {(r["location"][0], r["location"][1], r["location"][2], r["key"]): r
+              for r in rows if r["location"] is not None}
+    if len(placed) != len(rows):
+        raise LayoutChanged(f"{build} gene curation list: {len(rows) - len(placed)} rows have no "
+                            f"interval, or two rows share one")
+    out = {}
+    for axis, kind in (("haplo", "haplo_gene"), ("triplo", "triplo_gene")):
+        bed = dosage_bed(kind, build, cache_dir)
+        seen = set()
+        for b in bed:
+            key = (b["chrom"], b["start0"], b["end0"], b["name"])
+            row = placed.get(key)
+            if row is None:
+                raise LayoutChanged(f"{build} {axis}: BED row {b['name']} at chr{b['chrom']}:"
+                                    f"{b['start0']}-{b['end0']} has no curation-list row")
+            if (row[f"{axis}_score"], row[f"{axis}_evaluated"]) != (b["score"], b["evaluated"]):
+                raise LayoutChanged(f"{build} {axis}: {b['name']} is {b['score']} in the BED and "
+                                    f"{row[f'{axis}_score']} in the curation list")
+            seen.add(key)
+        missing = [r for k, r in placed.items() if k not in seen and r[f"{axis}_evaluated"]]
+        if missing:
+            raise LayoutChanged(f"{build} {axis}: {len(missing)} scored curation-list rows have "
+                                f"no BED row, starting with {missing[0]['key']} "
+                                f"({missing[0][f'{axis}_score']})")
+        out[axis] = (len(seen), len(placed) - len(seen))
+    return out
 
 
 # ---------- clinical actionability ----------
+
+def _brief(value, limit=80):
+    """A feed value as it may appear in an error message. A string is truncated and anything
+    else is named by its type rather than copied out: a malformed document can carry an
+    OMIM-derived field under any key, and an error message is an output like any other."""
+    if value is None or isinstance(value, (bool, int, float)):
+        return repr(value)
+    if isinstance(value, str):
+        return repr(value if len(value) <= limit else value[:limit] + "...")
+    return f"<{type(value).__name__}>"
+
+
+def _without_omim(node):
+    """Every OMIM-derived field removed, at any depth.
+
+    ClinGen's curated content is CC0, but the actionability feed also carries OMIM's
+    identifiers and preferred titles, and ClinGen's attribution page says Johns Hopkins owns
+    the OMIM copyright. There is no grant covering a downstream user for those fields, so they
+    are removed from the body before anything else reads it — before the result is built,
+    before an error message quotes a document, and before the body is cached. A `label` beside
+    one of the OMIM keys is OMIM's preferred title; a `label` anywhere else in the feed is
+    ClinGen's own wording for an outcome or an intervention and is kept.
+    """
+    if isinstance(node, list):
+        return [_without_omim(v) for v in node]
+    if isinstance(node, dict):
+        omim_here = any(k in node for k in AC_OMIM_KEYS)
+        return {k: _without_omim(v) for k, v in node.items()
+                if k not in AC_OMIM_KEYS and not (omim_here and k == "label")}
+    return node
+
+
+def strip_omim(raw):
+    """The actionability body with the OMIM-derived fields removed. A body that is not JSON
+    comes back unchanged, for `parse_actionability` to report."""
+    try:
+        docs = json.loads(raw)
+    except ValueError:
+        return raw
+    return json.dumps(_without_omim(docs), indent=2).encode()
+
+
+def _ac_date(value, what):
+    """A release date in the feed's own RFC-822-ish form, as an ISO date."""
+    m = AC_DATE_RE.fullmatch(value) if isinstance(value, str) else None
+    if m is None:
+        raise LayoutChanged(f"{what}: release date {_brief(value)}")
+    try:
+        day = datetime.date(int(m.group(3)), MONTHS[m.group(2)], int(m.group(1)))
+    except (KeyError, ValueError):
+        raise LayoutChanged(f"{what}: impossible release date {_brief(value)}")
+    if day > datetime.date.today() + datetime.timedelta(days=1):
+        raise LayoutChanged(f"{what}: release date {day} is in the future")
+    return day.isoformat()
+
 
 def parse_actionability(raw, group):
     """Parse one age group's actionability summary feed.
 
     The age group is a path segment, and an unrecognised one answers 200 with the Adult feed,
     so each document's own `context` key is checked against the group that was asked for.
+
+    The OMIM-derived fields are removed first, so no result, message or cached copy can carry
+    one. Nothing else is dropped: every clinical field is required to be present and of the
+    documented type rather than read with a default, because a key that has gone missing and a
+    condition ClinGen records nothing for are different facts.
     """
     if raw == b"":
         raise ClinGenError(f"actionability {group}: empty body")
     try:
-        docs = json.loads(raw)
+        docs = _without_omim(json.loads(raw))
     except ValueError as e:
         raise ClinGenError(f"actionability {group}: not JSON ({e})")
     if not isinstance(docs, list):
@@ -2288,44 +2905,68 @@ def parse_actionability(raw, group):
             raise LayoutChanged(f"actionability {group}: a document is {type(d).__name__}")
         doc_id = d.get("docId")
         if not (isinstance(doc_id, str) and DOC_RE.fullmatch(doc_id)):
-            raise LayoutChanged(f"actionability {group}: bad docId {doc_id!r}")
+            raise LayoutChanged(f"actionability {group}: bad docId {_brief(doc_id)}")
         if doc_id in seen:
             raise LayoutChanged(f"actionability {group}: duplicate document {doc_id}")
         seen.add(doc_id)
         ctx = d.get("context")
         if not isinstance(ctx, dict) or list(ctx) != [group]:
-            got = list(ctx) if isinstance(ctx, dict) else ctx
-            raise LayoutChanged(f"actionability: {doc_id} is keyed {got!r}, asked for {group}")
+            got = list(ctx) if isinstance(ctx, dict) else _brief(ctx)
+            raise LayoutChanged(f"actionability: {doc_id} is keyed {got}, asked for {group}")
         c = ctx[group]
         if not isinstance(c, dict):
             raise LayoutChanged(f"actionability {group}: {doc_id} context is not an object")
         if d.get("curationType") not in AC_TYPES:
-            raise LayoutChanged(f"actionability {group}: {doc_id} type {d.get('curationType')!r}")
+            raise LayoutChanged(f"actionability {group}: {doc_id} type "
+                                f"{_brief(d.get('curationType'))}")
+        # ClinGen's own title for the document. Not OMIM's: none of the 292 titles is in OMIM's
+        # all-capitals preferred-title form, and the OMIM titles have been removed above.
+        title = d.get("disease")
+        if not (isinstance(title, str) and title.strip()):
+            raise LayoutChanged(f"actionability {group}: {doc_id} title {_brief(title)}")
         status = c.get("status")
         if not isinstance(status, dict):
             raise LayoutChanged(f"actionability {group}: {doc_id} has no status object")
         if status.get("overall") not in AC_STATUS:
-            raise LayoutChanged(f"actionability {group}: {doc_id} status {status.get('overall')!r}")
+            raise LayoutChanged(f"actionability {group}: {doc_id} status "
+                                f"{_brief(status.get('overall'))}")
         release = c.get("release")
-        if not isinstance(release, dict) or not isinstance(release.get("date"), str):
-            raise LayoutChanged(f"actionability {group}: {doc_id} has no release date")
-        raw_genes = c.get("genes")
-        if raw_genes is None:
+        if not isinstance(release, dict):
+            raise LayoutChanged(f"actionability {group}: {doc_id} has no release object")
+        release_date = _ac_date(release.get("date"), f"actionability {group}: {doc_id}")
+        # Absent on 5 of the 156 Adult documents and 1 of the 136 Pediatric ones. Absent is the
+        # documented state; a present-but-empty or non-string number is a layout change.
+        number = release.get("number")
+        if "number" in release and not (isinstance(number, str) and number.strip()):
+            raise LayoutChanged(f"actionability {group}: {doc_id} release number {_brief(number)}")
+        meta = d.get("metadata")
+        if not isinstance(meta, dict) or not isinstance(meta.get("lastUpdated"), str):
+            raise LayoutChanged(f"actionability {group}: {doc_id} metadata is {_brief(meta)}")
+        outcomes = c.get("outcomes")
+        if outcomes is not None and not isinstance(outcomes, list):
+            raise LayoutChanged(f"actionability {group}: {doc_id} outcomes is {_brief(outcomes)}")
+        # The key is absent on the documents ClinGen records no gene list for — it is never
+        # null and never []. Reading it with a default would make a key that had gone missing
+        # from every document look like 292 documents with no genes.
+        if "genes" not in c:
             genes = None                     # ClinGen records no gene list for this document
-        elif isinstance(raw_genes, list):
+        elif isinstance(raw_genes := c["genes"], list):
             genes = []
             for g in raw_genes:
                 if not isinstance(g, dict):
                     raise LayoutChanged(f"actionability {group}: {doc_id} gene entry is not an object")
                 symbol = g.get("gene")
                 if not (isinstance(symbol, str) and symbol != "" and symbol == symbol.strip()):
-                    raise LayoutChanged(f"actionability {group}: {doc_id} gene {symbol!r}")
-                diseases = g.get("diseases")
-                if diseases is None:
-                    diseases = []
+                    raise LayoutChanged(f"actionability {group}: {doc_id} gene {_brief(symbol)}")
+                # Every gene entry in both feeds carries this key. Defaulting it to [] would
+                # turn a schema change into a document with no conditions.
+                if "diseases" not in g:
+                    raise LayoutChanged(f"actionability {group}: {doc_id} gene {symbol} has no "
+                                        f"diseases key")
+                diseases = g["diseases"]
                 if not isinstance(diseases, list):
                     raise LayoutChanged(f"actionability {group}: {doc_id} diseases is "
-                                        f"{type(diseases).__name__}")
+                                        f"{_brief(diseases)}")
                 mondo = []
                 for dis in diseases:
                     if not isinstance(dis, dict):
@@ -2333,23 +2974,24 @@ def parse_actionability(raw, group):
                     digits = dis.get("preferredMondo")
                     if digits is None:
                         continue             # ClinGen has no MONDO id for this condition
-                    curie = f"MONDO:{digits}"
-                    if not MONDO_RE.fullmatch(curie):
+                    if not (isinstance(digits, str) and MONDO_RE.fullmatch(f"MONDO:{digits}")):
                         raise LayoutChanged(f"actionability {group}: {doc_id} preferredMondo "
-                                            f"{digits!r}")
-                    mondo.append(curie)
+                                            f"{_brief(digits)}")
+                    mondo.append(f"MONDO:{digits}")
                 genes.append({"symbol": symbol, "mondo_ids": mondo})
         else:
-            raise LayoutChanged(f"actionability {group}: {doc_id} genes is "
-                                f"{type(raw_genes).__name__}")
+            raise LayoutChanged(f"actionability {group}: {doc_id} genes is {_brief(c['genes'])}")
         out.append({
             "doc_id": doc_id, "age_group": group, "curation_type": d["curationType"],
-            "disease": d.get("disease"), "status": status["overall"],
-            "release_number": release.get("number"), "release_date": release["date"],
-            "last_updated": (d.get("metadata") or {}).get("lastUpdated"),
-            "genes": genes, "outcomes_present": isinstance(c.get("outcomes"), list),
+            "disease": title, "status": status["overall"],
+            "release_number": number, "release_date": release["date"],
+            "release_day": release_date, "last_updated": meta["lastUpdated"],
+            "genes": genes, "outcomes_present": isinstance(outcomes, list),
             "report": AC_REPORT.format(group=group, doc_id=doc_id)})
-    return out
+    # The feed does not serve the documents in a stable order: two requests seconds apart return
+    # the same 156 documents arranged differently, so a position in the reply means nothing and a
+    # caller diffing two runs would read a reordering as a change. Sorted by document id.
+    return sorted(out, key=lambda r: (len(r["doc_id"]), r["doc_id"]))
 
 
 def actionability(group, cache_dir=".clingen"):
@@ -2357,13 +2999,18 @@ def actionability(group, cache_dir=".clingen"):
 
     Nothing is filtered: a Retracted document is returned with status 'Retracted' so a caller
     cannot mistake it for a withdrawn record that was never there.
+
+    What is dropped is OMIM's: every disease entry in this feed carries a MIM number, and the
+    `label` beside it is OMIM's preferred title. They are removed from the body before it is
+    parsed, so the cached file holds the feed without them, and the file's sidecar says so.
     """
     if group not in AGE_GROUPS:
         raise ValueError(f"group must be one of {AGE_GROUPS}; an unrecognised group answers "
                          f"200 with the Adult feed")
     return _download(AC.format(group=group), "application/json",
                      os.path.join(cache_dir, f"clingen_actionability_{group}.json"),
-                     lambda raw: parse_actionability(raw, group), cache_dir)
+                     lambda raw: parse_actionability(raw, group), cache_dir,
+                     sanitise=strip_omim)      # the feed is cached without OMIM's fields
 
 
 # ---------- reference bases (NCBI) ----------
@@ -2375,7 +3022,7 @@ def ref_bases(accession, start0, end0):
         raise ValueError(f"bad interval [{start0}, {end0})")
     q = urllib.parse.urlencode({"db": "nuccore", "id": accession, "seq_start": start0 + 1,
                                 "seq_stop": end0, "rettype": "fasta", "retmode": "text"})
-    resp, raw = _open(f"{EFETCH}?{q}", "text/plain")
+    resp, raw, _ = _open(f"{EFETCH}?{q}", "text/plain")
     if isinstance(resp, urllib.error.HTTPError):
         raise ClinGenError(f"NCBI efetch {accession}: HTTP {resp.code}")
     lines = raw.decode("ascii", "replace").strip().splitlines()
@@ -2498,7 +3145,7 @@ def _describes(ca, requested_hgvs, genomic, all_hgvs):
 
 
 def _allele_reply(url, requested_ca=None, requested_hgvs=None):
-    resp, raw = _open(url, "application/json")
+    resp, raw, _ = _open(url, "application/json")
     status = resp.code if isinstance(resp, urllib.error.HTTPError) else 200
     try:
         doc = json.loads(raw.decode("utf-8-sig"))
@@ -2619,6 +3266,31 @@ cache = os.path.join(os.getcwd(), "cache")
 real_open = cg._open
 today = datetime.date.today()
 
+# Every OMIM-derived field the actionability feed carries, plus OMIM's all-capitals
+# preferred-title form. Nothing this skill returns, caches, prints or says in an error may hold
+# one, so every result, every cache file and every error message below is collected and swept
+# at the end rather than spot-checked.
+OMIM_KEYS = ("geneOmim", "omim", "disOmim")
+emitted = []
+def emit(*values):
+    emitted.extend(values)
+
+def served(body, **extra):
+    """A stub reply, with the Content-Length a real server sends."""
+    headers = {"Content-Length": str(len(body))}
+    headers.update(extra)
+    return headers
+
+def raises(exc, fn, *a, **k):        # redefined to record every message for the OMIM sweep
+    try:
+        fn(*a, **k)
+    except exc as e:
+        emitted.append(str(e))
+        return e
+    except Exception as e:
+        fail(f"expected {exc.__name__}, got {type(e).__name__}: {e}")
+    fail(f"expected {exc.__name__}, nothing raised")
+
 # ---- live: curation files ----
 created, vrec = cg.curations("validity", cache)
 dcreated, drec = cg.curations("dosage", cache)
@@ -2642,7 +3314,24 @@ if cg.validity("HGNC:999999", cache)[1] != [] or cg.dosage("HGNC:999999", cache)
     fail("an uncurated HGNC id should give [] and None")
 ok("an uncurated gene gives [] / None (documented empty)")
 raises(ValueError, cg.validity, "BRCA1", cache)
-ok("a symbol instead of an HGNC id is refused")
+raises(ValueError, cg.curations, "validities", cache)
+ok("a symbol instead of an HGNC id, and a curation kind that is neither 'validity' nor "
+   "'dosage', are refused")
+
+neg = [r for r in vrec if r["classification"] in ("Refuted", "No Known Disease Relationship")]
+neg_genes = {r["hgnc_id"] for r in neg}
+only_neg = [h for h in neg_genes
+            if all(r["classification"] in ("Refuted", "No Known Disease Relationship")
+                   for r in vrec if r["hgnc_id"] == h)]
+counts = collections.Counter(r["classification"] for r in neg)
+if not (len(neg_genes) > 1 and only_neg):
+    fail(f"expected several genes curated Refuted / No Known Disease Relationship: {counts}")
+for h in only_neg[:20]:
+    if cg.validity(h, cache)[1] == []:
+        fail(f"{h}'s only curations are negative and validity() returned []")
+ok(f"{counts['Refuted']} Refuted and {counts['No Known Disease Relationship']} No Known Disease "
+   f"Relationship curations across {len(neg_genes)} genes, {len(only_neg)} of which have no "
+   f"other curation; validity() returns all of them rather than []")
 
 def no_network(*a, **k):
     raise AssertionError("network used")
@@ -2652,6 +3341,15 @@ try:
 finally:
     cg._open = real_open
 ok("a verified cache is reused without a request")
+
+with open(os.path.join(cache, "clingen_validity.csv.sha256.json")) as f:
+    side = json.load(f)
+if side["url"] != cg.FILES["validity"] or side["answered_by"] != side["url"]:
+    fail(f"the sidecar does not record the URL that answered: {side}")
+if side["served_length"] != side["size"] or side["stored"] != "the bytes served":
+    fail(f"the sidecar does not record the served length against the stored size: {side}")
+ok(f"the cache sidecar records the URL asked, the URL that answered, the Content-Length served "
+   f"({side['served_length']}) and the sha256 of what is on disk")
 
 # ---- live: dosage on the genome ----
 gen38, genes38 = cg.dosage_list("gene", "GRCh38", cache)
@@ -2698,11 +3396,25 @@ for r in genes38:
 off = [b["name"] for b in bed if (b["chrom"], b["start0"], b["end0"]) not in loc.get(b["name"], [])]
 if off:
     fail(f"{len(off)} BED rows disagree with the TSV interval: {off[:5]}")
-if len(bed) > len(genes38):
-    fail(f"the BED ({len(bed)}) cannot hold more rows than the TSV ({len(genes38)})")
+raw_tsv_starts = {int(r[3].split(":")[1].split("-")[0]) for r in
+                  [l.split("\t") for l in open(
+                      os.path.join(cache, "ClinGen_gene_curation_list_GRCh38.tsv")).read().splitlines()
+                   if l and not l.startswith("#")] if "chr" in r[3].lower()}
+bed_starts = {b["start0"] for b in bed}
+if not raw_tsv_starts.isdisjoint(bed_starts):
+    fail("a TSV start matches a BED start unconverted; the files do not differ by one base")
 ok(f"all {len(bed)} haploinsufficiency BED rows carry the TSV's interval once the TSV's 1-based "
-   f"inclusive form is converted to 0-based half-open (invariant); the BED is "
-   f"shorter than the TSV by {len(genes38) - len(bed)} (on 2026-12-19 by 1, MAP1B, not yet evaluated)")
+   f"inclusive form is converted to 0-based half-open, and not one of the "
+   f"{len(raw_tsv_starts)} TSV starts matches any BED start before the conversion")
+
+# The cross-file check: the only thing that can see a complete row dropped from the middle of
+# one of these files is the other file that carries the same row.
+xc = {b: cg.cross_check(b, cache) for b in ("GRCh38", "GRCh37")}
+if xc["GRCh38"]["haplo"][0] != len(bed):
+    fail(f"cross_check matched {xc['GRCh38']['haplo'][0]} of {len(bed)} BED rows")
+ok(f"gene curation list against both gene BEDs: GRCh38 {xc['GRCh38']}, GRCh37 {xc['GRCh37']} "
+   f"(matched, unevaluated-and-therefore-absent-from-the-BED) with no row on either side that "
+   f"the other does not carry")
 
 unl = cg.dosage_bed("haplo_unlikely_region", "GRCh38", cache)
 with open(os.path.join(cache, "ClinGen_haploinsufficiency_unlikely_region_GRCh38.bed"), "rb") as f:
@@ -2715,7 +3427,7 @@ if not odd:
 ok(f"all {len(unl)} unlikely-region rows parse, including {len(odd)} with a capital 'Chr' "
    f"({sorted(set(odd))})")
 
-gen, hits = cg.overlapping("chr1:145686999-147917509", "gene", "GRCh38", cache)
+gen, gbuild, hits = cg.overlapping("chr1:145687000-147917509", "gene", "GRCh38", cache)
 got_scores = {r["key"]: (r["haplo_score"], r["triplo_score"]) for r in hits}
 if got_scores != {"HJV": (30, None), "CHD1L": (0, 0), "GJA5": (1, 0), "GJA8": (0, 0)}:
     fail(f"1q21.1 BP2-BP4 genes not as expected: {got_scores}")
@@ -2725,35 +3437,72 @@ if [r["location"][1] for r in hits] != sorted(r["location"][1] for r in hits):
     fail("results are not in position order")
 if "ncbi_gene_id" not in hits[0] or "region_name" in hits[0]:
     fail(f"a gene record carries the wrong fields: {sorted(hits[0])}")
-ok("chr1:145686999-147917509 spans HJV (30), CHD1L (0/0), GJA5 (1/0) and GJA8 (0/0), in order "
+if gbuild != "GRCh38":
+    fail(f"overlapping() reported build {gbuild!r}")
+ok("chr1:145687000-147917509 spans HJV (30), CHD1L (0/0), GJA5 (1/0) and GJA8 (0/0), in order "
    "(observed 2026-12-19)")
 
-if any(r["key"] == "RBM8A" for r in hits) or cg.dosage("HGNC:9905", cache)[1] is not None:
-    fail("RBM8A should have no dosage curation in either file")
+rbm = ([r for r in genes38 + genes37 if r["key"] == "RBM8A"]
+       + [b for k in ("haplo_gene", "triplo_gene") for bu in ("GRCh38", "GRCh37")
+          for b in cg.dosage_bed(k, bu, cache) if b["name"] == "RBM8A"])
+if rbm or cg.dosage("HGNC:9905", cache)[1] is not None:
+    fail(f"RBM8A should have no dosage curation in any file: {rbm[:3]}")
+if not any("RBM8A" in r["region_name"] for r in reg):
+    fail("no curated region names RBM8A; the point of the example is that the region does")
 if [r["classification"] for r in cg.validity("HGNC:9905", cache)[1]] != ["Definitive"]:
     fail("RBM8A should have one Definitive validity curation")
-ok("RBM8A is Definitive for gene-disease validity and absent from both dosage files: an absence, "
+ok("RBM8A is Definitive for gene-disease validity and absent from the gene curation list and "
+   "all four gene BEDs on both builds, while a curated region is named after it: an absence, "
    "not a negative score")
 
-chd_c, chd_s0, chd_e0 = [r["location"] for r in genes38 if r["key"] == "CHD1L"][0]
-last = cg.overlapping(f"chr{chd_c}:{chd_e0}-{chd_e0}", "gene", "GRCh38", cache)[1]
-nxt = cg.overlapping(f"chr{chd_c}:{chd_e0 + 1}-{chd_e0 + 1}", "gene", "GRCh38", cache)[1]
+# Measured on 2026-12-19, GRCh38, 0-based half-open, from ClinGen_gene_curation_list_GRCh38.tsv
+# (chr1:147172747-147295762 in the TSV's 1-based inclusive form). The literal is the point: an
+# endpoint check that reads the coordinates out of the same file it is testing passes just as
+# happily when every coordinate in the file has moved a base.
+CHD1L = ("1", 147172746, 147295762)
+chd = [r["location"] for r in genes38 if r["key"] == "CHD1L"][0]
+if chd != CHD1L:
+    fail(f"CHD1L is at {chd}, not the {CHD1L} this block's boundary queries assume")
+bed_chd = [(b["chrom"], b["start0"], b["end0"]) for b in bed if b["name"] == "CHD1L"]
+if bed_chd != [CHD1L]:
+    fail(f"the haploinsufficiency BED puts CHD1L at {bed_chd}, not {CHD1L}")
+chd_c, chd_s0, chd_e0 = CHD1L
+last = cg.overlapping(f"chr{chd_c}:{chd_e0}-{chd_e0}", "gene", "GRCh38", cache)[2]
+nxt = cg.overlapping(f"chr{chd_c}:{chd_e0 + 1}-{chd_e0 + 1}", "gene", "GRCh38", cache)[2]
 if not any(r["key"] == "CHD1L" for r in last) or any(r["key"] == "CHD1L" for r in nxt):
     fail("the overlap is not half-open at the end of a gene")
-first = cg.overlapping(f"chr{chd_c}:{chd_s0 + 1}-{chd_s0 + 1}", "gene", "GRCh38", cache)[1]
-prev = cg.overlapping(f"chr{chd_c}:{chd_s0}-{chd_s0}", "gene", "GRCh38", cache)[1]
+first = cg.overlapping(f"chr{chd_c}:{chd_s0 + 1}-{chd_s0 + 1}", "gene", "GRCh38", cache)[2]
+prev = cg.overlapping(f"chr{chd_c}:{chd_s0}-{chd_s0}", "gene", "GRCh38", cache)[2]
 if not any(r["key"] == "CHD1L" for r in first) or any(r["key"] == "CHD1L" for r in prev):
     fail("the overlap is not closed at the start of a gene")
-on1 = cg.overlapping("chr1:61392587-61398846", "gene", "GRCh38", cache)[1]
-on11 = cg.overlapping("chr11:61392587-61398846", "gene", "GRCh38", cache)[1]
+on1 = cg.overlapping("chr1:61392587-61398846", "gene", "GRCh38", cache)[2]
+on11 = cg.overlapping("chr11:61392587-61398846", "gene", "GRCh38", cache)[2]
 if not on1 or not on11:
-    fail("expected curated genes at 1:1020119-1056116 on both chr1 and chr11")
+    fail("expected curated genes at chr1:61392587-61398846 and chr11:61392587-61398846")
 if {r["key"] for r in on1} & {r["key"] for r in on11}:
     fail("chr1 and chr11 share a gene; the chromosome is matched as a substring")
-ok(f"the interval is 1-based inclusive on both ends, and the same coordinates give "
-   f"{[r['key'] for r in on1]} on chr1 and {[r['key'] for r in on11]} on chr11")
+ok(f"the interval is 1-based inclusive on both ends, and chr1:61392587-61398846 gives "
+   f"{[r['key'] for r in on1]} where chr11:61392587-61398846 gives {[r['key'] for r in on11]}")
 
-_, regs = cg.overlapping("chr1:145686999-147917509", "region", "GRCh38", cache)
+# The build is in the answer, including the empty answer, because the same coordinates are a
+# different place on each build and the other build's coordinates usually return nothing.
+par38 = [r["location"] for r in genes38 if r["key"] == "CSF2RA"]
+par37 = sorted(r["location"] for r in genes37 if r["key"] == "CSF2RA")
+if par38 != [("X", 1268813, 1325218)] or par37 != [("X", 1387706, 1444111), ("Y", 1268813, 1325218)]:
+    fail(f"CSF2RA has moved: GRCh38 {par38}, GRCh37 {par37}")
+if par38[0][1:] != [p for p in par37 if p[0] == "Y"][0][1:]:
+    fail("CSF2RA's GRCh37 chrY interval is no longer the GRCh38 chrX pair of numbers")
+g37, b37, hit37 = cg.overlapping("chrX:1387707-1387707", "gene", "GRCh37", cache)
+g38, b38, hit38 = cg.overlapping("chrX:1387707-1387707", "gene", "GRCh38", cache)
+if [r["key"] for r in hit37] != ["CSF2RA"] or hit38 != []:
+    fail(f"GRCh37 chrX:1387707 should be CSF2RA and GRCh38 nothing: {hit37}, {hit38}")
+if (b37, b38) != ("GRCh37", "GRCh38"):
+    fail("overlapping() does not name the build it used")
+ok(f"CSF2RA is chrX:1268814-1325218 on GRCh38 and chrX:1387707-1444111 (plus chrY:1268814-1325218) "
+   f"on GRCh37, so chrX:1387707 returns CSF2RA on GRCh37 and nothing on GRCh38 — and the empty "
+   f"answer still names {b38}, which is the only thing in it that could")
+
+_, _, regs = cg.overlapping("chr1:145687000-147917509", "region", "GRCh38", cache)
 if {r["key"] for r in regs} != {"ISCA-37428", "ISCA-46324", "ISCA-37421"}:
     fail(f"1q21.1 regions not as expected: {sorted(r['key'] for r in regs)}")
 if "region_name" not in regs[0] or "ncbi_gene_id" in regs[0]:
@@ -2808,27 +3557,71 @@ if sdhb != [("AC130", "Retracted"), ("AC150", "Released")]:
     fail(f"SDHB documents not as expected: {sdhb}")
 if not any(r["genes"] is None for r in adult):
     fail("expected an Adult document whose gene list is null")
-if any(r["genes"] == [] for r in adult + ped):
-    fail("a null gene list must not become an empty one")
+no_list = [r["doc_id"] for r in adult + ped if r["genes"] is None]
+if not no_list:
+    fail("expected documents for which ClinGen records no gene list")
 if any(m.startswith("MONDO:MONDO") for r in adult if r["genes"] for g in r["genes"]
        for m in g["mondo_ids"]):
     fail("a MONDO prefix was added twice")
+emit(adult, ped)
 ok(f"actionability: {len(adult)} Adult documents "
    f"({sum(1 for r in adult if r['status'] == 'Retracted')} retracted and returned, not dropped) "
    f"and {len(ped)} Pediatric; SDHB is in {sdhb}")
+
+# The feed's own claims, as stated in the sections above.
+for group, recs in (("Adult", adult), ("Pediatric", ped)):
+    with open(os.path.join(cache, f"clingen_actionability_{group}.json"), "rb") as f:
+        cached_feed = json.loads(f.read())
+    if {d["context"][group]["status"]["assertion"] for d in cached_feed} != {"Incomplete"}:
+        fail(f"{group}: status.assertion is no longer Incomplete on every document")
+    if len(cached_feed) != len(recs):
+        fail(f"{group}: the cached feed has {len(cached_feed)} documents, parsed {len(recs)}")
+unnumbered = {g: sum(1 for r in rs if r["release_number"] is None)
+              for g, rs in (("Adult", adult), ("Pediatric", ped))}
+if not all(unnumbered.values()):
+    fail(f"expected documents with no release number in both feeds: {unnumbered}")
+genes_adult = {g["symbol"] for r in adult if r["genes"] is not None for g in r["genes"]}
+ok(f"status.assertion is 'Incomplete' on all {len(adult) + len(ped)} documents, so it is not a "
+   f"verdict; {unnumbered} documents carry no release number; {len(no_list)} carry no gene "
+   f"list; {len(genes_adult)} distinct genes in the Adult feed")
+
+# The per-document routes the sections say the helper avoids, and why.
+def probe(url):
+    """One request, no retries: _open retries a 5xx four times, and the point here is the 5xx."""
+    req = cg.urllib.request.Request(url, headers={"User-Agent": cg.UA})
+    try:
+        with cg.urllib.request.urlopen(req, timeout=60) as r:
+            return r.status, r.read()
+    except urllib.error.HTTPError as e:
+        return e.code, e.read()
+status, body = probe("https://actionability.clinicalgenome.org/ac/Adult/api/doc/AC11085")
+if (status, body) != (200, b""):
+    fail(f"/api/doc/<known id> no longer answers 200 with an empty body: {status} {body[:80]!r}")
+status, body = probe("https://actionability.clinicalgenome.org/ac/Adult/api/doc/AC999999")
+if status != 500 or b"AC999999" not in body:
+    fail(f"/api/doc/<unknown id> no longer answers 500 naming the document: {status}")
+ok("the per-document route answers 200 with an empty body for a document that exists and 500 "
+   "naming the id for one that does not, which is why the helper reads the feed instead")
 
 raises(ValueError, cg.actionability, "Nonsense", cache)
 raises(ValueError, cg.actionability, "adult", cache)
 raises(ValueError, cg.actionability, "", cache)
 ok("an unrecognised, lower-cased or empty age group is refused before a request is made")
 
-hdrs, nonsense = real_open("https://actionability.clinicalgenome.org/ac/Nonsense/api/summ",
-                           "application/json")
+hdrs, nonsense, _ = real_open("https://actionability.clinicalgenome.org/ac/Nonsense/api/summ",
+                              "application/json")
 if isinstance(hdrs, urllib.error.HTTPError):
     fail(f"an unrecognised age group now answers HTTP {hdrs.code}. Good news, and the section "
          f"saying it answers 200 with the Adult feed needs rewriting")
-if {d["docId"] for d in json.loads(nonsense)} != {r["doc_id"] for r in adult}:
-    fail("an unrecognised age group no longer returns the Adult document set")
+# Against a body fetched now, not against the cached snapshot: ClinGen edits this feed during
+# the day, and two parses minutes apart are not required to be equal for the claim to hold.
+_, now_adult, _ = real_open(cg.AC.format(group="Adult"), "application/json")
+if cg.parse_actionability(nonsense, "Adult") != cg.parse_actionability(now_adult, "Adult"):
+    fail("an unrecognised age group no longer returns the whole Adult record set")
+if [r["doc_id"] for r in adult] != sorted((r["doc_id"] for r in adult), key=lambda i: (len(i), i)):
+    fail("the records are not in document-id order")
+if [d["docId"] for d in json.loads(now_adult)] == [r["doc_id"] for r in adult]:
+    print("note: the feed happened to serve this request in document-id order")
 e = raises(cg.LayoutChanged, cg.parse_actionability, nonsense, "Pediatric")
 if "asked for Pediatric" not in str(e):
     fail(f"expected a complaint about the context key, got_scores: {e}")
@@ -2873,7 +3666,7 @@ exactly(cg.NotFound, cg.allele, ca_id="CA999999999999")
 ok("an unknown CA id raises NotFound")
 
 # ---- stubbed: Allele Registry replies ----
-_, raw713 = real_open(f"{cg.REGISTRY}/allele/CA000713", "application/json")
+_, raw713, _ = real_open(f"{cg.REGISTRY}/allele/CA000713", "application/json")
 base = json.loads(raw713)
 
 def stub_allele(status, doc, **kw):
@@ -2882,8 +3675,8 @@ def stub_allele(status, doc, **kw):
             return real_open(url, accept)           # real reference bases
         body = doc if isinstance(doc, bytes) else json.dumps(doc).encode()
         if status == 200:
-            return {}, body
-        return urllib.error.HTTPError(url, status, "x", {}, io.BytesIO()), body
+            return served(body), body, url
+        return urllib.error.HTTPError(url, status, "x", {}, io.BytesIO()), body, url
     cg._open = fake
     try:
         return cg.allele(**kw)
@@ -2895,6 +3688,16 @@ def edited(fn):
 
 def g38(d):
     return [g for g in d["genomicAlleles"] if g.get("referenceGenome") == "GRCh38"][0]
+
+def snv_doc(ca, alt):
+    d = copy.deepcopy(base)
+    d["@id"] = f"http://reg.genome.network/allele/{ca}"
+    d["genomicAlleles"] = [{"referenceGenome": "GRCh38", "chromosome": "17",
+        "hgvs": [f"NC_000017.11:g.43094464T>{alt}"],
+        "coordinates": [{"start": 43094463, "end": 43094464, "referenceAllele": "T", "allele": alt}]}]
+    d["transcriptAlleles"] = []
+    d["externalRecords"] = {"dbSNP": [{"rs": 999999999}]}
+    return d
 
 cases = [
     ("an SNV answered with the deletion at that position", base, dict(hgvs="NC_000017.11:g.43094464T>A")),
@@ -2919,7 +3722,8 @@ for label, doc, kw in cases:
     ok(f"allele: {label} is refused")
 exactly(cg.ClinGenError, stub_allele, 404, {"errorType": "NotFound", "description": "x"}, hgvs="NC_000017.11:g.43094464del")
 ok("allele: a 404 on an HGVS lookup is a failure, not NotFound")
-_, rawblank = real_open(f"{cg.REGISTRY}/allele?hgvs=NC_000001.11%3Ag.123456789T%3EC", "application/json")
+_, rawblank, _ = real_open(f"{cg.REGISTRY}/allele?hgvs=NC_000001.11%3Ag.123456789T%3EC",
+                           "application/json")
 blank = json.loads(rawblank)
 if blank.get("@id") != "_:CA":
     fail("the chr1 control allele is now registered; pick another unregistered allele")
@@ -2928,17 +3732,71 @@ ok("allele: a '_:CA' reply describing a different allele is a failure, not NotRe
 exactly(cg.ReferenceMismatch, stub_allele, 200, base, hgvs="NC_000017.11:g.43094464delA")
 ok("allele: delA against a T is a reference mismatch, never 'normalised'")
 
+for label, doc, kw in [
+    ("two coordinate blocks on one allele",
+     edited(lambda d: g38(d).__setitem__("coordinates", g38(d)["coordinates"] * 2)), dict(ca_id="CA000713")),
+    ("an HGVS this code cannot parse against its interval",
+     edited(lambda d: g38(d).update({"hgvs": ["NC_000017.11:g.43094464delinsNN"]})), dict(ca_id="CA000713")),
+    ("a reference allele NCBI does not agree with",
+     edited(lambda d: g38(d)["coordinates"][0].update({"referenceAllele": "A"})),
+     dict(hgvs="NC_000017.11:g.43094464delT")),
+    ("a reply that is a JSON list", [1, 2], dict(ca_id="CA000713")),
+    ("genomicAlleles as an object", edited(lambda d: d.update({"genomicAlleles": {}})), dict(ca_id="CA000713")),
+    ("a genomicAlleles entry with no hgvs list",
+     edited(lambda d: d["genomicAlleles"].append({"referenceGenome": "GRCh38"})), dict(ca_id="CA000713")),
+    ("a record with no GRCh38 allele",
+     edited(lambda d: d.update({"genomicAlleles": [g for g in d["genomicAlleles"]
+                                                   if g.get("referenceGenome") != "GRCh38"]})),
+     dict(ca_id="CA000713")),
+    ("externalRecords as a list", edited(lambda d: d.update({"externalRecords": []})), dict(ca_id="CA000713")),
+    ("communityStandardTitle as a string",
+     edited(lambda d: d.update({"communityStandardTitle": "x"})), dict(ca_id="CA000713")),
+]:
+    raises(cg.ClinGenError, stub_allele, 200, doc, **kw)
+    ok(f"allele: {label} is refused")
+raises(cg.ClinGenError, stub_allele, 400, {"message": "x"}, ca_id="CA000713")
+ok("allele: a 400 with no errorType is refused rather than read as InvalidInput")
+
+raises(ValueError, cg.allele)
+raises(ValueError, cg.allele, "CA000713", "NC_000017.11:g.43094464del")
+raises(ValueError, cg.allele, "rs80357796")
+raises(ValueError, cg.allele, None, " NC_000017.11:g.43094464del ")
+ok("allele: neither argument, both, an rsID in place of a CA id, and a padded HGVS are all "
+   "refused as ValueError before a request is made")
+
+snv_only = stub_allele(200, snv_doc("CA1", "A"), ca_id="CA1")
+raises(cg.ClinGenError, cg.vcf, snv_only, "GRCh37")
+first_base = copy.deepcopy(base)
+for g in first_base["genomicAlleles"]:
+    if g.get("referenceGenome") == "GRCh38":
+        g["coordinates"][0].update({"start": 0, "end": 1})
+        g["hgvs"] = ["NC_000017.11:g.1del"]
+raises(cg.ClinGenError, cg.vcf, stub_allele(200, first_base, ca_id="CA000713"))
+ok("vcf(): a build the record has no allele on, and a deletion at the first base of a "
+   "chromosome, are refused rather than padded with nothing")
+
+raises(ValueError, cg.ref_bases, "NC_000017.11", 10, 10)
+raises(ValueError, cg.ref_bases, "NC_000017.11", 0, 20000)
+def bad_efetch(status, body):
+    def fake(url, accept):
+        if status == 200:
+            return served(body), body, url
+        return urllib.error.HTTPError(url, status, "x", {}, io.BytesIO()), body, url
+    cg._open = fake
+    try:
+        return raises(cg.ClinGenError, cg.ref_bases, "NC_000017.11", 43094463, 43094464)
+    finally:
+        cg._open = real_open
+bad_efetch(404, b"")
+bad_efetch(200, b">NC_000017.11:1-1 Homo sapiens\nT\n")
+bad_efetch(200, b">NC_000017.11:43094464-43094464 Homo sapiens\nTT\n")
+bad_efetch(200, b">NC_000017.11:43094464-43094464 Homo sapiens\nX\n")
+ok("ref_bases: an empty interval, one over 10 kb, an HTTP error, a FASTA header for another "
+   "interval, the wrong number of bases and a base that is not ACGTN are all refused")
+
 # rsID joins: one rsID, two alternate alleles, two CA ids
-def snv(ca, alt):
-    d = copy.deepcopy(base)
-    d["@id"] = f"http://reg.genome.network/allele/{ca}"
-    d["genomicAlleles"] = [{"referenceGenome": "GRCh38", "chromosome": "17",
-        "hgvs": [f"NC_000017.11:g.43094464T>{alt}"],
-        "coordinates": [{"start": 43094463, "end": 43094464, "referenceAllele": "T", "allele": alt}]}]
-    d["transcriptAlleles"] = []
-    d["externalRecords"] = {"dbSNP": [{"rs": 999999999}]}
-    return d
-recs = [stub_allele(200, snv("CA1", "A"), ca_id="CA1"), stub_allele(200, snv("CA2", "G"), ca_id="CA2")]
+recs = [stub_allele(200, snv_doc("CA1", "A"), ca_id="CA1"),
+        stub_allele(200, snv_doc("CA2", "G"), ca_id="CA2")]
 by_rs = [r for r in recs if "rs999999999" in r["rsids"]]
 by_key = [r for r in recs if "rs999999999" in r["rsids"] and cg.join_key(r)[1:] == ("17", 43094464, "T", "A")]
 if len(by_rs) != 2 or [r["ca_id"] for r in by_key] != ["CA1"]:
@@ -2954,7 +3812,7 @@ lines = good.decode().splitlines(keepends=True)
 dlines = goodd.decode().splitlines(keepends=True)
 
 def stub_curations(body, kind="validity"):
-    cg._open = lambda url, accept: ({}, body)
+    cg._open = lambda url, accept: (served(body), body, url)
     try:
         return cg.curations(kind, tempfile.mkdtemp())
     finally:
@@ -2973,6 +3831,13 @@ for label, body, kind in [
     ("an impossible date", "".join(lines).replace('2022-06-01T04:00:00.000Z', '2022-02-31T04:00:00.000Z', 1).encode(), "validity"),
     ("FILE CREATED in the future", "".join(lines).replace(f"FILE CREATED: {created}", "FILE CREATED: 2099-01-01", 1).encode(), "validity"),
     ("a dosage report URL for another gene", "".join(dlines).replace("gene-dosage/HGNC:1100", "gene-dosage/HGNC:1884", 1).encode(), "dosage"),
+    ("an unbalanced quote", "".join(lines).replace('"cystic fibrosis"', '"cystic "fibrosis"', 1).encode(), "validity"),
+    ("a FILE CREATED that is not a date", "".join(lines).replace(f"FILE CREATED: {created}", "FILE CREATED: 19 Dec 2026", 1).encode(), "validity"),
+    ("a MONDO id with the wrong number of digits", "".join(lines).replace('"MONDO:0009061"', '"MONDO:009061"', 1).encode(), "validity"),
+    ("an unknown mode of inheritance", "".join(lines).replace('"AR","SOP', '"AX","SOP', 1).encode(), "validity"),
+    ("an SOP that is not SOPn", "".join(lines).replace('"SOP11"', '"SOPv11"', 1).encode(), "validity"),
+    ("a report URL on another host", "".join(lines).replace("https://search.clinicalgenome.org/kb/gene-validity/CGGV", "https://mirror.example.net/kb/gene-validity/CGGV", 1).encode(), "validity"),
+    ("an unknown dosage score wording", "".join(dlines).replace('"Sufficient Evidence for Haploinsufficiency"', '"Compelling Evidence for Haploinsufficiency"', 1).encode(), "dosage"),
 ]:
     raises(cg.ClinGenError, stub_curations, body, kind)
     ok(f"curations: {label} is refused")
@@ -2990,6 +3855,7 @@ ok("curations: two curations of one gene-disease pair with different reports are
 # transport: a short body (Content-Length mismatch) is a failure, not data
 class _Resp:
     status = 200
+    url = cg.FILES["validity"]
     def __init__(self, body, length):
         self._b = body; self.headers = {"Content-Length": str(length)}
     def read(self): return self._b
@@ -3029,14 +3895,47 @@ with open(os.path.join(cache, "ClinGen_region_curation_list_GRCh38.tsv"), "rb") 
     rtsv = f.read().decode()
 with open(os.path.join(cache, "ClinGen_haploinsufficiency_gene_GRCh38.bed"), "rb") as f:
     gbed = f.read().decode()
+with open(os.path.join(cache, "ClinGen_triplosensitivity_gene_GRCh38.bed"), "rb") as f:
+    tbed = f.read().decode()
 with open(os.path.join(cache, "ClinGen_recurrent_CNV_V2.1-hg38.bed"), "rb") as f:
     cbed = f.read().decode()
 with open(os.path.join(cache, "ftp_index.html"), "rb") as f:
     findex = f.read().decode()
 grow = gtsv.splitlines()[6]            # A4GALT, the first data row
 
+# What each of these mutations must be refused BY, not merely that it is refused: a mutation
+# caught by the guard next door looks identical to the guard it was aimed at firing.
+AIMED_TSV = {
+    "the other build's file": "build line is",
+    "both builds' lines, one of them this build's": "2 build lines",
+    "an unknown score": "unknown dosage score",
+    "a score that disagrees with its own description": "is described as",
+    "an interval past the end of the chromosome": "is not inside",
+    "a reversed interval": "is not inside",
+    "an unknown chromosome": "unknown chromosome",
+    "a repeated row": "duplicate row",
+}
+AIMED_BED = {
+    "the other build's track line": "db='hg19'",
+    "a db that starts with this build's": "db='hg380'",
+    "another dosage file's track name": "Triplosensitivity Scores",
+    "a repeated row": "duplicate row",
+    "an unknown score": "unknown score",
+    "an interval past the end of the chromosome": "is not inside",
+    "a reversed interval": "is not inside",
+    "an unknown chromosome": "unknown chromosome",
+}
+AIMED_CNV = {
+    "the other build's track db": "names ['hg19']",
+    "a track line naming two builds": "names ['hg19', 'hg38']",
+    "a track line naming no build": "names no genome build",
+    "a repeated row": "duplicate row",
+    "an unknown itemRgb": "unknown itemRgb",
+    "an interval past the end of the chromosome": "is not inside",
+}
+
 def stub(fn, body, *a):
-    cg._open = lambda url, accept: ({}, body)
+    cg._open = lambda url, accept: (served(body), body, url)
     try:
         return fn(*a, tempfile.mkdtemp())
     finally:
@@ -3045,6 +3944,10 @@ def stub(fn, body, *a):
 for label, body in [
     ("the other build's file", gtsv.replace("on GRCh38 (hg38): GCF_000001405.36",
                                             "on GRCh37 (hg19): GCF_000001405.13", 1)),
+    ("both builds' lines, one of them this build's",
+     gtsv.replace("#Genomic Locations are reported on GRCh38 (hg38): GCF_000001405.36",
+                  "#Genomic Locations are reported on GRCh37 (hg19): GCF_000001405.13\n"
+                  "#Genomic Locations are reported on GRCh38 (hg38): GCF_000001405.36", 1)),
     ("a changed title line", gtsv.replace("#ClinGen Gene Curation Results",
                                           "#ClinGen Gene Curations", 1)),
     ("a changed header", gtsv.replace("\tDate Last Evaluated\t", "\tDate Evaluated\t", 1)),
@@ -3070,7 +3973,9 @@ for label, body in [
     ("a generated date in the future", gtsv.replace(gtsv.splitlines()[1], "#01 Jan,2099", 1)),
     ("an HTML page", "<!doctype html><html><body>maintenance</body></html>"),
 ]:
-    raises(cg.ClinGenError, stub, cg.dosage_list, body.encode(), "gene", "GRCh38")
+    e = raises(cg.ClinGenError, stub, cg.dosage_list, body.encode(), "gene", "GRCh38")
+    if label in AIMED_TSV and AIMED_TSV[label] not in str(e):
+        fail(f"gene curation list: {label} was refused by another guard: {e}")
     ok(f"gene curation list: {label} is refused")
 
 e = raises(cg.ClinGenError, stub, cg.dosage_list,
@@ -3108,6 +4013,11 @@ ok("a row flipped to score 40 or score 0 comes back evaluated with that score, a
 
 for label, body in [
     ("the other build's track line", gbed.replace("db=hg38", "db=hg19", 1)),
+    ("a db that starts with this build's", gbed.replace("db=hg38", "db=hg380", 1)),
+    ("another dosage file's track name",
+     gbed.replace("ClinGen Gene Curation Haploinsufficiency Scores",
+                  "ClinGen Gene Curation Triplosensitivity Scores", 1)),
+    ("a repeated row", gbed + "chr1\t1020119\t1056116\tAGRN\t30\n"),
     ("no track line", "\n".join(gbed.splitlines()[1:])),
     ("an unknown score", gbed.replace("\tAGRN\t30", "\tAGRN\t4", 1)),
     ("a sixth column", gbed.replace("\tAGRN\t30", "\tAGRN\t30\textra", 1)),
@@ -3117,8 +4027,14 @@ for label, body in [
     ("a reversed interval", gbed.replace("chr1\t1020119\t1056116", "chr1\t1056116\t1020119", 1)),
     ("an unknown chromosome", gbed.replace("chr1\t1020119\t1056116", "chr99\t1020119\t1056116", 1)),
 ]:
-    raises(cg.ClinGenError, stub, cg.dosage_bed, body.encode(), "haplo_gene", "GRCh38")
+    e = raises(cg.ClinGenError, stub, cg.dosage_bed, body.encode(), "haplo_gene", "GRCh38")
+    if label in AIMED_BED and AIMED_BED[label] not in str(e):
+        fail(f"haploinsufficiency BED: {label} was refused by another guard: {e}")
     ok(f"haploinsufficiency BED: {label} is refused")
+raises(cg.ClinGenError, cg.parse_dosage_bed, gbed.encode(), "triplo_gene", "GRCh38")
+ok("haploinsufficiency BED: a haploinsufficiency body offered as triplosensitivity is refused "
+   "on the track name — the two files hold the same genes at the same coordinates with "
+   "different scores, so the result would have been the other axis's answer")
 raises(ValueError, cg.dosage_bed, "haplo", "GRCh38", cache)
 ok("haploinsufficiency BED: an unknown file kind is refused as ValueError")
 
@@ -3129,10 +4045,196 @@ for label, body in [
     ("a strand column that now carries something", cbed.replace("\tBP1\t0\t.", "\tBP1\t0\t+", 1)),
     ("a track line that does not set itemRgb", cbed.replace('itemRGB="On"', 'itemRGB="Off"', 1)),
     ("the other build's track db", cbed.replace(cnv_track, 'track db="hg19" name="x" itemRgb="On"', 1)),
+    ("a track line naming two builds",
+     cbed.replace(cnv_track, 'track db="hg19" name="x" description="hg38 regions" itemRgb="On"', 1)),
+    ("a track line naming no build", cbed.replace(cnv_track, 'track name="x" itemRgb="On"', 1)),
+    ("a repeated row", cbed + "\n" + [l for l in cbed.splitlines() if l.startswith("chr1\t")][0]),
     ("a truncated file", "\n".join(cbed.splitlines()[:80])),
 ]:
-    raises(cg.ClinGenError, cg.parse_cnv_bed, body.encode(), "GRCh38")
+    e = raises(cg.ClinGenError, cg.parse_cnv_bed, body.encode(), "GRCh38")
+    if label in AIMED_CNV and AIMED_CNV[label] not in str(e):
+        fail(f"recurrent CNV BED: {label} was refused by another guard: {e}")
     ok(f"recurrent CNV BED: {label} is refused")
+
+# Each build's whole file offered as the other. The GRCh38 file carries no db= at all, so the
+# only thing that names its build is `hg38` inside the track name; and chromosome bounds do not
+# catch it, because every GRCh38 row but the chrX ones also fits inside GRCh37.
+with open(os.path.join(cache, f"ClinGen_recurrent_CNV_V{v37}-hg37.bed"), "rb") as f:
+    cbed37 = f.read().decode()
+raises(cg.ClinGenError, cg.parse_cnv_bed, cbed37.encode(), "GRCh38")
+raises(cg.ClinGenError, cg.parse_cnv_bed, cbed.encode(), "GRCh37")
+trimmed = [l for l in cbed.splitlines() if not l.lower().startswith("chrx\t")]
+if len(trimmed) >= len(cbed.splitlines()):
+    fail("the GRCh38 recurrent file no longer has chrx rows to trim")
+e = raises(cg.ClinGenError, cg.parse_cnv_bed, "\n".join(trimmed).encode(), "GRCh37")
+if "hg38" not in str(e):
+    fail(f"the trimmed GRCh38 file should be refused on its track line, not its rows: {e}")
+ok(f"each build's recurrent-CNV file is refused as the other, and so is the GRCh38 file with "
+   f"its {len(cbed.splitlines()) - len(trimmed)} chrx rows removed — the {len(trimmed) - 2} that "
+   f"remain all fit inside GRCh37, so only the track line can tell")
+
+# Complete-record omission. One whole row out of a file leaves the layout, the widths, the
+# vocabulary, the dates and the row-count floor intact; the cache digest then records the short
+# body. Only the sibling file notices.
+def drop_row(text, prefix, nth=0):
+    kept, seen = [], 0
+    for line in text.splitlines():
+        if line.startswith(prefix) and seen == nth:
+            seen += 1
+            continue
+        kept.append(line)
+    if seen != 1:
+        fail(f"the row starting {prefix!r} is not in the file to drop")
+    return "\n".join(kept) + "\n"
+
+short_tsv = drop_row(gtsv, "CHD1L\t")
+short_bed = drop_row(gbed, "chr1\t147172746\t147295762\tCHD1L\t")
+for label, tsv_body, bed_body in [
+    ("a row dropped from the curation list", short_tsv, gbed),
+    ("a row dropped from the BED", gtsv, short_bed),
+]:
+    d = tempfile.mkdtemp()
+    bodies = {"ClinGen_gene_curation_list_GRCh38.tsv": tsv_body.encode(),
+              "ClinGen_haploinsufficiency_gene_GRCh38.bed": bed_body.encode(),
+              "ClinGen_triplosensitivity_gene_GRCh38.bed": tbed.encode()}
+    def serve(url, accept, _b=bodies):
+        body = _b[url.rsplit("/", 1)[1]]
+        return served(body), body, url
+    cg._open = serve
+    try:
+        # Both files still parse on their own: that is the whole problem.
+        cg.dosage_list("gene", "GRCh38", d)
+        cg.dosage_bed("haplo_gene", "GRCh38", d)
+        e = raises(cg.LayoutChanged, cg.cross_check, "GRCh38", d)
+    finally:
+        cg._open = real_open
+    if "CHD1L" not in str(e):
+        fail(f"cross_check should name the missing row: {e}")
+    ok(f"{label} parses, passes the floor and is caught only by the other file ({e})")
+
+# cross_check's own guards: a score that disagrees between the two files, and a gene row with
+# no interval to match on.
+for label, tsv_body, bed_body, want in [
+    ("a score changed in the BED", gtsv, gbed.replace("\tAGRN\t30", "\tAGRN\t3", 1), "AGRN"),
+    ("a gene row with no interval",
+     gtsv.replace("chr1\t1020119\t1056116", "chr1\t1020119\t1056116", 1).replace(
+         "\tchr1:1020120-1056116\t", "\ttbd\t", 1), gbed, "no interval"),
+]:
+    d = tempfile.mkdtemp()
+    bodies = {"ClinGen_gene_curation_list_GRCh38.tsv": tsv_body.encode(),
+              "ClinGen_haploinsufficiency_gene_GRCh38.bed": bed_body.encode(),
+              "ClinGen_triplosensitivity_gene_GRCh38.bed": tbed.encode()}
+    def serve(url, accept, _b=bodies):
+        body = _b[url.rsplit("/", 1)[1]]
+        return served(body), body, url
+    cg._open = serve
+    try:
+        e = raises(cg.LayoutChanged, cg.cross_check, "GRCh38", d)
+    finally:
+        cg._open = real_open
+    if want not in str(e):
+        fail(f"cross_check should say {want!r}: {e}")
+    ok(f"cross_check: {label} is refused ({e})")
+
+# A one-base shift at each end of the interval, which is what the pinned literal above exists to
+# catch. A shifted file parses, stays inside the chromosome, and — when both files are shifted
+# together — still agrees with its sibling row by row, so every check that reads the coordinates
+# out of the file it is testing passes. The consequence is at the boundary: a query at the gene's
+# real first base misses it, and one past its real end finds it.
+TSV_CHD1L = "chr1:147172747-147295762"
+BED_CHD1L = "chr1\t147172746\t147295762"
+# Four one-base probes around CHD1L's real interval: one before its first base, its first base,
+# its last base, and one past its end. On the file as published those must read miss, hit, hit,
+# miss, and every one-base shift changes at least one of them.
+PROBES = (CHD1L[1], CHD1L[1] + 1, CHD1L[2], CHD1L[2] + 1)
+
+def probes(cache_dir):
+    return tuple(any(r["key"] == "CHD1L" for r in
+                     cg.overlapping(f"chr1:{p}-{p}", "gene", "GRCh38", cache_dir)[2])
+                 for p in PROBES)
+
+if probes(cache) != (False, True, True, False):
+    fail(f"CHD1L's own boundary does not read miss/hit/hit/miss: {probes(cache)}")
+for label, tsv_to, bed_to, want in [
+    ("one base left", "chr1:147172746-147295761", "chr1\t147172745\t147295761",
+     (True, True, False, False)),
+    ("one base right", "chr1:147172748-147295763", "chr1\t147172747\t147295763",
+     (False, False, True, True)),
+    ("its start one base left", "chr1:147172746-147295762", "chr1\t147172745\t147295762",
+     (True, True, True, False)),
+    ("its end one base right", "chr1:147172747-147295763", "chr1\t147172746\t147295763",
+     (False, True, True, True)),
+]:
+    moved_tsv = gtsv.replace(TSV_CHD1L, tsv_to, 1)
+    moved_bed = gbed.replace(BED_CHD1L, bed_to, 1)
+    moved_bed_t = tbed.replace(BED_CHD1L, bed_to, 1)
+    if moved_tsv == gtsv or moved_bed == gbed or moved_bed_t == tbed:
+        fail(f"the {label} shift did not apply; CHD1L has moved in the live files")
+    d = tempfile.mkdtemp()
+    bodies = {"ClinGen_gene_curation_list_GRCh38.tsv": moved_tsv.encode(),
+              "ClinGen_haploinsufficiency_gene_GRCh38.bed": moved_bed.encode(),
+              "ClinGen_triplosensitivity_gene_GRCh38.bed": moved_bed_t.encode()}
+    def serve(url, accept, _b=bodies):
+        body = _b[url.rsplit("/", 1)[1]]
+        return served(body), body, url
+    cg._open = serve
+    try:
+        _, rows = cg.dosage_list("gene", "GRCh38", d)
+        cg.dosage_bed("haplo_gene", "GRCh38", d)
+        cg.cross_check("GRCh38", d)      # all three files moved together: they still agree
+        where = [r["location"] for r in rows if r["key"] == "CHD1L"][0]
+        got = probes(d)
+    finally:
+        cg._open = real_open
+    if where == CHD1L:
+        fail(f"the {label} shift left CHD1L where it was")
+    if got != want:
+        fail(f"CHD1L shifted {label}: boundary reads {got}, expected {want}")
+    ok(f"CHD1L shifted {label} to {where}: the file parses, stays in bounds and still agrees "
+       f"with both BEDs, so only the pinned literal catches it. Its boundary now reads {got} "
+       f"where the published file reads (False, True, True, False)")
+
+# The same shift applied to one file and not the other, which is the case the two files can see.
+for label, moved_tsv, moved_bed in [
+    ("the curation list only", gtsv.replace(TSV_CHD1L, "chr1:147172746-147295761", 1), gbed),
+    ("the haploinsufficiency BED only", gtsv,
+     gbed.replace(BED_CHD1L, "chr1\t147172745\t147295761", 1)),
+]:
+    d = tempfile.mkdtemp()
+    bodies = {"ClinGen_gene_curation_list_GRCh38.tsv": moved_tsv.encode(),
+              "ClinGen_haploinsufficiency_gene_GRCh38.bed": moved_bed.encode(),
+              "ClinGen_triplosensitivity_gene_GRCh38.bed": tbed.encode()}
+    def serve(url, accept, _b=bodies):
+        body = _b[url.rsplit("/", 1)[1]]
+        return served(body), body, url
+    cg._open = serve
+    try:
+        e = raises(cg.LayoutChanged, cg.cross_check, "GRCh38", d)
+    finally:
+        cg._open = real_open
+    if "CHD1L" not in str(e):
+        fail(f"cross_check should name CHD1L: {e}")
+    ok(f"CHD1L shifted one base left in {label} is caught by the other file ({e})")
+
+# Redirect. urllib follows one silently, so the guard has to be on the URL that answered.
+class _Redirected:
+    status = 200
+    def __init__(self, body, url):
+        self._b = body; self.headers = served(body); self.url = url
+    def read(self): return self._b
+    def __enter__(self): return self
+    def __exit__(self, *a): return False
+real_urlopen2 = cg.urllib.request.urlopen
+cg.urllib.request.urlopen = lambda req, timeout=0: _Redirected(
+    gtsv.encode(), "https://mirror.example.net/ClinGen_gene_curation_list_GRCh38.tsv")
+try:
+    e = raises(cg.ClinGenError, cg.dosage_list, "gene", "GRCh38", tempfile.mkdtemp())
+finally:
+    cg.urllib.request.urlopen = real_urlopen2
+if "mirror.example.net" not in str(e):
+    fail(f"a redirect to another host should be refused by name: {e}")
+ok("a 302 to another host, answering 200 with a body that parses, is refused on the URL that "
+   "answered rather than parsed and cached under ClinGen's")
 
 for label, body in [
     ("a 404 page", "<!doctype html><html><title>404 Not Found</title></html>"),
@@ -3209,9 +4311,44 @@ for label, body in [
     ("a disease that is not an object",
      tweak([0, "context", "Adult", "genes", 0, "diseases", 0], "x")),
     ("a genes field that is a string", tweak([0, "context", "Adult", "genes"], "APC")),
+    ("a genes field that is explicitly null", tweak([0, "context", "Adult", "genes"], None)),
+    ("a title that is an object", tweak([0, "disease"], {"label": "x"})),
+    ("an empty title", tweak([0, "disease"], "")),
+    ("an empty release date", tweak([0, "context", "Adult", "release", "date"], "")),
+    ("a release date in another format",
+     tweak([0, "context", "Adult", "release", "date"], "2026-11-04")),
+    ("an impossible release date",
+     tweak([0, "context", "Adult", "release", "date"], "Wed, 31 Feb 2026 00:00:00 -0000")),
+    ("a release date in the future",
+     tweak([0, "context", "Adult", "release", "date"], "Wed, 04 Nov 2099 00:00:00 -0000")),
+    ("an empty release number", tweak([0, "context", "Adult", "release", "number"], "")),
+    ("a release number that is a number", tweak([0, "context", "Adult", "release", "number"], 2)),
+    ("metadata as an empty list", tweak([0, "metadata"], [])),
+    ("metadata as a non-empty list", tweak([0, "metadata"], [1])),
+    ("metadata without lastUpdated", tweak([0, "metadata"], {"lastAuthor": "x"})),
+    ("outcomes as a string", tweak([0, "context", "Adult", "outcomes"], "none")),
+    ("a gene entry with no diseases key", tweak([0, "context", "Adult", "genes", 0], {"gene": "SDHD"})),
+    ("a release that is a string", tweak([0, "context", "Adult", "release"], "1.0.0")),
+    ("a preferredMondo that is a number",
+     tweak([0, "context", "Adult", "genes", 0, "diseases", 0, "preferredMondo"], 17790)),
 ]:
     raises(cg.ClinGenError, cg.parse_actionability, body, "Adult")
     ok(f"actionability: {label} is refused")
+
+# The distinction those guards exist for: an absent gene list is not an empty one, and an empty
+# one would be ClinGen's answer rather than a schema change.
+no_key = copy.deepcopy(ac_base)
+del no_key[0]["context"]["Adult"]["genes"]
+empty = copy.deepcopy(ac_base)
+empty[0]["context"]["Adult"]["genes"] = []
+first_id = ac_base[0]["docId"]
+got = [[r["genes"] for r in cg.parse_actionability(json.dumps(x).encode(), "Adult")
+        if r["doc_id"] == first_id][0] for x in (no_key, empty, ac_base)]
+if got[0] is not None or got[1] != [] or not got[2]:
+    fail(f"absent, empty and populated gene lists came back as {got[0]!r}, {got[1]!r}, "
+         f"{len(got[2]) if got[2] else got[2]}")
+ok("a document with no `genes` key comes back None, one with `genes: []` comes back [] — "
+   "ClinGen's own empty answer, which is not a layout change — and an explicit null is refused")
 
 for label, body in [
     ("a blank gene symbol", gtsv.replace("\nA4GALT\t", "\n \t", 1)),
@@ -3249,7 +4386,7 @@ for fn, args in [(cg.cnv_versions, ("hg38",)), (cg.dosage_bed, ("haplo_gene", "h
     raises(ValueError, fn, *args, cache)
 ok("an unknown build on any entry point, and a region that is not a string, are ValueError")
 
-cg._open = lambda url, accept: (urllib.error.HTTPError(url, 503, "nope", {}, None), b"")
+cg._open = lambda url, accept: (urllib.error.HTTPError(url, 503, "nope", {}, None), b"", url)
 try:
     e = raises(cg.ClinGenError, cg.dosage_list, "gene", "GRCh38", tempfile.mkdtemp())
 finally:
@@ -3257,6 +4394,146 @@ finally:
 if "503" not in str(e):
     fail(f"expected the HTTP status in the message, got: {e}")
 ok("an HTTP error handed back by the transport is a failure, not an empty answer")
+
+# ---- transport: the guards inside _open itself ----
+class _Reply:
+    def __init__(self, body, status=200, url=None, length=None):
+        self._b = body; self.status = status; self.url = url
+        self.headers = {} if length is None else {"Content-Length": str(length)}
+    def read(self): return self._b
+    def __enter__(self): return self
+    def __exit__(self, *a): return False
+
+def with_urlopen(fn, exc=cg.ClinGenError):
+    real = cg.urllib.request.urlopen
+    nap = cg.time.sleep
+    cg.urllib.request.urlopen, cg.time.sleep = fn, lambda s: None
+    try:
+        return raises(exc, cg.curations, "validity", tempfile.mkdtemp())
+    finally:
+        cg.urllib.request.urlopen, cg.time.sleep = real, nap
+
+url_v = cg.FILES["validity"]
+e = with_urlopen(lambda req, timeout=0: _Reply(good, 206, url_v, len(good)))
+if "206" not in str(e):
+    fail(f"a 206 must reach the status guard, not pass as a 200: {e}")
+ok("HTTP 206 reaches the status guard and is refused: urlopen only raises outside 2xx, so a "
+   "`status != 200` check that is never tested is a guard that has never run")
+e = with_urlopen(lambda req, timeout=0: _Reply(good, 200, None, len(good)))
+if "which URL answered" not in str(e):
+    fail(f"a reply with no effective URL must be refused: {e}")
+ok("a reply that does not say which URL answered is refused rather than trusted")
+def boom(req, timeout=0):
+    raise OSError("connection reset by peer")
+e = with_urlopen(boom)
+if "OSError" not in str(e):
+    fail(f"a transport error after every retry should name itself: {e}")
+ok("a connection error on all four attempts is raised, not swallowed")
+real_replace = cg.os.replace
+def no_write(src, dst):
+    raise OSError("read-only file system")
+cg.os.replace = no_write
+try:
+    raises(OSError, cg.curations, "validity", tempfile.mkdtemp())
+finally:
+    cg.os.replace = real_replace
+if not os.path.isdir(cache):
+    fail("the cache directory went missing")
+ok("a cache write that fails is re-raised and leaves no part file behind")
+
+# The Content-Length claim in the sections above, measured rather than assumed, and the refusal
+# a missing one now produces on a URL that always serves one.
+lengths = {}
+for url in (cg.FILES["validity"], cg.FTP + "ClinGen_gene_curation_list_GRCh38.tsv",
+            cg.FTP, cg.AC.format(group="Adult")):
+    hdr, body, _ = real_open(url, "*/*")
+    if isinstance(hdr, urllib.error.HTTPError):
+        fail(f"{url}: HTTP {hdr.code}")
+    lengths[url] = hdr.get("Content-Length")
+    if lengths[url] is not None and int(lengths[url]) != len(body):
+        fail(f"{url}: Content-Length {lengths[url]} but {len(body)} bytes")
+if lengths[cg.FILES["validity"]] is None or lengths[cg.FTP + "ClinGen_gene_curation_list_GRCh38.tsv"] is None:
+    fail(f"a file that is required to serve a Content-Length did not: {lengths}")
+if lengths[cg.FTP] is not None or lengths[cg.AC.format(group="Adult")] is not None:
+    fail(f"the directory index or the feed now serves a Content-Length: {lengths}")
+cg._open = lambda url, accept: ({}, gtsv.encode(), url)
+try:
+    e = raises(cg.ClinGenError, cg.dosage_list, "gene", "GRCh38", tempfile.mkdtemp())
+finally:
+    cg._open = real_open
+if "Content-Length" not in str(e):
+    fail(f"a missing Content-Length on an FTP file should be refused: {e}")
+ok("the download CSVs and the FTP files serve a Content-Length and the directory index and the "
+   "actionability feed do not; a file that should serve one and does not is refused")
+
+# ---- no OMIM-derived field in anything a reader receives ----
+# The control first: the OMIM identifiers and preferred titles that are in the body as served.
+# A sweep for a pattern would also fire on ClinGen's own all-capitals column headers, so the
+# sweep is for these exact values, and it has to find them in the served body to count.
+_, now_ped, _ = real_open(cg.AC.format(group="Pediatric"), "application/json")
+mim, titles = set(), set()
+def harvest(node):
+    if isinstance(node, list):
+        for v in node:
+            harvest(v)
+    elif isinstance(node, dict):
+        if any(k in node for k in OMIM_KEYS):
+            for k in OMIM_KEYS:
+                if isinstance(node.get(k), str):
+                    mim.add(node[k])
+            if isinstance(node.get("label"), str):
+                titles.add(node["label"])
+        for v in node.values():
+            harvest(v)
+for served_body in (now_adult, now_ped):
+    harvest(json.loads(served_body))
+if len(mim) < 100 or len(titles) < 100:
+    fail(f"the control is too small to prove anything: {len(mim)} MIM numbers, {len(titles)} titles")
+served_text = (now_adult + now_ped).decode()
+if not (all(t in served_text for t in titles) and sum(1 for k in OMIM_KEYS if f'"{k}"' in served_text) == 3):
+    fail("the sweep does not find the OMIM fields in the body as served; it would prove nothing")
+
+for name in sorted(os.listdir(cache)):
+    with open(os.path.join(cache, name), "rb") as f:
+        emit(f"{name}: " + f.read().decode("utf-8", "replace"))
+emit(cg.actionability("Adult", cache), cg.actionability("Pediatric", cache),
+     cg.dosage_list("gene", "GRCh38", cache), cg.dosage_list("gene", "GRCh37", cache),
+     cg.dosage_list("region", "GRCh38", cache), cg.validity("HGNC:10585", cache),
+     cg.dosage("HGNC:10585", cache), cg.overlapping("chr1:145687000-147917509", "gene",
+                                                    "GRCh38", cache),
+     cg.recurrent_cnvs("GRCh38", None, cache), cg.listing(cache), cg.allele(ca_id="CA000713"))
+blob = json.dumps(emitted, default=repr)
+hits = [k for k in OMIM_KEYS if f'"{k}"' in blob or f"'{k}'" in blob]
+leaked = sorted(t for t in titles if t in blob)
+values = set()
+for name in os.listdir(cache):
+    if name.startswith("clingen_actionability_") and name.endswith(".json"):
+        with open(os.path.join(cache, name), "rb") as f:
+            stack = [json.load(f)]
+        while stack:
+            node = stack.pop()
+            if isinstance(node, dict):
+                stack.extend(node.values())
+            elif isinstance(node, list):
+                stack.extend(node)
+            elif isinstance(node, str):
+                values.add(node)
+fus = [r for r in cg.dosage_list("gene", "GRCh38", cache)[1]
+       if r["haplo_disease_id"] is not None and not r["haplo_disease_id"].startswith("MONDO:")]
+if hits:
+    fail(f"an OMIM-derived key reached an output: {hits}")
+if leaked:
+    fail(f"an OMIM preferred title reached an output: {leaked[:3]}")
+if values & mim:
+    fail(f"an OMIM MIM number is still a value in the cached feed: {sorted(values & mim)[:5]}")
+if [r["key"] for r in fus] != ["FUS"] or fus[0]["haplo_disease_id"] != "OMIM:":
+    fail(f"the one non-MONDO disease id should be FUS, reported as the bare prefix: "
+         f"{[(r['key'], r['haplo_disease_id']) for r in fus]}")
+ok(f"none of the {len(mim)} OMIM MIM numbers or {len(titles)} OMIM preferred titles in the two "
+   f"feeds as served, and no `geneOmim`, `omim` or `disOmim` key, is in any of {len(emitted)} "
+   f"collected outputs: every return value, every one of the {len(os.listdir(cache))} files in "
+   f"the cache, and every refusal message raised above. FUS's OMIM disease id comes back as the "
+   f"bare prefix 'OMIM:'")
 print("all checks passed")
 TRYIT_EOF
 python3 tryit.py
@@ -3266,76 +4543,124 @@ It checks:
 
 - **Live curation files:** CFTR–cystic fibrosis is `Definitive`, `AR`; BRCA1 has
   haploinsufficiency score 3; an uncurated gene gives an empty result; the `FILE CREATED` date
-  isn't in the future; a verified cache is reused without a request.
+  isn't in the future; the 49 `Refuted` and 50 `No Known Disease Relationship` curations across
+  91 genes, including the 56 genes that have no other curation, all come back non-empty; a
+  verified cache is reused without a request, and its sidecar records the URL asked, the URL
+  that answered and the `Content-Length` served.
 - **Live Allele Registry:**
   - CA000713's exact accession, interval, alleles and HGVS on both builds, its links, and its
     padded VCF form;
   - genomic, transcript, normalised and repeat-shifted HGVS lookups;
   - the registry's unregistered, bad-input and not-found answers.
+- **Live dosage on the genome:** the GRCh38 and GRCh37 gene lists and the GRCh38 region list, with
+  the two pseudoautosomal genes that make GRCh37 longer and their coordinates on each chromosome;
+  that every gene scored 0 or 40 reads as evaluated and every unscored one does not; that regions
+  written `tbd` are kept with no interval; that every haploinsufficiency BED row carries the
+  TSV's interval once converted and that no TSV start matches a BED start before the conversion;
+  `cross_check()` on both builds and both axes; that the oddly-cased `Chr…` rows parse; the four
+  genes and three regions over 1q21.1 BP2–BP4, with CHD1L's absolute coordinates pinned as
+  literals rather than read out of the file being tested; that RBM8A is `Definitive` for validity
+  and in neither gene list nor any gene BED on either build; that the interval is inclusive at
+  both ends and the chromosome is matched exactly; that `overlapping()` names its build even when
+  the answer is empty; and that the recurrent-CNV version comes from the directory index, with
+  both builds' files parsing.
+- **Live actionability:** both age groups, with retracted documents returned rather than dropped;
+  SDHB's two Adult documents, one of them retracted; the documents with no gene list and no
+  release number; `status.assertion` `Incomplete` on all 292; the records in document-id order;
+  the per-document routes' 200-with-empty-body and 500-naming-the-id; and a live fetch of
+  `/ac/Nonsense/api/summ`, which must still answer 200 with the whole Adult record set and must be
+  refused when parsed as Pediatric.
+- **Live transport:** which URLs serve a `Content-Length` and which do not, re-measured rather
+  than assumed.
 - **Stubbed failures, each of which must be refused:**
   - an SNV answered with the deletion at the same position, and `c.1068del` answered with the
     `c.1067del` record;
   - the wrong CA id, `_:CA` on a CA lookup, and a body holding only the `@id`;
-  - a GRCh38 allele on a GRCh37 accession, a missing chromosome, negative coordinates, a
-    protein record, a record with no GRCh38 allele, an HGVS that disagrees with its interval,
-    and an interval past the end of chr17;
+  - a GRCh38 allele on a GRCh37 accession, a missing chromosome, negative coordinates, two
+    coordinate blocks, a record with no GRCh38 allele, an HGVS that disagrees with its interval
+    or that cannot be checked against it, a reference allele NCBI does not agree with, and an
+    interval past the end of chr17;
   - a `_:CA` reply that describes a different allele, and `delA` stated against a T;
-  - a malformed or null `dbSNP`, and a non-JSON 200;
-  - a 404 on an HGVS lookup;
-  - in the files: HTML, a changed title or header, a short row, an unknown classification, a
-    truncated file, a repeated report, a padded field, a non-ASCII digit, a malformed or
-    impossible date, a future `FILE CREATED`, and a dosage report URL for another gene;
-  - a body shorter than its `Content-Length`;
+  - a malformed or null `dbSNP`, `externalRecords` as a list, `communityStandardTitle` as a
+    string, a reply that is a JSON list, a non-JSON 200, a 404 on an HGVS lookup and a 400 with
+    no `errorType`;
+  - `ref_bases` on an empty interval, one over 10 kb, an HTTP error, a FASTA header for another
+    interval, the wrong number of bases, and a base that is not ACGTN;
+  - `vcf()` on a build the record has no allele on, and on a deletion at the first base;
+  - in the files: HTML, a changed title or header, a short row, an unknown classification or mode
+    of inheritance, a malformed MONDO id or SOP, a report URL on another host, an unbalanced
+    quote, a truncated file, a repeated report, a padded field, a non-ASCII digit, a malformed or
+    impossible date, a future or unparseable `FILE CREATED`, and a dosage report URL or score
+    wording that is not this row's;
+  - a body shorter than its `Content-Length`, a file with no `Content-Length` from a URL that
+    always serves one, a 206, a reply that does not say which URL answered, a connection error on
+    all four attempts, and a cache write that fails;
   - a same-size corrupted cache, which must be fetched again.
-- **Live dosage on the genome:** the GRCh38 and GRCh37 gene lists and the GRCh38 region list, with
-  the two pseudoautosomal genes that make GRCh37 longer; that every gene scored 0 or 40 reads as
-  evaluated and every unscored one does not; that regions written `tbd` are kept with no interval;
-  that every haploinsufficiency BED row carries the TSV's interval once converted, and that the
-  BED cannot be longer than the TSV; that the oddly-cased `Chr…` rows parse; the four genes and
-  three regions over 1q21.1 BP2–BP4; that RBM8A is `Definitive` for validity and in neither dosage
-  file; that the interval is inclusive at both ends and the chromosome is matched exactly; and
-  that the recurrent-CNV version comes from the directory index, with both builds' files parsing.
-- **Live actionability:** both age groups, with retracted documents returned rather than dropped;
-  SDHB's two Adult documents, one of them retracted; a null gene list that stays null; and a live
-  fetch of `/ac/Nonsense/api/summ`, which must still answer 200 with the Adult documents and must
-  be refused when parsed as Pediatric.
-- **Stubbed FTP failures, each of which must be refused:** the other build's file or track line, a
-  changed title or header, a short row, an unknown score, a score that disagrees with its own
-  description, a described row with no score, a truncated file, a repeated row, a non-numeric or
-  non-ASCII NCBI Gene id, an interval past the end of or reversed on its chromosome, an unknown
-  chromosome, a location that is neither coordinates nor `tbd`, a malformed disease id, an
-  impossible or future date, a region id that is not `ISCA-n`, an unknown `itemRgb`, a
-  recurrent-CNV score or strand column that has started to carry something, a track line that does
-  not set `itemRgb`, an HTML page, a 404 page in place of the directory index, and a directory
-  index holding almost nothing.
+- **Stubbed FTP failures, each of which must be refused:** the other build's file, a file carrying
+  both builds' lines, a changed title or header, a short row, an unknown score, a score that
+  disagrees with its own description, a described row with no score, a truncated file, a repeated
+  row, a non-numeric or non-ASCII NCBI Gene id, an interval past the end of or reversed on its
+  chromosome, an unknown chromosome, a location that is neither coordinates nor `tbd`, a
+  malformed disease id, an impossible or future date, a region id that is not `ISCA-n`, an
+  unknown `itemRgb`, a recurrent-CNV score or strand column that has started to carry something,
+  a track line that does not set `itemRgb`, an HTML page, a 404 page in place of the directory
+  index, and a directory index holding almost nothing.
+- **Stubbed build and file identity, which is where a wrong answer looks like a right one:**
+  `db=hg380` in place of `db=hg38`; a track line naming two builds or none; a haploinsufficiency
+  body offered as triplosensitivity, which would have returned the other axis's score for the
+  same gene at the same coordinates; each build's recurrent-CNV file offered as the other; and
+  the GRCh38 recurrent-CNV file with its 14 `chrx` rows removed, whose remaining 167 rows all fit
+  inside GRCh37 and are refused only by the track line. Each of these asserts **which** guard
+  refused it, by the text of the message, because a mutation caught by the guard next door looks
+  identical to the one it was aimed at firing.
+- **Stubbed complete-record omission:** one whole row dropped from the gene curation list, and one
+  from the haploinsufficiency BED. Both files still parse on their own, both pass the row floor,
+  and `cross_check()` names the missing gene — which is the point: nothing inside one file can
+  see it.
+- **A stubbed redirect:** a 302 to another host answering 200 with a body that parses, refused on
+  the host that answered rather than parsed and cached under ClinGen's URL.
 - **Stubbed actionability failures:** an unknown status or curation type, a `docId` that is not
-  `AC-n`, a `preferredMondo` that is not seven digits or that already carries its prefix, a
-  release with no date, a gene with no symbol, a truncated or empty body, an object instead of a
+  `AC-n`, a `preferredMondo` that is not seven digits or already carries its prefix or is a
+  number, a release that is a string or has no date, a date in another format or impossible or in
+  the future, an empty or non-string release number, `metadata` as `[]`, `[1]` or without
+  `lastUpdated`, `outcomes` as a string, a gene with no symbol or no `diseases` key, an explicit
+  `genes: null`, a missing or non-string title, a truncated or empty body, an object instead of a
   list, too few documents, and a repeated document.
-- **Two mutations that must *not* be refused**, because the value is an answer rather than an
+- **Three mutations that must *not* be refused**, because the value is an answer rather than an
   absence: a dosage row flipped to score 40 or score 0 comes back evaluated with that score and
-  the row count does not change, and an actionability document flipped to `Retracted` comes back
-  with that status rather than disappearing.
+  the row count does not change; an actionability document flipped to `Retracted` comes back with
+  that status rather than disappearing; and a document with `genes: []` keeps `[]`, where one
+  with the key absent gives `None`.
+- **The licence constraint, swept rather than asserted.** Every return value, every one of the 30
+  files written to the cache, and every refusal message raised anywhere in the run is collected
+  and searched for the 657 OMIM MIM numbers and 356 OMIM preferred titles that are in the two
+  feeds **as served**, and for the keys `geneOmim`, `omim` and `disOmim`. The control is checked
+  first: the sweep has to find all of them in the served bodies, or it proves nothing. None of
+  them is in any output, and FUS's `OMIM:1` comes back as the bare prefix `OMIM:`.
 
-  Those lists are a summary; the cases themselves also cover a blank key, a byte that is not
-  UTF-8, a chromosome name without `chr`, a short recurrent-CNV row, a missing track line, a
-  directory index with no recurrent-CNV file for the build, a bad build on every entry point, a
-  region argument that is not a string, and an HTTP error handed back by the transport. Between
-  them they reach **every one of the 71 `raise` statements** in the code this version adds, each
-  by a value that is present and wrong rather than removed.
+Between them the checks reach **all 153 `raise` statements** in the helper, each by a value that
+is present and wrong rather than removed. That count and that coverage were measured by parsing
+`clingen.py` for `ast.Raise` nodes and tracing which of those lines executed during the run, not
+by reading the list above. The one guard that needed a non-data mutation to reach is the
+re-raise on a failed cache write, reached by making `os.replace` fail.
 
-  It also checks that two curations of one gene–disease pair with different reports are both
-  kept, and that one rsID with two alternate alleles matches both while `join_key()` picks the
-  right one.
+It also checks that two curations of one gene–disease pair with different reports are both kept,
+and that one rsID with two alternate alleles matches both while `join_key()` picks the right one.
 
 ## Sources
 
 - ClinGen terms of use: https://clinicalgenome.org/docs/terms-of-use/
 - ClinGen external data attribution: https://clinicalgenome.org/tools/clingen-website-faq/attribution/
+- ClinGen file downloads and APIs, including the actionability scored TSV exports:
+  https://search.clinicalgenome.org/kb/downloads
+- Gene–disease validity classification definitions (the wording quoted for `Refuted` and
+  `No Known Disease Relationship`):
+  https://www.clinicalgenome.org/docs/gene-disease-validity-classification-information/
 - Gene–disease validity: https://search.clinicalgenome.org/kb/gene-validity
 - Dosage sensitivity: https://search.clinicalgenome.org/kb/gene-dosage
 - Dosage files and their release notes: https://ftp.clinicalgenome.org/ and
-  https://ftp.clinicalgenome.org/README
+  https://ftp.clinicalgenome.org/README, with dated copies under
+  https://ftp.clinicalgenome.org/archive/
 - Dosage scoring documents, including the curation SOP v2:
   https://clinicalgenome.org/curation-activities/dosage-sensitivity/documents/ (the FTP `README`
   points at `dosage.clinicalgenome.org/help.shtml` instead, which redirects to a 404)
