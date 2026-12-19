@@ -13,7 +13,7 @@ datasets: ['https://www.ebi.ac.uk/pride/ws/archive/v3/search/projects?keyword=li
 allowed-tools: Read, Write, Edit, Bash
 verified:
   date: 2026-12-19
-  against: PRIDE Archive REST API v3, api-docs info.version 3.0, OpenAPI 3.0.1 / Python 3.14.6 standard library only / curl 8.7.1 / 9 of the 11 fenced blocks re-run 2026-12-19, each reproducing its recorded output byte for byte. Every failure path was mutation-tested by replaying injected 404, 429, 500, 503, HTML, bare null, bare list and read-timeout responses through the page's own code and confirming the assertion or guard fires, with a passing control beside each — 23 cases on the accession resolver, 11 on the embargo scan, 9 on the checksum parsers, 9 on the protein lookup, 8 on the file classifier, 7 on the file-type assertions, 6 on the listing-completeness assertion, 5 on the published-MD5 assertion and 4 on the search header
+  against: PRIDE Archive REST API v3, api-docs info.version 3.0, OpenAPI 3.0.1 / Python 3.14.6 standard library only / curl 8.7.1 / 9 of the 11 fenced blocks re-run 2026-12-19, each reproducing its recorded output byte for byte. Every failure path was mutation-tested by replaying injected 404, 429, 500, 503, HTML, bare null, bare list and read-timeout responses through the page's own code and confirming the assertion or guard fires, with a passing control beside each — 23 cases on the accession resolver, 11 on the embargo scan, 9 on the checksum parsers, 9 on the protein lookup, 8 on the file classifier, 7 on the file-type assertions, 6 on the listing-completeness assertion, 5 on the published-MD5 assertion and 4 on the search header. A second pass on 2026-12-19 added a positive control to the embargo scan and scaled the filter-count tolerance, each mutation-tested in both directions — 10 further cases on the embargo scan, including the uniform NOT_FOUND that passed before the control existed, and 6 on the filter counts; the facet block was re-run after its missing-dimension guard was added and still reproduces its recorded output byte for byte
   executed: 9
   unverified: 2
   unverified_reason: audit_listing and Try it both enumerate PXD055605 (8,741 files), and on 2026-12-19 EBI served that project's /files/all and /files/checksum at minutes per request — one did not complete in 30 minutes, the other in 60 — while /projects/count took 31 s in the same window and the file host refused connections twice. Re-run both when the service recovers; nothing in either block changed except the assertions, which were mutation-tested offline against the page's own text
@@ -398,7 +398,10 @@ print(textwrap.fill("facet dimensions: " + ", ".join(sorted(f)), 79))
 print()
 for dim in ("submissionType", "organisms", "instruments", "experimentTypes",
             "otherOmicsLinks", "diseases"):
-    items = sorted(f.get(dim, {}).items(), key=lambda kv: -kv[1])[:3]
+    if dim not in f:          # a dimension the response omits is not a dimension with
+        print(f"{dim + ':':<18}NOT IN THIS RESPONSE")     # no values; do not print it
+        continue                                         # as though the facet were empty
+    items = sorted(f[dim].items(), key=lambda kv: -kv[1])[:3]
     print(f"{dim + ':':<18}" + " · ".join(f"{name} {count}" for name, count in items))
 ```
 
@@ -1619,7 +1622,14 @@ _, h_typo = api("/search/projects?" + urllib.parse.urlencode(
     {"keyword": "liver", "filter": "organism==Homo sapiens (human)", "pageSize": 1}))
 narrowed, ignored = int(h_ok["total_records"]), int(h_typo["total_records"])
 assert narrowed < ignored, (narrowed, ignored)
-assert abs(ignored - total) <= 2, (ignored, total)
+# `total` was read minutes earlier in check 1, from an archive being written to, and
+# this endpoint's hit count wobbles between identical calls. On 2026-12-19 the two
+# reads differed by exactly 2 — sitting on an absolute tolerance of 2, which is a
+# check that fails on a healthy service roughly half the time. Scale it to the count
+# instead: 1% still separates "the typo returned the unfiltered total" from anything
+# else, because the gap being detected is 2,399 against 1,040, not a few rows.
+assert abs(ignored - total) <= max(5, total // 100), (ignored, total)
+assert narrowed < 0.9 * ignored, (narrowed, ignored)
 
 # --- 4. submissionType vocabulary, and PARTIAL outnumbering COMPLETE ---
 fac, _ = api("/facet/projects?keyword=liver&facetPageSize=10")
@@ -1795,6 +1805,17 @@ assert code(f"{V3}/projects/PXD999999999")[0] == 404, "a never-issued accession 
 NEVER = text("/status/PXD999999999", timeout=30).strip()
 assert NEVER == "NOT_FOUND", f"never issued: /status said {NEVER[:40]!r}"
 
+# ...and the other end of the same instrument, on a fixed accession whose answer does
+# not move. Requiring every request to answer is not enough on its own: a /status that
+# said NOT_FOUND to EVERYTHING would answer all 60 accessions in the band with one of
+# its three documented words, report an empty band, and read as a clean run. Verified
+# 2026-12-19 by injection — with that control absent, a uniform NOT_FOUND passed.
+# PXD050610 is released and stays released, so if it reads anything but PUBLIC the
+# endpoint has stopped discriminating and the scan below measures nothing.
+RELEASED = text("/status/PXD050610", timeout=30).strip()
+assert RELEASED == "PUBLIC", \
+    f"/status no longer discriminates: a released project read {RELEASED[:40]!r}"
+
 # An empty band is a valid state of the archive. A band NOBODY COULD READ is not an
 # empty band, and the difference is the whole value of this step: every accession has
 # to come back with one of /status's three documented words before "none embargoed"
@@ -1891,7 +1912,11 @@ not that the archive grew:
 - A **misspelled filter field is ignored, not rejected** — `organism==` returns the
   unfiltered total while `organisms==` narrows it. If those two ever agree, either
   the server started validating field names or the plural stopped working, and both
-  change how you must write filters.
+  change how you must write filters. The two totals are compared with a tolerance of
+  1% rather than a flat 2, because they are read minutes apart from an archive being
+  written to and this count wobbles: on 2026-12-19 they differed by exactly 2, which
+  an absolute tolerance of 2 sits on. 1% is still sharp, since what it has to
+  separate is 2,399 from 1,040.
 - `submissionType` includes `COMPLETE` and `PARTIAL`, and **PARTIAL outnumbers
   COMPLETE**.
 - The **same field has two shapes on two endpoints** — `organisms` is a list of
@@ -1942,7 +1967,16 @@ not that the archive grew:
   list instead. Injecting a 404, 429, 500, 503 or an HTML body on all 60 requests used
   to print exactly the line a genuinely unembargoed band prints, which turned a PRIDE
   outage into a statement about PRIDE's submissions. An empty band and an unread band
-  are not the same reading. A public dataset held by
+  are not the same reading.
+- **The scan also checks its own instrument, on two fixed accessions.** Requiring every
+  request to answer is necessary and not sufficient: a `/status` that answered
+  `NOT_FOUND` to *everything* would answer all 60 with one of its documented words,
+  report an empty band, and pass — confirmed by injection on 2026-12-19, before this
+  control was added. So `PXD999999999` must still read `NOT_FOUND` and the released
+  `PXD050610` must still read `PUBLIC`. Those two answers do not move, and between them
+  they say the endpoint is still discriminating; without the second one, the scan
+  cannot tell an archive with nothing embargoed from a service that has stopped
+  distinguishing anything. A public dataset held by
   another repository, `PXD082693` at iProX, also reads `NOT_FOUND` — so `/status`
   separates *PRIDE-held* from *not PRIDE-held* and does not separate the two kinds of
   `NOT_FOUND`. Splitting those needs ProteomeCentral. If `/status` ever stops
