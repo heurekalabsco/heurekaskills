@@ -13,7 +13,7 @@ datasets: [https://ftp.ncbi.nlm.nih.gov/dbgap/studies/phs000215/phs000215.v2.p1/
 allowed-tools: Read, Write, Edit, Bash
 verified:
   date: 2026-12-18
-  against: dbGaP public study tree read 2026-12-18 (3491 study directories, 3419 catalogued) / dbGaP FHIR API x1, FHIR 4.0.1 / dbGaPEx2.1.5 exchange schema / E-utilities esearch and einfo JSON 0.3 against db=gap, dbbuild Build240920-0910m.1 / Python 3.14.6, standard library only / curl 8.7.1 / every block run against live NCBI, and the failure paths exercised with injected 404, 429, 500, 503, HTTP-200 error pages, paged and malformed Bundles; all 17 assertions in Try it mutation-tested / 24 studies — phs000001 phs000007 phs000200 phs000215 phs000280 phs000286 phs000313 phs000338 phs000342 phs000363 phs000401 phs000424 phs000853 phs001157 phs001290 phs001489 phs001672 phs002938 phs003738 phs004081 phs004526 phs004576 phs004771 and a nonexistent phs
+  against: dbGaP public study tree read 2026-12-18 (3491 study directories, 3419 catalogued) / dbGaP FHIR API x1, FHIR 4.0.1 / dbGaPEx2.1.5 exchange schema / E-utilities esearch and einfo JSON 0.3 against db=gap, dbbuild Build240920-0910m.1 / Python 3.14.6, standard library only / curl 8.7.1 / every block run against live NCBI, and the failure paths exercised with injected 404, 429, 500, 503, HTTP-200 error pages, off-origin redirects, paged and malformed Bundles; all 17 assertions in Try it mutation-tested / 24 studies — phs000001 phs000007 phs000200 phs000215 phs000280 phs000286 phs000313 phs000338 phs000342 phs000363 phs000401 phs000424 phs000853 phs001157 phs001290 phs001489 phs001672 phs002938 phs003738 phs004081 phs004526 phs004576 phs004771 and a nonexistent phs
   executed: 9
   unverified: 0
 ---
@@ -62,7 +62,7 @@ eu() {                                      # eu '<fcgi>?<query>'
   sleep 0.4
   local tmp code
   tmp=$(mktemp)
-  code=$(curl -sS -o "$tmp" -w '%{http_code}' "$EU/$1") \
+  code=$(curl -sS --max-time 120 -o "$tmp" -w '%{http_code}' "$EU/$1") \
     || { rm -f "$tmp"; echo "REQUEST FAILED: no response from $EU/$1" >&2; return 1; }
   if [ "$code" != 200 ]; then
     { echo "REQUEST FAILED: HTTP $code from $1 — a transport failure, not an empty result:"
@@ -115,14 +115,23 @@ echo "aging AND study[DISC]: $N studies"
 # How much of the catalogue the index holds at all: every study record in db=gap, against
 # the number of study directories the tree publishes.
 INDEXED=$(eu "esearch.fcgi?db=gap&term=study%5BDISC%5D&retmode=json&retmax=0" | n_of)
-TREE=$(curl -sS --fail "https://ftp.ncbi.nlm.nih.gov/dbgap/studies/" \
-       | grep -oE 'href="phs[0-9]{6}"' | sort -u | wc -l | tr -d ' ')
+# The tree count is read out of a body, so the body has to be the index it claims to be —
+# otherwise a maintenance page contributes a confident 0. `grep` is not a parser: this checks
+# the title and the parent anchor, which is weaker than the Python blocks' check and cannot
+# see markup smuggled inside a comment or CDATA. Where that matters, use the Python route.
+IDX=$(curl -sS --fail --max-time 120 "https://ftp.ncbi.nlm.nih.gov/dbgap/studies/")
+grep -q '<title>Index of /dbgap/studies</title>' <<<"$IDX" \
+  && grep -qF '"/dbgap/">Parent Directory</a>' <<<"$IDX" \
+  || { echo "/dbgap/studies/: answered, but is not the index of that path" >&2; exit 1; }
+TREE=$(grep -oE 'href="phs[0-9]{6}"' <<<"$IDX" | sort -u | wc -l | tr -d ' ')
+[ "$TREE" -gt 0 ] || { echo "/dbgap/studies/: the index names no study at all" >&2; exit 1; }
 echo "study[DISC]: $INDEXED study records indexed, against $TREE study directories on the tree"
 
 # The quiet failure named: studies live on the tree that the index has never heard of.
 for ACC in phs001290 phs004081; do
   N=$(eu "esearch.fcgi?db=gap&term=$ACC%5BSTID%5D&retmode=json&retmax=0" | n_of)
-  CODE=$(curl -sS -o /dev/null -w '%{http_code}' "https://ftp.ncbi.nlm.nih.gov/dbgap/studies/$ACC/")
+  CODE=$(curl -sS --max-time 120 -o /dev/null -w '%{http_code}' \
+    "https://ftp.ncbi.nlm.nih.gov/dbgap/studies/$ACC/")
   [ "$CODE" = 200 ] || { echo "tree request for $ACC failed: HTTP $CODE" >&2; exit 1; }
   echo "$ACC: indexed=$N  tree=HTTP $CODE"
 done
@@ -269,38 +278,122 @@ Resolving "the current version of a study" has four traps in it, and all four bi
 last one is the dangerous one, because the tree answers confidently and is wrong.
 
 ```python
-import json, re, urllib.error, urllib.request
+import json, posixpath, re, urllib.error, urllib.parse, urllib.request
 
 FTP = "https://ftp.ncbi.nlm.nih.gov/dbgap/studies"
 FHIR_ROOT = "https://dbgap-api.ncbi.nlm.nih.gov/fhir/x1"
 FHIR = FHIR_ROOT + "/ResearchStudy/"
-# A `next` link is a URL the SERVER chose. Following one wherever it points turns any
-# page that runs this into a request-forgery primitive, so a redirect off the service
-# is refused rather than followed. The real link is FHIR_ROOT + "?_getpages=...", which
-# shares the root but not the ResearchStudy path, so the root is what gets compared.
-on_service = lambda u: u == FHIR_ROOT or u.startswith(FHIR_ROOT + "/") \
-                      or u.startswith(FHIR_ROOT + "?")
+# Blank means nothing, or nothing that RENDERS. str.strip() drops ASCII and Unicode
+# whitespace but keeps U+200B and friends, which show as nothing and would pass as a code.
+INVISIBLE = {ord(c): None for c in "\u200b\u200c\u200d\u2060\ufeff"}
+blank = lambda v: v is None or not str(v).translate(INVISIBLE).strip()
+
+def origin(url):
+    """(scheme, host, port), case-folded, with the default port made explicit. Comparing URL
+    strings instead refuses `HTTPS://DBGAP-API...` and `...:443/...` although the origin is
+    identical, which is a false alarm on a link the server may legitimately send. A URL
+    carrying credentials is refused outright: they are no part of this service."""
+    u = urllib.parse.urlsplit(url)
+    if u.username or u.password:
+        raise RuntimeError(f"URL carries credentials: {url}")
+    scheme, host = (u.scheme or "").lower(), (u.hostname or "").lower()
+    port = u.port or {"http": 80, "https": 443}.get(scheme)
+    if not scheme or not host or port is None:
+        raise RuntimeError(f"URL has no usable origin: {url}")
+    return scheme, host, port
+
+def within_service(url, root=None):
+    """Same origin as `root`, and a path that is still under the root's once NORMALISED.
+    `/fhir/x1/../../elsewhere` compares fine as a string and resolves outside. A
+    protocol-relative `//host/path` inherits the scheme and is fine when the host matches."""
+    root = FHIR_ROOT if root is None else root
+    if url.startswith("//"):
+        url = urllib.parse.urlsplit(root).scheme + ":" + url
+    if origin(url) != origin(root):
+        return False
+    base = posixpath.normpath(urllib.parse.urlsplit(root).path or "/")
+    got = posixpath.normpath(urllib.parse.urlsplit(url).path or "/")
+    return got == base or got.startswith(base.rstrip("/") + "/")
+
+class OnService(urllib.request.HTTPRedirectHandler):
+    """urllib follows 301/302/303/307 on its own, so checking the URL you SEND does not
+    constrain the URL you END UP AT: a permitted `next` answering 302 with an off-host
+    Location was fetched anyway, and its body came back as study data."""
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        if not within_service(newurl):
+            raise RuntimeError(f"redirect leaves {FHIR_ROOT}: {newurl}")
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+OPENER = urllib.request.build_opener(OnService)
+
+def catalogue_get(url, budget, timeout=240):
+    """The one door to the catalogue. A server gets three chances to choose what you fetch —
+    the URL it puts in `next`, the Location it answers with, and the URL the body actually
+    came from — so all three are checked. The request budget is charged here, which is what
+    makes a retry cost what a page costs."""
+    budget[0] += 1
+    if budget[0] > 50:
+        raise RuntimeError("catalogue paging exceeded 50 HTTP requests, retries included")
+    if not within_service(url):
+        raise RuntimeError(f"refusing to fetch {url}: outside {FHIR_ROOT}")
+    with OPENER.open(url, timeout=timeout) as r:
+        body, final = r.read(), r.geturl()
+    if not within_service(final):
+        raise RuntimeError(f"body came from {final}, outside {FHIR_ROOT}")
+    return body
+
+def next_link(doc):
+    """The one `next` URL, or None. Two of them is undecidable; a url that is missing, not a
+    string, or blank is a malformed Bundle, not the end of the results."""
+    nxt = [l for l in (doc.get("link") or []) if l.get("relation") == "next"]
+    if not nxt:
+        return None
+    if len(nxt) > 1:
+        raise RuntimeError(f"Bundle carries {len(nxt)} `next` links; which one continues the "
+                           f"walk is not decidable")
+    u = nxt[0].get("url")
+    if not isinstance(u, str) or blank(u):
+        raise RuntimeError(f"`next` carries {u!r} as its url, which is not a URL")
+    return u.strip()
 vnum = lambda acc: tuple(int(n) for n in re.search(r"\.v(\d+)\.p(\d+)", acc).groups())
 
-PARENT_ANCHOR = re.compile(r"<a\s[^>]*?href\s*=\s*[\"']([^\"']*)[\"'][^>]*>\s*Parent\s+"
-                           r"Directory\s*</a>", re.I)
-blank = lambda v: v is None or not str(v).strip()
+FTP_HOST = "ftp.ncbi.nlm.nih.gov"
+# `href`, not `data-href`: `[^>]*?href` matches the tail of any attribute ending in href,
+# which is how a data-href came to be read as a link.
+HREF = re.compile(r"""<a\s[^>]*?(?<![-\w])href\s*=\s*["']([^"']*)["']""", re.I)
+PARENT_ANCHOR = re.compile(r"""<a\s[^>]*?(?<![-\w])href\s*=\s*["']([^"']*)["'][^>]*>"""
+                           r"\s*Parent\s+Directory\s*</a>", re.I)
 
 def strip_markup(html):
-    """Comments AND scripts out before anything is matched. A maintenance page that carries
-    the expected markup inside `<!-- -->` or inside a `<script>` satisfies any substring
-    test, and both were observed to."""
+    """Comments, scripts AND CDATA out before anything is matched. Each of the three carries
+    text that is not markup, and each was used to smuggle the expected anchor or a study
+    link past a substring test."""
     html = re.sub(r"<!--.*?-->", "", html, flags=re.S)
+    html = re.sub(r"<!\[CDATA\[.*?\]\]>", "", html, flags=re.S)
     return re.sub(r"<script\b.*?</script\s*>", "", html, flags=re.S | re.I)
 
+def anchor_path(href):
+    """The path an href points at, or None when it points at another host. A same-host
+    protocol-relative `//host/path` inherits the scheme and is a real link; refusing it
+    along with a foreign one is a false alarm."""
+    if href.startswith("//"):
+        href = "https:" + href
+    u = urllib.parse.urlsplit(href)
+    if u.netloc and (u.hostname or "").lower() != FTP_HOST:
+        return None
+    return u.path
+
+def names_in(html):
+    """The hrefs that name something IN this directory. Apache writes bare file names, so an
+    href with a slash or a scheme points elsewhere and is not this directory's contents —
+    counting those lets a body claim to be this index while listing a sibling's files."""
+    return [h for h in HREF.findall(html) if "/" not in h and ":" not in h]
+
 def identify(html, path):
-    """Prove the body IS the index of `path`, or raise. Two things are needed and neither is
-    enough alone. The `Parent Directory` anchor shows Apache's autoindex shape — PARSED, not
-    string-matched, because `<A HREF='…' class=x>` is valid markup and refusing it is a false
-    alarm on a real listing. And the body must NAME this path, because every sibling of a
-    directory shares its parent anchor, so the anchor alone does not say which child
-    answered."""
-    if not any(h == path.rsplit("/", 1)[0] + "/" for h in PARENT_ANCHOR.findall(html)):
+    """Prove the body IS the index of `path`, or raise. The parent anchor is PARSED, because
+    `<A HREF='...' class=x>` is valid markup and refusing it is a false alarm; and the body
+    must NAME this path, because every sibling of a directory shares its parent anchor."""
+    if not any(anchor_path(h) == path.rsplit("/", 1)[0] + "/" for h in PARENT_ANCHOR.findall(html)):
         raise RuntimeError(f"{path}/: HTTP 200, but no Parent Directory anchor pointing at "
                            f"this path's parent — an error page must not be read as an "
                            f"empty directory")
@@ -345,15 +438,12 @@ def catalogue_entries(url):
     does a `total` that is not a count — `total: false` passes `isinstance(t, int)`, because
     in Python `bool` is a subclass of `int`.
     """
-    entries, page_ids, seen, total, fetched = [], set(), set(), None, 0
+    entries, by_id, seen, total, budget = [], {}, set(), None, [0]
     while url:
         if url in seen:
             raise RuntimeError(f"catalogue `next` link repeats: {url}")
         seen.add(url)
-        fetched += 1
-        if fetched > 50:
-            raise RuntimeError("catalogue paging did not finish within 50 requests")
-        doc = json.loads(urllib.request.urlopen(url, timeout=240).read().decode("iso-8859-1"))
+        doc = json.loads(catalogue_get(url, budget).decode("iso-8859-1"))
         if doc.get("resourceType") != "Bundle" or doc.get("type") != "searchset":
             raise RuntimeError(f"catalogue returned resourceType={doc.get('resourceType')!r} "
                                f"type={doc.get('type')!r}, not a searchset Bundle")
@@ -366,23 +456,27 @@ def catalogue_entries(url):
             raise RuntimeError(f"catalogue changed total from {total} to {t} "
                                f"between pages; the walk cannot be reconciled")
         for e in doc.get("entry") or []:
-            rid = (e.get("resource") or {}).get("id")
-            if rid in page_ids:
-                raise RuntimeError(f"{rid}: the catalogue returned two records for "
-                                   f"one accession; which of them is current cannot "
-                                   f"be decided from the Bundle")
-            page_ids.add(rid)
+            r = e.get("resource") or {}
+            if r.get("resourceType") != "ResearchStudy":
+                raise RuntimeError(f"Bundle carries a {r.get('resourceType')!r} "
+                                   f"entry; this reader interprets ResearchStudy "
+                                   f"and nothing else")
+            rid = r.get("id")
+            if rid in by_id:
+                # FHIR paging may repeat an entry across pages. An identical repeat is
+                # that; a DIFFERENT record under one accession is a catalogue that
+                # cannot say which release is current, and is refused.
+                if by_id[rid] != r:
+                    raise RuntimeError(f"{rid}: two different records for one "
+                                       f"accession; which is current cannot be "
+                                       f"decided from the Bundle")
+                continue
+            by_id[rid] = r
             entries.append(e)
         if len(entries) > total:
             raise RuntimeError(f"catalogue declares total={total} and has returned "
                                f"{len(entries)} entries")
-        nxt = [l for l in (doc.get("link") or []) if l.get("relation") == "next"]
-        if nxt and not nxt[0].get("url"):
-            raise RuntimeError("catalogue sent a `next` link with no url; that is a "
-                               "malformed Bundle, not the end of the results")
-        url = nxt[0]["url"] if nxt else None
-        if url is not None and not on_service(url):
-            raise RuntimeError(f"catalogue `next` points outside {FHIR_ROOT}: {url}")
+        url = next_link(doc)
     if len(entries) != total:
         raise RuntimeError(f"catalogue declares total={total} and delivered {len(entries)} "
                            f"entries with no further `next` link")
@@ -528,6 +622,15 @@ each and the gloss taken from a real `UseLimitation` string rather than from mem
 | `HMP` | 14 | "may be used only for studies related to the human microbiome" |
 | `NRUP` | — | subjects who did not consent, present for pedigree structure or as genotype controls; never applied for |
 
+**What counts as a missing code, throughout this page.** A code is absent when it is `None`,
+when it is empty, when it is only whitespace, **and when it is only characters that do not
+render** — `U+200B` and its relatives pass `str.strip()` untouched and would reach a consent
+column as an invisible string. One predicate decides that for every reader here, and
+everything that asks "is this missing" goes through it: identifiers, consent codes,
+`UseLimitation` strings, and the `next` URL. Checking only `None` and empty is how a blank
+code in one place came to hide a real one in the other — a falsy test skipped the fallback
+that would have found `GRU`.
+
 and the modifiers that stack on a root, counted on 2026-08-18 and quoted from the studies
 they were read out of:
 
@@ -566,38 +669,122 @@ recognise, and treat anything else as "read the text".
 Now pull the actual terms for a study:
 
 ```python
-import json, re, urllib.error, urllib.request, xml.etree.ElementTree as ET
+import json, posixpath, re, urllib.error, urllib.parse, urllib.request, xml.etree.ElementTree as ET
 
 FTP = "https://ftp.ncbi.nlm.nih.gov/dbgap/studies"
 FHIR_ROOT = "https://dbgap-api.ncbi.nlm.nih.gov/fhir/x1"
 FHIR = FHIR_ROOT + "/ResearchStudy/"
-# A `next` link is a URL the SERVER chose. Following one wherever it points turns any
-# page that runs this into a request-forgery primitive, so a redirect off the service
-# is refused rather than followed. The real link is FHIR_ROOT + "?_getpages=...", which
-# shares the root but not the ResearchStudy path, so the root is what gets compared.
-on_service = lambda u: u == FHIR_ROOT or u.startswith(FHIR_ROOT + "/") \
-                      or u.startswith(FHIR_ROOT + "?")
+# Blank means nothing, or nothing that RENDERS. str.strip() drops ASCII and Unicode
+# whitespace but keeps U+200B and friends, which show as nothing and would pass as a code.
+INVISIBLE = {ord(c): None for c in "\u200b\u200c\u200d\u2060\ufeff"}
+blank = lambda v: v is None or not str(v).translate(INVISIBLE).strip()
+
+def origin(url):
+    """(scheme, host, port), case-folded, with the default port made explicit. Comparing URL
+    strings instead refuses `HTTPS://DBGAP-API...` and `...:443/...` although the origin is
+    identical, which is a false alarm on a link the server may legitimately send. A URL
+    carrying credentials is refused outright: they are no part of this service."""
+    u = urllib.parse.urlsplit(url)
+    if u.username or u.password:
+        raise RuntimeError(f"URL carries credentials: {url}")
+    scheme, host = (u.scheme or "").lower(), (u.hostname or "").lower()
+    port = u.port or {"http": 80, "https": 443}.get(scheme)
+    if not scheme or not host or port is None:
+        raise RuntimeError(f"URL has no usable origin: {url}")
+    return scheme, host, port
+
+def within_service(url, root=None):
+    """Same origin as `root`, and a path that is still under the root's once NORMALISED.
+    `/fhir/x1/../../elsewhere` compares fine as a string and resolves outside. A
+    protocol-relative `//host/path` inherits the scheme and is fine when the host matches."""
+    root = FHIR_ROOT if root is None else root
+    if url.startswith("//"):
+        url = urllib.parse.urlsplit(root).scheme + ":" + url
+    if origin(url) != origin(root):
+        return False
+    base = posixpath.normpath(urllib.parse.urlsplit(root).path or "/")
+    got = posixpath.normpath(urllib.parse.urlsplit(url).path or "/")
+    return got == base or got.startswith(base.rstrip("/") + "/")
+
+class OnService(urllib.request.HTTPRedirectHandler):
+    """urllib follows 301/302/303/307 on its own, so checking the URL you SEND does not
+    constrain the URL you END UP AT: a permitted `next` answering 302 with an off-host
+    Location was fetched anyway, and its body came back as study data."""
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        if not within_service(newurl):
+            raise RuntimeError(f"redirect leaves {FHIR_ROOT}: {newurl}")
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+OPENER = urllib.request.build_opener(OnService)
+
+def catalogue_get(url, budget, timeout=240):
+    """The one door to the catalogue. A server gets three chances to choose what you fetch —
+    the URL it puts in `next`, the Location it answers with, and the URL the body actually
+    came from — so all three are checked. The request budget is charged here, which is what
+    makes a retry cost what a page costs."""
+    budget[0] += 1
+    if budget[0] > 50:
+        raise RuntimeError("catalogue paging exceeded 50 HTTP requests, retries included")
+    if not within_service(url):
+        raise RuntimeError(f"refusing to fetch {url}: outside {FHIR_ROOT}")
+    with OPENER.open(url, timeout=timeout) as r:
+        body, final = r.read(), r.geturl()
+    if not within_service(final):
+        raise RuntimeError(f"body came from {final}, outside {FHIR_ROOT}")
+    return body
+
+def next_link(doc):
+    """The one `next` URL, or None. Two of them is undecidable; a url that is missing, not a
+    string, or blank is a malformed Bundle, not the end of the results."""
+    nxt = [l for l in (doc.get("link") or []) if l.get("relation") == "next"]
+    if not nxt:
+        return None
+    if len(nxt) > 1:
+        raise RuntimeError(f"Bundle carries {len(nxt)} `next` links; which one continues the "
+                           f"walk is not decidable")
+    u = nxt[0].get("url")
+    if not isinstance(u, str) or blank(u):
+        raise RuntimeError(f"`next` carries {u!r} as its url, which is not a URL")
+    return u.strip()
 vnum = lambda acc: tuple(int(n) for n in re.search(r"\.v(\d+)\.p(\d+)", acc).groups())
 
-PARENT_ANCHOR = re.compile(r"<a\s[^>]*?href\s*=\s*[\"']([^\"']*)[\"'][^>]*>\s*Parent\s+"
-                           r"Directory\s*</a>", re.I)
-blank = lambda v: v is None or not str(v).strip()
+FTP_HOST = "ftp.ncbi.nlm.nih.gov"
+# `href`, not `data-href`: `[^>]*?href` matches the tail of any attribute ending in href,
+# which is how a data-href came to be read as a link.
+HREF = re.compile(r"""<a\s[^>]*?(?<![-\w])href\s*=\s*["']([^"']*)["']""", re.I)
+PARENT_ANCHOR = re.compile(r"""<a\s[^>]*?(?<![-\w])href\s*=\s*["']([^"']*)["'][^>]*>"""
+                           r"\s*Parent\s+Directory\s*</a>", re.I)
 
 def strip_markup(html):
-    """Comments AND scripts out before anything is matched. A maintenance page that carries
-    the expected markup inside `<!-- -->` or inside a `<script>` satisfies any substring
-    test, and both were observed to."""
+    """Comments, scripts AND CDATA out before anything is matched. Each of the three carries
+    text that is not markup, and each was used to smuggle the expected anchor or a study
+    link past a substring test."""
     html = re.sub(r"<!--.*?-->", "", html, flags=re.S)
+    html = re.sub(r"<!\[CDATA\[.*?\]\]>", "", html, flags=re.S)
     return re.sub(r"<script\b.*?</script\s*>", "", html, flags=re.S | re.I)
 
+def anchor_path(href):
+    """The path an href points at, or None when it points at another host. A same-host
+    protocol-relative `//host/path` inherits the scheme and is a real link; refusing it
+    along with a foreign one is a false alarm."""
+    if href.startswith("//"):
+        href = "https:" + href
+    u = urllib.parse.urlsplit(href)
+    if u.netloc and (u.hostname or "").lower() != FTP_HOST:
+        return None
+    return u.path
+
+def names_in(html):
+    """The hrefs that name something IN this directory. Apache writes bare file names, so an
+    href with a slash or a scheme points elsewhere and is not this directory's contents —
+    counting those lets a body claim to be this index while listing a sibling's files."""
+    return [h for h in HREF.findall(html) if "/" not in h and ":" not in h]
+
 def identify(html, path):
-    """Prove the body IS the index of `path`, or raise. Two things are needed and neither is
-    enough alone. The `Parent Directory` anchor shows Apache's autoindex shape — PARSED, not
-    string-matched, because `<A HREF='…' class=x>` is valid markup and refusing it is a false
-    alarm on a real listing. And the body must NAME this path, because every sibling of a
-    directory shares its parent anchor, so the anchor alone does not say which child
-    answered."""
-    if not any(h == path.rsplit("/", 1)[0] + "/" for h in PARENT_ANCHOR.findall(html)):
+    """Prove the body IS the index of `path`, or raise. The parent anchor is PARSED, because
+    `<A HREF='...' class=x>` is valid markup and refusing it is a false alarm; and the body
+    must NAME this path, because every sibling of a directory shares its parent anchor."""
+    if not any(anchor_path(h) == path.rsplit("/", 1)[0] + "/" for h in PARENT_ANCHOR.findall(html)):
         raise RuntimeError(f"{path}/: HTTP 200, but no Parent Directory anchor pointing at "
                            f"this path's parent — an error page must not be read as an "
                            f"empty directory")
@@ -622,15 +809,12 @@ def catalogue_entries(url):
     study, no-record is what switches off the staleness guard below, and triage then hands
     back the 2011 `GRU` record for a study dbGaP now publishes as `HMB-IRB-MDS`.
     """
-    entries, page_ids, seen, total, fetched = [], set(), set(), None, 0
+    entries, by_id, seen, total, budget = [], {}, set(), None, [0]
     while url:
         if url in seen:
             raise RuntimeError(f"catalogue `next` link repeats: {url}")
         seen.add(url)
-        fetched += 1
-        if fetched > 50:
-            raise RuntimeError("catalogue paging did not finish within 50 requests")
-        doc = json.loads(urllib.request.urlopen(url, timeout=240).read().decode("iso-8859-1"))
+        doc = json.loads(catalogue_get(url, budget).decode("iso-8859-1"))
         if doc.get("resourceType") != "Bundle" or doc.get("type") != "searchset":
             raise RuntimeError(f"catalogue returned resourceType={doc.get('resourceType')!r} "
                                f"type={doc.get('type')!r}, not a searchset Bundle")
@@ -643,23 +827,27 @@ def catalogue_entries(url):
             raise RuntimeError(f"catalogue changed total from {total} to {t} "
                                f"between pages; the walk cannot be reconciled")
         for e in doc.get("entry") or []:
-            rid = (e.get("resource") or {}).get("id")
-            if rid in page_ids:
-                raise RuntimeError(f"{rid}: the catalogue returned two records for "
-                                   f"one accession; which of them is current cannot "
-                                   f"be decided from the Bundle")
-            page_ids.add(rid)
+            r = e.get("resource") or {}
+            if r.get("resourceType") != "ResearchStudy":
+                raise RuntimeError(f"Bundle carries a {r.get('resourceType')!r} "
+                                   f"entry; this reader interprets ResearchStudy "
+                                   f"and nothing else")
+            rid = r.get("id")
+            if rid in by_id:
+                # FHIR paging may repeat an entry across pages. An identical repeat is
+                # that; a DIFFERENT record under one accession is a catalogue that
+                # cannot say which release is current, and is refused.
+                if by_id[rid] != r:
+                    raise RuntimeError(f"{rid}: two different records for one "
+                                       f"accession; which is current cannot be "
+                                       f"decided from the Bundle")
+                continue
+            by_id[rid] = r
             entries.append(e)
         if len(entries) > total:
             raise RuntimeError(f"catalogue declares total={total} and has returned "
                                f"{len(entries)} entries")
-        nxt = [l for l in (doc.get("link") or []) if l.get("relation") == "next"]
-        if nxt and not nxt[0].get("url"):
-            raise RuntimeError("catalogue sent a `next` link with no url; that is a "
-                               "malformed Bundle, not the end of the results")
-        url = nxt[0]["url"] if nxt else None
-        if url is not None and not on_service(url):
-            raise RuntimeError(f"catalogue `next` points outside {FHIR_ROOT}: {url}")
+        url = next_link(doc)
     if len(entries) != total:
         raise RuntimeError(f"catalogue declares total={total} and delivered {len(entries)} "
                            f"entries with no further `next` link")
@@ -712,7 +900,9 @@ def triage(phs):
                                       "name": cg.get("longName"), "limit": None, "irb": None}
     for ps in (aa.findall("./ConsentGroups/ParticipantSet") if aa is not None else []):
         g = groups.setdefault(ps.get("groupNum-REF"), {"code": None, "name": None})
-        g["code"] = g["code"] or ps.findtext("ConsentAbbrev")
+        # `or` treats "   " as a value and skips the fallback, so a blank code in one
+        # place hides a real one in the other. Fall back on blank, not just on falsy.
+        g["code"] = g["code"] if not blank(g["code"]) else ps.findtext("ConsentAbbrev")
         g["limit"] = re.sub(r"\s+", " ", (ps.findtext("UseLimitation") or "").strip()) or None
         g["irb"] = ps.findtext("IrbRequired")
 
@@ -785,51 +975,140 @@ is the sum across groups, and you only ever get the groups you qualify for. That
 public, per group, in the `var_report.xml` files.
 
 ```python
-import json, re, urllib.error, urllib.request, xml.etree.ElementTree as ET
+import json, posixpath, re, urllib.error, urllib.parse, urllib.request, xml.etree.ElementTree as ET
 
 FTP = "https://ftp.ncbi.nlm.nih.gov/dbgap/studies"
 FHIR_ROOT = "https://dbgap-api.ncbi.nlm.nih.gov/fhir/x1"
 FHIR = FHIR_ROOT + "/ResearchStudy/"
-# A `next` link is a URL the SERVER chose. Following one wherever it points turns any
-# page that runs this into a request-forgery primitive, so a redirect off the service
-# is refused rather than followed. The real link is FHIR_ROOT + "?_getpages=...", which
-# shares the root but not the ResearchStudy path, so the root is what gets compared.
-on_service = lambda u: u == FHIR_ROOT or u.startswith(FHIR_ROOT + "/") \
-                      or u.startswith(FHIR_ROOT + "?")
+# Blank means nothing, or nothing that RENDERS. str.strip() drops ASCII and Unicode
+# whitespace but keeps U+200B and friends, which show as nothing and would pass as a code.
+INVISIBLE = {ord(c): None for c in "\u200b\u200c\u200d\u2060\ufeff"}
+blank = lambda v: v is None or not str(v).translate(INVISIBLE).strip()
+
+def origin(url):
+    """(scheme, host, port), case-folded, with the default port made explicit. Comparing URL
+    strings instead refuses `HTTPS://DBGAP-API...` and `...:443/...` although the origin is
+    identical, which is a false alarm on a link the server may legitimately send. A URL
+    carrying credentials is refused outright: they are no part of this service."""
+    u = urllib.parse.urlsplit(url)
+    if u.username or u.password:
+        raise RuntimeError(f"URL carries credentials: {url}")
+    scheme, host = (u.scheme or "").lower(), (u.hostname or "").lower()
+    port = u.port or {"http": 80, "https": 443}.get(scheme)
+    if not scheme or not host or port is None:
+        raise RuntimeError(f"URL has no usable origin: {url}")
+    return scheme, host, port
+
+def within_service(url, root=None):
+    """Same origin as `root`, and a path that is still under the root's once NORMALISED.
+    `/fhir/x1/../../elsewhere` compares fine as a string and resolves outside. A
+    protocol-relative `//host/path` inherits the scheme and is fine when the host matches."""
+    root = FHIR_ROOT if root is None else root
+    if url.startswith("//"):
+        url = urllib.parse.urlsplit(root).scheme + ":" + url
+    if origin(url) != origin(root):
+        return False
+    base = posixpath.normpath(urllib.parse.urlsplit(root).path or "/")
+    got = posixpath.normpath(urllib.parse.urlsplit(url).path or "/")
+    return got == base or got.startswith(base.rstrip("/") + "/")
+
+class OnService(urllib.request.HTTPRedirectHandler):
+    """urllib follows 301/302/303/307 on its own, so checking the URL you SEND does not
+    constrain the URL you END UP AT: a permitted `next` answering 302 with an off-host
+    Location was fetched anyway, and its body came back as study data."""
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        if not within_service(newurl):
+            raise RuntimeError(f"redirect leaves {FHIR_ROOT}: {newurl}")
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+OPENER = urllib.request.build_opener(OnService)
+
+def catalogue_get(url, budget, timeout=240):
+    """The one door to the catalogue. A server gets three chances to choose what you fetch —
+    the URL it puts in `next`, the Location it answers with, and the URL the body actually
+    came from — so all three are checked. The request budget is charged here, which is what
+    makes a retry cost what a page costs."""
+    budget[0] += 1
+    if budget[0] > 50:
+        raise RuntimeError("catalogue paging exceeded 50 HTTP requests, retries included")
+    if not within_service(url):
+        raise RuntimeError(f"refusing to fetch {url}: outside {FHIR_ROOT}")
+    with OPENER.open(url, timeout=timeout) as r:
+        body, final = r.read(), r.geturl()
+    if not within_service(final):
+        raise RuntimeError(f"body came from {final}, outside {FHIR_ROOT}")
+    return body
+
+def next_link(doc):
+    """The one `next` URL, or None. Two of them is undecidable; a url that is missing, not a
+    string, or blank is a malformed Bundle, not the end of the results."""
+    nxt = [l for l in (doc.get("link") or []) if l.get("relation") == "next"]
+    if not nxt:
+        return None
+    if len(nxt) > 1:
+        raise RuntimeError(f"Bundle carries {len(nxt)} `next` links; which one continues the "
+                           f"walk is not decidable")
+    u = nxt[0].get("url")
+    if not isinstance(u, str) or blank(u):
+        raise RuntimeError(f"`next` carries {u!r} as its url, which is not a URL")
+    return u.strip()
 get = lambda url: urllib.request.urlopen(url, timeout=180).read()
 
-PARENT_ANCHOR = re.compile(r"<a\s[^>]*?href\s*=\s*[\"']([^\"']*)[\"'][^>]*>\s*Parent\s+"
-                           r"Directory\s*</a>", re.I)
-blank = lambda v: v is None or not str(v).strip()
+FTP_HOST = "ftp.ncbi.nlm.nih.gov"
+# `href`, not `data-href`: `[^>]*?href` matches the tail of any attribute ending in href,
+# which is how a data-href came to be read as a link.
+HREF = re.compile(r"""<a\s[^>]*?(?<![-\w])href\s*=\s*["']([^"']*)["']""", re.I)
+PARENT_ANCHOR = re.compile(r"""<a\s[^>]*?(?<![-\w])href\s*=\s*["']([^"']*)["'][^>]*>"""
+                           r"\s*Parent\s+Directory\s*</a>", re.I)
 
 def strip_markup(html):
-    """As in *The public study tree*: comments and scripts out before anything is matched."""
+    """Comments, scripts AND CDATA out before anything is matched. Each of the three carries
+    text that is not markup, and each was used to smuggle the expected anchor or a study
+    link past a substring test."""
     html = re.sub(r"<!--.*?-->", "", html, flags=re.S)
+    html = re.sub(r"<!\[CDATA\[.*?\]\]>", "", html, flags=re.S)
     return re.sub(r"<script\b.*?</script\s*>", "", html, flags=re.S | re.I)
 
+def anchor_path(href):
+    """The path an href points at, or None when it points at another host. A same-host
+    protocol-relative `//host/path` inherits the scheme and is a real link; refusing it
+    along with a foreign one is a false alarm."""
+    if href.startswith("//"):
+        href = "https:" + href
+    u = urllib.parse.urlsplit(href)
+    if u.netloc and (u.hostname or "").lower() != FTP_HOST:
+        return None
+    return u.path
+
+def names_in(html):
+    """The hrefs that name something IN this directory. Apache writes bare file names, so an
+    href with a slash or a scheme points elsewhere and is not this directory's contents —
+    counting those lets a body claim to be this index while listing a sibling's files."""
+    return [h for h in HREF.findall(html) if "/" not in h and ":" not in h]
+
 def identify(html, path):
-    """As in *The public study tree*: a PARSED Parent Directory anchor for this path's
-    parent, and a title naming this path, or a raised error."""
-    if not any(h == path.rsplit("/", 1)[0] + "/" for h in PARENT_ANCHOR.findall(html)):
+    """Prove the body IS the index of `path`, or raise. The parent anchor is PARSED, because
+    `<A HREF='...' class=x>` is valid markup and refusing it is a false alarm; and the body
+    must NAME this path, because every sibling of a directory shares its parent anchor."""
+    if not any(anchor_path(h) == path.rsplit("/", 1)[0] + "/" for h in PARENT_ANCHOR.findall(html)):
         raise RuntimeError(f"{path}/: HTTP 200, but no Parent Directory anchor pointing at "
-                           f"this path's parent")
+                           f"this path's parent — an error page must not be read as an "
+                           f"empty directory")
     if not re.search(r"<title>\s*Index of " + re.escape(path) + r"\s*</title>", html, re.I):
-        raise RuntimeError(f"{path}/: HTTP 200 and an index of some other directory")
+        raise RuntimeError(f"{path}/: HTTP 200 and an index of some other directory — the "
+                           f"body does not name {path}")
 
 def catalogue_entries(url):
     """As in *The public study tree*: every entry of a searchset Bundle, `next` followed to
     the end. A `.get("entry", [])` over a malformed body, or over a first page that is only
     part of the answer, yields an empty or short list — and that is a claim that dbGaP
     publishes no subject count for the study."""
-    entries, page_ids, seen, total, fetched = [], set(), set(), None, 0
+    entries, by_id, seen, total, budget = [], {}, set(), None, [0]
     while url:
         if url in seen:
             raise RuntimeError(f"catalogue `next` link repeats: {url}")
         seen.add(url)
-        fetched += 1
-        if fetched > 50:
-            raise RuntimeError("catalogue paging did not finish within 50 requests")
-        doc = json.loads(get(url).decode("iso-8859-1"))
+        doc = json.loads(catalogue_get(url, budget).decode("iso-8859-1"))
         if doc.get("resourceType") != "Bundle" or doc.get("type") != "searchset":
             raise RuntimeError(f"catalogue returned resourceType={doc.get('resourceType')!r} "
                                f"type={doc.get('type')!r}, not a searchset Bundle")
@@ -842,23 +1121,27 @@ def catalogue_entries(url):
             raise RuntimeError(f"catalogue changed total from {total} to {t} "
                                f"between pages; the walk cannot be reconciled")
         for e in doc.get("entry") or []:
-            rid = (e.get("resource") or {}).get("id")
-            if rid in page_ids:
-                raise RuntimeError(f"{rid}: the catalogue returned two records for "
-                                   f"one accession; which of them is current cannot "
-                                   f"be decided from the Bundle")
-            page_ids.add(rid)
+            r = e.get("resource") or {}
+            if r.get("resourceType") != "ResearchStudy":
+                raise RuntimeError(f"Bundle carries a {r.get('resourceType')!r} "
+                                   f"entry; this reader interprets ResearchStudy "
+                                   f"and nothing else")
+            rid = r.get("id")
+            if rid in by_id:
+                # FHIR paging may repeat an entry across pages. An identical repeat is
+                # that; a DIFFERENT record under one accession is a catalogue that
+                # cannot say which release is current, and is refused.
+                if by_id[rid] != r:
+                    raise RuntimeError(f"{rid}: two different records for one "
+                                       f"accession; which is current cannot be "
+                                       f"decided from the Bundle")
+                continue
+            by_id[rid] = r
             entries.append(e)
         if len(entries) > total:
             raise RuntimeError(f"catalogue declares total={total} and has returned "
                                f"{len(entries)} entries")
-        nxt = [l for l in (doc.get("link") or []) if l.get("relation") == "next"]
-        if nxt and not nxt[0].get("url"):
-            raise RuntimeError("catalogue sent a `next` link with no url; that is a "
-                               "malformed Bundle, not the end of the results")
-        url = nxt[0]["url"] if nxt else None
-        if url is not None and not on_service(url):
-            raise RuntimeError(f"catalogue `next` points outside {FHIR_ROOT}: {url}")
+        url = next_link(doc)
     if len(entries) != total:
         raise RuntimeError(f"catalogue declares total={total} and delivered {len(entries)} "
                            f"entries with no further `next` link")
@@ -915,8 +1198,17 @@ def reachable_subjects(phs, ver):
     except urllib.error.HTTPError as e:
         if e.code != 404:
             raise
+        # A 404 is accepted as absence ONLY when the body is not an index of this path. A
+        # listing served with a 404 status, var_report links and all, would otherwise go
+        # down this branch and be reported as "publishes no var_report" — an error reading
+        # as absence, reintroduced through the fallback that exists to prevent one.
+        body = re.sub(r"<!--.*?-->", "", e.read().decode("utf-8", "replace"), flags=re.S)
+        if re.search(r"<title>\s*Index of " + re.escape(path) + r"\s*</title>", body, re.I):
+            raise RuntimeError(f"{path}/: HTTP 404 carrying an index of that very path — "
+                               f"status and body disagree, and neither is evidence of what "
+                               f"the study publishes")
         html = ""
-    reports = re.findall(r'href="([^"]*var_report\.xml)"', html)
+    reports = [f for f in names_in(html) if f.endswith("var_report.xml")]
     if not reports:
         n = "no published count" if declared is None else f"{declared:,} subjects"
         print(f"{ver}  publishes no var_report — per-group N is NOT available for this study."
@@ -1025,20 +1317,83 @@ way to get subject and sample counts, computed ancestry, assay types and titles 
 downloading an XML per study — and it batches.
 
 ```python
-import json, time, urllib.error, urllib.request
+import json, posixpath, time, urllib.error, urllib.parse, urllib.request
 
 FHIR_ROOT = "https://dbgap-api.ncbi.nlm.nih.gov/fhir/x1"
 FHIR = FHIR_ROOT + "/ResearchStudy/"
-# A `next` link is a URL the SERVER chose. Following one wherever it points turns any
-# page that runs this into a request-forgery primitive, so a redirect off the service
-# is refused rather than followed. The real link is FHIR_ROOT + "?_getpages=...", which
-# shares the root but not the ResearchStudy path, so the root is what gets compared.
-on_service = lambda u: u == FHIR_ROOT or u.startswith(FHIR_ROOT + "/") \
-                      or u.startswith(FHIR_ROOT + "?")
+# Blank means nothing, or nothing that RENDERS. str.strip() drops ASCII and Unicode
+# whitespace but keeps U+200B and friends, which show as nothing and would pass as a code.
+INVISIBLE = {ord(c): None for c in "\u200b\u200c\u200d\u2060\ufeff"}
+blank = lambda v: v is None or not str(v).translate(INVISIBLE).strip()
 
-# None, "" and "   " are all absence. Checking only the first two is how a blank code
-# reaches a consent column looking like a code.
-blank = lambda v: v is None or not str(v).strip()
+def origin(url):
+    """(scheme, host, port), case-folded, with the default port made explicit. Comparing URL
+    strings instead refuses `HTTPS://DBGAP-API...` and `...:443/...` although the origin is
+    identical, which is a false alarm on a link the server may legitimately send. A URL
+    carrying credentials is refused outright: they are no part of this service."""
+    u = urllib.parse.urlsplit(url)
+    if u.username or u.password:
+        raise RuntimeError(f"URL carries credentials: {url}")
+    scheme, host = (u.scheme or "").lower(), (u.hostname or "").lower()
+    port = u.port or {"http": 80, "https": 443}.get(scheme)
+    if not scheme or not host or port is None:
+        raise RuntimeError(f"URL has no usable origin: {url}")
+    return scheme, host, port
+
+def within_service(url, root=None):
+    """Same origin as `root`, and a path that is still under the root's once NORMALISED.
+    `/fhir/x1/../../elsewhere` compares fine as a string and resolves outside. A
+    protocol-relative `//host/path` inherits the scheme and is fine when the host matches."""
+    root = FHIR_ROOT if root is None else root
+    if url.startswith("//"):
+        url = urllib.parse.urlsplit(root).scheme + ":" + url
+    if origin(url) != origin(root):
+        return False
+    base = posixpath.normpath(urllib.parse.urlsplit(root).path or "/")
+    got = posixpath.normpath(urllib.parse.urlsplit(url).path or "/")
+    return got == base or got.startswith(base.rstrip("/") + "/")
+
+class OnService(urllib.request.HTTPRedirectHandler):
+    """urllib follows 301/302/303/307 on its own, so checking the URL you SEND does not
+    constrain the URL you END UP AT: a permitted `next` answering 302 with an off-host
+    Location was fetched anyway, and its body came back as study data."""
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        if not within_service(newurl):
+            raise RuntimeError(f"redirect leaves {FHIR_ROOT}: {newurl}")
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+OPENER = urllib.request.build_opener(OnService)
+
+def catalogue_get(url, budget, timeout=240):
+    """The one door to the catalogue. A server gets three chances to choose what you fetch —
+    the URL it puts in `next`, the Location it answers with, and the URL the body actually
+    came from — so all three are checked. The request budget is charged here, which is what
+    makes a retry cost what a page costs."""
+    budget[0] += 1
+    if budget[0] > 50:
+        raise RuntimeError("catalogue paging exceeded 50 HTTP requests, retries included")
+    if not within_service(url):
+        raise RuntimeError(f"refusing to fetch {url}: outside {FHIR_ROOT}")
+    with OPENER.open(url, timeout=timeout) as r:
+        body, final = r.read(), r.geturl()
+    if not within_service(final):
+        raise RuntimeError(f"body came from {final}, outside {FHIR_ROOT}")
+    return body
+
+def next_link(doc):
+    """The one `next` URL, or None. Two of them is undecidable; a url that is missing, not a
+    string, or blank is a malformed Bundle, not the end of the results."""
+    nxt = [l for l in (doc.get("link") or []) if l.get("relation") == "next"]
+    if not nxt:
+        return None
+    if len(nxt) > 1:
+        raise RuntimeError(f"Bundle carries {len(nxt)} `next` links; which one continues the "
+                           f"walk is not decidable")
+    u = nxt[0].get("url")
+    if not isinstance(u, str) or blank(u):
+        raise RuntimeError(f"`next` carries {u!r} as its url, which is not a URL")
+    return u.strip()
+
 
 def fhir_studies(phs_ids):
     """Batch-read catalogue records. 100 accessions per call keeps the URL sane."""
@@ -1049,7 +1404,7 @@ def fhir_studies(phs_ids):
     out = {}
     for i in range(0, len(phs_ids), 100):
         url = FHIR + "?_count=100&_id=" + ",".join(phs_ids[i:i + 100])
-        entries, page_ids, seen, total, fetched = [], set(), set(), None, 0
+        entries, by_id, seen, total, budget = [], {}, set(), None, [0]
         # `total` counts matches across ALL pages. Stop at the first page and the studies on
         # later ones come back as "asked for, absent from the Bundle" — a statement about
         # dbGaP's catalogue manufactured out of normal paging. `_count=100` with 200
@@ -1058,14 +1413,11 @@ def fhir_studies(phs_ids):
             if url in seen:
                 raise RuntimeError(f"catalogue `next` link repeats: {url}")
             seen.add(url)
-            fetched += 1
-            if fetched > 50:
-                raise RuntimeError("catalogue paging did not finish within 50 requests")
             for attempt in range(5):
                 try:
                     # The server declares charset=iso-8859-1 and means it. .decode("utf-8")
                     # raises UnicodeDecodeError on any study carrying a Latin-1 byte.
-                    body = urllib.request.urlopen(url, timeout=180).read().decode("iso-8859-1")
+                    body = catalogue_get(url, budget, timeout=180).decode("iso-8859-1")
                     break
                 except urllib.error.HTTPError as e:
                     if e.code != 429:      # 3 requests/second, unkeyed. 429 is a retry.
@@ -1086,23 +1438,27 @@ def fhir_studies(phs_ids):
                 raise RuntimeError(f"catalogue changed total from {total} to {t} "
                                    f"between pages; the walk cannot be reconciled")
             for e in doc.get("entry") or []:
-                rid = (e.get("resource") or {}).get("id")
-                if rid in page_ids:
-                    raise RuntimeError(f"{rid}: the catalogue returned two records for "
-                                       f"one accession; which of them is current cannot "
-                                       f"be decided from the Bundle")
-                page_ids.add(rid)
+                r = e.get("resource") or {}
+                if r.get("resourceType") != "ResearchStudy":
+                    raise RuntimeError(f"Bundle carries a {r.get('resourceType')!r} "
+                                       f"entry; this reader interprets ResearchStudy "
+                                       f"and nothing else")
+                rid = r.get("id")
+                if rid in by_id:
+                    # FHIR paging may repeat an entry across pages. An identical repeat is
+                    # that; a DIFFERENT record under one accession is a catalogue that
+                    # cannot say which release is current, and is refused.
+                    if by_id[rid] != r:
+                        raise RuntimeError(f"{rid}: two different records for one "
+                                           f"accession; which is current cannot be "
+                                           f"decided from the Bundle")
+                    continue
+                by_id[rid] = r
                 entries.append(e)
             if len(entries) > total:
                 raise RuntimeError(f"dbGaP FHIR declares total={total} and has returned "
                                    f"{len(entries)} entries")
-            nxt = [l for l in (doc.get("link") or []) if l.get("relation") == "next"]
-            if nxt and not nxt[0].get("url"):
-                raise RuntimeError("catalogue sent a `next` link with no url; that is a "
-                                   "malformed Bundle, not the end of the results")
-            url = nxt[0]["url"] if nxt else None
-            if url is not None and not on_service(url):
-                raise RuntimeError(f"catalogue `next` points outside {FHIR_ROOT}: {url}")
+            url = next_link(doc)
         if len(entries) != total:
             raise RuntimeError(f"dbGaP FHIR declares total={total} and delivered "
                                f"{len(entries)} entries with no further `next` link")
@@ -1219,6 +1575,19 @@ Traps in this service, confirmed 2026-08-18 unless noted:
   off the stale-tree cross-check, so a reader that stops at page one hands back exactly the
   superseded consent codes the cross-check exists to catch. Keeping each chunk at or below
   `_count` avoids paging rather than handling it, which is why the blocks here do both.
+- **Three places a server chooses what you fetch, and a check on one does not cover the
+  others.** The URL it puts in `next`; the `Location` it answers a redirect with, which
+  `urllib` and `curl -L` both follow on their own; and the URL the body finally came from,
+  which is the only one that says where the bytes are from. A permitted `next` answering
+  HTTP 302 with an off-host `Location` was fetched, and its body was read as study data, on
+  a page that checked the URL it sent. Check all three: `geturl()` in Python, and
+  `%{url_effective}` with `curl`. Compare **origins**, not strings — `HTTPS://DBGAP-API…`
+  and an explicit `:443` are the same origin, and refusing them is a false alarm on a link
+  the server may legitimately send — and normalise the path first, because
+  `/fhir/x1/../../elsewhere` compares as a string inside the service and resolves outside it.
+- **And one place it chooses what you believe you fetched.** A `searchset` Bundle whose
+  entries are `Patient` resources is well formed, and was read as study data complete with
+  accessions. A reader that interprets `ResearchStudy` should say so and refuse the rest.
 - **A `next` link is a URL the server chose, and following one is not free.** Four rules,
   each of which a fixture got past at some point while this page was being hardened. The
   link must stay on the service that was asked: a page another agent runs, which follows a
@@ -1255,25 +1624,132 @@ minutes: every run of it on 2026-12-18 took that long, and the endpoint drops so
 calls. Then instant.
 
 ```python
-import collections, csv, http.client, json, os, re, ssl, sys, time, urllib.error, urllib.request
+import collections, csv, http.client, json, os, posixpath, re, ssl, sys, time, urllib.error, urllib.parse, urllib.request
 
 OUT, INDEX = "Data/dbgap", "Data/dbgap/study_index.tsv"
 FTP = "https://ftp.ncbi.nlm.nih.gov/dbgap/studies"
 FHIR_ROOT = "https://dbgap-api.ncbi.nlm.nih.gov/fhir/x1"
 FHIR = FHIR_ROOT + "/ResearchStudy/"
-# A `next` link is a URL the SERVER chose. Following one wherever it points turns any
-# page that runs this into a request-forgery primitive, so a redirect off the service
-# is refused rather than followed. The real link is FHIR_ROOT + "?_getpages=...", which
-# shares the root but not the ResearchStudy path, so the root is what gets compared.
-on_service = lambda u: u == FHIR_ROOT or u.startswith(FHIR_ROOT + "/") \
-                      or u.startswith(FHIR_ROOT + "?")
+# Blank means nothing, or nothing that RENDERS. str.strip() drops ASCII and Unicode
+# whitespace but keeps U+200B and friends, which show as nothing and would pass as a code.
+INVISIBLE = {ord(c): None for c in "\u200b\u200c\u200d\u2060\ufeff"}
+blank = lambda v: v is None or not str(v).translate(INVISIBLE).strip()
+
+def origin(url):
+    """(scheme, host, port), case-folded, with the default port made explicit. Comparing URL
+    strings instead refuses `HTTPS://DBGAP-API...` and `...:443/...` although the origin is
+    identical, which is a false alarm on a link the server may legitimately send. A URL
+    carrying credentials is refused outright: they are no part of this service."""
+    u = urllib.parse.urlsplit(url)
+    if u.username or u.password:
+        raise RuntimeError(f"URL carries credentials: {url}")
+    scheme, host = (u.scheme or "").lower(), (u.hostname or "").lower()
+    port = u.port or {"http": 80, "https": 443}.get(scheme)
+    if not scheme or not host or port is None:
+        raise RuntimeError(f"URL has no usable origin: {url}")
+    return scheme, host, port
+
+def within_service(url, root=None):
+    """Same origin as `root`, and a path that is still under the root's once NORMALISED.
+    `/fhir/x1/../../elsewhere` compares fine as a string and resolves outside. A
+    protocol-relative `//host/path` inherits the scheme and is fine when the host matches."""
+    root = FHIR_ROOT if root is None else root
+    if url.startswith("//"):
+        url = urllib.parse.urlsplit(root).scheme + ":" + url
+    if origin(url) != origin(root):
+        return False
+    base = posixpath.normpath(urllib.parse.urlsplit(root).path or "/")
+    got = posixpath.normpath(urllib.parse.urlsplit(url).path or "/")
+    return got == base or got.startswith(base.rstrip("/") + "/")
+
+class OnService(urllib.request.HTTPRedirectHandler):
+    """urllib follows 301/302/303/307 on its own, so checking the URL you SEND does not
+    constrain the URL you END UP AT: a permitted `next` answering 302 with an off-host
+    Location was fetched anyway, and its body came back as study data."""
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        if not within_service(newurl):
+            raise RuntimeError(f"redirect leaves {FHIR_ROOT}: {newurl}")
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+OPENER = urllib.request.build_opener(OnService)
+
+def catalogue_get(url, budget, timeout=240):
+    """The one door to the catalogue. A server gets three chances to choose what you fetch —
+    the URL it puts in `next`, the Location it answers with, and the URL the body actually
+    came from — so all three are checked. The request budget is charged here, which is what
+    makes a retry cost what a page costs."""
+    budget[0] += 1
+    if budget[0] > 50:
+        raise RuntimeError("catalogue paging exceeded 50 HTTP requests, retries included")
+    if not within_service(url):
+        raise RuntimeError(f"refusing to fetch {url}: outside {FHIR_ROOT}")
+    with OPENER.open(url, timeout=timeout) as r:
+        body, final = r.read(), r.geturl()
+    if not within_service(final):
+        raise RuntimeError(f"body came from {final}, outside {FHIR_ROOT}")
+    return body
+
+def next_link(doc):
+    """The one `next` URL, or None. Two of them is undecidable; a url that is missing, not a
+    string, or blank is a malformed Bundle, not the end of the results."""
+    nxt = [l for l in (doc.get("link") or []) if l.get("relation") == "next"]
+    if not nxt:
+        return None
+    if len(nxt) > 1:
+        raise RuntimeError(f"Bundle carries {len(nxt)} `next` links; which one continues the "
+                           f"walk is not decidable")
+    u = nxt[0].get("url")
+    if not isinstance(u, str) or blank(u):
+        raise RuntimeError(f"`next` carries {u!r} as its url, which is not a URL")
+    return u.strip()
 os.makedirs(OUT, exist_ok=True)
 
-# None, "" and "   " are all absence. Checking only the first two is how a blank code
-# reaches a consent column looking like a code.
-blank = lambda v: v is None or not str(v).strip()
 
-def batch(url):
+FTP_HOST = "ftp.ncbi.nlm.nih.gov"
+# `href`, not `data-href`: `[^>]*?href` matches the tail of any attribute ending in href,
+# which is how a data-href came to be read as a link.
+HREF = re.compile(r"""<a\s[^>]*?(?<![-\w])href\s*=\s*["']([^"']*)["']""", re.I)
+PARENT_ANCHOR = re.compile(r"""<a\s[^>]*?(?<![-\w])href\s*=\s*["']([^"']*)["'][^>]*>"""
+                           r"\s*Parent\s+Directory\s*</a>", re.I)
+
+def strip_markup(html):
+    """Comments, scripts AND CDATA out before anything is matched. Each of the three carries
+    text that is not markup, and each was used to smuggle the expected anchor or a study
+    link past a substring test."""
+    html = re.sub(r"<!--.*?-->", "", html, flags=re.S)
+    html = re.sub(r"<!\[CDATA\[.*?\]\]>", "", html, flags=re.S)
+    return re.sub(r"<script\b.*?</script\s*>", "", html, flags=re.S | re.I)
+
+def anchor_path(href):
+    """The path an href points at, or None when it points at another host. A same-host
+    protocol-relative `//host/path` inherits the scheme and is a real link; refusing it
+    along with a foreign one is a false alarm."""
+    if href.startswith("//"):
+        href = "https:" + href
+    u = urllib.parse.urlsplit(href)
+    if u.netloc and (u.hostname or "").lower() != FTP_HOST:
+        return None
+    return u.path
+
+def names_in(html):
+    """The hrefs that name something IN this directory. Apache writes bare file names, so an
+    href with a slash or a scheme points elsewhere and is not this directory's contents —
+    counting those lets a body claim to be this index while listing a sibling's files."""
+    return [h for h in HREF.findall(html) if "/" not in h and ":" not in h]
+
+def identify(html, path):
+    """Prove the body IS the index of `path`, or raise. The parent anchor is PARSED, because
+    `<A HREF='...' class=x>` is valid markup and refusing it is a false alarm; and the body
+    must NAME this path, because every sibling of a directory shares its parent anchor."""
+    if not any(anchor_path(h) == path.rsplit("/", 1)[0] + "/" for h in PARENT_ANCHOR.findall(html)):
+        raise RuntimeError(f"{path}/: HTTP 200, but no Parent Directory anchor pointing at "
+                           f"this path's parent — an error page must not be read as an "
+                           f"empty directory")
+    if not re.search(r"<title>\s*Index of " + re.escape(path) + r"\s*</title>", html, re.I):
+        raise RuntimeError(f"{path}/: HTTP 200 and an index of some other directory — the "
+                           f"body does not name {path}")
+
+def batch(url, budget):
     """One batched catalogue call, retried on a TRANSPORT failure and nothing else.
 
     This is 35 calls of 2-3 MB each, and the endpoint drops some of them: three separate
@@ -1284,7 +1760,7 @@ def batch(url):
     """
     for attempt in range(5):
         try:
-            return urllib.request.urlopen(url, timeout=240).read().decode("iso-8859-1")
+            return catalogue_get(url, budget).decode("iso-8859-1")
         except urllib.error.HTTPError as e:
             if e.code != 429:
                 raise
@@ -1294,7 +1770,9 @@ def batch(url):
             # transient on this endpoint. A TLS failure arrives the same way and is NOT
             # transient — ssl.SSLError subclasses OSError, so a certificate that does not
             # verify would otherwise be retried five times and the real problem hidden.
-            if isinstance(e.reason, ssl.SSLError) or not isinstance(e.reason, OSError):
+            if isinstance(e.reason, ssl.SSLError) or not isinstance(
+                    e.reason, (OSError, http.client.RemoteDisconnected,
+                               http.client.IncompleteRead)):
                 raise
         # Named rather than catching OSError or HTTPException whole: http.client.InvalidURL
         # is an HTTPException, and a malformed URL will never succeed on a retry.
@@ -1306,14 +1784,13 @@ def batch(url):
 
 def build():
     html = urllib.request.urlopen(f"{FTP}/", timeout=180).read().decode("utf-8", "replace")
-    # Comments AND scripts out first: a `phs` link inside either satisfies the regex while
-    # being no link at all. Then identify the directory, the same way as every other listing.
-    html = re.sub(r"<!--.*?-->", "", html, flags=re.S)
-    html = re.sub(r"<script\b.*?</script\s*>", "", html, flags=re.S | re.I)
-    if not re.search(r"<title>\s*Index of /dbgap/studies\s*</title>", html, re.I):
-        raise RuntimeError("/dbgap/studies/: HTTP 200 and an index of some other directory")
+    # Through the SAME cleaner as every other listing — comments, scripts and CDATA — so a
+    # `phs` link that lives in only one of the three cannot satisfy the regex. A separate
+    # copy of this cleaning is how CDATA came to be stripped everywhere but here.
+    html = strip_markup(html)
+    identify(html, "/dbgap/studies")
     # At /dbgap/studies/ the hrefs carry NO trailing slash; inside a study they DO.
-    ids = sorted(set(re.findall(r'href="(phs\d{6})"', html)))
+    ids = sorted(n for n in set(names_in(html)) if re.fullmatch(r"phs\d{6}", n))
     # Parse for the thing actually needed and refuse when it is not there. A title test
     # passes on a maintenance page that carries the title and no study links, and the run
     # then writes a header-only TSV and announces it as the catalogue. The root of this tree
@@ -1324,7 +1801,7 @@ def build():
     rows, absent = [], []
     for i in range(0, len(ids), 100):
         chunk = ids[i:i + 100]
-        got, page_ids, seen, total, fetched = [], set(), set(), None, 0
+        got, by_id, seen, total, budget = [], {}, set(), None, [0]
         url = FHIR + "?_count=100&_id=" + ",".join(chunk)
         # Validate the Bundle and follow `next` before counting what is in it. A body that
         # is not a Bundle yields no entries and a first page yields some of them; either way
@@ -1334,10 +1811,7 @@ def build():
             if url in seen:
                 raise RuntimeError(f"catalogue `next` link repeats: {url}")
             seen.add(url)
-            fetched += 1
-            if fetched > 50:
-                raise RuntimeError("catalogue paging did not finish within 50 requests")
-            doc = json.loads(batch(url))
+            doc = json.loads(batch(url, budget))
             if doc.get("resourceType") != "Bundle" or doc.get("type") != "searchset":
                 raise RuntimeError(f"dbGaP FHIR returned resourceType="
                                    f"{doc.get('resourceType')!r}, not a searchset Bundle")
@@ -1350,23 +1824,27 @@ def build():
                 raise RuntimeError(f"catalogue changed total from {total} to {t} "
                                    f"between pages; the walk cannot be reconciled")
             for e in doc.get("entry") or []:
-                rid = (e.get("resource") or {}).get("id")
-                if rid in page_ids:
-                    raise RuntimeError(f"{rid}: the catalogue returned two records for "
-                                       f"one accession; which of them is current cannot "
-                                       f"be decided from the Bundle")
-                page_ids.add(rid)
+                r = e.get("resource") or {}
+                if r.get("resourceType") != "ResearchStudy":
+                    raise RuntimeError(f"Bundle carries a {r.get('resourceType')!r} "
+                                       f"entry; this reader interprets ResearchStudy "
+                                       f"and nothing else")
+                rid = r.get("id")
+                if rid in by_id:
+                    # FHIR paging may repeat an entry across pages. An identical repeat is
+                    # that; a DIFFERENT record under one accession is a catalogue that
+                    # cannot say which release is current, and is refused.
+                    if by_id[rid] != r:
+                        raise RuntimeError(f"{rid}: two different records for one "
+                                           f"accession; which is current cannot be "
+                                           f"decided from the Bundle")
+                    continue
+                by_id[rid] = r
                 got.append(e)
             if len(got) > total:
                 raise RuntimeError(f"dbGaP FHIR declares total={total} and has returned "
                                    f"{len(got)} entries")
-            nxt = [l for l in (doc.get("link") or []) if l.get("relation") == "next"]
-            if nxt and not nxt[0].get("url"):
-                raise RuntimeError("catalogue sent a `next` link with no url; that is a "
-                                   "malformed Bundle, not the end of the results")
-            url = nxt[0]["url"] if nxt else None
-            if url is not None and not on_service(url):
-                raise RuntimeError(f"catalogue `next` points outside {FHIR_ROOT}: {url}")
+            url = next_link(doc)
         if len(got) != total:
             raise RuntimeError(f"dbGaP FHIR declares total={total} and delivered {len(got)} "
                                f"entries with no further `next` link")
@@ -1383,7 +1861,12 @@ def build():
                     if "extension" in n:
                         walk(n["extension"])
                     elif t.endswith("StudyConsents-StudyConsent"):
-                        codes.append(n["valueCoding"]["display"])
+                        code = n["valueCoding"]["display"]
+                        if blank(code):
+                            raise RuntimeError(f"{r['id']}: a consent code that renders as "
+                                               f"nothing ({code!r}) must not be written into "
+                                               f"a consent column as though it were one")
+                        codes.append(code)
                     elif t == "ResearchStudy-Content-NumSubjects":
                         subj = n["valueCount"]["value"] or ""
                     elif t == "ResearchStudy-ReleaseDate":
@@ -1508,7 +1991,7 @@ below requests a controlled file, and nothing below can.
 Give it a shortlist from the search above.
 
 ```python
-import csv, datetime, json, os, re, time, urllib.error, urllib.request
+import csv, datetime, json, os, posixpath, re, time, urllib.error, urllib.parse, urllib.request
 import xml.etree.ElementTree as ET
 
 PHS = ["phs000215", "phs000313", "phs000338", "phs000853",
@@ -1517,32 +2000,124 @@ OUT = "Data/dbgap"
 FTP = "https://ftp.ncbi.nlm.nih.gov/dbgap/studies"
 FHIR_ROOT = "https://dbgap-api.ncbi.nlm.nih.gov/fhir/x1"
 FHIR = FHIR_ROOT + "/ResearchStudy/"
-# A `next` link is a URL the SERVER chose. Following one wherever it points turns any
-# page that runs this into a request-forgery primitive, so a redirect off the service
-# is refused rather than followed. The real link is FHIR_ROOT + "?_getpages=...", which
-# shares the root but not the ResearchStudy path, so the root is what gets compared.
-on_service = lambda u: u == FHIR_ROOT or u.startswith(FHIR_ROOT + "/") \
-                      or u.startswith(FHIR_ROOT + "?")
+# Blank means nothing, or nothing that RENDERS. str.strip() drops ASCII and Unicode
+# whitespace but keeps U+200B and friends, which show as nothing and would pass as a code.
+INVISIBLE = {ord(c): None for c in "\u200b\u200c\u200d\u2060\ufeff"}
+blank = lambda v: v is None or not str(v).translate(INVISIBLE).strip()
+
+def origin(url):
+    """(scheme, host, port), case-folded, with the default port made explicit. Comparing URL
+    strings instead refuses `HTTPS://DBGAP-API...` and `...:443/...` although the origin is
+    identical, which is a false alarm on a link the server may legitimately send. A URL
+    carrying credentials is refused outright: they are no part of this service."""
+    u = urllib.parse.urlsplit(url)
+    if u.username or u.password:
+        raise RuntimeError(f"URL carries credentials: {url}")
+    scheme, host = (u.scheme or "").lower(), (u.hostname or "").lower()
+    port = u.port or {"http": 80, "https": 443}.get(scheme)
+    if not scheme or not host or port is None:
+        raise RuntimeError(f"URL has no usable origin: {url}")
+    return scheme, host, port
+
+def within_service(url, root=None):
+    """Same origin as `root`, and a path that is still under the root's once NORMALISED.
+    `/fhir/x1/../../elsewhere` compares fine as a string and resolves outside. A
+    protocol-relative `//host/path` inherits the scheme and is fine when the host matches."""
+    root = FHIR_ROOT if root is None else root
+    if url.startswith("//"):
+        url = urllib.parse.urlsplit(root).scheme + ":" + url
+    if origin(url) != origin(root):
+        return False
+    base = posixpath.normpath(urllib.parse.urlsplit(root).path or "/")
+    got = posixpath.normpath(urllib.parse.urlsplit(url).path or "/")
+    return got == base or got.startswith(base.rstrip("/") + "/")
+
+class OnService(urllib.request.HTTPRedirectHandler):
+    """urllib follows 301/302/303/307 on its own, so checking the URL you SEND does not
+    constrain the URL you END UP AT: a permitted `next` answering 302 with an off-host
+    Location was fetched anyway, and its body came back as study data."""
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        if not within_service(newurl):
+            raise RuntimeError(f"redirect leaves {FHIR_ROOT}: {newurl}")
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+OPENER = urllib.request.build_opener(OnService)
+
+def catalogue_get(url, budget, timeout=240):
+    """The one door to the catalogue. A server gets three chances to choose what you fetch —
+    the URL it puts in `next`, the Location it answers with, and the URL the body actually
+    came from — so all three are checked. The request budget is charged here, which is what
+    makes a retry cost what a page costs."""
+    budget[0] += 1
+    if budget[0] > 50:
+        raise RuntimeError("catalogue paging exceeded 50 HTTP requests, retries included")
+    if not within_service(url):
+        raise RuntimeError(f"refusing to fetch {url}: outside {FHIR_ROOT}")
+    with OPENER.open(url, timeout=timeout) as r:
+        body, final = r.read(), r.geturl()
+    if not within_service(final):
+        raise RuntimeError(f"body came from {final}, outside {FHIR_ROOT}")
+    return body
+
+def next_link(doc):
+    """The one `next` URL, or None. Two of them is undecidable; a url that is missing, not a
+    string, or blank is a malformed Bundle, not the end of the results."""
+    nxt = [l for l in (doc.get("link") or []) if l.get("relation") == "next"]
+    if not nxt:
+        return None
+    if len(nxt) > 1:
+        raise RuntimeError(f"Bundle carries {len(nxt)} `next` links; which one continues the "
+                           f"walk is not decidable")
+    u = nxt[0].get("url")
+    if not isinstance(u, str) or blank(u):
+        raise RuntimeError(f"`next` carries {u!r} as its url, which is not a URL")
+    return u.strip()
 vnum = lambda acc: tuple(int(n) for n in re.search(r"\.v(\d+)\.p(\d+)", acc).groups())
 os.makedirs(f"{OUT}/xml", exist_ok=True)
 
-PARENT_ANCHOR = re.compile(r"<a\s[^>]*?href\s*=\s*[\"']([^\"']*)[\"'][^>]*>\s*Parent\s+"
-                           r"Directory\s*</a>", re.I)
-blank = lambda v: v is None or not str(v).strip()
+FTP_HOST = "ftp.ncbi.nlm.nih.gov"
+# `href`, not `data-href`: `[^>]*?href` matches the tail of any attribute ending in href,
+# which is how a data-href came to be read as a link.
+HREF = re.compile(r"""<a\s[^>]*?(?<![-\w])href\s*=\s*["']([^"']*)["']""", re.I)
+PARENT_ANCHOR = re.compile(r"""<a\s[^>]*?(?<![-\w])href\s*=\s*["']([^"']*)["'][^>]*>"""
+                           r"\s*Parent\s+Directory\s*</a>", re.I)
 
 def strip_markup(html):
-    """As in *The public study tree*: comments and scripts out before anything is matched."""
+    """Comments, scripts AND CDATA out before anything is matched. Each of the three carries
+    text that is not markup, and each was used to smuggle the expected anchor or a study
+    link past a substring test."""
     html = re.sub(r"<!--.*?-->", "", html, flags=re.S)
+    html = re.sub(r"<!\[CDATA\[.*?\]\]>", "", html, flags=re.S)
     return re.sub(r"<script\b.*?</script\s*>", "", html, flags=re.S | re.I)
 
+def anchor_path(href):
+    """The path an href points at, or None when it points at another host. A same-host
+    protocol-relative `//host/path` inherits the scheme and is a real link; refusing it
+    along with a foreign one is a false alarm."""
+    if href.startswith("//"):
+        href = "https:" + href
+    u = urllib.parse.urlsplit(href)
+    if u.netloc and (u.hostname or "").lower() != FTP_HOST:
+        return None
+    return u.path
+
+def names_in(html):
+    """The hrefs that name something IN this directory. Apache writes bare file names, so an
+    href with a slash or a scheme points elsewhere and is not this directory's contents —
+    counting those lets a body claim to be this index while listing a sibling's files."""
+    return [h for h in HREF.findall(html) if "/" not in h and ":" not in h]
+
 def identify(html, path):
-    """As in *The public study tree*: a PARSED Parent Directory anchor for this path's
-    parent, and a title naming this path, or a raised error."""
-    if not any(h == path.rsplit("/", 1)[0] + "/" for h in PARENT_ANCHOR.findall(html)):
+    """Prove the body IS the index of `path`, or raise. The parent anchor is PARSED, because
+    `<A HREF='...' class=x>` is valid markup and refusing it is a false alarm; and the body
+    must NAME this path, because every sibling of a directory shares its parent anchor."""
+    if not any(anchor_path(h) == path.rsplit("/", 1)[0] + "/" for h in PARENT_ANCHOR.findall(html)):
         raise RuntimeError(f"{path}/: HTTP 200, but no Parent Directory anchor pointing at "
-                           f"this path's parent")
+                           f"this path's parent — an error page must not be read as an "
+                           f"empty directory")
     if not re.search(r"<title>\s*Index of " + re.escape(path) + r"\s*</title>", html, re.I):
-        raise RuntimeError(f"{path}/: HTTP 200 and an index of some other directory")
+        raise RuntimeError(f"{path}/: HTTP 200 and an index of some other directory — the "
+                           f"body does not name {path}")
 
 def newest_metadata(phs, declared):
     """Refuses rather than returning a stale snapshot — see The public study tree.
@@ -1587,7 +2162,7 @@ def newest_metadata(phs, declared):
 
 counts, declared = {}, {}
 for i in range(0, len(PHS), 100):
-    entries, page_ids, seen, total, fetched = [], set(), set(), None, 0
+    entries, by_id, seen, total, budget = [], {}, set(), None, [0]
     url = FHIR + "?_count=100&_id=" + ",".join(PHS[i:i + 100])
     # Validate the Bundle and follow `next` before trusting it. Without this a server error
     # empties `declared` and a truthful first page thins it, every study not seen reads as
@@ -1598,10 +2173,7 @@ for i in range(0, len(PHS), 100):
         if url in seen:
             raise RuntimeError(f"catalogue `next` link repeats: {url}")
         seen.add(url)
-        fetched += 1
-        if fetched > 50:
-            raise RuntimeError("catalogue paging did not finish within 50 requests")
-        doc = json.loads(urllib.request.urlopen(url, timeout=240).read().decode("iso-8859-1"))
+        doc = json.loads(catalogue_get(url, budget).decode("iso-8859-1"))
         if doc.get("resourceType") != "Bundle" or doc.get("type") != "searchset":
             raise RuntimeError(f"dbGaP FHIR returned resourceType={doc.get('resourceType')!r}, "
                                f"not a searchset Bundle")
@@ -1614,23 +2186,27 @@ for i in range(0, len(PHS), 100):
             raise RuntimeError(f"catalogue changed total from {total} to {t} "
                                f"between pages; the walk cannot be reconciled")
         for e in doc.get("entry") or []:
-            rid = (e.get("resource") or {}).get("id")
-            if rid in page_ids:
-                raise RuntimeError(f"{rid}: the catalogue returned two records for "
-                                   f"one accession; which of them is current cannot "
-                                   f"be decided from the Bundle")
-            page_ids.add(rid)
+            r = e.get("resource") or {}
+            if r.get("resourceType") != "ResearchStudy":
+                raise RuntimeError(f"Bundle carries a {r.get('resourceType')!r} "
+                                   f"entry; this reader interprets ResearchStudy "
+                                   f"and nothing else")
+            rid = r.get("id")
+            if rid in by_id:
+                # FHIR paging may repeat an entry across pages. An identical repeat is
+                # that; a DIFFERENT record under one accession is a catalogue that
+                # cannot say which release is current, and is refused.
+                if by_id[rid] != r:
+                    raise RuntimeError(f"{rid}: two different records for one "
+                                       f"accession; which is current cannot be "
+                                       f"decided from the Bundle")
+                continue
+            by_id[rid] = r
             entries.append(e)
         if len(entries) > total:
             raise RuntimeError(f"dbGaP FHIR declares total={total} and has returned "
                                f"{len(entries)} entries")
-        nxt = [l for l in (doc.get("link") or []) if l.get("relation") == "next"]
-        if nxt and not nxt[0].get("url"):
-            raise RuntimeError("catalogue sent a `next` link with no url; that is a "
-                               "malformed Bundle, not the end of the results")
-        url = nxt[0]["url"] if nxt else None
-        if url is not None and not on_service(url):
-            raise RuntimeError(f"catalogue `next` points outside {FHIR_ROOT}: {url}")
+        url = next_link(doc)
     if len(entries) != total:
         raise RuntimeError(f"dbGaP FHIR declares total={total} and delivered {len(entries)} "
                            f"entries with no further `next` link")
@@ -1678,7 +2254,8 @@ for phs in PHS:
               for c in cfg.findall("./ConsentGroups/ConsentGroup")}
     for ps in (aa.findall("./ConsentGroups/ParticipantSet") if aa is not None else []):
         g = groups.setdefault(ps.get("groupNum-REF"), [None, None])
-        g[0] = g[0] or ps.findtext("ConsentAbbrev")
+        # blank, not falsy: "   " would otherwise block the real code in AuthorizedAccess
+        g[0] = g[0] if not blank(g[0]) else ps.findtext("ConsentAbbrev")
         g[1] = re.sub(r"\s+", " ", (ps.findtext("UseLimitation") or "").strip()) or None
     ordered = [groups[k] for k in sorted(groups, key=int)]
     n = counts.get(phs, {})
@@ -1872,13 +2449,26 @@ for ACC in phs000215.v2.p1 phs004771.v1.p1; do
   # Assign from a command substitution, not a process substitution: `read … < <(curl …)`
   # discards curl's exit status, so a transfer that died part-way (exit 18, a truncated
   # body) still delivered "200 text/html" and was read as a study with no DUC.
-  if ! META=$(curl -sSL -o "$OUT" -w '%{http_code} %{content_type}\n' \
+  #
+  # `-L` follows redirects, which means the server chooses where this request ends up. Three
+  # constraints, the same ones the Python blocks apply to a `next` link: only https, a bounded
+  # number of hops, and — the one that actually settles it — %{url_effective}, the URL the
+  # body CAME FROM, checked against the host we meant to ask. Checking the URL you send says
+  # nothing about the URL you reach.
+  if ! META=$(curl -sSL --proto '=https' --max-redirs 3 --max-time 180 -o "$OUT" \
+      -w '%{http_code} %{content_type} %{url_effective}\n' \
       "https://dbgap.ncbi.nlm.nih.gov/aa/wga.cgi?page=DUC&view_pdf&stacc=$ACC"); then
     rm -f "$OUT"
     echo "$ACC  REQUEST FAILED: curl could not complete the transfer" >&2
     exit 1
   fi
-  read -r CODE TYPE <<<"$META"
+  read -r CODE TYPE FINAL <<<"$META"
+  case "$FINAL" in
+    https://dbgap.ncbi.nlm.nih.gov/*) ;;
+    *) rm -f "$OUT"
+       echo "$ACC  REQUEST FAILED: the body came from $FINAL, not dbgap.ncbi.nlm.nih.gov" >&2
+       exit 1 ;;
+  esac
   if [ "$CODE" != 200 ]; then
     rm -f "$OUT"
     echo "$ACC  REQUEST FAILED: HTTP $CODE $TYPE — this says nothing about whether a DUC exists" >&2
@@ -1907,8 +2497,11 @@ done
 # so confirm the body really is the directory index for this path before reading it.
 ACC=phs000215.v2.p1
 DIR="/dbgap/studies/${ACC%%.*}/$ACC/manifest"
-IDX=$(curl -sS --fail "https://ftp.ncbi.nlm.nih.gov$DIR/")
+# --max-time, like every `timeout=` in the Python blocks: without it a stalled connection
+# hangs this block for as long as the other end keeps the socket open, with no output.
+IDX=$(curl -sS --fail --max-time 120 "https://ftp.ncbi.nlm.nih.gov$DIR/")
 grep -q "<title>Index of $DIR</title>" <<<"$IDX" \
+  && grep -qF "\"$(dirname "$DIR")/\">Parent Directory</a>" <<<"$IDX" \
   || { echo "REQUEST FAILED: $DIR/ answered but is not a directory index for that path" >&2; exit 1; }
 PDFS=$(grep -o 'href="[^"]*\.pdf"' <<<"$IDX" | cut -d'"' -f2 || true)
 if [ -n "$PDFS" ]; then printf '%s\n' "$PDFS"; else echo "$ACC  manifest/ holds no PDF"; fi
@@ -1980,38 +2573,130 @@ like an answer: `phs000401` and `phs000313` on the same tree, and one call again
 catalogue API. Last confirmed reachable 2026-12-18.
 
 ```python
-import json, re, urllib.request, xml.etree.ElementTree as ET
+import json, posixpath, re, urllib.parse, urllib.request, xml.etree.ElementTree as ET
 
 PHS = "phs000215"          # InCHIANTI + BLSA biomarker GWAS
 FTP = "https://ftp.ncbi.nlm.nih.gov/dbgap/studies"
 FHIR_ROOT = "https://dbgap-api.ncbi.nlm.nih.gov/fhir/x1"
 FHIR = FHIR_ROOT + "/ResearchStudy/"
-# A `next` link is a URL the SERVER chose. Following one wherever it points turns any
-# page that runs this into a request-forgery primitive, so a redirect off the service
-# is refused rather than followed. The real link is FHIR_ROOT + "?_getpages=...", which
-# shares the root but not the ResearchStudy path, so the root is what gets compared.
-on_service = lambda u: u == FHIR_ROOT or u.startswith(FHIR_ROOT + "/") \
-                      or u.startswith(FHIR_ROOT + "?")
+# Blank means nothing, or nothing that RENDERS. str.strip() drops ASCII and Unicode
+# whitespace but keeps U+200B and friends, which show as nothing and would pass as a code.
+INVISIBLE = {ord(c): None for c in "\u200b\u200c\u200d\u2060\ufeff"}
+blank = lambda v: v is None or not str(v).translate(INVISIBLE).strip()
+
+def origin(url):
+    """(scheme, host, port), case-folded, with the default port made explicit. Comparing URL
+    strings instead refuses `HTTPS://DBGAP-API...` and `...:443/...` although the origin is
+    identical, which is a false alarm on a link the server may legitimately send. A URL
+    carrying credentials is refused outright: they are no part of this service."""
+    u = urllib.parse.urlsplit(url)
+    if u.username or u.password:
+        raise RuntimeError(f"URL carries credentials: {url}")
+    scheme, host = (u.scheme or "").lower(), (u.hostname or "").lower()
+    port = u.port or {"http": 80, "https": 443}.get(scheme)
+    if not scheme or not host or port is None:
+        raise RuntimeError(f"URL has no usable origin: {url}")
+    return scheme, host, port
+
+def within_service(url, root=None):
+    """Same origin as `root`, and a path that is still under the root's once NORMALISED.
+    `/fhir/x1/../../elsewhere` compares fine as a string and resolves outside. A
+    protocol-relative `//host/path` inherits the scheme and is fine when the host matches."""
+    root = FHIR_ROOT if root is None else root
+    if url.startswith("//"):
+        url = urllib.parse.urlsplit(root).scheme + ":" + url
+    if origin(url) != origin(root):
+        return False
+    base = posixpath.normpath(urllib.parse.urlsplit(root).path or "/")
+    got = posixpath.normpath(urllib.parse.urlsplit(url).path or "/")
+    return got == base or got.startswith(base.rstrip("/") + "/")
+
+class OnService(urllib.request.HTTPRedirectHandler):
+    """urllib follows 301/302/303/307 on its own, so checking the URL you SEND does not
+    constrain the URL you END UP AT: a permitted `next` answering 302 with an off-host
+    Location was fetched anyway, and its body came back as study data."""
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        if not within_service(newurl):
+            raise RuntimeError(f"redirect leaves {FHIR_ROOT}: {newurl}")
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+OPENER = urllib.request.build_opener(OnService)
+
+def catalogue_get(url, budget, timeout=240):
+    """The one door to the catalogue. A server gets three chances to choose what you fetch —
+    the URL it puts in `next`, the Location it answers with, and the URL the body actually
+    came from — so all three are checked. The request budget is charged here, which is what
+    makes a retry cost what a page costs."""
+    budget[0] += 1
+    if budget[0] > 50:
+        raise RuntimeError("catalogue paging exceeded 50 HTTP requests, retries included")
+    if not within_service(url):
+        raise RuntimeError(f"refusing to fetch {url}: outside {FHIR_ROOT}")
+    with OPENER.open(url, timeout=timeout) as r:
+        body, final = r.read(), r.geturl()
+    if not within_service(final):
+        raise RuntimeError(f"body came from {final}, outside {FHIR_ROOT}")
+    return body
+
+def next_link(doc):
+    """The one `next` URL, or None. Two of them is undecidable; a url that is missing, not a
+    string, or blank is a malformed Bundle, not the end of the results."""
+    nxt = [l for l in (doc.get("link") or []) if l.get("relation") == "next"]
+    if not nxt:
+        return None
+    if len(nxt) > 1:
+        raise RuntimeError(f"Bundle carries {len(nxt)} `next` links; which one continues the "
+                           f"walk is not decidable")
+    u = nxt[0].get("url")
+    if not isinstance(u, str) or blank(u):
+        raise RuntimeError(f"`next` carries {u!r} as its url, which is not a URL")
+    return u.strip()
 read = lambda url, t=180: urllib.request.urlopen(url, timeout=t).read()
 vnum = lambda acc: tuple(int(n) for n in re.search(r"\.v(\d+)\.p(\d+)", acc).groups())
 
-PARENT_ANCHOR = re.compile(r"<a\s[^>]*?href\s*=\s*[\"']([^\"']*)[\"'][^>]*>\s*Parent\s+"
-                           r"Directory\s*</a>", re.I)
-blank = lambda v: v is None or not str(v).strip()
+FTP_HOST = "ftp.ncbi.nlm.nih.gov"
+# `href`, not `data-href`: `[^>]*?href` matches the tail of any attribute ending in href,
+# which is how a data-href came to be read as a link.
+HREF = re.compile(r"""<a\s[^>]*?(?<![-\w])href\s*=\s*["']([^"']*)["']""", re.I)
+PARENT_ANCHOR = re.compile(r"""<a\s[^>]*?(?<![-\w])href\s*=\s*["']([^"']*)["'][^>]*>"""
+                           r"\s*Parent\s+Directory\s*</a>", re.I)
 
 def strip_markup(html):
-    """As in *The public study tree*: comments and scripts out before anything is matched."""
+    """Comments, scripts AND CDATA out before anything is matched. Each of the three carries
+    text that is not markup, and each was used to smuggle the expected anchor or a study
+    link past a substring test."""
     html = re.sub(r"<!--.*?-->", "", html, flags=re.S)
+    html = re.sub(r"<!\[CDATA\[.*?\]\]>", "", html, flags=re.S)
     return re.sub(r"<script\b.*?</script\s*>", "", html, flags=re.S | re.I)
 
+def anchor_path(href):
+    """The path an href points at, or None when it points at another host. A same-host
+    protocol-relative `//host/path` inherits the scheme and is a real link; refusing it
+    along with a foreign one is a false alarm."""
+    if href.startswith("//"):
+        href = "https:" + href
+    u = urllib.parse.urlsplit(href)
+    if u.netloc and (u.hostname or "").lower() != FTP_HOST:
+        return None
+    return u.path
+
+def names_in(html):
+    """The hrefs that name something IN this directory. Apache writes bare file names, so an
+    href with a slash or a scheme points elsewhere and is not this directory's contents —
+    counting those lets a body claim to be this index while listing a sibling's files."""
+    return [h for h in HREF.findall(html) if "/" not in h and ":" not in h]
+
 def identify(html, path):
-    """As in *The public study tree*: a PARSED Parent Directory anchor for this path's
-    parent, and a title naming this path, or a raised error."""
-    if not any(h == path.rsplit("/", 1)[0] + "/" for h in PARENT_ANCHOR.findall(html)):
+    """Prove the body IS the index of `path`, or raise. The parent anchor is PARSED, because
+    `<A HREF='...' class=x>` is valid markup and refusing it is a false alarm; and the body
+    must NAME this path, because every sibling of a directory shares its parent anchor."""
+    if not any(anchor_path(h) == path.rsplit("/", 1)[0] + "/" for h in PARENT_ANCHOR.findall(html)):
         raise RuntimeError(f"{path}/: HTTP 200, but no Parent Directory anchor pointing at "
-                           f"this path's parent")
+                           f"this path's parent — an error page must not be read as an "
+                           f"empty directory")
     if not re.search(r"<title>\s*Index of " + re.escape(path) + r"\s*</title>", html, re.I):
-        raise RuntimeError(f"{path}/: HTTP 200 and an index of some other directory")
+        raise RuntimeError(f"{path}/: HTTP 200 and an index of some other directory — the "
+                           f"body does not name {path}")
 
 def listing(path, t=60):
     """The Apache index for exactly `path`, comments removed, or a raised error. Every check
@@ -2039,15 +2724,12 @@ def bundle(url):
     and stopping there turns the study on page two into one with no catalogue record. The
     API declares charset=iso-8859-1 and means it; .decode('utf-8') raises on any study
     carrying a Latin-1 byte. `total: false` is rejected too — in Python `bool` is an `int`."""
-    entries, page_ids, seen, total, fetched = [], set(), set(), None, 0
+    entries, by_id, seen, total, budget = [], {}, set(), None, [0]
     while url:
         if url in seen:
             raise RuntimeError(f"catalogue `next` link repeats: {url}")
         seen.add(url)
-        fetched += 1
-        if fetched > 50:
-            raise RuntimeError("catalogue paging did not finish within 50 requests")
-        doc = json.loads(read(url, 240).decode("iso-8859-1"))
+        doc = json.loads(catalogue_get(url, budget).decode("iso-8859-1"))
         if doc.get("resourceType") != "Bundle" or doc.get("type") != "searchset":
             raise RuntimeError(f"catalogue returned resourceType={doc.get('resourceType')!r} "
                                f"type={doc.get('type')!r}, not a searchset Bundle")
@@ -2060,22 +2742,26 @@ def bundle(url):
             raise RuntimeError(f"catalogue changed total from {total} to {t} "
                                f"between pages; the walk cannot be reconciled")
         for e in doc.get("entry") or []:
-            rid = (e.get("resource") or {}).get("id")
-            if rid in page_ids:
-                raise RuntimeError(f"{rid}: the catalogue returned two records for "
-                                   f"one accession; which of them is current cannot "
-                                   f"be decided from the Bundle")
-            page_ids.add(rid)
+            r = e.get("resource") or {}
+            if r.get("resourceType") != "ResearchStudy":
+                raise RuntimeError(f"Bundle carries a {r.get('resourceType')!r} "
+                                   f"entry; this reader interprets ResearchStudy "
+                                   f"and nothing else")
+            rid = r.get("id")
+            if rid in by_id:
+                # FHIR paging may repeat an entry across pages. An identical repeat is
+                # that; a DIFFERENT record under one accession is a catalogue that
+                # cannot say which release is current, and is refused.
+                if by_id[rid] != r:
+                    raise RuntimeError(f"{rid}: two different records for one "
+                                       f"accession; which is current cannot be "
+                                       f"decided from the Bundle")
+                continue
+            by_id[rid] = r
             entries.append(e)
         if len(entries) > total:
             raise RuntimeError(f"catalogue declares total={total} and returned {len(entries)}")
-        nxt = [l for l in (doc.get("link") or []) if l.get("relation") == "next"]
-        if nxt and not nxt[0].get("url"):
-            raise RuntimeError("catalogue sent a `next` link with no url; that is a "
-                               "malformed Bundle, not the end of the results")
-        url = nxt[0]["url"] if nxt else None
-        if url is not None and not on_service(url):
-            raise RuntimeError(f"catalogue `next` points outside {FHIR_ROOT}: {url}")
+        url = next_link(doc)
     if len(entries) != total:
         raise RuntimeError(f"catalogue declares total={total} and delivered {len(entries)} "
                            f"entries with no further `next` link")
@@ -2184,14 +2870,14 @@ ftp401 = [p.findtext("ConsentAbbrev") for p in x401.iter("ParticipantSet")]
 #     stylesheets too: they are what distinguishes a real empty directory from an HTTP 200
 #     error page, in which nothing matches either.
 pv = listing(f"/dbgap/studies/{PHS}/{ver}/pheno_variable_summaries")
-reports = re.findall(r'href="([^"]*var_report\.xml)"', pv)
-xsl = re.findall(r'href="([^"]*\.xsl)"', pv)
+reports = [f for f in names_in(pv) if f.endswith("var_report.xml")]
+xsl = [f for f in names_in(pv) if f.endswith(".xsl")]
 
 # 4d. Per-consent-group Ns do NOT sum to the subject table's whole-study row when a study
 #     has an NRUP group — NRUP subjects are in the whole-study row and get no row of
 #     their own. They sum to what dbGaP declares as the study's subject count.
 b313 = "/dbgap/studies/phs000313/phs000313.v4.p2/pheno_variable_summaries"
-r313 = re.findall(r'href="([^"]*Subject\.var_report\.xml)"', listing(b313))[0]
+r313 = [f for f in names_in(listing(b313)) if f.endswith("Subject.var_report.xml")][0]
 t313 = ET.fromstring(read(f"https://ftp.ncbi.nlm.nih.gov{b313}/{r313}"))
 first = t313.find("variable").get("var_name")
 rows313 = [v for v in t313.findall("variable") if v.get("var_name") == first]
@@ -2242,7 +2928,8 @@ assert versioned == [], ("a versioned _id is a silent miss", versioned)
 # from any non-empty one, so `set(a) != set(b)` passes on a route that published nothing —
 # and a list is truthy whatever is in it, so [None] and [""] pass a bare `if ftp401`.
 assert ftp401 and not any(map(blank, ftp401)), (
-    "the tree must publish real consent codes here; None, \"\" and \"   \" are all absence",
+    "the tree must publish real consent codes here; None, empty, whitespace and "
+    "zero-width are all absence",
     ftp401)
 assert cons401 and not any(map(blank, cons401)), (
     "the catalogue must publish real consent codes here", cons401)
