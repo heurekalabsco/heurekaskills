@@ -265,6 +265,21 @@ filenames under `pheno_variable_summaries/` tell you which. Read only the parent
 miss the children; go looking for a child on its own and, eleven times out of fourteen for
 Framingham, there is nothing there.
 
+**Two bounds on the code below, stated rather than implied.**
+
+*The guards are duplicated, and duplication is where the gaps appear.* Every block here is
+self-contained, because a block that needs another block pasted first is not runnable by copy
+and paste. The cost is seven copies of the fetch door and five of the directory helpers, and
+the cost is not theoretical: the markup cleaner was once duplicated with one copy out of step,
+so comments and scripts were stripped in six blocks and CDATA in six of those — the seventh
+let a study link inside CDATA through. If you adapt this page, put the helpers in one module
+and import it; if you change one copy here, change all of them and check the count.
+
+*The two `bash` blocks check with `grep`, which is not a parser.* They confirm a directory
+listing by its title and its `Parent Directory` anchor, and they cannot see either smuggled
+inside an HTML comment or a CDATA section the way the Python `strip_markup` does. Where that
+distinction decides something, read the listing from Python.
+
 **One thing to set before running any of the Python below.** Every block here uses
 `urllib`, which asks the resolver for an address and connects to the first one it gets. It
 has no Happy-Eyeballs fallback, so on a dual-stack host whose IPv6 route to NCBI is
@@ -280,67 +295,92 @@ last one is the dangerous one, because the tree answers confidently and is wrong
 ```python
 import json, posixpath, re, urllib.error, urllib.parse, urllib.request
 
-FTP = "https://ftp.ncbi.nlm.nih.gov/dbgap/studies"
 FHIR_ROOT = "https://dbgap-api.ncbi.nlm.nih.gov/fhir/x1"
 FHIR = FHIR_ROOT + "/ResearchStudy/"
+FTP_ROOT = "https://ftp.ncbi.nlm.nih.gov/dbgap"
+FTP = FTP_ROOT + "/studies"
 # Blank means nothing, or nothing that RENDERS. str.strip() drops ASCII and Unicode
 # whitespace but keeps U+200B and friends, which show as nothing and would pass as a code.
 INVISIBLE = {ord(c): None for c in "\u200b\u200c\u200d\u2060\ufeff"}
 blank = lambda v: v is None or not str(v).translate(INVISIBLE).strip()
 
+def absolutise(url, root):
+    """A protocol-relative `//host/path` inherits the scheme of the page that linked it. Fix
+    it up HERE, once, so the same string is what gets checked and what gets sent: validating
+    `//host/...` and then handing it to urllib raises ValueError instead of a diagnostic."""
+    return urllib.parse.urlsplit(root).scheme + ":" + url if url.startswith("//") else url
+
 def origin(url):
     """(scheme, host, port), case-folded, with the default port made explicit. Comparing URL
-    strings instead refuses `HTTPS://DBGAP-API...` and `...:443/...` although the origin is
-    identical, which is a false alarm on a link the server may legitimately send. A URL
-    carrying credentials is refused outright: they are no part of this service."""
+    strings instead refuses `HTTPS://FTP...` and `...:443/...` although the origin is
+    identical. Userinfo is refused whether or not it is empty, and so is an explicit port 0:
+    neither belongs in a URL this page sends, and both otherwise reach the transport."""
     u = urllib.parse.urlsplit(url)
-    if u.username or u.password:
-        raise RuntimeError(f"URL carries credentials: {url}")
-    scheme, host = (u.scheme or "").lower(), (u.hostname or "").lower()
-    port = u.port or {"http": 80, "https": 443}.get(scheme)
+    if "@" in u.netloc:
+        raise RuntimeError(f"URL carries userinfo: {url}")
+    try:
+        port = u.port
+    except ValueError as e:
+        raise RuntimeError(f"URL has an unusable port: {url} ({e})") from None
+    if port == 0:
+        raise RuntimeError(f"URL names port 0: {url}")
+    scheme, host = (u.scheme or "").lower(), (u.hostname or "").lower().rstrip(".")
+    port = port or {"http": 80, "https": 443}.get(scheme)
     if not scheme or not host or port is None:
         raise RuntimeError(f"URL has no usable origin: {url}")
     return scheme, host, port
 
-def within_service(url, root=None):
-    """Same origin as `root`, and a path that is still under the root's once NORMALISED.
-    `/fhir/x1/../../elsewhere` compares fine as a string and resolves outside. A
-    protocol-relative `//host/path` inherits the scheme and is fine when the host matches."""
-    root = FHIR_ROOT if root is None else root
-    if url.startswith("//"):
-        url = urllib.parse.urlsplit(root).scheme + ":" + url
+def within(url, root):
+    """Same origin as `root`, and a path still under the root's once PERCENT-DECODED and
+    then normalised. Order matters: `%2e%2e%2f` is `../` to the server and opaque to
+    normpath, so normalising first leaves the escape intact and the comparison meaningless."""
+    url = absolutise(url, root)
     if origin(url) != origin(root):
         return False
-    base = posixpath.normpath(urllib.parse.urlsplit(root).path or "/")
-    got = posixpath.normpath(urllib.parse.urlsplit(url).path or "/")
+    norm = lambda p: posixpath.normpath(urllib.parse.unquote(p or "/"))
+    base = norm(urllib.parse.urlsplit(root).path)
+    got = norm(urllib.parse.urlsplit(url).path)
     return got == base or got.startswith(base.rstrip("/") + "/")
 
-class OnService(urllib.request.HTTPRedirectHandler):
+def opener_for(root):
     """urllib follows 301/302/303/307 on its own, so checking the URL you SEND does not
-    constrain the URL you END UP AT: a permitted `next` answering 302 with an off-host
-    Location was fetched anyway, and its body came back as study data."""
-    def redirect_request(self, req, fp, code, msg, headers, newurl):
-        if not within_service(newurl):
-            raise RuntimeError(f"redirect leaves {FHIR_ROOT}: {newurl}")
-        return super().redirect_request(req, fp, code, msg, headers, newurl)
+    constrain the URL you END UP AT. Pinned per service: a FHIR request may not be redirected
+    onto the FTP tree either, and an intermediate foreign hop is refused even when the chain
+    would come back."""
+    class Pinned(urllib.request.HTTPRedirectHandler):
+        def redirect_request(self, req, fp, code, msg, headers, newurl):
+            if not within(newurl, root):
+                raise RuntimeError(f"redirect leaves {root}: {newurl}")
+            return super().redirect_request(req, fp, code, msg, headers, newurl)
+    return urllib.request.build_opener(Pinned)
 
-OPENER = urllib.request.build_opener(OnService)
+FHIR_OPENER, TREE_OPENER = opener_for(FHIR_ROOT), opener_for(FTP_ROOT)
 
-def catalogue_get(url, budget, timeout=240):
-    """The one door to the catalogue. A server gets three chances to choose what you fetch —
-    the URL it puts in `next`, the Location it answers with, and the URL the body actually
-    came from — so all three are checked. The request budget is charged here, which is what
-    makes a retry cost what a page costs."""
-    budget[0] += 1
-    if budget[0] > 50:
-        raise RuntimeError("catalogue paging exceeded 50 HTTP requests, retries included")
-    if not within_service(url):
-        raise RuntimeError(f"refusing to fetch {url}: outside {FHIR_ROOT}")
-    with OPENER.open(url, timeout=timeout) as r:
+def fetch(url, root, opener, budget=None, timeout=240, method="GET"):
+    """The one door, for BOTH services. A server gets three chances to choose what you fetch
+    — the URL it hands you, the Location it answers with, and the URL the body came from — so
+    all three are checked, and the request budget is charged here, which is what makes a
+    retry cost what a page costs. Enumerating the mechanisms inside one subsystem is not the
+    same as enumerating the subsystems: this door exists because the FHIR path had one and
+    the FTP path had ten unguarded calls.
+    """
+    if budget is not None:
+        budget[0] += 1
+        if budget[0] > 50:
+            raise RuntimeError("paging exceeded 50 HTTP requests, retries included")
+    url = absolutise(url, root)
+    if not within(url, root):
+        raise RuntimeError(f"refusing to fetch {url}: outside {root}")
+    with opener.open(urllib.request.Request(url, method=method), timeout=timeout) as r:
         body, final = r.read(), r.geturl()
-    if not within_service(final):
-        raise RuntimeError(f"body came from {final}, outside {FHIR_ROOT}")
+    if not within(final, root):
+        raise RuntimeError(f"body came from {final}, outside {root}")
     return body
+
+catalogue_get = lambda url, budget, timeout=240: fetch(url, FHIR_ROOT, FHIR_OPENER,
+                                                      budget, timeout)
+tree_get = lambda url, timeout=180, method="GET": fetch(url, FTP_ROOT, TREE_OPENER,
+                                                        None, timeout, method)
 
 def next_link(doc):
     """The one `next` URL, or None. Two of them is undecidable; a url that is missing, not a
@@ -355,6 +395,20 @@ def next_link(doc):
     if not isinstance(u, str) or blank(u):
         raise RuntimeError(f"`next` carries {u!r} as its url, which is not a URL")
     return u.strip()
+
+def bundle_entries(doc):
+    """The entry list of a searchset Bundle. `entry` must BE a list: `{}` is falsy, so
+    `doc.get("entry") or []` reads a malformed Bundle as an empty result."""
+    if doc.get("resourceType") != "Bundle" or doc.get("type") != "searchset":
+        raise RuntimeError(f"catalogue returned resourceType={doc.get('resourceType')!r} "
+                           f"type={doc.get('type')!r}, not a searchset Bundle")
+    t = doc.get("total")
+    if isinstance(t, bool) or not isinstance(t, int) or t < 0:
+        raise RuntimeError(f"catalogue Bundle declares total={t!r}, which is not a count")
+    e = doc.get("entry", [])
+    if not isinstance(e, list):
+        raise RuntimeError(f"catalogue Bundle carries entry={e!r}, which is not a list")
+    return t, e
 vnum = lambda acc: tuple(int(n) for n in re.search(r"\.v(\d+)\.p(\d+)", acc).groups())
 
 FTP_HOST = "ftp.ncbi.nlm.nih.gov"
@@ -413,8 +467,7 @@ def listing(path, timeout=60):
     every index here and an error page has no reason to carry. Do not require a file to be
     present: an empty directory is a real answer, and `phs000342` is one.
     """
-    html = urllib.request.urlopen(f"https://ftp.ncbi.nlm.nih.gov{path}/",
-                                  timeout=timeout).read().decode("utf-8", "replace")
+    html = tree_get(f"https://ftp.ncbi.nlm.nih.gov{path}/", timeout).decode("utf-8", "replace")
     html = strip_markup(html)
     identify(html, path)
     return html
@@ -444,18 +497,13 @@ def catalogue_entries(url):
             raise RuntimeError(f"catalogue `next` link repeats: {url}")
         seen.add(url)
         doc = json.loads(catalogue_get(url, budget).decode("iso-8859-1"))
-        if doc.get("resourceType") != "Bundle" or doc.get("type") != "searchset":
-            raise RuntimeError(f"catalogue returned resourceType={doc.get('resourceType')!r} "
-                               f"type={doc.get('type')!r}, not a searchset Bundle")
-        t = doc.get("total")
-        if isinstance(t, bool) or not isinstance(t, int) or t < 0:
-            raise RuntimeError(f"catalogue Bundle declares total={t!r}, which is not a count")
+        t, page = bundle_entries(doc)
         if total is None:
             total = t
         elif t != total:
             raise RuntimeError(f"catalogue changed total from {total} to {t} "
                                f"between pages; the walk cannot be reconciled")
-        for e in doc.get("entry") or []:
+        for e in page:
             r = e.get("resource") or {}
             if r.get("resourceType") != "ResearchStudy":
                 raise RuntimeError(f"Bundle carries a {r.get('resourceType')!r} "
@@ -521,7 +569,7 @@ def metadata_url(phs, vs=None):
     for ver in reversed(vs):
         url = f"{FTP}/{phs}/{ver}/GapExchange_{ver}.xml"
         try:
-            urllib.request.urlopen(urllib.request.Request(url, method="HEAD"), timeout=60)
+            tree_get(url, 60, method="HEAD")
             if want is None:
                 return ver, url, "(no record in the FHIR catalogue; read from the tree)"
             return ver, url, "" if ver == want else f"(read from {ver}; declared {want})"
@@ -671,67 +719,92 @@ Now pull the actual terms for a study:
 ```python
 import json, posixpath, re, urllib.error, urllib.parse, urllib.request, xml.etree.ElementTree as ET
 
-FTP = "https://ftp.ncbi.nlm.nih.gov/dbgap/studies"
 FHIR_ROOT = "https://dbgap-api.ncbi.nlm.nih.gov/fhir/x1"
 FHIR = FHIR_ROOT + "/ResearchStudy/"
+FTP_ROOT = "https://ftp.ncbi.nlm.nih.gov/dbgap"
+FTP = FTP_ROOT + "/studies"
 # Blank means nothing, or nothing that RENDERS. str.strip() drops ASCII and Unicode
 # whitespace but keeps U+200B and friends, which show as nothing and would pass as a code.
 INVISIBLE = {ord(c): None for c in "\u200b\u200c\u200d\u2060\ufeff"}
 blank = lambda v: v is None or not str(v).translate(INVISIBLE).strip()
 
+def absolutise(url, root):
+    """A protocol-relative `//host/path` inherits the scheme of the page that linked it. Fix
+    it up HERE, once, so the same string is what gets checked and what gets sent: validating
+    `//host/...` and then handing it to urllib raises ValueError instead of a diagnostic."""
+    return urllib.parse.urlsplit(root).scheme + ":" + url if url.startswith("//") else url
+
 def origin(url):
     """(scheme, host, port), case-folded, with the default port made explicit. Comparing URL
-    strings instead refuses `HTTPS://DBGAP-API...` and `...:443/...` although the origin is
-    identical, which is a false alarm on a link the server may legitimately send. A URL
-    carrying credentials is refused outright: they are no part of this service."""
+    strings instead refuses `HTTPS://FTP...` and `...:443/...` although the origin is
+    identical. Userinfo is refused whether or not it is empty, and so is an explicit port 0:
+    neither belongs in a URL this page sends, and both otherwise reach the transport."""
     u = urllib.parse.urlsplit(url)
-    if u.username or u.password:
-        raise RuntimeError(f"URL carries credentials: {url}")
-    scheme, host = (u.scheme or "").lower(), (u.hostname or "").lower()
-    port = u.port or {"http": 80, "https": 443}.get(scheme)
+    if "@" in u.netloc:
+        raise RuntimeError(f"URL carries userinfo: {url}")
+    try:
+        port = u.port
+    except ValueError as e:
+        raise RuntimeError(f"URL has an unusable port: {url} ({e})") from None
+    if port == 0:
+        raise RuntimeError(f"URL names port 0: {url}")
+    scheme, host = (u.scheme or "").lower(), (u.hostname or "").lower().rstrip(".")
+    port = port or {"http": 80, "https": 443}.get(scheme)
     if not scheme or not host or port is None:
         raise RuntimeError(f"URL has no usable origin: {url}")
     return scheme, host, port
 
-def within_service(url, root=None):
-    """Same origin as `root`, and a path that is still under the root's once NORMALISED.
-    `/fhir/x1/../../elsewhere` compares fine as a string and resolves outside. A
-    protocol-relative `//host/path` inherits the scheme and is fine when the host matches."""
-    root = FHIR_ROOT if root is None else root
-    if url.startswith("//"):
-        url = urllib.parse.urlsplit(root).scheme + ":" + url
+def within(url, root):
+    """Same origin as `root`, and a path still under the root's once PERCENT-DECODED and
+    then normalised. Order matters: `%2e%2e%2f` is `../` to the server and opaque to
+    normpath, so normalising first leaves the escape intact and the comparison meaningless."""
+    url = absolutise(url, root)
     if origin(url) != origin(root):
         return False
-    base = posixpath.normpath(urllib.parse.urlsplit(root).path or "/")
-    got = posixpath.normpath(urllib.parse.urlsplit(url).path or "/")
+    norm = lambda p: posixpath.normpath(urllib.parse.unquote(p or "/"))
+    base = norm(urllib.parse.urlsplit(root).path)
+    got = norm(urllib.parse.urlsplit(url).path)
     return got == base or got.startswith(base.rstrip("/") + "/")
 
-class OnService(urllib.request.HTTPRedirectHandler):
+def opener_for(root):
     """urllib follows 301/302/303/307 on its own, so checking the URL you SEND does not
-    constrain the URL you END UP AT: a permitted `next` answering 302 with an off-host
-    Location was fetched anyway, and its body came back as study data."""
-    def redirect_request(self, req, fp, code, msg, headers, newurl):
-        if not within_service(newurl):
-            raise RuntimeError(f"redirect leaves {FHIR_ROOT}: {newurl}")
-        return super().redirect_request(req, fp, code, msg, headers, newurl)
+    constrain the URL you END UP AT. Pinned per service: a FHIR request may not be redirected
+    onto the FTP tree either, and an intermediate foreign hop is refused even when the chain
+    would come back."""
+    class Pinned(urllib.request.HTTPRedirectHandler):
+        def redirect_request(self, req, fp, code, msg, headers, newurl):
+            if not within(newurl, root):
+                raise RuntimeError(f"redirect leaves {root}: {newurl}")
+            return super().redirect_request(req, fp, code, msg, headers, newurl)
+    return urllib.request.build_opener(Pinned)
 
-OPENER = urllib.request.build_opener(OnService)
+FHIR_OPENER, TREE_OPENER = opener_for(FHIR_ROOT), opener_for(FTP_ROOT)
 
-def catalogue_get(url, budget, timeout=240):
-    """The one door to the catalogue. A server gets three chances to choose what you fetch —
-    the URL it puts in `next`, the Location it answers with, and the URL the body actually
-    came from — so all three are checked. The request budget is charged here, which is what
-    makes a retry cost what a page costs."""
-    budget[0] += 1
-    if budget[0] > 50:
-        raise RuntimeError("catalogue paging exceeded 50 HTTP requests, retries included")
-    if not within_service(url):
-        raise RuntimeError(f"refusing to fetch {url}: outside {FHIR_ROOT}")
-    with OPENER.open(url, timeout=timeout) as r:
+def fetch(url, root, opener, budget=None, timeout=240, method="GET"):
+    """The one door, for BOTH services. A server gets three chances to choose what you fetch
+    — the URL it hands you, the Location it answers with, and the URL the body came from — so
+    all three are checked, and the request budget is charged here, which is what makes a
+    retry cost what a page costs. Enumerating the mechanisms inside one subsystem is not the
+    same as enumerating the subsystems: this door exists because the FHIR path had one and
+    the FTP path had ten unguarded calls.
+    """
+    if budget is not None:
+        budget[0] += 1
+        if budget[0] > 50:
+            raise RuntimeError("paging exceeded 50 HTTP requests, retries included")
+    url = absolutise(url, root)
+    if not within(url, root):
+        raise RuntimeError(f"refusing to fetch {url}: outside {root}")
+    with opener.open(urllib.request.Request(url, method=method), timeout=timeout) as r:
         body, final = r.read(), r.geturl()
-    if not within_service(final):
-        raise RuntimeError(f"body came from {final}, outside {FHIR_ROOT}")
+    if not within(final, root):
+        raise RuntimeError(f"body came from {final}, outside {root}")
     return body
+
+catalogue_get = lambda url, budget, timeout=240: fetch(url, FHIR_ROOT, FHIR_OPENER,
+                                                      budget, timeout)
+tree_get = lambda url, timeout=180, method="GET": fetch(url, FTP_ROOT, TREE_OPENER,
+                                                        None, timeout, method)
 
 def next_link(doc):
     """The one `next` URL, or None. Two of them is undecidable; a url that is missing, not a
@@ -746,6 +819,20 @@ def next_link(doc):
     if not isinstance(u, str) or blank(u):
         raise RuntimeError(f"`next` carries {u!r} as its url, which is not a URL")
     return u.strip()
+
+def bundle_entries(doc):
+    """The entry list of a searchset Bundle. `entry` must BE a list: `{}` is falsy, so
+    `doc.get("entry") or []` reads a malformed Bundle as an empty result."""
+    if doc.get("resourceType") != "Bundle" or doc.get("type") != "searchset":
+        raise RuntimeError(f"catalogue returned resourceType={doc.get('resourceType')!r} "
+                           f"type={doc.get('type')!r}, not a searchset Bundle")
+    t = doc.get("total")
+    if isinstance(t, bool) or not isinstance(t, int) or t < 0:
+        raise RuntimeError(f"catalogue Bundle declares total={t!r}, which is not a count")
+    e = doc.get("entry", [])
+    if not isinstance(e, list):
+        raise RuntimeError(f"catalogue Bundle carries entry={e!r}, which is not a list")
+    return t, e
 vnum = lambda acc: tuple(int(n) for n in re.search(r"\.v(\d+)\.p(\d+)", acc).groups())
 
 FTP_HOST = "ftp.ncbi.nlm.nih.gov"
@@ -795,8 +882,7 @@ def identify(html, path):
 def listing(path, timeout=60):
     """As in the previous section: the Apache index for exactly `path`, comments stripped,
     identified by its Parent Directory anchor, or a raised error."""
-    html = urllib.request.urlopen(f"https://ftp.ncbi.nlm.nih.gov{path}/",
-                                  timeout=timeout).read().decode("utf-8", "replace")
+    html = tree_get(f"https://ftp.ncbi.nlm.nih.gov{path}/", timeout).decode("utf-8", "replace")
     html = strip_markup(html)
     identify(html, path)
     return html
@@ -815,18 +901,13 @@ def catalogue_entries(url):
             raise RuntimeError(f"catalogue `next` link repeats: {url}")
         seen.add(url)
         doc = json.loads(catalogue_get(url, budget).decode("iso-8859-1"))
-        if doc.get("resourceType") != "Bundle" or doc.get("type") != "searchset":
-            raise RuntimeError(f"catalogue returned resourceType={doc.get('resourceType')!r} "
-                               f"type={doc.get('type')!r}, not a searchset Bundle")
-        t = doc.get("total")
-        if isinstance(t, bool) or not isinstance(t, int) or t < 0:
-            raise RuntimeError(f"catalogue Bundle declares total={t!r}, which is not a count")
+        t, page = bundle_entries(doc)
         if total is None:
             total = t
         elif t != total:
             raise RuntimeError(f"catalogue changed total from {total} to {t} "
                                f"between pages; the walk cannot be reconciled")
-        for e in doc.get("entry") or []:
+        for e in page:
             r = e.get("resource") or {}
             if r.get("resourceType") != "ResearchStudy":
                 raise RuntimeError(f"Bundle carries a {r.get('resourceType')!r} "
@@ -881,7 +962,7 @@ def metadata_url(phs):
         ver = f"{phs}.v{v}.p{p}"
         url = f"{FTP}/{phs}/{ver}/GapExchange_{ver}.xml"
         try:
-            urllib.request.urlopen(urllib.request.Request(url, method="HEAD"), timeout=60)
+            tree_get(url, 60, method="HEAD")
             return ver, url
         except urllib.error.HTTPError as e:
             if e.code != 404:
@@ -890,7 +971,7 @@ def metadata_url(phs):
 
 def triage(phs):
     ver, url = metadata_url(phs)
-    study = ET.fromstring(urllib.request.urlopen(url, timeout=180).read()).find(".//Study")
+    study = ET.fromstring(tree_get(url)).find(".//Study")
     cfg, aa = study.find("Configuration"), study.find("AuthorizedAccess")
 
     # Consent groups appear in TWO places and EITHER can be missing. Merge them.
@@ -977,67 +1058,92 @@ public, per group, in the `var_report.xml` files.
 ```python
 import json, posixpath, re, urllib.error, urllib.parse, urllib.request, xml.etree.ElementTree as ET
 
-FTP = "https://ftp.ncbi.nlm.nih.gov/dbgap/studies"
 FHIR_ROOT = "https://dbgap-api.ncbi.nlm.nih.gov/fhir/x1"
 FHIR = FHIR_ROOT + "/ResearchStudy/"
+FTP_ROOT = "https://ftp.ncbi.nlm.nih.gov/dbgap"
+FTP = FTP_ROOT + "/studies"
 # Blank means nothing, or nothing that RENDERS. str.strip() drops ASCII and Unicode
 # whitespace but keeps U+200B and friends, which show as nothing and would pass as a code.
 INVISIBLE = {ord(c): None for c in "\u200b\u200c\u200d\u2060\ufeff"}
 blank = lambda v: v is None or not str(v).translate(INVISIBLE).strip()
 
+def absolutise(url, root):
+    """A protocol-relative `//host/path` inherits the scheme of the page that linked it. Fix
+    it up HERE, once, so the same string is what gets checked and what gets sent: validating
+    `//host/...` and then handing it to urllib raises ValueError instead of a diagnostic."""
+    return urllib.parse.urlsplit(root).scheme + ":" + url if url.startswith("//") else url
+
 def origin(url):
     """(scheme, host, port), case-folded, with the default port made explicit. Comparing URL
-    strings instead refuses `HTTPS://DBGAP-API...` and `...:443/...` although the origin is
-    identical, which is a false alarm on a link the server may legitimately send. A URL
-    carrying credentials is refused outright: they are no part of this service."""
+    strings instead refuses `HTTPS://FTP...` and `...:443/...` although the origin is
+    identical. Userinfo is refused whether or not it is empty, and so is an explicit port 0:
+    neither belongs in a URL this page sends, and both otherwise reach the transport."""
     u = urllib.parse.urlsplit(url)
-    if u.username or u.password:
-        raise RuntimeError(f"URL carries credentials: {url}")
-    scheme, host = (u.scheme or "").lower(), (u.hostname or "").lower()
-    port = u.port or {"http": 80, "https": 443}.get(scheme)
+    if "@" in u.netloc:
+        raise RuntimeError(f"URL carries userinfo: {url}")
+    try:
+        port = u.port
+    except ValueError as e:
+        raise RuntimeError(f"URL has an unusable port: {url} ({e})") from None
+    if port == 0:
+        raise RuntimeError(f"URL names port 0: {url}")
+    scheme, host = (u.scheme or "").lower(), (u.hostname or "").lower().rstrip(".")
+    port = port or {"http": 80, "https": 443}.get(scheme)
     if not scheme or not host or port is None:
         raise RuntimeError(f"URL has no usable origin: {url}")
     return scheme, host, port
 
-def within_service(url, root=None):
-    """Same origin as `root`, and a path that is still under the root's once NORMALISED.
-    `/fhir/x1/../../elsewhere` compares fine as a string and resolves outside. A
-    protocol-relative `//host/path` inherits the scheme and is fine when the host matches."""
-    root = FHIR_ROOT if root is None else root
-    if url.startswith("//"):
-        url = urllib.parse.urlsplit(root).scheme + ":" + url
+def within(url, root):
+    """Same origin as `root`, and a path still under the root's once PERCENT-DECODED and
+    then normalised. Order matters: `%2e%2e%2f` is `../` to the server and opaque to
+    normpath, so normalising first leaves the escape intact and the comparison meaningless."""
+    url = absolutise(url, root)
     if origin(url) != origin(root):
         return False
-    base = posixpath.normpath(urllib.parse.urlsplit(root).path or "/")
-    got = posixpath.normpath(urllib.parse.urlsplit(url).path or "/")
+    norm = lambda p: posixpath.normpath(urllib.parse.unquote(p or "/"))
+    base = norm(urllib.parse.urlsplit(root).path)
+    got = norm(urllib.parse.urlsplit(url).path)
     return got == base or got.startswith(base.rstrip("/") + "/")
 
-class OnService(urllib.request.HTTPRedirectHandler):
+def opener_for(root):
     """urllib follows 301/302/303/307 on its own, so checking the URL you SEND does not
-    constrain the URL you END UP AT: a permitted `next` answering 302 with an off-host
-    Location was fetched anyway, and its body came back as study data."""
-    def redirect_request(self, req, fp, code, msg, headers, newurl):
-        if not within_service(newurl):
-            raise RuntimeError(f"redirect leaves {FHIR_ROOT}: {newurl}")
-        return super().redirect_request(req, fp, code, msg, headers, newurl)
+    constrain the URL you END UP AT. Pinned per service: a FHIR request may not be redirected
+    onto the FTP tree either, and an intermediate foreign hop is refused even when the chain
+    would come back."""
+    class Pinned(urllib.request.HTTPRedirectHandler):
+        def redirect_request(self, req, fp, code, msg, headers, newurl):
+            if not within(newurl, root):
+                raise RuntimeError(f"redirect leaves {root}: {newurl}")
+            return super().redirect_request(req, fp, code, msg, headers, newurl)
+    return urllib.request.build_opener(Pinned)
 
-OPENER = urllib.request.build_opener(OnService)
+FHIR_OPENER, TREE_OPENER = opener_for(FHIR_ROOT), opener_for(FTP_ROOT)
 
-def catalogue_get(url, budget, timeout=240):
-    """The one door to the catalogue. A server gets three chances to choose what you fetch —
-    the URL it puts in `next`, the Location it answers with, and the URL the body actually
-    came from — so all three are checked. The request budget is charged here, which is what
-    makes a retry cost what a page costs."""
-    budget[0] += 1
-    if budget[0] > 50:
-        raise RuntimeError("catalogue paging exceeded 50 HTTP requests, retries included")
-    if not within_service(url):
-        raise RuntimeError(f"refusing to fetch {url}: outside {FHIR_ROOT}")
-    with OPENER.open(url, timeout=timeout) as r:
+def fetch(url, root, opener, budget=None, timeout=240, method="GET"):
+    """The one door, for BOTH services. A server gets three chances to choose what you fetch
+    — the URL it hands you, the Location it answers with, and the URL the body came from — so
+    all three are checked, and the request budget is charged here, which is what makes a
+    retry cost what a page costs. Enumerating the mechanisms inside one subsystem is not the
+    same as enumerating the subsystems: this door exists because the FHIR path had one and
+    the FTP path had ten unguarded calls.
+    """
+    if budget is not None:
+        budget[0] += 1
+        if budget[0] > 50:
+            raise RuntimeError("paging exceeded 50 HTTP requests, retries included")
+    url = absolutise(url, root)
+    if not within(url, root):
+        raise RuntimeError(f"refusing to fetch {url}: outside {root}")
+    with opener.open(urllib.request.Request(url, method=method), timeout=timeout) as r:
         body, final = r.read(), r.geturl()
-    if not within_service(final):
-        raise RuntimeError(f"body came from {final}, outside {FHIR_ROOT}")
+    if not within(final, root):
+        raise RuntimeError(f"body came from {final}, outside {root}")
     return body
+
+catalogue_get = lambda url, budget, timeout=240: fetch(url, FHIR_ROOT, FHIR_OPENER,
+                                                      budget, timeout)
+tree_get = lambda url, timeout=180, method="GET": fetch(url, FTP_ROOT, TREE_OPENER,
+                                                        None, timeout, method)
 
 def next_link(doc):
     """The one `next` URL, or None. Two of them is undecidable; a url that is missing, not a
@@ -1052,7 +1158,24 @@ def next_link(doc):
     if not isinstance(u, str) or blank(u):
         raise RuntimeError(f"`next` carries {u!r} as its url, which is not a URL")
     return u.strip()
-get = lambda url: urllib.request.urlopen(url, timeout=180).read()
+
+def bundle_entries(doc):
+    """The entry list of a searchset Bundle. `entry` must BE a list: `{}` is falsy, so
+    `doc.get("entry") or []` reads a malformed Bundle as an empty result."""
+    if doc.get("resourceType") != "Bundle" or doc.get("type") != "searchset":
+        raise RuntimeError(f"catalogue returned resourceType={doc.get('resourceType')!r} "
+                           f"type={doc.get('type')!r}, not a searchset Bundle")
+    t = doc.get("total")
+    if isinstance(t, bool) or not isinstance(t, int) or t < 0:
+        raise RuntimeError(f"catalogue Bundle declares total={t!r}, which is not a count")
+    e = doc.get("entry", [])
+    if not isinstance(e, list):
+        raise RuntimeError(f"catalogue Bundle carries entry={e!r}, which is not a list")
+    return t, e
+# Every FTP read goes through the same door as every catalogue read. Ten direct urlopen
+# calls used to sit outside it, and the consequence was concrete: this reader followed a
+# foreign redirect and turned the foreign 404 into "publishes no var_report".
+get = lambda url: tree_get(url)
 
 FTP_HOST = "ftp.ncbi.nlm.nih.gov"
 # `href`, not `data-href`: `[^>]*?href` matches the tail of any attribute ending in href,
@@ -1109,18 +1232,13 @@ def catalogue_entries(url):
             raise RuntimeError(f"catalogue `next` link repeats: {url}")
         seen.add(url)
         doc = json.loads(catalogue_get(url, budget).decode("iso-8859-1"))
-        if doc.get("resourceType") != "Bundle" or doc.get("type") != "searchset":
-            raise RuntimeError(f"catalogue returned resourceType={doc.get('resourceType')!r} "
-                               f"type={doc.get('type')!r}, not a searchset Bundle")
-        t = doc.get("total")
-        if isinstance(t, bool) or not isinstance(t, int) or t < 0:
-            raise RuntimeError(f"catalogue Bundle declares total={t!r}, which is not a count")
+        t, page = bundle_entries(doc)
         if total is None:
             total = t
         elif t != total:
             raise RuntimeError(f"catalogue changed total from {total} to {t} "
                                f"between pages; the walk cannot be reconciled")
-        for e in doc.get("entry") or []:
+        for e in page:
             r = e.get("resource") or {}
             if r.get("resourceType") != "ResearchStudy":
                 raise RuntimeError(f"Bundle carries a {r.get('resourceType')!r} "
@@ -1321,64 +1439,90 @@ import json, posixpath, time, urllib.error, urllib.parse, urllib.request
 
 FHIR_ROOT = "https://dbgap-api.ncbi.nlm.nih.gov/fhir/x1"
 FHIR = FHIR_ROOT + "/ResearchStudy/"
+FTP_ROOT = "https://ftp.ncbi.nlm.nih.gov/dbgap"
+FTP = FTP_ROOT + "/studies"
 # Blank means nothing, or nothing that RENDERS. str.strip() drops ASCII and Unicode
 # whitespace but keeps U+200B and friends, which show as nothing and would pass as a code.
 INVISIBLE = {ord(c): None for c in "\u200b\u200c\u200d\u2060\ufeff"}
 blank = lambda v: v is None or not str(v).translate(INVISIBLE).strip()
 
+def absolutise(url, root):
+    """A protocol-relative `//host/path` inherits the scheme of the page that linked it. Fix
+    it up HERE, once, so the same string is what gets checked and what gets sent: validating
+    `//host/...` and then handing it to urllib raises ValueError instead of a diagnostic."""
+    return urllib.parse.urlsplit(root).scheme + ":" + url if url.startswith("//") else url
+
 def origin(url):
     """(scheme, host, port), case-folded, with the default port made explicit. Comparing URL
-    strings instead refuses `HTTPS://DBGAP-API...` and `...:443/...` although the origin is
-    identical, which is a false alarm on a link the server may legitimately send. A URL
-    carrying credentials is refused outright: they are no part of this service."""
+    strings instead refuses `HTTPS://FTP...` and `...:443/...` although the origin is
+    identical. Userinfo is refused whether or not it is empty, and so is an explicit port 0:
+    neither belongs in a URL this page sends, and both otherwise reach the transport."""
     u = urllib.parse.urlsplit(url)
-    if u.username or u.password:
-        raise RuntimeError(f"URL carries credentials: {url}")
-    scheme, host = (u.scheme or "").lower(), (u.hostname or "").lower()
-    port = u.port or {"http": 80, "https": 443}.get(scheme)
+    if "@" in u.netloc:
+        raise RuntimeError(f"URL carries userinfo: {url}")
+    try:
+        port = u.port
+    except ValueError as e:
+        raise RuntimeError(f"URL has an unusable port: {url} ({e})") from None
+    if port == 0:
+        raise RuntimeError(f"URL names port 0: {url}")
+    scheme, host = (u.scheme or "").lower(), (u.hostname or "").lower().rstrip(".")
+    port = port or {"http": 80, "https": 443}.get(scheme)
     if not scheme or not host or port is None:
         raise RuntimeError(f"URL has no usable origin: {url}")
     return scheme, host, port
 
-def within_service(url, root=None):
-    """Same origin as `root`, and a path that is still under the root's once NORMALISED.
-    `/fhir/x1/../../elsewhere` compares fine as a string and resolves outside. A
-    protocol-relative `//host/path` inherits the scheme and is fine when the host matches."""
-    root = FHIR_ROOT if root is None else root
-    if url.startswith("//"):
-        url = urllib.parse.urlsplit(root).scheme + ":" + url
+def within(url, root):
+    """Same origin as `root`, and a path still under the root's once PERCENT-DECODED and
+    then normalised. Order matters: `%2e%2e%2f` is `../` to the server and opaque to
+    normpath, so normalising first leaves the escape intact and the comparison meaningless."""
+    url = absolutise(url, root)
     if origin(url) != origin(root):
         return False
-    base = posixpath.normpath(urllib.parse.urlsplit(root).path or "/")
-    got = posixpath.normpath(urllib.parse.urlsplit(url).path or "/")
+    norm = lambda p: posixpath.normpath(urllib.parse.unquote(p or "/"))
+    base = norm(urllib.parse.urlsplit(root).path)
+    got = norm(urllib.parse.urlsplit(url).path)
     return got == base or got.startswith(base.rstrip("/") + "/")
 
-class OnService(urllib.request.HTTPRedirectHandler):
+def opener_for(root):
     """urllib follows 301/302/303/307 on its own, so checking the URL you SEND does not
-    constrain the URL you END UP AT: a permitted `next` answering 302 with an off-host
-    Location was fetched anyway, and its body came back as study data."""
-    def redirect_request(self, req, fp, code, msg, headers, newurl):
-        if not within_service(newurl):
-            raise RuntimeError(f"redirect leaves {FHIR_ROOT}: {newurl}")
-        return super().redirect_request(req, fp, code, msg, headers, newurl)
+    constrain the URL you END UP AT. Pinned per service: a FHIR request may not be redirected
+    onto the FTP tree either, and an intermediate foreign hop is refused even when the chain
+    would come back."""
+    class Pinned(urllib.request.HTTPRedirectHandler):
+        def redirect_request(self, req, fp, code, msg, headers, newurl):
+            if not within(newurl, root):
+                raise RuntimeError(f"redirect leaves {root}: {newurl}")
+            return super().redirect_request(req, fp, code, msg, headers, newurl)
+    return urllib.request.build_opener(Pinned)
 
-OPENER = urllib.request.build_opener(OnService)
+FHIR_OPENER, TREE_OPENER = opener_for(FHIR_ROOT), opener_for(FTP_ROOT)
 
-def catalogue_get(url, budget, timeout=240):
-    """The one door to the catalogue. A server gets three chances to choose what you fetch —
-    the URL it puts in `next`, the Location it answers with, and the URL the body actually
-    came from — so all three are checked. The request budget is charged here, which is what
-    makes a retry cost what a page costs."""
-    budget[0] += 1
-    if budget[0] > 50:
-        raise RuntimeError("catalogue paging exceeded 50 HTTP requests, retries included")
-    if not within_service(url):
-        raise RuntimeError(f"refusing to fetch {url}: outside {FHIR_ROOT}")
-    with OPENER.open(url, timeout=timeout) as r:
+def fetch(url, root, opener, budget=None, timeout=240, method="GET"):
+    """The one door, for BOTH services. A server gets three chances to choose what you fetch
+    — the URL it hands you, the Location it answers with, and the URL the body came from — so
+    all three are checked, and the request budget is charged here, which is what makes a
+    retry cost what a page costs. Enumerating the mechanisms inside one subsystem is not the
+    same as enumerating the subsystems: this door exists because the FHIR path had one and
+    the FTP path had ten unguarded calls.
+    """
+    if budget is not None:
+        budget[0] += 1
+        if budget[0] > 50:
+            raise RuntimeError("paging exceeded 50 HTTP requests, retries included")
+    url = absolutise(url, root)
+    if not within(url, root):
+        raise RuntimeError(f"refusing to fetch {url}: outside {root}")
+    with opener.open(urllib.request.Request(url, method=method), timeout=timeout) as r:
         body, final = r.read(), r.geturl()
-    if not within_service(final):
-        raise RuntimeError(f"body came from {final}, outside {FHIR_ROOT}")
+    if not within(final, root):
+        raise RuntimeError(f"body came from {final}, outside {root}")
     return body
+
+catalogue_get = lambda url, budget, timeout=240: fetch(url, FHIR_ROOT, FHIR_OPENER,
+                                                      budget, timeout)
+tree_get = lambda url, timeout=180, method="GET": fetch(url, FTP_ROOT, TREE_OPENER,
+                                                        None, timeout, method)
 
 def next_link(doc):
     """The one `next` URL, or None. Two of them is undecidable; a url that is missing, not a
@@ -1393,6 +1537,20 @@ def next_link(doc):
     if not isinstance(u, str) or blank(u):
         raise RuntimeError(f"`next` carries {u!r} as its url, which is not a URL")
     return u.strip()
+
+def bundle_entries(doc):
+    """The entry list of a searchset Bundle. `entry` must BE a list: `{}` is falsy, so
+    `doc.get("entry") or []` reads a malformed Bundle as an empty result."""
+    if doc.get("resourceType") != "Bundle" or doc.get("type") != "searchset":
+        raise RuntimeError(f"catalogue returned resourceType={doc.get('resourceType')!r} "
+                           f"type={doc.get('type')!r}, not a searchset Bundle")
+    t = doc.get("total")
+    if isinstance(t, bool) or not isinstance(t, int) or t < 0:
+        raise RuntimeError(f"catalogue Bundle declares total={t!r}, which is not a count")
+    e = doc.get("entry", [])
+    if not isinstance(e, list):
+        raise RuntimeError(f"catalogue Bundle carries entry={e!r}, which is not a list")
+    return t, e
 
 
 def fhir_studies(phs_ids):
@@ -1426,18 +1584,13 @@ def fhir_studies(phs_ids):
             else:
                 raise RuntimeError("dbGaP FHIR: rate limited five times over")
             doc = json.loads(body)
-            if doc.get("resourceType") != "Bundle" or doc.get("type") != "searchset":
-                raise RuntimeError(f"dbGaP FHIR returned resourceType="
-                                   f"{doc.get('resourceType')!r}, not a searchset Bundle")
-            t = doc.get("total")
-            if isinstance(t, bool) or not isinstance(t, int) or t < 0:
-                raise RuntimeError(f"dbGaP FHIR declares total={t!r}, which is not a count")
+            t, page = bundle_entries(doc)
             if total is None:
                 total = t
             elif t != total:
                 raise RuntimeError(f"catalogue changed total from {total} to {t} "
                                    f"between pages; the walk cannot be reconciled")
-            for e in doc.get("entry") or []:
+            for e in page:
                 r = e.get("resource") or {}
                 if r.get("resourceType") != "ResearchStudy":
                     raise RuntimeError(f"Bundle carries a {r.get('resourceType')!r} "
@@ -1627,67 +1780,92 @@ calls. Then instant.
 import collections, csv, http.client, json, os, posixpath, re, ssl, sys, time, urllib.error, urllib.parse, urllib.request
 
 OUT, INDEX = "Data/dbgap", "Data/dbgap/study_index.tsv"
-FTP = "https://ftp.ncbi.nlm.nih.gov/dbgap/studies"
 FHIR_ROOT = "https://dbgap-api.ncbi.nlm.nih.gov/fhir/x1"
 FHIR = FHIR_ROOT + "/ResearchStudy/"
+FTP_ROOT = "https://ftp.ncbi.nlm.nih.gov/dbgap"
+FTP = FTP_ROOT + "/studies"
 # Blank means nothing, or nothing that RENDERS. str.strip() drops ASCII and Unicode
 # whitespace but keeps U+200B and friends, which show as nothing and would pass as a code.
 INVISIBLE = {ord(c): None for c in "\u200b\u200c\u200d\u2060\ufeff"}
 blank = lambda v: v is None or not str(v).translate(INVISIBLE).strip()
 
+def absolutise(url, root):
+    """A protocol-relative `//host/path` inherits the scheme of the page that linked it. Fix
+    it up HERE, once, so the same string is what gets checked and what gets sent: validating
+    `//host/...` and then handing it to urllib raises ValueError instead of a diagnostic."""
+    return urllib.parse.urlsplit(root).scheme + ":" + url if url.startswith("//") else url
+
 def origin(url):
     """(scheme, host, port), case-folded, with the default port made explicit. Comparing URL
-    strings instead refuses `HTTPS://DBGAP-API...` and `...:443/...` although the origin is
-    identical, which is a false alarm on a link the server may legitimately send. A URL
-    carrying credentials is refused outright: they are no part of this service."""
+    strings instead refuses `HTTPS://FTP...` and `...:443/...` although the origin is
+    identical. Userinfo is refused whether or not it is empty, and so is an explicit port 0:
+    neither belongs in a URL this page sends, and both otherwise reach the transport."""
     u = urllib.parse.urlsplit(url)
-    if u.username or u.password:
-        raise RuntimeError(f"URL carries credentials: {url}")
-    scheme, host = (u.scheme or "").lower(), (u.hostname or "").lower()
-    port = u.port or {"http": 80, "https": 443}.get(scheme)
+    if "@" in u.netloc:
+        raise RuntimeError(f"URL carries userinfo: {url}")
+    try:
+        port = u.port
+    except ValueError as e:
+        raise RuntimeError(f"URL has an unusable port: {url} ({e})") from None
+    if port == 0:
+        raise RuntimeError(f"URL names port 0: {url}")
+    scheme, host = (u.scheme or "").lower(), (u.hostname or "").lower().rstrip(".")
+    port = port or {"http": 80, "https": 443}.get(scheme)
     if not scheme or not host or port is None:
         raise RuntimeError(f"URL has no usable origin: {url}")
     return scheme, host, port
 
-def within_service(url, root=None):
-    """Same origin as `root`, and a path that is still under the root's once NORMALISED.
-    `/fhir/x1/../../elsewhere` compares fine as a string and resolves outside. A
-    protocol-relative `//host/path` inherits the scheme and is fine when the host matches."""
-    root = FHIR_ROOT if root is None else root
-    if url.startswith("//"):
-        url = urllib.parse.urlsplit(root).scheme + ":" + url
+def within(url, root):
+    """Same origin as `root`, and a path still under the root's once PERCENT-DECODED and
+    then normalised. Order matters: `%2e%2e%2f` is `../` to the server and opaque to
+    normpath, so normalising first leaves the escape intact and the comparison meaningless."""
+    url = absolutise(url, root)
     if origin(url) != origin(root):
         return False
-    base = posixpath.normpath(urllib.parse.urlsplit(root).path or "/")
-    got = posixpath.normpath(urllib.parse.urlsplit(url).path or "/")
+    norm = lambda p: posixpath.normpath(urllib.parse.unquote(p or "/"))
+    base = norm(urllib.parse.urlsplit(root).path)
+    got = norm(urllib.parse.urlsplit(url).path)
     return got == base or got.startswith(base.rstrip("/") + "/")
 
-class OnService(urllib.request.HTTPRedirectHandler):
+def opener_for(root):
     """urllib follows 301/302/303/307 on its own, so checking the URL you SEND does not
-    constrain the URL you END UP AT: a permitted `next` answering 302 with an off-host
-    Location was fetched anyway, and its body came back as study data."""
-    def redirect_request(self, req, fp, code, msg, headers, newurl):
-        if not within_service(newurl):
-            raise RuntimeError(f"redirect leaves {FHIR_ROOT}: {newurl}")
-        return super().redirect_request(req, fp, code, msg, headers, newurl)
+    constrain the URL you END UP AT. Pinned per service: a FHIR request may not be redirected
+    onto the FTP tree either, and an intermediate foreign hop is refused even when the chain
+    would come back."""
+    class Pinned(urllib.request.HTTPRedirectHandler):
+        def redirect_request(self, req, fp, code, msg, headers, newurl):
+            if not within(newurl, root):
+                raise RuntimeError(f"redirect leaves {root}: {newurl}")
+            return super().redirect_request(req, fp, code, msg, headers, newurl)
+    return urllib.request.build_opener(Pinned)
 
-OPENER = urllib.request.build_opener(OnService)
+FHIR_OPENER, TREE_OPENER = opener_for(FHIR_ROOT), opener_for(FTP_ROOT)
 
-def catalogue_get(url, budget, timeout=240):
-    """The one door to the catalogue. A server gets three chances to choose what you fetch —
-    the URL it puts in `next`, the Location it answers with, and the URL the body actually
-    came from — so all three are checked. The request budget is charged here, which is what
-    makes a retry cost what a page costs."""
-    budget[0] += 1
-    if budget[0] > 50:
-        raise RuntimeError("catalogue paging exceeded 50 HTTP requests, retries included")
-    if not within_service(url):
-        raise RuntimeError(f"refusing to fetch {url}: outside {FHIR_ROOT}")
-    with OPENER.open(url, timeout=timeout) as r:
+def fetch(url, root, opener, budget=None, timeout=240, method="GET"):
+    """The one door, for BOTH services. A server gets three chances to choose what you fetch
+    — the URL it hands you, the Location it answers with, and the URL the body came from — so
+    all three are checked, and the request budget is charged here, which is what makes a
+    retry cost what a page costs. Enumerating the mechanisms inside one subsystem is not the
+    same as enumerating the subsystems: this door exists because the FHIR path had one and
+    the FTP path had ten unguarded calls.
+    """
+    if budget is not None:
+        budget[0] += 1
+        if budget[0] > 50:
+            raise RuntimeError("paging exceeded 50 HTTP requests, retries included")
+    url = absolutise(url, root)
+    if not within(url, root):
+        raise RuntimeError(f"refusing to fetch {url}: outside {root}")
+    with opener.open(urllib.request.Request(url, method=method), timeout=timeout) as r:
         body, final = r.read(), r.geturl()
-    if not within_service(final):
-        raise RuntimeError(f"body came from {final}, outside {FHIR_ROOT}")
+    if not within(final, root):
+        raise RuntimeError(f"body came from {final}, outside {root}")
     return body
+
+catalogue_get = lambda url, budget, timeout=240: fetch(url, FHIR_ROOT, FHIR_OPENER,
+                                                      budget, timeout)
+tree_get = lambda url, timeout=180, method="GET": fetch(url, FTP_ROOT, TREE_OPENER,
+                                                        None, timeout, method)
 
 def next_link(doc):
     """The one `next` URL, or None. Two of them is undecidable; a url that is missing, not a
@@ -1702,6 +1880,20 @@ def next_link(doc):
     if not isinstance(u, str) or blank(u):
         raise RuntimeError(f"`next` carries {u!r} as its url, which is not a URL")
     return u.strip()
+
+def bundle_entries(doc):
+    """The entry list of a searchset Bundle. `entry` must BE a list: `{}` is falsy, so
+    `doc.get("entry") or []` reads a malformed Bundle as an empty result."""
+    if doc.get("resourceType") != "Bundle" or doc.get("type") != "searchset":
+        raise RuntimeError(f"catalogue returned resourceType={doc.get('resourceType')!r} "
+                           f"type={doc.get('type')!r}, not a searchset Bundle")
+    t = doc.get("total")
+    if isinstance(t, bool) or not isinstance(t, int) or t < 0:
+        raise RuntimeError(f"catalogue Bundle declares total={t!r}, which is not a count")
+    e = doc.get("entry", [])
+    if not isinstance(e, list):
+        raise RuntimeError(f"catalogue Bundle carries entry={e!r}, which is not a list")
+    return t, e
 os.makedirs(OUT, exist_ok=True)
 
 
@@ -1783,7 +1975,7 @@ def batch(url, budget):
     raise RuntimeError(f"dbGaP FHIR: five failed attempts at {url[:90]}")
 
 def build():
-    html = urllib.request.urlopen(f"{FTP}/", timeout=180).read().decode("utf-8", "replace")
+    html = tree_get(f"{FTP}/").decode("utf-8", "replace")
     # Through the SAME cleaner as every other listing — comments, scripts and CDATA — so a
     # `phs` link that lives in only one of the three cannot satisfy the regex. A separate
     # copy of this cleaning is how CDATA came to be stripped everywhere but here.
@@ -1812,18 +2004,13 @@ def build():
                 raise RuntimeError(f"catalogue `next` link repeats: {url}")
             seen.add(url)
             doc = json.loads(batch(url, budget))
-            if doc.get("resourceType") != "Bundle" or doc.get("type") != "searchset":
-                raise RuntimeError(f"dbGaP FHIR returned resourceType="
-                                   f"{doc.get('resourceType')!r}, not a searchset Bundle")
-            t = doc.get("total")
-            if isinstance(t, bool) or not isinstance(t, int) or t < 0:
-                raise RuntimeError(f"dbGaP FHIR declares total={t!r}, which is not a count")
+            t, page = bundle_entries(doc)
             if total is None:
                 total = t
             elif t != total:
                 raise RuntimeError(f"catalogue changed total from {total} to {t} "
                                    f"between pages; the walk cannot be reconciled")
-            for e in doc.get("entry") or []:
+            for e in page:
                 r = e.get("resource") or {}
                 if r.get("resourceType") != "ResearchStudy":
                     raise RuntimeError(f"Bundle carries a {r.get('resourceType')!r} "
@@ -1997,67 +2184,92 @@ import xml.etree.ElementTree as ET
 PHS = ["phs000215", "phs000313", "phs000338", "phs000853",
        "phs000401", "phs000342", "phs001672"]                # your shortlist
 OUT = "Data/dbgap"
-FTP = "https://ftp.ncbi.nlm.nih.gov/dbgap/studies"
 FHIR_ROOT = "https://dbgap-api.ncbi.nlm.nih.gov/fhir/x1"
 FHIR = FHIR_ROOT + "/ResearchStudy/"
+FTP_ROOT = "https://ftp.ncbi.nlm.nih.gov/dbgap"
+FTP = FTP_ROOT + "/studies"
 # Blank means nothing, or nothing that RENDERS. str.strip() drops ASCII and Unicode
 # whitespace but keeps U+200B and friends, which show as nothing and would pass as a code.
 INVISIBLE = {ord(c): None for c in "\u200b\u200c\u200d\u2060\ufeff"}
 blank = lambda v: v is None or not str(v).translate(INVISIBLE).strip()
 
+def absolutise(url, root):
+    """A protocol-relative `//host/path` inherits the scheme of the page that linked it. Fix
+    it up HERE, once, so the same string is what gets checked and what gets sent: validating
+    `//host/...` and then handing it to urllib raises ValueError instead of a diagnostic."""
+    return urllib.parse.urlsplit(root).scheme + ":" + url if url.startswith("//") else url
+
 def origin(url):
     """(scheme, host, port), case-folded, with the default port made explicit. Comparing URL
-    strings instead refuses `HTTPS://DBGAP-API...` and `...:443/...` although the origin is
-    identical, which is a false alarm on a link the server may legitimately send. A URL
-    carrying credentials is refused outright: they are no part of this service."""
+    strings instead refuses `HTTPS://FTP...` and `...:443/...` although the origin is
+    identical. Userinfo is refused whether or not it is empty, and so is an explicit port 0:
+    neither belongs in a URL this page sends, and both otherwise reach the transport."""
     u = urllib.parse.urlsplit(url)
-    if u.username or u.password:
-        raise RuntimeError(f"URL carries credentials: {url}")
-    scheme, host = (u.scheme or "").lower(), (u.hostname or "").lower()
-    port = u.port or {"http": 80, "https": 443}.get(scheme)
+    if "@" in u.netloc:
+        raise RuntimeError(f"URL carries userinfo: {url}")
+    try:
+        port = u.port
+    except ValueError as e:
+        raise RuntimeError(f"URL has an unusable port: {url} ({e})") from None
+    if port == 0:
+        raise RuntimeError(f"URL names port 0: {url}")
+    scheme, host = (u.scheme or "").lower(), (u.hostname or "").lower().rstrip(".")
+    port = port or {"http": 80, "https": 443}.get(scheme)
     if not scheme or not host or port is None:
         raise RuntimeError(f"URL has no usable origin: {url}")
     return scheme, host, port
 
-def within_service(url, root=None):
-    """Same origin as `root`, and a path that is still under the root's once NORMALISED.
-    `/fhir/x1/../../elsewhere` compares fine as a string and resolves outside. A
-    protocol-relative `//host/path` inherits the scheme and is fine when the host matches."""
-    root = FHIR_ROOT if root is None else root
-    if url.startswith("//"):
-        url = urllib.parse.urlsplit(root).scheme + ":" + url
+def within(url, root):
+    """Same origin as `root`, and a path still under the root's once PERCENT-DECODED and
+    then normalised. Order matters: `%2e%2e%2f` is `../` to the server and opaque to
+    normpath, so normalising first leaves the escape intact and the comparison meaningless."""
+    url = absolutise(url, root)
     if origin(url) != origin(root):
         return False
-    base = posixpath.normpath(urllib.parse.urlsplit(root).path or "/")
-    got = posixpath.normpath(urllib.parse.urlsplit(url).path or "/")
+    norm = lambda p: posixpath.normpath(urllib.parse.unquote(p or "/"))
+    base = norm(urllib.parse.urlsplit(root).path)
+    got = norm(urllib.parse.urlsplit(url).path)
     return got == base or got.startswith(base.rstrip("/") + "/")
 
-class OnService(urllib.request.HTTPRedirectHandler):
+def opener_for(root):
     """urllib follows 301/302/303/307 on its own, so checking the URL you SEND does not
-    constrain the URL you END UP AT: a permitted `next` answering 302 with an off-host
-    Location was fetched anyway, and its body came back as study data."""
-    def redirect_request(self, req, fp, code, msg, headers, newurl):
-        if not within_service(newurl):
-            raise RuntimeError(f"redirect leaves {FHIR_ROOT}: {newurl}")
-        return super().redirect_request(req, fp, code, msg, headers, newurl)
+    constrain the URL you END UP AT. Pinned per service: a FHIR request may not be redirected
+    onto the FTP tree either, and an intermediate foreign hop is refused even when the chain
+    would come back."""
+    class Pinned(urllib.request.HTTPRedirectHandler):
+        def redirect_request(self, req, fp, code, msg, headers, newurl):
+            if not within(newurl, root):
+                raise RuntimeError(f"redirect leaves {root}: {newurl}")
+            return super().redirect_request(req, fp, code, msg, headers, newurl)
+    return urllib.request.build_opener(Pinned)
 
-OPENER = urllib.request.build_opener(OnService)
+FHIR_OPENER, TREE_OPENER = opener_for(FHIR_ROOT), opener_for(FTP_ROOT)
 
-def catalogue_get(url, budget, timeout=240):
-    """The one door to the catalogue. A server gets three chances to choose what you fetch —
-    the URL it puts in `next`, the Location it answers with, and the URL the body actually
-    came from — so all three are checked. The request budget is charged here, which is what
-    makes a retry cost what a page costs."""
-    budget[0] += 1
-    if budget[0] > 50:
-        raise RuntimeError("catalogue paging exceeded 50 HTTP requests, retries included")
-    if not within_service(url):
-        raise RuntimeError(f"refusing to fetch {url}: outside {FHIR_ROOT}")
-    with OPENER.open(url, timeout=timeout) as r:
+def fetch(url, root, opener, budget=None, timeout=240, method="GET"):
+    """The one door, for BOTH services. A server gets three chances to choose what you fetch
+    — the URL it hands you, the Location it answers with, and the URL the body came from — so
+    all three are checked, and the request budget is charged here, which is what makes a
+    retry cost what a page costs. Enumerating the mechanisms inside one subsystem is not the
+    same as enumerating the subsystems: this door exists because the FHIR path had one and
+    the FTP path had ten unguarded calls.
+    """
+    if budget is not None:
+        budget[0] += 1
+        if budget[0] > 50:
+            raise RuntimeError("paging exceeded 50 HTTP requests, retries included")
+    url = absolutise(url, root)
+    if not within(url, root):
+        raise RuntimeError(f"refusing to fetch {url}: outside {root}")
+    with opener.open(urllib.request.Request(url, method=method), timeout=timeout) as r:
         body, final = r.read(), r.geturl()
-    if not within_service(final):
-        raise RuntimeError(f"body came from {final}, outside {FHIR_ROOT}")
+    if not within(final, root):
+        raise RuntimeError(f"body came from {final}, outside {root}")
     return body
+
+catalogue_get = lambda url, budget, timeout=240: fetch(url, FHIR_ROOT, FHIR_OPENER,
+                                                      budget, timeout)
+tree_get = lambda url, timeout=180, method="GET": fetch(url, FTP_ROOT, TREE_OPENER,
+                                                        None, timeout, method)
 
 def next_link(doc):
     """The one `next` URL, or None. Two of them is undecidable; a url that is missing, not a
@@ -2072,6 +2284,20 @@ def next_link(doc):
     if not isinstance(u, str) or blank(u):
         raise RuntimeError(f"`next` carries {u!r} as its url, which is not a URL")
     return u.strip()
+
+def bundle_entries(doc):
+    """The entry list of a searchset Bundle. `entry` must BE a list: `{}` is falsy, so
+    `doc.get("entry") or []` reads a malformed Bundle as an empty result."""
+    if doc.get("resourceType") != "Bundle" or doc.get("type") != "searchset":
+        raise RuntimeError(f"catalogue returned resourceType={doc.get('resourceType')!r} "
+                           f"type={doc.get('type')!r}, not a searchset Bundle")
+    t = doc.get("total")
+    if isinstance(t, bool) or not isinstance(t, int) or t < 0:
+        raise RuntimeError(f"catalogue Bundle declares total={t!r}, which is not a count")
+    e = doc.get("entry", [])
+    if not isinstance(e, list):
+        raise RuntimeError(f"catalogue Bundle carries entry={e!r}, which is not a list")
+    return t, e
 vnum = lambda acc: tuple(int(n) for n in re.search(r"\.v(\d+)\.p(\d+)", acc).groups())
 os.makedirs(f"{OUT}/xml", exist_ok=True)
 
@@ -2127,8 +2353,7 @@ def newest_metadata(phs, declared):
     to die on phs001672, a case the page itself introduces two sections earlier.
     """
     path = f"/dbgap/studies/{phs}"
-    html = urllib.request.urlopen(f"https://ftp.ncbi.nlm.nih.gov{path}/",
-                                  timeout=90).read().decode("utf-8", "replace")
+    html = tree_get(f"https://ftp.ncbi.nlm.nih.gov{path}/", 90).decode("utf-8", "replace")
     html = strip_markup(html)
     identify(html, path)
     vs = sorted(set(re.findall(r'href="' + phs + r'\.v(\d+)\.p(\d+)/"', html)),
@@ -2142,8 +2367,7 @@ def newest_metadata(phs, declared):
     for v, p in reversed(vs):
         ver = f"{phs}.v{v}.p{p}"
         try:
-            xml = urllib.request.urlopen(
-                f"{FTP}/{phs}/{ver}/GapExchange_{ver}.xml", timeout=240).read()
+            xml = tree_get(f"{FTP}/{phs}/{ver}/GapExchange_{ver}.xml", 240)
         except urllib.error.HTTPError as e:
             if e.code != 404:
                 raise
@@ -2174,18 +2398,13 @@ for i in range(0, len(PHS), 100):
             raise RuntimeError(f"catalogue `next` link repeats: {url}")
         seen.add(url)
         doc = json.loads(catalogue_get(url, budget).decode("iso-8859-1"))
-        if doc.get("resourceType") != "Bundle" or doc.get("type") != "searchset":
-            raise RuntimeError(f"dbGaP FHIR returned resourceType={doc.get('resourceType')!r}, "
-                               f"not a searchset Bundle")
-        t = doc.get("total")
-        if isinstance(t, bool) or not isinstance(t, int) or t < 0:
-            raise RuntimeError(f"dbGaP FHIR declares total={t!r}, which is not a count")
+        t, page = bundle_entries(doc)
         if total is None:
             total = t
         elif t != total:
             raise RuntimeError(f"catalogue changed total from {total} to {t} "
                                f"between pages; the walk cannot be reconciled")
-        for e in doc.get("entry") or []:
+        for e in page:
             r = e.get("resource") or {}
             if r.get("resourceType") != "ResearchStudy":
                 raise RuntimeError(f"Bundle carries a {r.get('resourceType')!r} "
@@ -2437,6 +2656,19 @@ file inventory you would be agreeing to.
 set -euo pipefail
 mkdir -p Data/dbgap/terms
 
+# One origin rule, in both languages. Comparing a URL prefix instead refuses an uppercase
+# host and an explicit :443 although the origin is identical — the same false alarm the
+# Python blocks had, and it is just as wrong here.
+same_origin() {                       # same_origin <url> <expected-host>
+  local u=${1%%\?*} scheme host
+  scheme=$(printf '%s' "$u" | sed -E 's#^([A-Za-z]+)://.*#\1#' | tr 'A-Z' 'a-z')
+  host=$(printf '%s' "$u" | sed -E 's#^[A-Za-z]+://##; s#/.*$##' | tr 'A-Z' 'a-z')
+  host=${host%.}                      # a trailing dot names the same host
+  case "$host" in *@*) return 1 ;; esac   # userinfo is never ours
+  [ "$scheme" = https ] || return 1
+  case "$host" in "$2" | "$2":443) return 0 ;; *) return 1 ;; esac
+}
+
 # The Data Use Certification — the actual contract — is public before you apply. When a study
 # has no DUC the server answers HTTP 200 anyway, with a 10 KB HTML page reading "Cannot find
 # PDF form", and -o writes it under your .pdf name. It does that for a nonexistent accession
@@ -2450,25 +2682,30 @@ for ACC in phs000215.v2.p1 phs004771.v1.p1; do
   # discards curl's exit status, so a transfer that died part-way (exit 18, a truncated
   # body) still delivered "200 text/html" and was read as a study with no DUC.
   #
-  # `-L` follows redirects, which means the server chooses where this request ends up. Three
-  # constraints, the same ones the Python blocks apply to a `next` link: only https, a bounded
-  # number of hops, and — the one that actually settles it — %{url_effective}, the URL the
-  # body CAME FROM, checked against the host we meant to ask. Checking the URL you send says
-  # nothing about the URL you reach.
-  if ! META=$(curl -sSL --proto '=https' --max-redirs 3 --max-time 180 -o "$OUT" \
-      -w '%{http_code} %{content_type} %{url_effective}\n' \
+  # NO `-L`. This endpoint does not redirect — measured 2026-12-19, `num_redirects` 0 for
+  # both a study with a DUC and one without — so following redirects was a capability this
+  # block never needed, and the way to stop a server choosing where the request ends up is
+  # to remove the capability rather than police it. A redirect that ever does appear arrives
+  # as a 3xx and fails the status check below. `num_redirects` and `url_effective` are read
+  # anyway, because a proxy can rewrite a request that curl never calls a redirect.
+  #
+  # Field order matters: `content_type` can contain a space (`text/html; charset=utf-8`), so
+  # it goes LAST where `read` lets it absorb the rest of the line. With the URL last, a
+  # charset became the "final URL".
+  if ! META=$(curl -sS --proto '=https' --max-time 180 -o "$OUT" \
+      -w '%{http_code} %{num_redirects} %{url_effective} %{content_type}\n' \
       "https://dbgap.ncbi.nlm.nih.gov/aa/wga.cgi?page=DUC&view_pdf&stacc=$ACC"); then
     rm -f "$OUT"
     echo "$ACC  REQUEST FAILED: curl could not complete the transfer" >&2
     exit 1
   fi
-  read -r CODE TYPE FINAL <<<"$META"
-  case "$FINAL" in
-    https://dbgap.ncbi.nlm.nih.gov/*) ;;
-    *) rm -f "$OUT"
-       echo "$ACC  REQUEST FAILED: the body came from $FINAL, not dbgap.ncbi.nlm.nih.gov" >&2
-       exit 1 ;;
-  esac
+  read -r CODE HOPS FINAL TYPE <<<"$META"
+  if [ "$HOPS" != 0 ] || ! same_origin "$FINAL" dbgap.ncbi.nlm.nih.gov; then
+    rm -f "$OUT"
+    echo "$ACC  REQUEST FAILED: $HOPS redirect(s) and a body from $FINAL, which is not" \
+         "dbgap.ncbi.nlm.nih.gov — that says nothing about whether a DUC exists" >&2
+    exit 1
+  fi
   if [ "$CODE" != 200 ]; then
     rm -f "$OUT"
     echo "$ACC  REQUEST FAILED: HTTP $CODE $TYPE — this says nothing about whether a DUC exists" >&2
@@ -2495,6 +2732,9 @@ done
 # Per-consent-group file manifests and the study report, from the study's own directory. An
 # error page served as HTTP 200 matches no hrefs, and no hrefs is not the same as no manifest,
 # so confirm the body really is the directory index for this path before reading it.
+# Same caveat as the tree count above: `grep` is not a parser. This checks the title and the
+# parent anchor and cannot see either smuggled inside a comment or CDATA, which the Python
+# blocks' `strip_markup` does. Where that distinction matters, read the listing from Python.
 ACC=phs000215.v2.p1
 DIR="/dbgap/studies/${ACC%%.*}/$ACC/manifest"
 # --max-time, like every `timeout=` in the Python blocks: without it a stalled connection
@@ -2576,67 +2816,92 @@ catalogue API. Last confirmed reachable 2026-12-18.
 import json, posixpath, re, urllib.parse, urllib.request, xml.etree.ElementTree as ET
 
 PHS = "phs000215"          # InCHIANTI + BLSA biomarker GWAS
-FTP = "https://ftp.ncbi.nlm.nih.gov/dbgap/studies"
 FHIR_ROOT = "https://dbgap-api.ncbi.nlm.nih.gov/fhir/x1"
 FHIR = FHIR_ROOT + "/ResearchStudy/"
+FTP_ROOT = "https://ftp.ncbi.nlm.nih.gov/dbgap"
+FTP = FTP_ROOT + "/studies"
 # Blank means nothing, or nothing that RENDERS. str.strip() drops ASCII and Unicode
 # whitespace but keeps U+200B and friends, which show as nothing and would pass as a code.
 INVISIBLE = {ord(c): None for c in "\u200b\u200c\u200d\u2060\ufeff"}
 blank = lambda v: v is None or not str(v).translate(INVISIBLE).strip()
 
+def absolutise(url, root):
+    """A protocol-relative `//host/path` inherits the scheme of the page that linked it. Fix
+    it up HERE, once, so the same string is what gets checked and what gets sent: validating
+    `//host/...` and then handing it to urllib raises ValueError instead of a diagnostic."""
+    return urllib.parse.urlsplit(root).scheme + ":" + url if url.startswith("//") else url
+
 def origin(url):
     """(scheme, host, port), case-folded, with the default port made explicit. Comparing URL
-    strings instead refuses `HTTPS://DBGAP-API...` and `...:443/...` although the origin is
-    identical, which is a false alarm on a link the server may legitimately send. A URL
-    carrying credentials is refused outright: they are no part of this service."""
+    strings instead refuses `HTTPS://FTP...` and `...:443/...` although the origin is
+    identical. Userinfo is refused whether or not it is empty, and so is an explicit port 0:
+    neither belongs in a URL this page sends, and both otherwise reach the transport."""
     u = urllib.parse.urlsplit(url)
-    if u.username or u.password:
-        raise RuntimeError(f"URL carries credentials: {url}")
-    scheme, host = (u.scheme or "").lower(), (u.hostname or "").lower()
-    port = u.port or {"http": 80, "https": 443}.get(scheme)
+    if "@" in u.netloc:
+        raise RuntimeError(f"URL carries userinfo: {url}")
+    try:
+        port = u.port
+    except ValueError as e:
+        raise RuntimeError(f"URL has an unusable port: {url} ({e})") from None
+    if port == 0:
+        raise RuntimeError(f"URL names port 0: {url}")
+    scheme, host = (u.scheme or "").lower(), (u.hostname or "").lower().rstrip(".")
+    port = port or {"http": 80, "https": 443}.get(scheme)
     if not scheme or not host or port is None:
         raise RuntimeError(f"URL has no usable origin: {url}")
     return scheme, host, port
 
-def within_service(url, root=None):
-    """Same origin as `root`, and a path that is still under the root's once NORMALISED.
-    `/fhir/x1/../../elsewhere` compares fine as a string and resolves outside. A
-    protocol-relative `//host/path` inherits the scheme and is fine when the host matches."""
-    root = FHIR_ROOT if root is None else root
-    if url.startswith("//"):
-        url = urllib.parse.urlsplit(root).scheme + ":" + url
+def within(url, root):
+    """Same origin as `root`, and a path still under the root's once PERCENT-DECODED and
+    then normalised. Order matters: `%2e%2e%2f` is `../` to the server and opaque to
+    normpath, so normalising first leaves the escape intact and the comparison meaningless."""
+    url = absolutise(url, root)
     if origin(url) != origin(root):
         return False
-    base = posixpath.normpath(urllib.parse.urlsplit(root).path or "/")
-    got = posixpath.normpath(urllib.parse.urlsplit(url).path or "/")
+    norm = lambda p: posixpath.normpath(urllib.parse.unquote(p or "/"))
+    base = norm(urllib.parse.urlsplit(root).path)
+    got = norm(urllib.parse.urlsplit(url).path)
     return got == base or got.startswith(base.rstrip("/") + "/")
 
-class OnService(urllib.request.HTTPRedirectHandler):
+def opener_for(root):
     """urllib follows 301/302/303/307 on its own, so checking the URL you SEND does not
-    constrain the URL you END UP AT: a permitted `next` answering 302 with an off-host
-    Location was fetched anyway, and its body came back as study data."""
-    def redirect_request(self, req, fp, code, msg, headers, newurl):
-        if not within_service(newurl):
-            raise RuntimeError(f"redirect leaves {FHIR_ROOT}: {newurl}")
-        return super().redirect_request(req, fp, code, msg, headers, newurl)
+    constrain the URL you END UP AT. Pinned per service: a FHIR request may not be redirected
+    onto the FTP tree either, and an intermediate foreign hop is refused even when the chain
+    would come back."""
+    class Pinned(urllib.request.HTTPRedirectHandler):
+        def redirect_request(self, req, fp, code, msg, headers, newurl):
+            if not within(newurl, root):
+                raise RuntimeError(f"redirect leaves {root}: {newurl}")
+            return super().redirect_request(req, fp, code, msg, headers, newurl)
+    return urllib.request.build_opener(Pinned)
 
-OPENER = urllib.request.build_opener(OnService)
+FHIR_OPENER, TREE_OPENER = opener_for(FHIR_ROOT), opener_for(FTP_ROOT)
 
-def catalogue_get(url, budget, timeout=240):
-    """The one door to the catalogue. A server gets three chances to choose what you fetch —
-    the URL it puts in `next`, the Location it answers with, and the URL the body actually
-    came from — so all three are checked. The request budget is charged here, which is what
-    makes a retry cost what a page costs."""
-    budget[0] += 1
-    if budget[0] > 50:
-        raise RuntimeError("catalogue paging exceeded 50 HTTP requests, retries included")
-    if not within_service(url):
-        raise RuntimeError(f"refusing to fetch {url}: outside {FHIR_ROOT}")
-    with OPENER.open(url, timeout=timeout) as r:
+def fetch(url, root, opener, budget=None, timeout=240, method="GET"):
+    """The one door, for BOTH services. A server gets three chances to choose what you fetch
+    — the URL it hands you, the Location it answers with, and the URL the body came from — so
+    all three are checked, and the request budget is charged here, which is what makes a
+    retry cost what a page costs. Enumerating the mechanisms inside one subsystem is not the
+    same as enumerating the subsystems: this door exists because the FHIR path had one and
+    the FTP path had ten unguarded calls.
+    """
+    if budget is not None:
+        budget[0] += 1
+        if budget[0] > 50:
+            raise RuntimeError("paging exceeded 50 HTTP requests, retries included")
+    url = absolutise(url, root)
+    if not within(url, root):
+        raise RuntimeError(f"refusing to fetch {url}: outside {root}")
+    with opener.open(urllib.request.Request(url, method=method), timeout=timeout) as r:
         body, final = r.read(), r.geturl()
-    if not within_service(final):
-        raise RuntimeError(f"body came from {final}, outside {FHIR_ROOT}")
+    if not within(final, root):
+        raise RuntimeError(f"body came from {final}, outside {root}")
     return body
+
+catalogue_get = lambda url, budget, timeout=240: fetch(url, FHIR_ROOT, FHIR_OPENER,
+                                                      budget, timeout)
+tree_get = lambda url, timeout=180, method="GET": fetch(url, FTP_ROOT, TREE_OPENER,
+                                                        None, timeout, method)
 
 def next_link(doc):
     """The one `next` URL, or None. Two of them is undecidable; a url that is missing, not a
@@ -2651,7 +2916,21 @@ def next_link(doc):
     if not isinstance(u, str) or blank(u):
         raise RuntimeError(f"`next` carries {u!r} as its url, which is not a URL")
     return u.strip()
-read = lambda url, t=180: urllib.request.urlopen(url, timeout=t).read()
+
+def bundle_entries(doc):
+    """The entry list of a searchset Bundle. `entry` must BE a list: `{}` is falsy, so
+    `doc.get("entry") or []` reads a malformed Bundle as an empty result."""
+    if doc.get("resourceType") != "Bundle" or doc.get("type") != "searchset":
+        raise RuntimeError(f"catalogue returned resourceType={doc.get('resourceType')!r} "
+                           f"type={doc.get('type')!r}, not a searchset Bundle")
+    t = doc.get("total")
+    if isinstance(t, bool) or not isinstance(t, int) or t < 0:
+        raise RuntimeError(f"catalogue Bundle declares total={t!r}, which is not a count")
+    e = doc.get("entry", [])
+    if not isinstance(e, list):
+        raise RuntimeError(f"catalogue Bundle carries entry={e!r}, which is not a list")
+    return t, e
+read = lambda url, t=180: tree_get(url, t)
 vnum = lambda acc: tuple(int(n) for n in re.search(r"\.v(\d+)\.p(\d+)", acc).groups())
 
 FTP_HOST = "ftp.ncbi.nlm.nih.gov"
@@ -2705,7 +2984,7 @@ def listing(path, t=60):
     because a maintenance page carrying the expected markup inside `<!-- -->` satisfies any
     substring test; what is then required is the Parent Directory anchor for this path's
     parent, which Apache emits here and an error page has no reason to carry."""
-    html = read(f"https://ftp.ncbi.nlm.nih.gov{path}/", t).decode("utf-8", "replace")
+    html = tree_get(f"https://ftp.ncbi.nlm.nih.gov{path}/", t).decode("utf-8", "replace")
     html = strip_markup(html)
     identify(html, path)
     return html
@@ -2730,18 +3009,13 @@ def bundle(url):
             raise RuntimeError(f"catalogue `next` link repeats: {url}")
         seen.add(url)
         doc = json.loads(catalogue_get(url, budget).decode("iso-8859-1"))
-        if doc.get("resourceType") != "Bundle" or doc.get("type") != "searchset":
-            raise RuntimeError(f"catalogue returned resourceType={doc.get('resourceType')!r} "
-                               f"type={doc.get('type')!r}, not a searchset Bundle")
-        t = doc.get("total")
-        if isinstance(t, bool) or not isinstance(t, int) or t < 0:
-            raise RuntimeError(f"catalogue Bundle declares total={t!r}, which is not a count")
+        t, page = bundle_entries(doc)
         if total is None:
             total = t
         elif t != total:
             raise RuntimeError(f"catalogue changed total from {total} to {t} "
                                f"between pages; the walk cannot be reconciled")
-        for e in doc.get("entry") or []:
+        for e in page:
             r = e.get("resource") or {}
             if r.get("resourceType") != "ResearchStudy":
                 raise RuntimeError(f"Bundle carries a {r.get('resourceType')!r} "
