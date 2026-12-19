@@ -13,7 +13,7 @@ datasets: [https://ftp.ncbi.nlm.nih.gov/dbgap/studies/phs000215/phs000215.v2.p1/
 allowed-tools: Read, Write, Edit, Bash
 verified:
   date: 2026-12-18
-  against: dbGaP public study tree read 2026-12-18 (3491 study directories, 3419 catalogued) / dbGaP FHIR API x1, FHIR 4.0.1 / dbGaPEx2.1.5 exchange schema / E-utilities esearch and einfo JSON 0.3 against db=gap, dbbuild Build240920-0910m.1 / Python 3.14.6, standard library only / curl 8.7.1 / every block run against live NCBI, and the failure paths exercised with injected 404, 429, 500, 503, HTTP-200 error pages and malformed Bundles / 24 studies — phs000001 phs000007 phs000200 phs000215 phs000280 phs000286 phs000313 phs000338 phs000342 phs000363 phs000401 phs000424 phs000853 phs001157 phs001290 phs001489 phs001672 phs002938 phs003738 phs004081 phs004526 phs004576 phs004771 and a nonexistent phs
+  against: dbGaP public study tree read 2026-12-18 (3491 study directories, 3419 catalogued) / dbGaP FHIR API x1, FHIR 4.0.1 / dbGaPEx2.1.5 exchange schema / E-utilities esearch and einfo JSON 0.3 against db=gap, dbbuild Build240920-0910m.1 / Python 3.14.6, standard library only / curl 8.7.1 / every block run against live NCBI, and the failure paths exercised with injected 404, 429, 500, 503, HTTP-200 error pages, paged and malformed Bundles; all 17 assertions in Try it mutation-tested / 24 studies — phs000001 phs000007 phs000200 phs000215 phs000280 phs000286 phs000313 phs000338 phs000342 phs000363 phs000401 phs000424 phs000853 phs001157 phs001290 phs001489 phs001672 phs002938 phs003738 phs004081 phs004526 phs004576 phs004771 and a nonexistent phs
   executed: 9
   unverified: 0
 ---
@@ -131,12 +131,18 @@ done
 N=$(eu "esearch.fcgi?db=gap&term=aging+AND+study%5BFILT%5D&retmode=json&retmax=0" | n_of)
 echo "aging AND study[FILT]: $N"
 
-# A wrong DATABASE name: HTTP 200 with the error in the body. n_of has to REFUSE this one —
-# if it ever prints a count here, the ERROR check above has stopped working.
+# A wrong DATABASE name: HTTP 200 with the error in the body. n_of has to refuse this one,
+# and refuse it FOR THE RIGHT REASON. A control that only has to fail is satisfied by the
+# request falling over: a 503 or an HTML error page here never reaches the ERROR check at
+# all, so the text of the refusal is what gets asserted, not merely its exit status.
 if MSG=$(eu "esearch.fcgi?db=notadb&term=aging&retmode=json" | n_of 2>&1); then
   echo "db=notadb: ACCEPTED \"$MSG\" — the ERROR check is not firing" >&2; exit 1
 fi
-echo "db=notadb: $MSG"
+case "$MSG" in
+  *"Invalid db name"*) echo "db=notadb: $MSG" ;;
+  *) echo "db=notadb: refused, but for the WRONG REASON — the ERROR check was never"\
+          "reached: $MSG" >&2; exit 1 ;;
+esac
 ```
 
 Run 2026-12-18:
@@ -155,14 +161,22 @@ db=notadb: REQUEST FAILED: Invalid db name specified: notadb
 Read `dbbuild` first. It is the field that dates the index: `Build240920-0910m.1`, a
 September 2024 build, matching a `lastupdate` of `2024/09/20 09:36`. `lastupdate` on its own
 says when NCBI last updated the database, which is a different statement; the two together
-say the index has not been rebuilt since that date, and a study released after it is not in
-it. The size of the gap is counted rather than extrapolated from a sample: `study[DISC]`
-returns **1,406** study records in the whole index against the **3,491** study directories
-the tree publishes, so the index holds about two studies in five and a search over it
-understates the catalogue by roughly 60%. Treat the study tree below as the catalogue, and
-`db=gap` as a text search over studies you then confirm against the tree. `phs001290` and
-`phs004081` are two of the missing: both have a live directory and neither phrase matches
-anything in the index.
+say the index was built then. They do **not** by themselves establish that every later
+release is missing — that is a claim about studies, and it needs to be measured on studies.
+
+So measure it. `study[DISC]` returns **1,406** study records, and the tree publishes
+**3,491** study directories; those two counts are over different things and on their own
+imply nothing about which studies overlap. The overlap itself is one query per hundred
+accessions, because `errorlist.phrasesnotfound` names exactly the terms that matched
+nothing: ask `phs000001[STID] OR phs000002[STID] OR …` in batches of 100 and read the misses
+off the response. Asked that way on 2026-12-18 about all 3,491 directories, **1,271 were in
+the index and 2,220 were not** — so `db=gap` holds a little over a third of the studies whose
+directories are live. That it holds 1,406 study records while matching only 1,271 of those
+directories also says some of its records are for studies the tree does not carry, which is
+what you would expect of child studies. Treat the study tree below as the catalogue, and
+`db=gap` as a text search
+over part of it that you then confirm against the tree. `phs001290` and `phs004081` are two
+of the 2,220: both have a live directory and neither phrase matches anything in the index.
 
 The shapes around that are worth knowing, because the same request hides five different
 failures and four of them look like an empty result. A wrong **database** name puts an `ERROR`
@@ -233,6 +247,15 @@ filenames under `pheno_variable_summaries/` tell you which. Read only the parent
 miss the children; go looking for a child on its own and, eleven times out of fourteen for
 Framingham, there is nothing there.
 
+**One thing to set before running any of the Python below.** Every block here uses
+`urllib`, which asks the resolver for an address and connects to the first one it gets. It
+has no Happy-Eyeballs fallback, so on a dual-stack host whose IPv6 route to NCBI is
+blackholed it sits in `SYN_SENT` for the whole timeout before trying IPv4 — where `curl`,
+which does fall back, succeeds in under a second and gives no hint anything is wrong. That
+is how this page's own blocks were first observed to hang. If a block stalls with no output,
+test the same URL with `curl -4` and `curl -6` before suspecting dbGaP; the runs recorded
+below were made with resolution restricted to IPv4 for that reason.
+
 Resolving "the current version of a study" has four traps in it, and all four bite. The
 last one is the dangerous one, because the tree answers confidently and is wrong.
 
@@ -244,15 +267,25 @@ FHIR = "https://dbgap-api.ncbi.nlm.nih.gov/fhir/x1/ResearchStudy/"
 vnum = lambda acc: tuple(int(n) for n in re.search(r"\.v(\d+)\.p(\d+)", acc).groups())
 
 def listing(path, timeout=60):
-    """An Apache index for exactly `path`, or a raised error. A maintenance page, a proxy
-    error and a redirect all arrive as HTTP 200 carrying HTML in which no href matches, and
-    "no href matched" is indistinguishable from "the directory is empty" — which is a
-    conclusion the caller acts on."""
+    """The Apache index for exactly `path`, comments removed, or a raised error.
+
+    A maintenance page, a proxy error and a redirect all arrive as HTTP 200 carrying HTML in
+    which no href matches, and "no href matched" is indistinguishable from "the directory is
+    empty" — a conclusion several checks on this page act on. Two things make this more than
+    a title test. Comments are stripped first, because a maintenance page carrying the
+    expected markup inside `<!-- -->` satisfies any substring check. And what is required is
+    the `Parent Directory` anchor whose href is this path's parent, which Apache emits on
+    every index here and an error page has no reason to carry. Do not require a file to be
+    present: an empty directory is a real answer, and `phs000342` is one.
+    """
     html = urllib.request.urlopen(f"https://ftp.ncbi.nlm.nih.gov{path}/",
                                   timeout=timeout).read().decode("utf-8", "replace")
-    if f"<title>Index of {path}</title>" not in html:
-        raise RuntimeError(f"{path}/: HTTP 200 but not a directory index for that path — "
-                           f"an error page must not be read as an empty directory")
+    html = re.sub(r"<!--.*?-->", "", html, flags=re.S)
+    parent = path.rsplit("/", 1)[0] + "/"
+    if f'<a href="{parent}">Parent Directory</a>' not in html:
+        raise RuntimeError(f"{path}/: HTTP 200, but the body carries no Parent Directory "
+                           f"anchor for {parent} — an error page must not be read as an "
+                           f"empty directory")
     return html
 
 def versions(phs):
@@ -262,18 +295,40 @@ def versions(phs):
     return [f"{phs}.v{v}.p{p}" for v, p in sorted(vs, key=lambda t: (int(t[0]), int(t[1])))]
 
 def catalogue_entries(url):
-    """The entries of a searchset Bundle. Anything else RAISES — an error `OperationOutcome`,
-    an empty object, and a Bundle claiming hits it does not carry would each reach a `.get`
-    chain below as "no record", and no-record is the value that switches OFF the stale-tree
-    guard. A failed request must never arrive as an absent study."""
-    doc = json.loads(urllib.request.urlopen(url, timeout=180).read().decode("iso-8859-1"))
-    if doc.get("resourceType") != "Bundle" or doc.get("type") != "searchset":
-        raise RuntimeError(f"catalogue returned resourceType={doc.get('resourceType')!r} "
-                           f"type={doc.get('type')!r}, not a searchset Bundle")
-    total, entries = doc.get("total"), doc.get("entry") or []
-    if not isinstance(total, int) or len(entries) > total or (total > 0 and not entries):
-        raise RuntimeError(f"catalogue Bundle declares total={total!r} and carries "
-                           f"{len(entries)} entries")
+    """Every entry of a searchset Bundle, following `next` to the last page.
+
+    `total` is the number of matches across ALL pages, not the number in this one, so
+    `len(entry) == total` is an invariant only once paging is exhausted. A first page
+    declaring `total: 2`, carrying one entry and a `next` link is well formed and truthful;
+    read it as the whole answer and the study on page two comes back as "no catalogue
+    record" — the value that switches OFF every stale-tree guard on this page. That is not
+    a hypothetical: `_count=100` with 200 accessions returns `total: 192`, 100 entries and a
+    `next` link, measured 2026-12-18. Anything that is not a searchset Bundle raises, and so
+    does a `total` that is not a count — `total: false` passes `isinstance(t, int)`, because
+    in Python `bool` is a subclass of `int`.
+    """
+    entries, pages, total = [], [], None
+    while url:
+        doc = json.loads(urllib.request.urlopen(url, timeout=240).read().decode("iso-8859-1"))
+        if doc.get("resourceType") != "Bundle" or doc.get("type") != "searchset":
+            raise RuntimeError(f"catalogue returned resourceType={doc.get('resourceType')!r} "
+                               f"type={doc.get('type')!r}, not a searchset Bundle")
+        t = doc.get("total")
+        if isinstance(t, bool) or not isinstance(t, int) or t < 0:
+            raise RuntimeError(f"catalogue Bundle declares total={t!r}, which is not a count")
+        total = t if total is None else total
+        entries += doc.get("entry") or []
+        if len(entries) > total:
+            raise RuntimeError(f"catalogue declares total={total} and has returned "
+                               f"{len(entries)} entries")
+        nxt = [l.get("url") for l in (doc.get("link") or []) if l.get("relation") == "next"]
+        url = nxt[0] if nxt else None
+        if url is not None and (url in pages or len(pages) > 50):
+            raise RuntimeError(f"catalogue paging does not terminate: {url}")
+        pages.append(url)
+    if len(entries) != total:
+        raise RuntimeError(f"catalogue declares total={total} and delivered {len(entries)} "
+                           f"entries with no further `next` link")
     return entries
 
 def declared_accession(phs):
@@ -283,9 +338,12 @@ def declared_accession(phs):
     entries = catalogue_entries(FHIR + "?_id=" + phs)
     if not entries:
         return None                               # a checked absence, not a failed request
+    # A record with no identifier, and a record carrying another study's accession, both
+    # reach a `.get` chain as None or as the wrong answer. Neither is an absent study.
     acc = (entries[0].get("resource", {}).get("identifier") or [{}])[0].get("value")
-    if acc is None:
-        raise RuntimeError(f"{phs}: catalogue record carries no accession identifier")
+    if acc is None or acc.split(".")[0] != phs:
+        raise RuntimeError(f"{phs}: catalogue record carries accession {acc!r}, "
+                           f"which is not this study's")
     return acc
 
 def metadata_url(phs, vs=None):
@@ -458,34 +516,57 @@ FHIR = "https://dbgap-api.ncbi.nlm.nih.gov/fhir/x1/ResearchStudy/"
 vnum = lambda acc: tuple(int(n) for n in re.search(r"\.v(\d+)\.p(\d+)", acc).groups())
 
 def listing(path, timeout=60):
-    """As in the previous section: an Apache index for exactly `path`, or a raised error."""
+    """As in the previous section: the Apache index for exactly `path`, comments stripped,
+    identified by its Parent Directory anchor, or a raised error."""
     html = urllib.request.urlopen(f"https://ftp.ncbi.nlm.nih.gov{path}/",
                                   timeout=timeout).read().decode("utf-8", "replace")
-    if f"<title>Index of {path}</title>" not in html:
-        raise RuntimeError(f"{path}/: HTTP 200 but not a directory index for that path")
+    html = re.sub(r"<!--.*?-->", "", html, flags=re.S)
+    parent = path.rsplit("/", 1)[0] + "/"
+    if f'<a href="{parent}">Parent Directory</a>' not in html:
+        raise RuntimeError(f"{path}/: HTTP 200, but no Parent Directory anchor for {parent}")
     return html
 
+def catalogue_entries(url):
+    """As in the previous section: every entry of a searchset Bundle, following `next` to
+    the end, with equality between `total` and the entry count asserted once paging is
+    exhausted. The validation is the point. A `.get` chain over a malformed body — or over a
+    truthful first page that says `total: 2` and carries one — returns no record for the
+    study, no-record is what switches off the staleness guard below, and triage then hands
+    back the 2011 `GRU` record for a study dbGaP now publishes as `HMB-IRB-MDS`.
+    """
+    entries, pages, total = [], [], None
+    while url:
+        doc = json.loads(urllib.request.urlopen(url, timeout=240).read().decode("iso-8859-1"))
+        if doc.get("resourceType") != "Bundle" or doc.get("type") != "searchset":
+            raise RuntimeError(f"catalogue returned resourceType={doc.get('resourceType')!r} "
+                               f"type={doc.get('type')!r}, not a searchset Bundle")
+        t = doc.get("total")
+        if isinstance(t, bool) or not isinstance(t, int) or t < 0:
+            raise RuntimeError(f"catalogue Bundle declares total={t!r}, which is not a count")
+        total = t if total is None else total
+        entries += doc.get("entry") or []
+        if len(entries) > total:
+            raise RuntimeError(f"catalogue declares total={total} and has returned "
+                               f"{len(entries)} entries")
+        nxt = [l.get("url") for l in (doc.get("link") or []) if l.get("relation") == "next"]
+        url = nxt[0] if nxt else None
+        if url is not None and (url in pages or len(pages) > 50):
+            raise RuntimeError(f"catalogue paging does not terminate: {url}")
+        pages.append(url)
+    if len(entries) != total:
+        raise RuntimeError(f"catalogue declares total={total} and delivered {len(entries)} "
+                           f"entries with no further `next` link")
+    return entries
+
 def declared_accession(phs):
-    """As in the previous section. The validation is the point: a `.get` chain over a
-    malformed body returns None, None means "no catalogue record", and no-catalogue-record
-    is what switches off the staleness guard three lines below. Checked against injected
-    responses — `{}`, an error `OperationOutcome` and a Bundle claiming one hit with no
-    entries each used to make this function return None and triage hand back the 2011
-    `GRU` record for a study dbGaP now publishes as `HMB-IRB-MDS`."""
-    doc = json.loads(urllib.request.urlopen(FHIR + "?_id=" + phs, timeout=180)
-                     .read().decode("iso-8859-1"))
-    if doc.get("resourceType") != "Bundle" or doc.get("type") != "searchset":
-        raise RuntimeError(f"{phs}: catalogue returned resourceType="
-                           f"{doc.get('resourceType')!r}, not a searchset Bundle")
-    total, entries = doc.get("total"), doc.get("entry") or []
-    if not isinstance(total, int) or len(entries) > total or (total > 0 and not entries):
-        raise RuntimeError(f"{phs}: Bundle declares total={total!r} and carries "
-                           f"{len(entries)} entries")
+    """As in the previous section."""
+    entries = catalogue_entries(FHIR + "?_id=" + phs)
     if not entries:
         return None                               # a checked absence, not a failed request
     acc = (entries[0].get("resource", {}).get("identifier") or [{}])[0].get("value")
-    if acc is None:
-        raise RuntimeError(f"{phs}: catalogue record carries no accession identifier")
+    if acc is None or acc.split(".")[0] != phs:
+        raise RuntimeError(f"{phs}: catalogue record carries accession {acc!r}, "
+                           f"which is not this study's")
     return acc
 
 def metadata_url(phs):
@@ -604,17 +685,32 @@ FHIR = "https://dbgap-api.ncbi.nlm.nih.gov/fhir/x1/ResearchStudy/"
 get = lambda url: urllib.request.urlopen(url, timeout=180).read()
 
 def catalogue_entries(url):
-    """The entries of a searchset Bundle; anything else raises. See *The public study tree*
-    — a `.get("entry", [])` over a malformed body yields an empty list, and an empty list
-    here is a claim that dbGaP publishes no subject count for the study."""
-    doc = json.loads(get(url).decode("iso-8859-1"))
-    if doc.get("resourceType") != "Bundle" or doc.get("type") != "searchset":
-        raise RuntimeError(f"catalogue returned resourceType={doc.get('resourceType')!r}, "
-                           f"not a searchset Bundle")
-    total, entries = doc.get("total"), doc.get("entry") or []
-    if not isinstance(total, int) or len(entries) > total or (total > 0 and not entries):
-        raise RuntimeError(f"catalogue Bundle declares total={total!r} and carries "
-                           f"{len(entries)} entries")
+    """As in *The public study tree*: every entry of a searchset Bundle, `next` followed to
+    the end. A `.get("entry", [])` over a malformed body, or over a first page that is only
+    part of the answer, yields an empty or short list — and that is a claim that dbGaP
+    publishes no subject count for the study."""
+    entries, pages, total = [], [], None
+    while url:
+        doc = json.loads(get(url).decode("iso-8859-1"))
+        if doc.get("resourceType") != "Bundle" or doc.get("type") != "searchset":
+            raise RuntimeError(f"catalogue returned resourceType={doc.get('resourceType')!r} "
+                               f"type={doc.get('type')!r}, not a searchset Bundle")
+        t = doc.get("total")
+        if isinstance(t, bool) or not isinstance(t, int) or t < 0:
+            raise RuntimeError(f"catalogue Bundle declares total={t!r}, which is not a count")
+        total = t if total is None else total
+        entries += doc.get("entry") or []
+        if len(entries) > total:
+            raise RuntimeError(f"catalogue declares total={total} and has returned "
+                               f"{len(entries)} entries")
+        nxt = [l.get("url") for l in (doc.get("link") or []) if l.get("relation") == "next"]
+        url = nxt[0] if nxt else None
+        if url is not None and (url in pages or len(pages) > 50):
+            raise RuntimeError(f"catalogue paging does not terminate: {url}")
+        pages.append(url)
+    if len(entries) != total:
+        raise RuntimeError(f"catalogue declares total={total} and delivered {len(entries)} "
+                           f"entries with no further `next` link")
     return entries
 
 def declared_subjects(phs):
@@ -649,13 +745,17 @@ def reachable_subjects(phs, ver):
     # body also matches no var_report — an error page served with HTTP 200 — and reporting
     # that as "publishes no var_report" states a fact about the study on the strength of an
     # outage. So a 404 is accepted as absence and any other 200 must prove it is the index
-    # for this directory before its emptiness is believed.
+    # for this directory before its emptiness is believed: comments stripped, and the
+    # Parent Directory anchor for this path present.
     path = f"/dbgap/studies/{phs}/{ver}/pheno_variable_summaries"
     try:
         html = get(f"https://ftp.ncbi.nlm.nih.gov{path}/").decode("utf-8", "replace")
-        if f"<title>Index of {path}</title>" not in html:
-            raise RuntimeError(f"{path}/: HTTP 200 but not a directory index for that path — "
-                               f"an error page must not be read as an empty directory")
+        html = re.sub(r"<!--.*?-->", "", html, flags=re.S)
+        parent = path.rsplit("/", 1)[0] + "/"
+        if f'<a href="{parent}">Parent Directory</a>' not in html:
+            raise RuntimeError(f"{path}/: HTTP 200, but no Parent Directory anchor for "
+                               f"{parent} — an error page must not be read as an empty "
+                               f"directory")
     except urllib.error.HTTPError as e:
         if e.code != 404:
             raise
@@ -782,33 +882,51 @@ def fhir_studies(phs_ids):
     out = {}
     for i in range(0, len(phs_ids), 100):
         url = FHIR + "?_count=100&_id=" + ",".join(phs_ids[i:i + 100])
-        for attempt in range(5):
-            try:
-                # The server declares charset=iso-8859-1 and means it. .decode("utf-8")
-                # raises UnicodeDecodeError on any study carrying a Latin-1 byte.
-                body = urllib.request.urlopen(url, timeout=180).read().decode("iso-8859-1")
-                break
-            except urllib.error.HTTPError as e:
-                if e.code != 429:          # 3 requests/second, unkeyed. 429 is a retry.
-                    raise
-                time.sleep(1 + 2 * attempt)
-        else:
-            raise RuntimeError("dbGaP FHIR: rate limited five times over")
-        # `.get("entry", [])` over a body that is not a Bundle yields an empty list, and the
-        # caller below reports an empty list as "asked for, absent from the Bundle" — a
-        # statement about dbGaP's catalogue made out of a server error. Checked against
-        # injected responses: `{}` and an error `OperationOutcome` both used to report every
-        # requested study as having no catalogue record.
-        doc = json.loads(body)
-        if doc.get("resourceType") != "Bundle" or doc.get("type") != "searchset":
-            raise RuntimeError(f"dbGaP FHIR returned resourceType="
-                               f"{doc.get('resourceType')!r}, not a searchset Bundle")
-        total, entries = doc.get("total"), doc.get("entry") or []
-        if not isinstance(total, int) or len(entries) > total or (total > 0 and not entries):
-            raise RuntimeError(f"dbGaP FHIR Bundle declares total={total!r} and carries "
-                               f"{len(entries)} entries")
+        entries, pages, total = [], [], None
+        # `total` counts matches across ALL pages. Stop at the first page and the studies on
+        # later ones come back as "asked for, absent from the Bundle" — a statement about
+        # dbGaP's catalogue manufactured out of normal paging. `_count=100` with 200
+        # accessions really does return `total: 192`, 100 entries and a `next` link.
+        while url:
+            for attempt in range(5):
+                try:
+                    # The server declares charset=iso-8859-1 and means it. .decode("utf-8")
+                    # raises UnicodeDecodeError on any study carrying a Latin-1 byte.
+                    body = urllib.request.urlopen(url, timeout=180).read().decode("iso-8859-1")
+                    break
+                except urllib.error.HTTPError as e:
+                    if e.code != 429:      # 3 requests/second, unkeyed. 429 is a retry.
+                        raise
+                    time.sleep(1 + 2 * attempt)
+            else:
+                raise RuntimeError("dbGaP FHIR: rate limited five times over")
+            doc = json.loads(body)
+            if doc.get("resourceType") != "Bundle" or doc.get("type") != "searchset":
+                raise RuntimeError(f"dbGaP FHIR returned resourceType="
+                                   f"{doc.get('resourceType')!r}, not a searchset Bundle")
+            t = doc.get("total")
+            if isinstance(t, bool) or not isinstance(t, int) or t < 0:
+                raise RuntimeError(f"dbGaP FHIR declares total={t!r}, which is not a count")
+            total = t if total is None else total
+            entries += doc.get("entry") or []
+            if len(entries) > total:
+                raise RuntimeError(f"dbGaP FHIR declares total={total} and has returned "
+                                   f"{len(entries)} entries")
+            nxt = [l.get("url") for l in (doc.get("link") or []) if l.get("relation") == "next"]
+            url = nxt[0] if nxt else None
+            if url is not None and (url in pages or len(pages) > 50):
+                raise RuntimeError(f"dbGaP FHIR paging does not terminate: {url}")
+            pages.append(url)
+        if len(entries) != total:
+            raise RuntimeError(f"dbGaP FHIR declares total={total} and delivered "
+                               f"{len(entries)} entries with no further `next` link")
         for entry in entries:
-            out[entry["resource"]["id"]] = entry["resource"]
+            r = entry["resource"]
+            acc = (r.get("identifier") or [{}])[0].get("value")
+            if acc is None or acc.split(".")[0] != r["id"]:
+                raise RuntimeError(f"{r['id']}: record carries accession {acc!r}, "
+                                   f"which is not this study's")
+            out[r["id"]] = r
     return out
 
 def flatten(res):
@@ -905,6 +1023,15 @@ Traps in this service, confirmed 2026-08-18 unless noted:
 - **`_count` caps at 250** whatever you ask for, and full pagination is not dependable:
   following the `next` link with its opaque `_getpages` cursor returned HTTP 400 at offset
   1500 on 2026-08-17. Enumerate from the FTP directory index and batch by `_id` instead.
+- **`total` is the count across every page, and a first page can be a fraction of it.**
+  Asking `_count=100` for 200 accessions on 2026-12-18 returned `"total": 192`, 100
+  entries, and a `next` link; following that link gave the remaining 92 and no further
+  link. So `len(entry) <= total` holds on a response that is missing half the answer, and
+  `len(entry) == total` is an invariant only once `next` is exhausted. **Read every page
+  before you decide a study has no record** — on this page a missing record is what turns
+  off the stale-tree cross-check, so a reader that stops at page one hands back exactly the
+  superseded consent codes the cross-check exists to catch. Keeping each chunk at or below
+  `_count` avoids paging rather than handling it, which is why the blocks here do both.
 - **The two routes disagree, and neither is a superset.** For `phs001672` the API reported
   version `.v14.p1` with an empty consent list while the XML at `.v13.p1` stated `HMB-MDS`;
   as of 2026-12-18 the API has no record of that study at all, while the XML is unchanged and
@@ -946,33 +1073,62 @@ def batch(url):
         except urllib.error.HTTPError as e:
             if e.code != 429:
                 raise
-        except (http.client.HTTPException, OSError):
+        except urllib.error.URLError as e:
+            # A connect timeout, a refusal and a DNS failure all arrive wrapped in a
+            # URLError with an OSError reason, and a connect timeout is the most common
+            # transient on this endpoint. Anything else wrapped here is not a transport
+            # fault and is not worth five tries.
+            if not isinstance(e.reason, OSError):
+                raise
+        # Named rather than catching OSError or HTTPException whole: http.client.InvalidURL
+        # is an HTTPException, and a malformed URL will never succeed on a retry.
+        except (http.client.RemoteDisconnected, http.client.IncompleteRead,
+                ConnectionError, TimeoutError):
             pass
         time.sleep(2 + 3 * attempt)
     raise RuntimeError(f"dbGaP FHIR: five failed attempts at {url[:90]}")
 
 def build():
     html = urllib.request.urlopen(f"{FTP}/", timeout=180).read().decode("utf-8", "replace")
-    if "<title>Index of /dbgap/studies</title>" not in html:
-        raise RuntimeError("/dbgap/studies/: HTTP 200 but not the directory index — an error "
-                           "page here would build an empty index and report it as the catalogue")
     # At /dbgap/studies/ the hrefs carry NO trailing slash; inside a study they DO.
-    ids = sorted(set(re.findall(r'href="(phs\d{6})"', html)))
+    ids = sorted(set(re.findall(r'href="(phs\d{6})"', re.sub(r"<!--.*?-->", "", html, flags=re.S))))
+    # Parse for the thing actually needed and refuse when it is not there. A title test
+    # passes on a maintenance page that carries the title and no study links, and the run
+    # then writes a header-only TSV and announces it as the catalogue. The root of this tree
+    # has thousands of study directories; zero is an error page, never an empty dbGaP.
+    if not ids:
+        raise RuntimeError("/dbgap/studies/: HTTP 200 and not one phs directory link — an "
+                           "error page must not be built into an empty catalogue")
     rows, absent = [], []
     for i in range(0, len(ids), 100):
         chunk = ids[i:i + 100]
-        body = batch(FHIR + "?_count=100&_id=" + ",".join(chunk))
-        # Validate the Bundle before counting what is in it. A body that is not a Bundle
-        # yields no entries, every study in the chunk lands in `absent`, and the run ends by
-        # writing a header-only TSV and announcing it as the catalogue.
-        doc = json.loads(body)
-        if doc.get("resourceType") != "Bundle" or doc.get("type") != "searchset":
-            raise RuntimeError(f"dbGaP FHIR returned resourceType="
-                               f"{doc.get('resourceType')!r}, not a searchset Bundle")
-        total, got = doc.get("total"), doc.get("entry") or []
-        if not isinstance(total, int) or len(got) > total or (total > 0 and not got):
-            raise RuntimeError(f"dbGaP FHIR Bundle declares total={total!r} and carries "
-                               f"{len(got)} entries")
+        got, pages, total = [], [], None
+        url = FHIR + "?_count=100&_id=" + ",".join(chunk)
+        # Validate the Bundle and follow `next` before counting what is in it. A body that
+        # is not a Bundle yields no entries and a first page yields some of them; either way
+        # the studies not seen land in `absent`, which is this index's word for "dbGaP has
+        # no record of this study".
+        while url:
+            doc = json.loads(batch(url))
+            if doc.get("resourceType") != "Bundle" or doc.get("type") != "searchset":
+                raise RuntimeError(f"dbGaP FHIR returned resourceType="
+                                   f"{doc.get('resourceType')!r}, not a searchset Bundle")
+            t = doc.get("total")
+            if isinstance(t, bool) or not isinstance(t, int) or t < 0:
+                raise RuntimeError(f"dbGaP FHIR declares total={t!r}, which is not a count")
+            total = t if total is None else total
+            got += doc.get("entry") or []
+            if len(got) > total:
+                raise RuntimeError(f"dbGaP FHIR declares total={total} and has returned "
+                                   f"{len(got)} entries")
+            nxt = [l.get("url") for l in (doc.get("link") or []) if l.get("relation") == "next"]
+            url = nxt[0] if nxt else None
+            if url is not None and (url in pages or len(pages) > 50):
+                raise RuntimeError(f"dbGaP FHIR paging does not terminate: {url}")
+            pages.append(url)
+        if len(got) != total:
+            raise RuntimeError(f"dbGaP FHIR declares total={total} and delivered {len(got)} "
+                               f"entries with no further `next` link")
         seen = set()
         for e in got:
             r = e["resource"]
@@ -1065,7 +1221,7 @@ Three things about the index itself, all worth knowing before you build on it:
 
 - **`accession` is the versioned form; `phs` is what `_id` accepts.** Feed the
   `accession` column back into `fhir_studies()` and every row silently disappears.
-- **`status` is `completed` for all 3,419 rows** and carries no information — dbGaP does
+- **`status` was `completed` for all 3,419 rows of that run** and carries no information — dbGaP does
   not publish a retired or superseded state through this field, so the index cannot tell
   you a study has been withdrawn.
 - **A row in the index does not mean the tree can serve you the metadata.** On the
@@ -1075,17 +1231,19 @@ Three things about the index itself, all worth knowing before you build on it:
 
 **Two things a reader should take from that search rather than from a claim.** InCHIANTI
 (the longitudinal Tuscany cohort) and BLSA (the Baltimore Longitudinal Study of Aging)
-are both in dbGaP, but **only jointly, and only once** — `phs000215`, a biomarker GWAS
-under a single `GRU` group, held by the NIA committee. Searching the 3,216 indexed titles
-on 2026-08-18 for `InCHIANTI`, `BLSA`, `Baltimore`, `Chianti`, `Tuscany`, `frailty` and
-`sarcopenia` returned no standalone deposit for either cohort. The deep longitudinal
-phenotyping both are known for is not in dbGaP; what is there is the genotype-biomarker
-association layer. If you need the phenotype series, the study contacts in
-`GapExchange`'s attribution block are the route, not an application.
+appear jointly in `phs000215`, a biomarker GWAS under a single `GRU` group held by the NIA
+committee. Searching the 3,216 catalogue titles indexed on 2026-08-18 for `InCHIANTI`,
+`BLSA`, `Baltimore`, `Chianti`, `Tuscany`, `frailty` and `sarcopenia` returned no other
+deposit naming either cohort. **That is a result about titles in one index on one date, not
+a finding about what dbGaP holds** — a deposit whose title names neither cohort would not
+appear, and the index misses studies whose directories are live. What `phs000215` itself
+contains is the genotype-biomarker association layer rather than the deep longitudinal
+phenotyping both cohorts are known for. If you need the phenotype series, the study contacts
+in `GapExchange`'s attribution block are the route, not an application.
 
 The index also records the studies the two routes disagree about, and the disagreement
-runs both ways. 3,491 directories exist on the FTP tree and 3,419 have a catalogue record,
-so 72 are visible as files with no record in the API. In the other direction the index
+runs both ways. On the 2026-12-18 sweep above, 3,491 directories existed on the FTP tree and
+3,419 had a catalogue record, so 72 were visible as files with no record in the API. In the other direction the index
 cannot see a study at all when it has no directory: 11 of Framingham's 14 child studies —
 `phs000307`, `phs000363`, `phs000651`, `phs000724`, `phs001610`, `phs002558`, `phs002559`,
 `phs002560`, `phs002611`, `phs002938`, `phs004576` — return HTTP 404 on the tree while every
@@ -1123,8 +1281,10 @@ def newest_metadata(phs, declared):
     path = f"/dbgap/studies/{phs}"
     html = urllib.request.urlopen(f"https://ftp.ncbi.nlm.nih.gov{path}/",
                                   timeout=90).read().decode("utf-8", "replace")
-    if f"<title>Index of {path}</title>" not in html:
-        raise RuntimeError(f"{path}/: HTTP 200 but not a directory index for that path")
+    html = re.sub(r"<!--.*?-->", "", html, flags=re.S)
+    parent = path.rsplit("/", 1)[0] + "/"
+    if f'<a href="{parent}">Parent Directory</a>' not in html:
+        raise RuntimeError(f"{path}/: HTTP 200, but no Parent Directory anchor for {parent}")
     vs = sorted(set(re.findall(r'href="' + phs + r'\.v(\d+)\.p(\d+)/"', html)),
                 key=lambda t: (int(t[0]), int(t[1])))
     if not vs:
@@ -1133,31 +1293,57 @@ def newest_metadata(phs, declared):
     if declared is not None and vnum(f"{phs}.v{vs[-1][0]}.p{vs[-1][1]}") < vnum(declared):
         raise LookupError(f"{phs}: tree has nothing at or after {declared} — "
                           f"current release is filed under the parent study")
-    note = "" if declared is not None else "no record in the FHIR catalogue; read from the tree"
     for v, p in reversed(vs):
         ver = f"{phs}.v{v}.p{p}"
         try:
-            return ver, len(vs), urllib.request.urlopen(
-                f"{FTP}/{phs}/{ver}/GapExchange_{ver}.xml", timeout=240).read(), note
+            xml = urllib.request.urlopen(
+                f"{FTP}/{phs}/{ver}/GapExchange_{ver}.xml", timeout=240).read()
         except urllib.error.HTTPError as e:
             if e.code != 404:
                 raise
+            continue
+        # Never blank. A blank note cannot be told apart from "not filled in", and the
+        # walk-back can land BELOW a declared accession — a row read from an older release
+        # of a study whose current release dbGaP names. Say which of the three it is.
+        if declared is None:
+            note = "no record in the FHIR catalogue; read from the tree"
+        elif ver == declared:
+            note = "current; agrees with the catalogue"
+        else:
+            note = f"read from {ver}; catalogue declares {declared}"
+        return ver, len(vs), xml, note
     raise LookupError(f"{phs}: no GapExchange XML under any version")
 
 counts, declared = {}, {}
 for i in range(0, len(PHS), 100):
-    body = urllib.request.urlopen(FHIR + "?_count=100&_id=" + ",".join(PHS[i:i + 100]),
-                                  timeout=240).read().decode("iso-8859-1")
-    # Validate the Bundle first. Without this a server error empties `declared`, every study
-    # reads as having no catalogue record, and the staleness refusals below stop firing.
-    doc = json.loads(body)
-    if doc.get("resourceType") != "Bundle" or doc.get("type") != "searchset":
-        raise RuntimeError(f"dbGaP FHIR returned resourceType={doc.get('resourceType')!r}, "
-                           f"not a searchset Bundle")
-    total, entries = doc.get("total"), doc.get("entry") or []
-    if not isinstance(total, int) or len(entries) > total or (total > 0 and not entries):
-        raise RuntimeError(f"dbGaP FHIR Bundle declares total={total!r} and carries "
-                           f"{len(entries)} entries")
+    entries, pages, total = [], [], None
+    url = FHIR + "?_count=100&_id=" + ",".join(PHS[i:i + 100])
+    # Validate the Bundle and follow `next` before trusting it. Without this a server error
+    # empties `declared` and a truthful first page thins it, every study not seen reads as
+    # having no catalogue record, and the staleness refusals below stop firing. Verified:
+    # a first page declaring total 2 with one entry and a `next` link exported
+    # phs000401.v1.p1 — the 2011 GRU record — marked "no record in the FHIR catalogue".
+    while url:
+        doc = json.loads(urllib.request.urlopen(url, timeout=240).read().decode("iso-8859-1"))
+        if doc.get("resourceType") != "Bundle" or doc.get("type") != "searchset":
+            raise RuntimeError(f"dbGaP FHIR returned resourceType={doc.get('resourceType')!r}, "
+                               f"not a searchset Bundle")
+        t = doc.get("total")
+        if isinstance(t, bool) or not isinstance(t, int) or t < 0:
+            raise RuntimeError(f"dbGaP FHIR declares total={t!r}, which is not a count")
+        total = t if total is None else total
+        entries += doc.get("entry") or []
+        if len(entries) > total:
+            raise RuntimeError(f"dbGaP FHIR declares total={total} and has returned "
+                               f"{len(entries)} entries")
+        nxt = [l.get("url") for l in (doc.get("link") or []) if l.get("relation") == "next"]
+        url = nxt[0] if nxt else None
+        if url is not None and (url in pages or len(pages) > 50):
+            raise RuntimeError(f"dbGaP FHIR paging does not terminate: {url}")
+        pages.append(url)
+    if len(entries) != total:
+        raise RuntimeError(f"dbGaP FHIR declares total={total} and delivered {len(entries)} "
+                           f"entries with no further `next` link")
     for e in entries:
         r, c = e["resource"], {}
         def walk(x):
@@ -1169,7 +1355,14 @@ for i in range(0, len(PHS), 100):
                     c[t.replace("ResearchStudy-Content-Num", "")] = n["valueCount"]["value"]
         walk(r.get("extension", []))
         counts[r["id"]] = c
-        declared[r["id"]] = (r.get("identifier") or [{}])[0].get("value")
+        # A record with no identifier, and a record carrying another study's accession, both
+        # arrive here as None or as the wrong answer, and None is what `declared.get(phs)`
+        # returns for a study that is genuinely absent. Refuse rather than conflate them.
+        acc = (r.get("identifier") or [{}])[0].get("value")
+        if acc is None or acc.split(".")[0] != r["id"]:
+            raise RuntimeError(f"{r['id']}: catalogue record carries accession {acc!r}, "
+                               f"which is not this study's")
+        declared[r["id"]] = acc
 
 rows, manifest, refused = [], [], []
 for phs in PHS:
@@ -1221,7 +1414,7 @@ for phs in PHS:
         "catalogue_note": note,
     })
     print(f"  {ver:22} {len(xml):>9,} B  consent={rows[-1]['consent_codes'] or '-'}"
-          f"{'  ' + note if note else ''}")
+          f"{'' if note.startswith('current') else '  ' + note}")
     time.sleep(0.34)
 
 # Column names from a fixed list, never from rows[0] — a shortlist where every study is
@@ -1386,8 +1579,16 @@ mkdir -p Data/dbgap/terms
 # an HTML body is really dbGaP's own "no form" page.
 for ACC in phs000215.v2.p1 phs004771.v1.p1; do
   OUT="Data/dbgap/terms/DUC_$ACC.pdf"
-  read -r CODE TYPE < <(curl -sL -o "$OUT" -w '%{http_code} %{content_type}\n' \
-    "https://dbgap.ncbi.nlm.nih.gov/aa/wga.cgi?page=DUC&view_pdf&stacc=$ACC")
+  # Assign from a command substitution, not a process substitution: `read … < <(curl …)`
+  # discards curl's exit status, so a transfer that died part-way (exit 18, a truncated
+  # body) still delivered "200 text/html" and was read as a study with no DUC.
+  if ! META=$(curl -sSL -o "$OUT" -w '%{http_code} %{content_type}\n' \
+      "https://dbgap.ncbi.nlm.nih.gov/aa/wga.cgi?page=DUC&view_pdf&stacc=$ACC"); then
+    rm -f "$OUT"
+    echo "$ACC  REQUEST FAILED: curl could not complete the transfer" >&2
+    exit 1
+  fi
+  read -r CODE TYPE <<<"$META"
   if [ "$CODE" != 200 ]; then
     rm -f "$OUT"
     echo "$ACC  REQUEST FAILED: HTTP $CODE $TYPE — this says nothing about whether a DUC exists" >&2
@@ -1498,13 +1699,18 @@ read = lambda url, t=180: urllib.request.urlopen(url, timeout=t).read()
 vnum = lambda acc: tuple(int(n) for n in re.search(r"\.v(\d+)\.p(\d+)", acc).groups())
 
 def listing(path, t=60):
-    """An Apache index for exactly `path`, or a raised error. Every check below that reads
-    something out of a directory listing concludes ABSENCE when nothing matches, and an error
-    page served with HTTP 200 matches nothing either."""
+    """The Apache index for exactly `path`, comments removed, or a raised error. Every check
+    below that reads something out of a directory listing concludes ABSENCE when nothing
+    matches, and an error page served with HTTP 200 matches nothing either. Comments go first
+    because a maintenance page carrying the expected markup inside `<!-- -->` satisfies any
+    substring test; what is then required is the Parent Directory anchor for this path's
+    parent, which Apache emits here and an error page has no reason to carry."""
     html = read(f"https://ftp.ncbi.nlm.nih.gov{path}/", t).decode("utf-8", "replace")
-    if f"<title>Index of {path}</title>" not in html:
-        raise RuntimeError(f"{path}/: HTTP 200 but not a directory index for that path — "
-                           f"an error page must not be read as an empty directory")
+    html = re.sub(r"<!--.*?-->", "", html, flags=re.S)
+    parent = path.rsplit("/", 1)[0] + "/"
+    if f'<a href="{parent}">Parent Directory</a>' not in html:
+        raise RuntimeError(f"{path}/: HTTP 200, but no Parent Directory anchor for {parent} "
+                           f"— an error page must not be read as an empty directory")
     return html
 
 def ftp_versions(phs):
@@ -1514,23 +1720,51 @@ def ftp_versions(phs):
     return sorted(set(re.findall(r'href="' + phs + r'\.v(\d+)\.p(\d+)/"', idx)),
                   key=lambda t: (int(t[0]), int(t[1])))
 
+def bundle(url):
+    """Every entry of a searchset Bundle, `next` followed to the end, with `total` matched
+    against the entry count only once paging is exhausted. `total` counts matches across all
+    pages: a first page declaring `total: 2` with one entry and a `next` link is truthful,
+    and stopping there turns the study on page two into one with no catalogue record. The
+    API declares charset=iso-8859-1 and means it; .decode('utf-8') raises on any study
+    carrying a Latin-1 byte. `total: false` is rejected too — in Python `bool` is an `int`."""
+    entries, pages, total = [], [], None
+    while url:
+        doc = json.loads(read(url, 240).decode("iso-8859-1"))
+        if doc.get("resourceType") != "Bundle" or doc.get("type") != "searchset":
+            raise RuntimeError(f"catalogue returned resourceType={doc.get('resourceType')!r} "
+                               f"type={doc.get('type')!r}, not a searchset Bundle")
+        t = doc.get("total")
+        if isinstance(t, bool) or not isinstance(t, int) or t < 0:
+            raise RuntimeError(f"catalogue Bundle declares total={t!r}, which is not a count")
+        total = t if total is None else total
+        entries += doc.get("entry") or []
+        if len(entries) > total:
+            raise RuntimeError(f"catalogue declares total={total} and returned {len(entries)}")
+        nxt = [l.get("url") for l in (doc.get("link") or []) if l.get("relation") == "next"]
+        url = nxt[0] if nxt else None
+        if url is not None and (url in pages or len(pages) > 50):
+            raise RuntimeError(f"catalogue paging does not terminate: {url}")
+        pages.append(url)
+    if len(entries) != total:
+        raise RuntimeError(f"catalogue declares total={total} and delivered {len(entries)} "
+                           f"entries with no further `next` link")
+    return entries
+
 def catalogue(phs_ids):
-    """Bare accessions only — see 4a. The API declares charset=iso-8859-1 and means it;
-    .decode('utf-8') raises on any study carrying a Latin-1 byte. Everything that is not a
-    searchset Bundle carrying a record for every id RAISES: the counter-examples below are
-    all comparisons AGAINST the catalogue, and a missing record would quietly turn each of
-    them into a comparison against nothing."""
-    doc = json.loads(read(FHIR + "?_count=100&_id=" + ",".join(phs_ids)).decode("iso-8859-1"))
-    if doc.get("resourceType") != "Bundle" or doc.get("type") != "searchset":
-        raise RuntimeError(f"catalogue returned resourceType={doc.get('resourceType')!r}, "
-                           f"not a searchset Bundle")
-    total, entries = doc.get("total"), doc.get("entry") or []
-    if not isinstance(total, int) or len(entries) > total or (total > 0 and not entries):
-        raise RuntimeError(f"catalogue Bundle declares total={total!r} and carries "
-                           f"{len(entries)} entries")
-    got = {e["resource"]["id"]: e["resource"] for e in entries}
-    if [p for p in phs_ids if p not in got]:
-        raise RuntimeError(f"catalogue has no record for {[p for p in phs_ids if p not in got]}")
+    """Bare accessions only — see 4a. Everything that is not a searchset Bundle carrying a
+    correctly identified record for every id RAISES: the counter-examples below are all
+    comparisons AGAINST the catalogue, and a missing record, or one carrying some other
+    study's accession, would quietly turn each of them into a comparison against nothing."""
+    got = {}
+    for e in bundle(FHIR + "?_count=100&_id=" + ",".join(phs_ids)):
+        r = e["resource"]
+        acc = (r.get("identifier") or [{}])[0].get("value")
+        if acc is None or acc.split(".")[0] != r["id"]:
+            raise RuntimeError(f"{r['id']}: record carries accession {acc!r}, not this study's")
+        got[r["id"]] = r
+    missing = [p for p in phs_ids if p not in got]
+    if missing:
+        raise RuntimeError(f"catalogue has no record for {missing}")
     return got
 
 def walk(res):
@@ -1580,14 +1814,21 @@ print("renewal / cancel  :", pol.findtext("YearsUntilRenewal"), "yr /",
 print("embargo (months)  :", pol.findtext("EmbargoLength"))
 print("statement public  :", pol.findtext("DisplayResearchStatement"))
 print("DUC pdf           :", next(d.get("FileName") for d in pol.iter("DataUseCertificate")))
+# Count ELEMENTS as well as distinct ids. The claim below is about Pubmed elements against
+# Publication elements; a count of distinct PMIDs is a different number, and two Publication
+# entries repeating one PMID satisfy the distinct count while breaking the claim.
+n_pubmed = len(list(cfg.iter("Pubmed")))
 n_pmids = len({p.get("pmid") for p in cfg.iter("Pubmed") if p.get("pmid")})
 n_pubs = len(cfg.find("Publications"))
-print("linked PMIDs      :", n_pmids, "of", n_pubs, "Publication entries")
+print("linked PMIDs      :", n_pubmed, "Pubmed elements /", n_pmids, "distinct PMIDs of",
+      n_pubs, "Publication entries")
 
 # 4a. `_id` takes the BARE accession. The versioned form — what every dbGaP page, every
 #     citation and this skill's own catalogue.tsv carry — comes back HTTP 200, a
-#     well-formed Bundle, "total": 0. Nothing anywhere says it was dropped.
-versioned = json.loads(read(FHIR + "?_id=" + ver).decode("iso-8859-1"))
+#     well-formed Bundle, "total": 0. Nothing anywhere says it was dropped. Read it through
+#     the same validator: an error OperationOutcome that happens to carry "total": 0 would
+#     otherwise satisfy this check, which is the shortcut the check exists to catch.
+versioned = bundle(FHIR + "?_id=" + ver)
 
 # 4b. phs000401 is a child study of Framingham. Its own directory on the tree stopped at
 #     v1.p1; the current release is filed under the parent's accession instead. The tree
@@ -1600,8 +1841,9 @@ ver401 = "phs000401.v%s.p%s" % v401[-1]
 dec401, cons401 = declared(cat["phs000401"]), consents(cat["phs000401"])
 # Establish the ORDERING before reading anything out of it. Staleness is an ordering, and
 # `declared != newest-on-tree` is also satisfied by a tree that is AHEAD of the catalogue —
-# 14 were on the 2026-08-18 sweep — and by a catalogue that answered with nothing at all.
-assert dec401 is not None, "no declared accession for phs000401: staleness cannot be established"
+# 14 were on the 2026-08-18 sweep. That the record exists at all, and that its accession is
+# this study's rather than another's, is settled in catalogue() above for all three studies;
+# repeating either here would be an assertion that can no longer fail.
 assert vnum(ver401) < vnum(dec401), ("the tree must be BEHIND the catalogue here", ver401, dec401)
 x401 = ET.fromstring(read(f"{FTP}/phs000401/{ver401}/GapExchange_{ver401}.xml"))
 ftp401 = [p.findtext("ConsentAbbrev") for p in x401.iter("ParticipantSet")]
@@ -1621,20 +1863,26 @@ b313 = "/dbgap/studies/phs000313/phs000313.v4.p2/pheno_variable_summaries"
 r313 = re.findall(r'href="([^"]*Subject\.var_report\.xml)"', listing(b313))[0]
 t313 = ET.fromstring(read(f"https://ftp.ncbi.nlm.nih.gov{b313}/{r313}"))
 first = t313.find("variable").get("var_name")
+rows313 = [v for v in t313.findall("variable") if v.get("var_name") == first]
+# The whole-study row is the one whose id carries no .cN suffix; a group row is that SAME
+# id plus a suffix. Matching any id that merely ENDS in .cN accepts a row belonging to some
+# other variable entirely, which is how a group table can be assembled out of unrelated rows.
+bare = [v.get("id") for v in rows313 if not re.search(r"\.c\d+$", v.get("id"))]
+if len(bare) != 1:
+    raise RuntimeError(f"expected exactly one whole-study row, found {bare}")
 whole313, grp313 = None, {}
-for v in t313.findall("variable"):
-    if v.get("var_name") != first:
-        continue
+for v in rows313:
     n = int(v.find("./total/stats/stat").get("n"))
-    m = re.search(r"\.(c\d+)$", v.get("id"))
+    m = re.fullmatch(re.escape(bare[0]) + r"\.(c\d+)", v.get("id"))
     if m:
         grp313[m.group(1)] = n
-    else:
+    elif v.get("id") == bare[0]:
         whole313 = n
+    else:
+        raise RuntimeError(f"row {v.get('id')} is neither {bare[0]} nor one of its groups")
 
 print()
-print("4a versioned _id  : HTTP 200, total=%s, entries=%d"
-      % (versioned["total"], len(versioned.get("entry", []))))
+print("4a versioned _id  : HTTP 200, a searchset Bundle, %d entries" % len(versioned))
 print("4b phs000401      : tree %s %s  ->  dbGaP declares %s %s"
       % (ver401, ftp401, dec401, cons401))
 print("4c var_reports    : %d in %s, in a listing of %d .xsl stylesheets"
@@ -1649,16 +1897,22 @@ assert 1 <= int(pol.findtext("YearsUntilRenewal")) <= 3, "schema bounds YearsUnt
 assert 1 <= int(pol.findtext("WeeksCancelRequest")) <= 8, "schema bounds WeeksCancelRequest 1-8"
 assert 0 <= int(pol.findtext("EmbargoLength")) <= 12, "schema bounds EmbargoLength 0-12 months"
 assert pol.findtext("DisplayResearchStatement") in ("yes", "no"), "must be present to be read"
-assert 0 < n_pmids < n_pubs, ("fewer resolvable PMIDs than Publication entries", n_pmids, n_pubs)
+assert 0 < n_pubmed < n_pubs, ("fewer Pubmed ELEMENTS than Publication elements — counting "
+                               "distinct PMIDs instead passes when two entries repeat one",
+                               n_pubmed, n_pmids, n_pubs)
 assert ver == declared(cat[PHS]), "agree with the catalogue before you trust the tree"
-assert versioned["total"] == 0 and not versioned.get("entry"), "a versioned _id is a silent miss"
+assert versioned == [], ("a versioned _id is a silent miss", versioned)
 # 4b's ordering assertion ran above, before the XML it governs was read. What is left is the
-# consent disagreement, which needs BOTH sides non-empty: an empty list differs from any
-# non-empty one, so `set(a) != set(b)` passes on a route that published nothing.
-assert ftp401 and cons401, ("both routes must publish consent codes to disagree", ftp401, cons401)
+# consent disagreement, which needs BOTH sides to carry actual codes: an empty list differs
+# from any non-empty one, so `set(a) != set(b)` passes on a route that published nothing —
+# and a list is truthy whatever is in it, so [None] and [""] pass a bare `if ftp401`.
+assert ftp401 and all(ftp401), ("the tree must publish real consent codes here", ftp401)
+assert cons401 and all(cons401), ("the catalogue must publish real consent codes here", cons401)
 assert set(ftp401) != set(cons401), "and they must disagree about consent"
-assert reports == [] and xsl, ("phs000215 publishes no var_report, in a listing that is "
-                               "really the directory index", reports, xsl)
+# 4c: the absence is the claim. `listing()` has already established that the body IS this
+# directory's index, so zero var_reports is a fact about the study. The stylesheet count is
+# reported, not asserted: an index with no stylesheets at all is still a real empty index.
+assert reports == [], ("phs000215 publishes no var_report", reports)
 # 4d asserts a sum, so it must have rows to sum: `0 == 0 < 4718` satisfies the chain while
 # proving nothing. Require the per-group rows to exist and to be non-empty first.
 assert grp313 and all(n > 0 for n in grp313.values()), ("no non-empty .cN rows parsed", grp313)
@@ -1684,23 +1938,34 @@ skill is wrong about the source:
   `WeeksCancelRequest` 1–8, `EmbargoLength` 0–12.
 - `DisplayResearchStatement` is present, because whether a research statement is published
   is a fact a reader must know before drafting one.
-- Fewer `Pubmed` elements than `Publication` elements — most studies mix PMID references
+- Fewer `Pubmed` **elements** than `Publication` elements — most studies mix PMID references
   with free-text journal citations, so counting `Publication` overstates what you can
-  resolve.
+  resolve. Elements, not distinct PMIDs: two `Publication` entries repeating one PMID leave
+  the distinct count below the publication count while the claim above has stopped holding.
 - Not one request in the block touches an individual-level file, and none can.
 
 Each of those is asserted, not only printed. The reason is narrow: **an invariant that is
 printed and not asserted is prose.** This block is a test only to the extent that it fails
 when one of them stops holding. An empty `UseLimitation`, an embargo of 13 months and a
-missing `DisplayResearchStatement` all passed the previous version of it, because those three
+missing `DisplayResearchStatement` all passed an earlier version of it, because those three
 lines printed a value and checked nothing.
+
+Two things the block deliberately does **not** assert, because `catalogue()` has already
+refused them for all three studies before any comparison runs: that a record exists for each
+accession asked for, and that each record's identifier belongs to the study it was filed
+under. An assertion repeating a check made upstream cannot fail, and an assertion that
+cannot fail is not a check — it is a comment that looks like one.
 
 The four counter-example assertions, each of which fails silently if the shortcut is
 re-introduced:
 
 - **4a** — `?_id=<versioned accession>` returns HTTP 200 with `"total": 0` and no error.
   Ask the catalogue with the accession dbGaP prints and the study disappears; in a batch
-  it disappears without shrinking the batch. Split on the first `.` before you ask.
+  it disappears without shrinking the batch. Split on the first `.` before you ask. The
+  probe goes through the same reader as every other call, so an error `OperationOutcome`
+  that happens to carry `"total": 0` is refused rather than counted as the expected
+  emptiness — an error and an empty result are the two things this check exists to keep
+  apart, and reading `doc["total"]` straight out of the body conflates them.
 - **4b** — the FTP tree's newest version for `phs000401` is `v1.p1` while dbGaP declares
   `v19.p17`, and the two disagree about the consent groups. Trusting the tree here
   reports a study as general research use when dbGaP now publishes it as
@@ -1719,8 +1984,9 @@ re-introduced:
   a fact about the study.
 - **4d** — `phs000313`'s subject table has 4,718 rows, its one consent group has 2,105,
   and dbGaP declares 2,105 subjects. The 2,613 difference is the `NRUP` group, which no
-  applicant can ever reach. `sum(groups) == declared` is the check to make — a check, not an invariant: it holds on
-  roughly 99% of studies and fails three distinct ways. `phs000145` has several subject
+  applicant can ever reach. `sum(groups) == declared` is the check to make — a check, not an
+  invariant. How often it holds across the catalogue has not been measured here, so do not
+  carry a rate for it; what is known is that it fails in three distinct ways. `phs000145` has several subject
   tables and the wrong one is smaller; `phs003067` has a tree *ahead* of the catalogue, so
   the declared figure is the older release's; `phs000128` has multiple rows per subject, so
   neither the grouped sum nor the bare row matches. Report a mismatch, do not assert it away;
@@ -1748,9 +2014,9 @@ renewal / cancel  : 1 yr / 8 wk
 embargo (months)  : 0
 statement public  : yes
 DUC pdf           : BLSA_and_InCHIANTI_GWAS_Iron_Level_Study_DUC.pdf
-linked PMIDs      : 5 of 6 Publication entries
+linked PMIDs      : 5 Pubmed elements / 5 distinct PMIDs of 6 Publication entries
 
-4a versioned _id  : HTTP 200, total=0, entries=0
+4a versioned _id  : HTTP 200, a searchset Bundle, 0 entries
 4b phs000401      : tree phs000401.v1.p1 ['GRU', 'NPU']  ->  dbGaP declares phs000401.v19.p17 ['HMB-IRB-MDS', 'HMB-IRB-NPU-MDS']
 4c var_reports    : 0 in phs000215, in a listing of 2 .xsl stylesheets
 4d phs000313      : whole-study row 4718, groups {'c1': 2105} sum 2105, dbGaP declares 2105 subjects
@@ -1769,9 +2035,10 @@ Metadata only. No individual-level genotype or phenotype data was requested.
 - **You want variable-level phenotype detail across many studies.** That lives in the
   `pheno_variable_summaries` data dictionaries, one file per dataset. This skill reads them
   for subject counts; harvesting thousands of them is a different job.
-- **The cohort you want is not in dbGaP.** Confirmed above for InCHIANTI and BLSA as
-  standalone deposits. Absence from the catalogue is a real answer and worth reporting as
-  one, rather than substituting a study that merely sounds similar.
+- **The cohort you want is not in dbGaP.** Absence is a real answer and worth reporting as
+  one, rather than substituting a study that merely sounds similar. Report it as what it is:
+  the terms you searched, the index you searched, and the date — a title search that found
+  nothing is a fact about that search before it is a fact about dbGaP.
 
 ## Sources
 
