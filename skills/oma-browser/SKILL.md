@@ -230,6 +230,7 @@ release species file. Standard library only. OMA's orthology data: CC BY 4.0."""
 import hashlib, http.client, json, os, re, tempfile, time, urllib.error, urllib.parse, urllib.request
 
 API = "https://omabrowser.org/api"
+API_PATH = urllib.parse.urlsplit(API).path
 ZENODO = "https://zenodo.org/api/records"
 UA = {"User-Agent": "heurekaskills-oma/1.0 (python urllib)"}
 TRIES, TIMEOUT, MAX_JSON, MAX_FILE = 4, 30, 512 * 2**20, 2 * 2**30
@@ -244,6 +245,48 @@ VERDICTS = {"1:1": ("one-to-one", 1), "m:1": ("many-to-one", 1),
 CODE = re.compile(r"[A-Z0-9]{5}")                 # every one of the 2,983 codes in All.May2026
 OMAID = re.compile(r"[A-Z0-9]{5}[0-9]{5,}")       # HUMAN31534; SALSA120216 in a big genome
 HOGID = re.compile(r"HOG:[A-Z]?[0-9]{7}(\.[0-9a-z]+)*")
+
+
+def _origin(url):
+    """(scheme, host, port) with the host lowercased and the default port filled in. Comparing
+    URL strings refuses same-origin variants that are not wrong — an uppercase hostname and an
+    explicit :443 on https are the same origin as the plain form — so compare origins."""
+    u = urllib.parse.urlsplit(url)
+    return (u.scheme.lower(), (u.hostname or "").lower(),
+            u.port or {"https": 443, "http": 80}.get(u.scheme.lower()))
+
+
+def _same_url(a, b):
+    """Same origin, same path, same query. The query matters: a redirect from a table to a
+    FILTERED view of the same path answers a different question, and its (accurate) row count
+    would then certify the wrong collection."""
+    ua, ub = urllib.parse.urlsplit(a), urllib.parse.urlsplit(b)
+    return (_origin(a) == _origin(b) and ua.path == ub.path
+            and urllib.parse.parse_qs(ua.query, keep_blank_values=True)
+            == urllib.parse.parse_qs(ub.query, keep_blank_values=True))
+
+
+class _SameOriginRedirect(urllib.request.HTTPRedirectHandler):
+    """Check EVERY hop, not just where the chain lands. A chain that leaves the host and comes
+    back ends on the allowed origin while having handed the request to someone else in between,
+    so each hop must itself stay on the same https origin as the hop before it."""
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        if urllib.parse.urlsplit(newurl).scheme.lower() != "https":
+            raise OmaError(f"refusing a redirect from {req.full_url} to {newurl}: not https")
+        if _origin(newurl) != _origin(req.full_url):
+            raise OmaError(f"refusing a redirect from {req.full_url} to {newurl}: every hop "
+                           f"must stay on the same origin")
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+_OPENER = urllib.request.build_opener(_SameOriginRedirect)
+
+
+def _urlopen(req, timeout):
+    """One place every request goes through, so the redirect rule cannot apply at some call
+    sites and not others. No global opener is installed — importing this module changes nothing
+    about urllib for the rest of the program."""
+    return _OPENER.open(req, timeout=timeout)
 
 
 def _within(hog, ancestor):
@@ -278,16 +321,20 @@ def _bad_constant(c):
     raise OmaError(f"non-JSON number {c}")
 
 
-def _read(req, cap, host):
-    """One request. Returns (body, headers), checked against Content-Length and the cap.
+def _read(req, cap):
+    """One request. Returns (body, headers, final_url), checked against Content-Length and the
+    cap.
 
-    `host` is the only host this request may END on. urllib follows redirects silently, so a
-    check on the URL asked for says nothing about the URL answered: an on-host request that is
-    redirected elsewhere would otherwise have its body trusted. Pin the final URL."""
-    with urllib.request.urlopen(req, timeout=TIMEOUT) as r:
-        final = urllib.parse.urlsplit(r.url)
-        if final.scheme != "https" or final.netloc != host:
-            raise OmaError(f"{req.full_url} ended at {r.url} — a redirect left {host}")
+    urllib follows redirects silently, so a check on the URL asked for says nothing about the
+    URL answered. The rule here is the strictest one that still works against OMA and Zenodo:
+    **the final URL must be the URL that was requested** — same origin, same path, same query.
+    Every hop is checked separately by the opener above, so a chain that leaves the origin and
+    returns is refused too."""
+    with _urlopen(req, TIMEOUT) as r:
+        if urllib.parse.urlsplit(r.url).scheme.lower() != "https":
+            raise OmaError(f"{req.full_url} ended at {r.url}, which is not https")
+        if not _same_url(r.url, req.full_url):
+            raise OmaError(f"{req.full_url} was answered from {r.url}")
         if r.status != 200:
             raise OmaError(f"HTTP {r.status}")
         n = r.headers.get("Content-Length")
@@ -305,13 +352,17 @@ def _read(req, cap, host):
         return body, r.headers, r.url
 
 
-def _detail(raw, ctype, length):
+def _detail(raw, ctype, length, cap):
     """OMA's error bodies are JSON objects with a non-blank 'detail' string. Anything else —
     Cloudflare's challenge page, the server's own HTML 500, a duplicate 'detail' key, a blank
     one, a body that disagrees with its Content-Length — is not an OMA answer, and must not be
     allowed to become a NotFound about an identifier. The success path applies these same
     checks; this is the error path applying them too."""
     if ctype != "application/json":
+        return None
+    if len(raw) > cap:
+        return None
+    if raw.startswith(b"\xef\xbb\xbf") or not raw.strip():
         return None
     if length is not None and (not (length.isascii() and length.isdigit())
                                or int(length) != len(raw)):
@@ -338,12 +389,11 @@ def get(path, params=None, base=API):
     if params and "?" in path:
         raise ValueError(f"{path!r} already has a query string; pass params or a query, not both")
     url = base + path + ("?" + urllib.parse.urlencode(params) if params else "")
-    host = urllib.parse.urlsplit(base).netloc
     last = None
     for i in range(TRIES):
         req = urllib.request.Request(url, headers={**UA, "Accept": "application/json"})
         try:
-            raw, h, final = _read(req, MAX_JSON, host)
+            raw, h, final = _read(req, MAX_JSON)
             ctype = (h.get("Content-Type") or "").split(";")[0].strip()
             if ctype != "application/json":
                 raise OmaError(f"content type {ctype!r}, not application/json, from {url}")
@@ -354,14 +404,18 @@ def get(path, params=None, base=API):
                 raise OmaError(f"reply is {type(obj).__name__}, not an object or a list, from {url}")
             return obj, h, final
         except urllib.error.HTTPError as e:
-            body = e.read(MAX_JSON)
+            body = e.read(MAX_JSON + 1)
+            # An off-host or off-path error is not OMA's answer about an identifier, so it must
+            # never become NotFound. e.url is where the error actually came from.
+            same = _same_url(getattr(e, "url", "") or "", url)
             det = _detail(body, (e.headers.get("Content-Type") or "").split(";")[0].strip(),
-                          e.headers.get("Content-Length"))
+                          e.headers.get("Content-Length"), MAX_JSON) if same else None
             if e.code == 404 and det:
                 if "not unique" in det:
                     raise AmbiguousId(f"OMA refused {url}: {det}") from None
                 raise NotFound(f"OMA has no record for {url}: {det}") from None
-            last = OmaError(f"HTTP {e.code} from {url}" + (f": {det}" if det else
+            where = url if same else f"{url} (answered from {getattr(e, 'url', '?')})"
+            last = OmaError(f"HTTP {e.code} from {where}" + (f": {det}" if det else
                             f" with a {len(body)}-byte {(e.headers.get('Content-Type') or '?')} body"))
             if e.code < 500 and e.code != 429:
                 raise last from None
@@ -406,9 +460,15 @@ def _str(d, key, where):
 def _declared_total(h, where):
     """OMA sends X-Total-Count on its paginated endpoints (3,124 for HUMAN/YEAST pairs and
     2,983 for /genome/ on 2026-12-19) and on none of the others. Returns the integer or None."""
-    v = h.get("X-Total-Count")
-    if v is None:
+    vs = h.get_all("X-Total-Count")
+    if not vs:
         return None
+    # A reply carrying the header twice lets the reader pick which total to believe, and a
+    # parser that takes the first would certify a short collection against the smaller one.
+    if len(vs) > 1:
+        raise OmaError(f"{where}: X-Total-Count sent {len(vs)} times ({vs}); which total the "
+                       f"collection is checked against must not be a parser's choice")
+    v = vs[0]
     if not (v.isascii() and v.isdigit()):
         raise OmaError(f"{where}: X-Total-Count is {v!r}, not a count")
     return int(v)
@@ -539,17 +599,27 @@ def main_isoform(ident):
     if e["is_main_isoform"]:
         return _placed(e, "resolved directly")
     d, h, _f = get(f"/protein/{e['entry_nr']}/isoforms/")
-    _unpaged(h, f"/protein/{e['entry_nr']}/isoforms/", len(d) if isinstance(d, list) else 0)
+    iso_completeness = _unpaged(h, f"/protein/{e['entry_nr']}/isoforms/",
+                                len(d) if isinstance(d, list) else 0)
     if not isinstance(d, list) or not d:
         raise OmaError(f"{e['omaid']} is not the main isoform and /isoforms/ returned "
                        f"{type(d).__name__} of {len(d) if isinstance(d, list) else '?'}")
-    mains = [_entry(x, f"isoform of {e['omaid']}") for x in d]
-    mains = [x for x in mains if x["is_main_isoform"]]
+    isoforms = [_entry(x, f"isoform of {e['omaid']}") for x in d]
+    # The reply has to be about the gene that was asked about. A well-formed, correctly placed
+    # main entry for a DIFFERENT gene in the same genome would otherwise silently become the
+    # query — the same shape of defect as certifying a filtered table with its own row count.
+    if not any(x["entry_nr"] == e["entry_nr"] for x in isoforms):
+        raise OmaError(f"/protein/{e['entry_nr']}/isoforms/ does not list {e['omaid']} itself, "
+                       f"so it is not the isoform set of the entry that was asked about")
+    mains = [x for x in isoforms if x["is_main_isoform"]]
     if len(mains) != 1:
         raise OmaError(f"{e['omaid']}: {len(mains)} main isoforms among {len(d)} isoforms")
     if mains[0]["code"] != e["code"]:
         raise OmaError(f"{e['omaid']}: its main isoform {mains[0]['omaid']} is in another genome")
-    return _placed(mains[0], f"reached from {e['omaid']} through /isoforms/")
+    out = _placed(mains[0], f"reached from {e['omaid']} through /isoforms/")
+    # Carry the isoform reply's own completeness: if that list was short, the "one main isoform"
+    # conclusion rests on a collection nothing could verify.
+    return {**out, "isoform_completeness": iso_completeness}
 
 
 def orthologs(ident):
@@ -569,6 +639,11 @@ def orthologs(ident):
     if not isinstance(d, list):
         raise OmaError(f"orthologs reply is {type(d).__name__}, not a list")
     completeness = _unpaged(h, f"/protein/{e['entry_nr']}/orthologs/", len(d))
+    # If the query had to be resolved through /isoforms/, that reply's completeness is part of
+    # this answer's basis too: "which entry is the main isoform" was read off a collection that
+    # OMA does not let a client verify either.
+    if e.get("isoform_completeness"):
+        completeness += f"; and the isoform set it was resolved through was {e['isoform_completeness']}"
     out = []
     for x in d:
         o = _entry(x, f"ortholog of {e['omaid']}")
@@ -628,9 +703,11 @@ def ortholog_in(answer, code):
 
 
 def oma_group(ident):
-    """The OMA group containing `ident`: a clique of entries that are pairwise orthologues of
-    one another, with AT MOST ONE ENTRY PER SPECIES. Not a HOG — a group's members can sit in
-    many different HOGs."""
+    """The OMA group containing `ident`: a QUASI-clique in the orthology graph, with AT MOST ONE
+    ENTRY PER SPECIES. OMA's primer is explicit that the strict all-pairs version is too
+    stringent and that a tolerance parameter admits subgraphs missing a few edges, so the
+    one-per-species rule is exact and the all-pairs rule is approximate — this checks the first
+    and does not claim the second. Not a HOG: a group's members can sit in many different HOGs."""
     e = main_isoform(ident)
     if not e["oma_group"]:
         raise OmaError(f"{e['omaid']} is in no OMA group (oma_group 0)")
@@ -648,7 +725,8 @@ def oma_group(ident):
     codes = [x["code"] for x in out]
     if len(set(codes)) != len(codes):
         raise OmaError(f"group {nr} has two entries from one species — an OMA group holds at "
-                       f"most one per species")
+                       f"most one per species, which is the part of the definition that is "
+                       f"exact rather than tolerance-bounded")
     if not any(x["entry_nr"] == e["entry_nr"] for x in out):
         raise OmaError(f"group {nr} does not list {e['omaid']}, which named it")
     if any(x["oma_group"] != nr for x in out):
@@ -714,6 +792,11 @@ def _links(h, where):
     out = {rel: url for url, rel in _LINK.findall(h["Link"])}
     if not out:
         raise OmaError(f"{where}: Link header {h['Link']!r} carries no rel= this helper knows")
+    # rel="last" is completeness evidence, so where it points matters as much as which page it
+    # names: another host's ?page=1 would otherwise satisfy the end-of-walk check.
+    for rel, u in out.items():
+        if _origin(u) != _origin(API) or not urllib.parse.urlsplit(u).path.startswith(API_PATH):
+            raise OmaError(f"{where}: rel=\"{rel}\" points at {u}, which is not this API")
     return out
 
 
@@ -913,7 +996,7 @@ def species_file(dest=".", record=SPECIES_RECORD):
     last = None
     for i in range(TRIES):
         try:
-            raw, h, _f = _read(urllib.request.Request(url, headers=UA), MAX_FILE, "zenodo.org")
+            raw, h, _f = _read(urllib.request.Request(url, headers=UA), MAX_FILE)
             if len(raw) != meta["size"]:
                 raise OmaError(f"wrong size: {len(raw)} bytes, the manifest says {meta['size']}")
             got = hashlib.md5(raw).hexdigest()
@@ -995,14 +1078,29 @@ Paths **end in a slash**. Without one OMA answers HTTP 301 with a `Location`; `u
 it, but a client that does not would see only the redirect, so the helper refuses a slashless
 path before making the request.
 
-**A redirect is checked where it lands, not where it was aimed.** `urllib` follows redirects
-silently, so a check on the URL you asked for says nothing about the URL that answered: an
-on-host request redirected elsewhere would otherwise have its body trusted, and an empty list
-from another host would become `none`. Every reply is therefore pinned to the host it was
-supposed to come from — `omabrowser.org` for the API, `zenodo.org` for the release file — using
-the final URL `urllib` reports, and anything downgraded to `http` is refused too. The one
-redirect that is expected is `omabrowser.org/<release>/<file>` → Zenodo, which is why the helper
-fetches Zenodo directly instead.
+**A redirect is checked where it lands, at every hop, and against the whole URL.** `urllib`
+follows redirects silently, so a check on the URL you asked for says nothing about the URL that
+answered. Three rules, because each is a separate way to be answered by the wrong thing:
+
+- **The final URL must be the URL that was requested** — same origin, same path, **same query**.
+  The query is not a detail: a redirect from a table to a *filtered view of the same path*
+  answers a different question, and its own perfectly accurate `X-Total-Count` would then
+  certify the wrong collection as complete.
+- **Every hop is checked, not just where the chain lands.** A chain that leaves the origin and
+  comes back ends somewhere allowed while having handed the request to someone else in between,
+  and the final-URL rule alone cannot see that. The helper builds its own opener with a redirect
+  handler that refuses any hop changing origin or dropping to `http`. It installs no global
+  opener, so importing it changes nothing about `urllib` for the rest of your program.
+- **The same rule applies to errors.** An HTTP 404 from a host you never meant to talk to is not
+  a fact about OMA's identifiers, so a `detail` string is read as OMA's answer only when the
+  error came from the URL that was asked for. Otherwise it is an `OmaError` naming both.
+
+**Compare origins, not strings.** A hostname is case-insensitive and `:443` is the default for
+`https`, so `https://OMABROWSER.ORG:443/api/version/` is the same origin as the plain form and is
+accepted. Refusing it would be a false alarm, and `Try it` asserts both directions.
+
+The one redirect that is expected is `omabrowser.org/<release>/<file>` → Zenodo. It crosses
+origins, so the helper does not follow it: it fetches Zenodo directly.
 
 ## Is there a one-to-one orthologue in that species?
 
@@ -1091,13 +1189,22 @@ Four things in that output are the point of the page:
   about the record looks wrong.
 
   **It is worse than a secondary-id problem.** `P38398` is UniProt's primary accession for human
-  BRCA1, and so is the entry name `BRCA1_HUMAN`. Both resolve to `HUMAN34016`, which is **not**
+  BRCA1; `BRCA1_HUMAN` is that entry's name rather than a second accession. Both spellings
+  resolve to `HUMAN34016`, which is **not**
   OMA's main isoform, sits in no group and no HOG, and answers `/orthologs/` with `[]` under
   HTTP 200. OMA's main isoform for that gene is `HUMAN34017`, whose `canonicalid` is a RefSeq
   accession (`NP_001394514.1`), and it has **116 orthologues, every one of them `1:1`**. Ask the
   obvious question with the obvious identifier and the answer is "BRCA1 has no orthologue in any
   species". `main_isoform()` resolves through `/protein/{entry}/isoforms/` — 24 isoforms for
   p53, 32 for BRCA1, exactly one main in each — and every orthology call goes through it.
+
+  Two things that resolution must not take on trust. **The reply has to be about the entry that
+  was asked about**: a well-formed, correctly placed main entry for a *different* gene in the
+  same genome would otherwise become the query, and the answer would be that gene's — so the
+  queried entry must appear in its own isoform list. And **that list carries no row count
+  either**, so "this one is the main isoform" rests on a collection OMA does not let a client
+  verify; the isoform reply's completeness string is carried into the answer rather than dropped
+  once it has been used.
 
 ### Well-framed is not verified complete
 
@@ -1248,7 +1355,13 @@ one asked for — and requires:
 
 - the page sequence to be exactly 1..n, starting at 1, with no gap and no repeat;
 - no empty page anywhere, first or last;
-- the rows to equal **`X-Total-Count`**, which OMA publishes here (3,124 for HUMAN/YEAST);
+- the rows to equal **`X-Total-Count`**, which OMA publishes here (3,124 for HUMAN/YEAST), sent
+  exactly once — a reply carrying the header twice lets the reader pick which total to believe,
+  and a parser taking the first would certify a short collection against the smaller number;
+- every `Link` relation, `rel="last"` included, to point at this API on this origin. `rel="last"`
+  *is* the end-of-walk evidence, so another host's `?page=1` must not satisfy it, and a
+  `rel="next"` naming a different endpoint under `/api` must not be followed — same origin and
+  same API is not the same table;
 - the walk to end on the page `rel="last"` named. OMA drops `rel="last"` from the final page —
   it sends `rel="first"` and `rel="prev"` there — so that figure comes from an earlier page,
   and a `rel="last"` that moves mid-walk raises.
@@ -1360,8 +1473,9 @@ served directly, HTTP 200, with that `Content-Length` — no redirect to warn yo
 `oma-rdf-turtle.tgz` 3.0 GB, `oma-3di.fa.gz` 4.0 GB. The small ones are `oma-species.txt`
 (415,680 bytes), `speciestree.nwk` (279,359) and `speciestree.phyloxml` (1,370,347). For one
 gene or one species pair, use the API; the bulk files are for whole-dataset joins. Pass
-`zenodo_file(record, name)` any file name to get its size and md5 before committing to a
-download.
+`zenodo_file(name, zenodo_manifest(record))` any file name to get its size and md5 before
+committing to a download — the manifest is fetched once and then asked about as many names as
+you like, which is also why the two-sided check below can be about one record rather than two.
 
 ## What this page could not verify
 
@@ -1437,9 +1551,9 @@ download.
 **Data:** the live OMA REST API (`omabrowser.org/api`, release All.May2026, no key) and
 `oma-species.txt` (415,680 bytes) from Zenodo record 23757651, version All.May2026.2 — both
 CC BY 4.0, both open to anyone. **Run:** the block writes the helper and its checks into a fresh
-directory and runs them; it needs network access and took **113 seconds** end to end on
+directory and runs them; it needs network access and took **111 seconds** end to end on
 2026-12-19, most of that the 32-page `HUMAN`/`YEAST` walk and the 30-page `/genome/` walk. The
-**148 stubbed checks run first and need no network at all**.
+**164 stubbed checks run first and need no network at all**.
 
 **Expect.** The stubbed part runs first and needs no network. It injects, one at a time, every
 failure this API has been seen to produce — HTTP 403 with Cloudflare's challenge page, HTTP 500
@@ -1483,15 +1597,15 @@ The live part checks invariants and dated observations separately.
   `oma-groups.orthoXML.gz` at 301,435,059 bytes, md5 `b015a16e0601454c8f667b0fadf2ada8`.
 
 Checks use explicit tests rather than `assert`, so they also run under `python3 -O`. The whole
-block printed `all checks passed (172)` and exited 0 on 2026-12-19 — 148 stubbed and 24 live.
+block printed `all checks passed (188)` and exited 0 on 2026-12-19 — 164 stubbed and 24 live.
 
-**What was mutation-tested, in both directions.** On 2026-12-19 each of the 110 guards in
-`oma.py` written as `if …: raise` was disabled in turn — 110 single-guard mutations — and the
+**What was mutation-tested, in both directions.** On 2026-12-19 each of the 116 guards in
+`oma.py` written as `if …: raise` was disabled in turn — 116 single-guard mutations — and the
 stubbed suite failed on every one. The seven remaining `raise` statements (the two retry
 exhaustions, the `NaN` hook, the UTF-8 and taxon-id handlers, the `NotFound` in `get()`, and the
 re-raise in the atomic file write) were each removed in turn; six made the suite fail. The one
 that did not is the re-raise in the atomic write, which fires only if writing the temporary file
-itself throws, and nothing in the suite makes it — so 116 of the module's 117 `raise` statements
+itself throws, and nothing in the suite makes it — so 122 of the module's 123 `raise` statements
 are known to be load-bearing, and the one that is not is named here rather than counted as
 covered. (An independent review then showed why that one matters: removing it lets the helper
 report success with a sidecar pointing at a payload that was never written.) In the other direction, rewriting every docstring in the module left the suite passing,
@@ -1516,7 +1630,18 @@ pages and ignored `X-Total-Count`, so a continuation that skipped a page still "
 whitespace-only identifiers and integer `0`/`1` for `is_main_isoform` were accepted, the latter
 because `0 in (True, False)` is true in Python; an error body with a blank or duplicated `detail`
 became a `NotFound` about an identifier; and an empty `Link` header passed the unpaged guard on
-all four endpoints. The one finding that could not be fixed is the first-listed below.
+all four endpoints. A second review then found more, again reproduced before being fixed: `walk()` compared the
+final URL's path but not its **query**, so a redirect to a filtered view of the same table
+certified one row as complete against the filtered table's own accurate count; a duplicate
+`X-Total-Count` header let the reader pick which total to believe; an off-host or BOM-prefixed
+JSON 404 still became a `NotFound` about an identifier; a redirect chain that left the origin
+and came back was accepted because only the landing was checked; `rel="last"` was checked for
+its page number and not for where it pointed; and an isoform reply containing only a different,
+correctly placed main entry silently switched the query to that gene. The same review found a
+**false alarm I had introduced** — comparing URL strings refused same-origin spellings that are
+not wrong, an uppercase hostname and an explicit `:443` — so the comparison is now between
+origins and both directions are asserted. The one finding that could not be fixed is the
+first-listed below.
 
 ```bash
 d=$(mktemp -d) || exit 1; cd "$d" || exit 1
@@ -1527,6 +1652,7 @@ release species file. Standard library only. OMA's orthology data: CC BY 4.0."""
 import hashlib, http.client, json, os, re, tempfile, time, urllib.error, urllib.parse, urllib.request
 
 API = "https://omabrowser.org/api"
+API_PATH = urllib.parse.urlsplit(API).path
 ZENODO = "https://zenodo.org/api/records"
 UA = {"User-Agent": "heurekaskills-oma/1.0 (python urllib)"}
 TRIES, TIMEOUT, MAX_JSON, MAX_FILE = 4, 30, 512 * 2**20, 2 * 2**30
@@ -1541,6 +1667,48 @@ VERDICTS = {"1:1": ("one-to-one", 1), "m:1": ("many-to-one", 1),
 CODE = re.compile(r"[A-Z0-9]{5}")                 # every one of the 2,983 codes in All.May2026
 OMAID = re.compile(r"[A-Z0-9]{5}[0-9]{5,}")       # HUMAN31534; SALSA120216 in a big genome
 HOGID = re.compile(r"HOG:[A-Z]?[0-9]{7}(\.[0-9a-z]+)*")
+
+
+def _origin(url):
+    """(scheme, host, port) with the host lowercased and the default port filled in. Comparing
+    URL strings refuses same-origin variants that are not wrong — an uppercase hostname and an
+    explicit :443 on https are the same origin as the plain form — so compare origins."""
+    u = urllib.parse.urlsplit(url)
+    return (u.scheme.lower(), (u.hostname or "").lower(),
+            u.port or {"https": 443, "http": 80}.get(u.scheme.lower()))
+
+
+def _same_url(a, b):
+    """Same origin, same path, same query. The query matters: a redirect from a table to a
+    FILTERED view of the same path answers a different question, and its (accurate) row count
+    would then certify the wrong collection."""
+    ua, ub = urllib.parse.urlsplit(a), urllib.parse.urlsplit(b)
+    return (_origin(a) == _origin(b) and ua.path == ub.path
+            and urllib.parse.parse_qs(ua.query, keep_blank_values=True)
+            == urllib.parse.parse_qs(ub.query, keep_blank_values=True))
+
+
+class _SameOriginRedirect(urllib.request.HTTPRedirectHandler):
+    """Check EVERY hop, not just where the chain lands. A chain that leaves the host and comes
+    back ends on the allowed origin while having handed the request to someone else in between,
+    so each hop must itself stay on the same https origin as the hop before it."""
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        if urllib.parse.urlsplit(newurl).scheme.lower() != "https":
+            raise OmaError(f"refusing a redirect from {req.full_url} to {newurl}: not https")
+        if _origin(newurl) != _origin(req.full_url):
+            raise OmaError(f"refusing a redirect from {req.full_url} to {newurl}: every hop "
+                           f"must stay on the same origin")
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+_OPENER = urllib.request.build_opener(_SameOriginRedirect)
+
+
+def _urlopen(req, timeout):
+    """One place every request goes through, so the redirect rule cannot apply at some call
+    sites and not others. No global opener is installed — importing this module changes nothing
+    about urllib for the rest of the program."""
+    return _OPENER.open(req, timeout=timeout)
 
 
 def _within(hog, ancestor):
@@ -1575,16 +1743,20 @@ def _bad_constant(c):
     raise OmaError(f"non-JSON number {c}")
 
 
-def _read(req, cap, host):
-    """One request. Returns (body, headers), checked against Content-Length and the cap.
+def _read(req, cap):
+    """One request. Returns (body, headers, final_url), checked against Content-Length and the
+    cap.
 
-    `host` is the only host this request may END on. urllib follows redirects silently, so a
-    check on the URL asked for says nothing about the URL answered: an on-host request that is
-    redirected elsewhere would otherwise have its body trusted. Pin the final URL."""
-    with urllib.request.urlopen(req, timeout=TIMEOUT) as r:
-        final = urllib.parse.urlsplit(r.url)
-        if final.scheme != "https" or final.netloc != host:
-            raise OmaError(f"{req.full_url} ended at {r.url} — a redirect left {host}")
+    urllib follows redirects silently, so a check on the URL asked for says nothing about the
+    URL answered. The rule here is the strictest one that still works against OMA and Zenodo:
+    **the final URL must be the URL that was requested** — same origin, same path, same query.
+    Every hop is checked separately by the opener above, so a chain that leaves the origin and
+    returns is refused too."""
+    with _urlopen(req, TIMEOUT) as r:
+        if urllib.parse.urlsplit(r.url).scheme.lower() != "https":
+            raise OmaError(f"{req.full_url} ended at {r.url}, which is not https")
+        if not _same_url(r.url, req.full_url):
+            raise OmaError(f"{req.full_url} was answered from {r.url}")
         if r.status != 200:
             raise OmaError(f"HTTP {r.status}")
         n = r.headers.get("Content-Length")
@@ -1602,13 +1774,17 @@ def _read(req, cap, host):
         return body, r.headers, r.url
 
 
-def _detail(raw, ctype, length):
+def _detail(raw, ctype, length, cap):
     """OMA's error bodies are JSON objects with a non-blank 'detail' string. Anything else —
     Cloudflare's challenge page, the server's own HTML 500, a duplicate 'detail' key, a blank
     one, a body that disagrees with its Content-Length — is not an OMA answer, and must not be
     allowed to become a NotFound about an identifier. The success path applies these same
     checks; this is the error path applying them too."""
     if ctype != "application/json":
+        return None
+    if len(raw) > cap:
+        return None
+    if raw.startswith(b"\xef\xbb\xbf") or not raw.strip():
         return None
     if length is not None and (not (length.isascii() and length.isdigit())
                                or int(length) != len(raw)):
@@ -1635,12 +1811,11 @@ def get(path, params=None, base=API):
     if params and "?" in path:
         raise ValueError(f"{path!r} already has a query string; pass params or a query, not both")
     url = base + path + ("?" + urllib.parse.urlencode(params) if params else "")
-    host = urllib.parse.urlsplit(base).netloc
     last = None
     for i in range(TRIES):
         req = urllib.request.Request(url, headers={**UA, "Accept": "application/json"})
         try:
-            raw, h, final = _read(req, MAX_JSON, host)
+            raw, h, final = _read(req, MAX_JSON)
             ctype = (h.get("Content-Type") or "").split(";")[0].strip()
             if ctype != "application/json":
                 raise OmaError(f"content type {ctype!r}, not application/json, from {url}")
@@ -1651,14 +1826,18 @@ def get(path, params=None, base=API):
                 raise OmaError(f"reply is {type(obj).__name__}, not an object or a list, from {url}")
             return obj, h, final
         except urllib.error.HTTPError as e:
-            body = e.read(MAX_JSON)
+            body = e.read(MAX_JSON + 1)
+            # An off-host or off-path error is not OMA's answer about an identifier, so it must
+            # never become NotFound. e.url is where the error actually came from.
+            same = _same_url(getattr(e, "url", "") or "", url)
             det = _detail(body, (e.headers.get("Content-Type") or "").split(";")[0].strip(),
-                          e.headers.get("Content-Length"))
+                          e.headers.get("Content-Length"), MAX_JSON) if same else None
             if e.code == 404 and det:
                 if "not unique" in det:
                     raise AmbiguousId(f"OMA refused {url}: {det}") from None
                 raise NotFound(f"OMA has no record for {url}: {det}") from None
-            last = OmaError(f"HTTP {e.code} from {url}" + (f": {det}" if det else
+            where = url if same else f"{url} (answered from {getattr(e, 'url', '?')})"
+            last = OmaError(f"HTTP {e.code} from {where}" + (f": {det}" if det else
                             f" with a {len(body)}-byte {(e.headers.get('Content-Type') or '?')} body"))
             if e.code < 500 and e.code != 429:
                 raise last from None
@@ -1703,9 +1882,15 @@ def _str(d, key, where):
 def _declared_total(h, where):
     """OMA sends X-Total-Count on its paginated endpoints (3,124 for HUMAN/YEAST pairs and
     2,983 for /genome/ on 2026-12-19) and on none of the others. Returns the integer or None."""
-    v = h.get("X-Total-Count")
-    if v is None:
+    vs = h.get_all("X-Total-Count")
+    if not vs:
         return None
+    # A reply carrying the header twice lets the reader pick which total to believe, and a
+    # parser that takes the first would certify a short collection against the smaller one.
+    if len(vs) > 1:
+        raise OmaError(f"{where}: X-Total-Count sent {len(vs)} times ({vs}); which total the "
+                       f"collection is checked against must not be a parser's choice")
+    v = vs[0]
     if not (v.isascii() and v.isdigit()):
         raise OmaError(f"{where}: X-Total-Count is {v!r}, not a count")
     return int(v)
@@ -1836,17 +2021,27 @@ def main_isoform(ident):
     if e["is_main_isoform"]:
         return _placed(e, "resolved directly")
     d, h, _f = get(f"/protein/{e['entry_nr']}/isoforms/")
-    _unpaged(h, f"/protein/{e['entry_nr']}/isoforms/", len(d) if isinstance(d, list) else 0)
+    iso_completeness = _unpaged(h, f"/protein/{e['entry_nr']}/isoforms/",
+                                len(d) if isinstance(d, list) else 0)
     if not isinstance(d, list) or not d:
         raise OmaError(f"{e['omaid']} is not the main isoform and /isoforms/ returned "
                        f"{type(d).__name__} of {len(d) if isinstance(d, list) else '?'}")
-    mains = [_entry(x, f"isoform of {e['omaid']}") for x in d]
-    mains = [x for x in mains if x["is_main_isoform"]]
+    isoforms = [_entry(x, f"isoform of {e['omaid']}") for x in d]
+    # The reply has to be about the gene that was asked about. A well-formed, correctly placed
+    # main entry for a DIFFERENT gene in the same genome would otherwise silently become the
+    # query — the same shape of defect as certifying a filtered table with its own row count.
+    if not any(x["entry_nr"] == e["entry_nr"] for x in isoforms):
+        raise OmaError(f"/protein/{e['entry_nr']}/isoforms/ does not list {e['omaid']} itself, "
+                       f"so it is not the isoform set of the entry that was asked about")
+    mains = [x for x in isoforms if x["is_main_isoform"]]
     if len(mains) != 1:
         raise OmaError(f"{e['omaid']}: {len(mains)} main isoforms among {len(d)} isoforms")
     if mains[0]["code"] != e["code"]:
         raise OmaError(f"{e['omaid']}: its main isoform {mains[0]['omaid']} is in another genome")
-    return _placed(mains[0], f"reached from {e['omaid']} through /isoforms/")
+    out = _placed(mains[0], f"reached from {e['omaid']} through /isoforms/")
+    # Carry the isoform reply's own completeness: if that list was short, the "one main isoform"
+    # conclusion rests on a collection nothing could verify.
+    return {**out, "isoform_completeness": iso_completeness}
 
 
 def orthologs(ident):
@@ -1866,6 +2061,11 @@ def orthologs(ident):
     if not isinstance(d, list):
         raise OmaError(f"orthologs reply is {type(d).__name__}, not a list")
     completeness = _unpaged(h, f"/protein/{e['entry_nr']}/orthologs/", len(d))
+    # If the query had to be resolved through /isoforms/, that reply's completeness is part of
+    # this answer's basis too: "which entry is the main isoform" was read off a collection that
+    # OMA does not let a client verify either.
+    if e.get("isoform_completeness"):
+        completeness += f"; and the isoform set it was resolved through was {e['isoform_completeness']}"
     out = []
     for x in d:
         o = _entry(x, f"ortholog of {e['omaid']}")
@@ -1925,9 +2125,11 @@ def ortholog_in(answer, code):
 
 
 def oma_group(ident):
-    """The OMA group containing `ident`: a clique of entries that are pairwise orthologues of
-    one another, with AT MOST ONE ENTRY PER SPECIES. Not a HOG — a group's members can sit in
-    many different HOGs."""
+    """The OMA group containing `ident`: a QUASI-clique in the orthology graph, with AT MOST ONE
+    ENTRY PER SPECIES. OMA's primer is explicit that the strict all-pairs version is too
+    stringent and that a tolerance parameter admits subgraphs missing a few edges, so the
+    one-per-species rule is exact and the all-pairs rule is approximate — this checks the first
+    and does not claim the second. Not a HOG: a group's members can sit in many different HOGs."""
     e = main_isoform(ident)
     if not e["oma_group"]:
         raise OmaError(f"{e['omaid']} is in no OMA group (oma_group 0)")
@@ -1945,7 +2147,8 @@ def oma_group(ident):
     codes = [x["code"] for x in out]
     if len(set(codes)) != len(codes):
         raise OmaError(f"group {nr} has two entries from one species — an OMA group holds at "
-                       f"most one per species")
+                       f"most one per species, which is the part of the definition that is "
+                       f"exact rather than tolerance-bounded")
     if not any(x["entry_nr"] == e["entry_nr"] for x in out):
         raise OmaError(f"group {nr} does not list {e['omaid']}, which named it")
     if any(x["oma_group"] != nr for x in out):
@@ -2011,6 +2214,11 @@ def _links(h, where):
     out = {rel: url for url, rel in _LINK.findall(h["Link"])}
     if not out:
         raise OmaError(f"{where}: Link header {h['Link']!r} carries no rel= this helper knows")
+    # rel="last" is completeness evidence, so where it points matters as much as which page it
+    # names: another host's ?page=1 would otherwise satisfy the end-of-walk check.
+    for rel, u in out.items():
+        if _origin(u) != _origin(API) or not urllib.parse.urlsplit(u).path.startswith(API_PATH):
+            raise OmaError(f"{where}: rel=\"{rel}\" points at {u}, which is not this API")
     return out
 
 
@@ -2210,7 +2418,7 @@ def species_file(dest=".", record=SPECIES_RECORD):
     last = None
     for i in range(TRIES):
         try:
-            raw, h, _f = _read(urllib.request.Request(url, headers=UA), MAX_FILE, "zenodo.org")
+            raw, h, _f = _read(urllib.request.Request(url, headers=UA), MAX_FILE)
             if len(raw) != meta["size"]:
                 raise OmaError(f"wrong size: {len(raw)} bytes, the manifest says {meta['size']}")
             got = hashlib.md5(raw).hexdigest()
@@ -2289,6 +2497,7 @@ import email.message, hashlib, io, json, os, shutil, tempfile, urllib.error
 import oma
 
 n_ok = 0
+_PENDING_URL = "https://omabrowser.org/api/stub/"
 TRIES_ = 4          # mirrors oma.TRIES; a literal here would drift silently
 
 
@@ -2345,10 +2554,25 @@ class Resp:
         return False
 
 
-def err(code, body=b'{"detail": "boom"}', ctype="application/json"):
-    h = email.message.Message()
-    h["Content-Type"] = ctype
-    return urllib.error.HTTPError("u", code, "x", h, io.BytesIO(body))
+class Err:
+    """A queued HTTP error. `url` is where the error CAME FROM; left unset it becomes the url
+    that was requested, because an error from somewhere else is a different finding and a
+    fixture with a fixed url would exercise the off-host branch by accident."""
+    def __init__(self, code, body=b'{"detail": "boom"}', ctype="application/json", url=None,
+                 length=None):
+        self.code, self.body, self.ctype, self.url, self.length = code, body, ctype, url, length
+
+    def raise_for(self, requested):
+        h = email.message.Message()
+        h["Content-Type"] = self.ctype
+        if self.length is not None:
+            h["Content-Length"] = str(self.length)
+        raise urllib.error.HTTPError(self.url or requested, self.code, "x", h,
+                                     io.BytesIO(self.body))
+
+
+def err(*a, **kw):
+    return Err(*a, **kw)
 
 
 class Net:
@@ -2361,6 +2585,8 @@ class Net:
         if not self.items:
             raise AssertionError(f"unexpected request {req.full_url}")
         x = self.items.pop(0)
+        if isinstance(x, Err):
+            x.raise_for(req.full_url)
         if isinstance(x, BaseException):
             raise x
         x._f = io.BytesIO(x.body)        # a reply reused in a list is served whole each time
@@ -2371,7 +2597,7 @@ class Net:
 
 def use(*items):
     net = Net(*items)
-    oma.urllib.request.urlopen = net
+    oma._urlopen = net          # every request in the helper goes through this one function
     return net
 
 
@@ -2447,7 +2673,7 @@ def zen(name="oma-species.txt", body=ZEN_FILE, lic="cc-by-4.0", version="All.Tes
 
 # ---- stubbed checks -------------------------------------------------------------------------
 def stubs():
-    sleep, real = oma.time.sleep, oma.urllib.request.urlopen
+    sleep, real = oma.time.sleep, oma._urlopen
     oma.time.sleep = lambda s: None
     try:
         _transport()
@@ -2456,7 +2682,7 @@ def stubs():
         _pagination()
         _files()
     finally:
-        oma.time.sleep, oma.urllib.request.urlopen = sleep, real   # live part gets real retries
+        oma.time.sleep, oma._urlopen = sleep, real   # the live part gets the real transport
     print(f"stubbed checks passed ({n_ok})")
 
 
@@ -2481,17 +2707,53 @@ def _transport():
     need(oma.release()["release"] == "All.Test2026", "recovered")
     need(len(n.urls) == 2, "two attempts")
     ok("a transient 503 followed by a good reply is used")
-    OFF = "https://elsewhere.example/api/version/"
-    use(*[Resp(VER, url=OFF)] * TRIES_)
-    raises(oma.OmaError, oma.release, text="a redirect left omabrowser.org")
-    ok("a reply whose FINAL url is on another host is refused — urllib follows redirects "
-       "silently, so checking the url asked for says nothing about the url answered")
+    V = "https://omabrowser.org/api/version/"
+    for bad, why in ((("https://elsewhere.example/api/version/"), "another host"),
+                     ("https://omabrowser.org/oma/home/", "another path on the right host"),
+                     ("https://omabrowser.org/api/version/?filtered=1", "a query that was not asked for"),
+                     ("https://omabrowser.org:8443/api/version/", "a different port")):
+        use(*[Resp(VER, url=bad)] * TRIES_)
+        raises(oma.OmaError, oma.release, text="was answered from")
+    ok("a reply whose FINAL url is not the url that was requested is refused — another host, "
+       "another path, an unrequested query or a different port. The query matters most: a "
+       "redirect to a FILTERED view of the same path answers a different question, and its own "
+       "accurate row count would then certify the wrong collection")
     use(*[Resp(VER, url="http://omabrowser.org/api/version/")] * TRIES_)
-    raises(oma.OmaError, oma.release, text="a redirect left omabrowser.org")
-    ok("a reply downgraded to http is refused even on the right host")
-    n = use(Resp(VER, url="https://omabrowser.org/api/version/"))
-    need(oma.release()["release"] == "All.Test2026", "an on-host https reply is accepted")
-    ok("an on-host https final url is accepted")
+    raises(oma.OmaError, oma.release, text="which is not https")
+    ok("a reply downgraded to http is refused even on the right host and path")
+    # EVERY hop, not just where the chain lands. A chain that leaves the origin and comes back
+    # ends on the allowed one while having handed the request to someone else in between, and
+    # the final-url rule alone cannot see that. The handler is exercised directly because the
+    # stubbed transport above replaces the whole opener.
+    hop = oma._SameOriginRedirect()
+    hop.parent = None
+    for frm, to, why in (
+            (V, "https://elsewhere.example/hop/", "a hop to another host"),
+            (V, "http://omabrowser.org/api/version/", "a hop through http"),
+            ("https://elsewhere.example/hop/", V, "a hop back from another host"),
+            (V, "https://omabrowser.org:8443/api/version/", "a hop to another port")):
+        try:
+            hop.redirect_request(urllib.request.Request(frm), io.BytesIO(b""), 302, "m",
+                                 email.message.Message(), to)
+        except oma.OmaError as e:
+            want = "not https" if to.startswith("http://") else "every hop"
+            need(want in str(e), f"{why}: expected {want!r}, got {e}")
+        else:
+            raise AssertionError(f"{why} was allowed: {frm} -> {to}")
+    r = hop.redirect_request(urllib.request.Request(V), io.BytesIO(b""), 301, "m",
+                             email.message.Message(), "https://OMABROWSER.ORG:443/api/version/")
+    need(r is not None, "a same-origin hop must still be followed")
+    ok("every redirect hop is checked on its own, so a chain that leaves the origin and returns "
+       "is refused at the hop that leaves — while a same-origin hop spelled differently is "
+       "still followed")
+    # And the symmetric error: same-origin spellings that are NOT wrong must be accepted.
+    for good, why in (("https://omabrowser.org/api/version/", "the plain form"),
+                      ("https://OMABROWSER.ORG/api/version/", "an uppercase hostname"),
+                      ("https://omabrowser.org:443/api/version/", "an explicit default port")):
+        use(Resp(VER, url=good))
+        need(oma.release()["release"] == "All.Test2026", f"{why} was refused: {good}")
+    ok("same-origin spellings are accepted — hostnames are case-insensitive and :443 is the "
+       "default for https, so the comparison is between origins, not between strings")
     # 403: Cloudflare's challenge on hog_derived_orthologs/ and close_groups/ — not retried, and
     # emphatically not a NotFound
     n = use(err(403, b"<!DOCTYPE html>Just a moment...", "text/html"))
@@ -2552,6 +2814,27 @@ def _transport():
         need(type(e) is oma.OmaError, f"{why} became {type(e).__name__}")
     ok("an error body with a blank, duplicated, non-string or absent detail is OmaError, not "
        "NotFound — the error path applies the same checks as the success path")
+    use(err(404, b'{"detail": "requested id \'ZZZZZ\' is unknown"}',
+            url="https://elsewhere.example/api/protein/ZZZZZ/"))
+    e = raises(oma.OmaError, oma.protein, "ZZZZZ", text="answered from https://elsewhere.example")
+    need(type(e) is oma.OmaError, f"an off-host 404 became {type(e).__name__}")
+    ok("an off-host JSON 404 is OmaError, not NotFound — an error from a host you never meant "
+       "to talk to is not a fact about OMA's identifiers")
+    use(err(404, b"\xef\xbb\xbf" + b'{"detail": "requested id \'ZZZZZ\' is unknown"}'))
+    e = raises(oma.OmaError, oma.protein, "ZZZZZ", text="HTTP 404")
+    need(type(e) is oma.OmaError, f"a BOM-prefixed 404 became {type(e).__name__}")
+    ok("a BOM-prefixed JSON 404 is OmaError, not NotFound — the success path rejects a BOM and "
+       "the error path now applies the same rule")
+    cap = oma.MAX_JSON
+    try:
+        oma.MAX_JSON = 24
+        use(err(404, b'{"detail": "is unknown"}' + b" " * 40))
+        e = raises(oma.OmaError, oma.protein, "ZZZZZ", text="HTTP 404")
+        need(type(e) is oma.OmaError, f"an over-cap 404 became {type(e).__name__}")
+        ok("a lengthless error body longer than the cap is OmaError, not NotFound — the error "
+           "path reads one byte past the cap so it can tell that there was more")
+    finally:
+        oma.MAX_JSON = cap
     h404 = email.message.Message()
     h404["Content-Type"] = "application/json"
     h404["Content-Length"] = "999"
@@ -2656,10 +2939,14 @@ def _absence():
         raises(oma.OmaError, oma.ortholog_in, answer_for(*rows), "MOUSE", text=why)
     ok("a hit count that contradicts its relation type raises in both directions — one 1:n or "
        "m:n hit, and two 1:1 or m:1 hits, are each refused rather than answered")
-    use(Resp(GEN))
-    r = oma.ortholog_in(answer_for(orth()), "MOUSE")
-    need(r["completeness"].startswith("unverified"), f"completeness {r['completeness']!r}")
-    ok("every verdict carries the completeness basis of the reply it came from")
+    for verdict_rows, want in ((( orth(),), "one-to-one"), ((), "none")):
+        use(Resp(GEN))
+        r = oma.ortholog_in(answer_for(*verdict_rows), "MOUSE")
+        need(r["verdict"] == want, f"{want}")
+        need(r["completeness"].startswith("unverified"),
+             f"the {want!r} verdict lost its completeness basis: {r['completeness']!r}")
+    ok("EVERY verdict carries the completeness basis of the reply it came from, 'none' "
+       "included — that is the one where it matters, because 'none' is the biological claim")
     use(Resp({**GEN, "code": "HUMAN", "species": "Homo sapiens"}))
     raises(ValueError, oma.ortholog_in, answer, "HUMAN", text="orthologues are between species")
     ok("asking for an orthologue in the query's own genome is refused")
@@ -2677,24 +2964,25 @@ def _absence():
     n = use(Resp(iso), Resp([entry(omaid="HUMAN31533", nr=24438215, main=False, group=0, hog="",
                                    seq=False), entry(seq=False)]),
             Resp([orth()]))
-    use(Resp(VER), Resp(iso), Resp([entry(omaid="HUMAN31533", nr=24438215, main=False, group=0,
-                                          hog="", seq=False), entry(seq=False)]), Resp([orth()]))
+    use(Resp(VER), Resp(iso), Resp([entry(omaid="HUMAN31536", nr=24438218, main=False, group=0, hog="", seq=False), entry(omaid="HUMAN31533", nr=24438215, main=False,
+                                   group=0, hog="", seq=False), entry(seq=False)]), Resp([orth()]))
     rel_, q, rows, comp_ = oma.orthologs("ENSP00000269305")
     need(q["omaid"] == "HUMAN31534" and len(rows) == 1,
          f"resolved to {q['omaid']} with {len(rows)} orthologs")
     ok("a non-main isoform is resolved to the main isoform before orthologues are read")
-    use(Resp(VER), Resp(iso), Resp([entry(omaid="HUMAN31533", nr=1, main=False, group=0, hog="",
-                                          seq=False)]))
+    use(Resp(VER), Resp(iso), Resp([entry(omaid="HUMAN31536", nr=24438218, main=False, group=0, hog="", seq=False)]))
     raises(oma.OmaError, oma.orthologs, "ENSP00000269305", text="0 main isoforms")
     ok("an isoform set with no main isoform raises instead of answering empty")
-    use(Resp(VER), Resp(iso), Resp([entry(seq=False), entry(nr=99, omaid="HUMAN99999", seq=False)]))
+    use(Resp(VER), Resp(iso), Resp([entry(omaid="HUMAN31536", nr=24438218, main=False, group=0, hog="", seq=False), entry(seq=False),
+                                   entry(nr=99, omaid="HUMAN99999", seq=False)]))
     raises(oma.OmaError, oma.orthologs, "ENSP00000269305", text="2 main isoforms")
     ok("two main isoforms raise")
     use(Resp(VER), Resp(iso), Resp([]))
     raises(oma.OmaError, oma.orthologs, "ENSP00000269305", text="/isoforms/ returned")
     ok("an empty isoform list raises")
-    use(Resp(VER), Resp(iso), Resp([orth()]))
+    use(Resp(VER), Resp(iso), Resp([entry(omaid="HUMAN31536", nr=24438218, main=False, group=0, hog="", seq=False), orth()]))
     raises(oma.OmaError, oma.orthologs, "ENSP00000269305", text="is in another genome")
+    ok("an isoform set whose main entry sits in another genome raises")
     ok("an isoform set whose main entry sits in another genome raises")
     use(Resp(VER), Resp(entry(group=0, hog="")))
     raises(oma.OmaError, oma.orthologs, "P04637", text="resolved directly) sits in no OMA group")
@@ -2704,20 +2992,34 @@ def _absence():
     # but sits nowhere. That path used to check only the genome.
     iso3 = entry(omaid="HUMAN31536", nr=24438218, main=False, group=0, hog="")
     stray = entry(omaid="HUMAN99999", nr=99999, main=True, group=0, hog="", seq=False)
-    use(Resp(VER), Resp(iso3), Resp([stray]))
+    use(Resp(VER), Resp(iso3), Resp([entry(omaid="HUMAN31536", nr=24438218, main=False, group=0, hog="", seq=False), stray]))
     raises(oma.OmaError, oma.orthologs, "ENSP00000269305",
            text="through /isoforms/) sits in no OMA group")
+    use(Resp(VER), Resp(iso3), Resp([entry(omaid="HUMAN99999", nr=99999, main=True, group=77,
+                                          hog="HOG:F0000001", seq=False)]))
+    raises(oma.OmaError, oma.orthologs, "ENSP00000269305", text="does not list HUMAN31536 itself")
+    ok("an isoform reply containing only a DIFFERENT well-formed, correctly placed main entry "
+       "raises instead of silently switching the query to that gene — the reply has to be about "
+       "the entry that was asked about")
+    selfiso = entry(omaid="HUMAN31536", nr=24438218, main=False, group=0, hog="", seq=False)
+    use(Resp(VER), Resp(iso3), Resp([selfiso, entry(seq=False)]), Resp([orth()]))
+    rel_i, q_i, rows_i, comp_i = oma.orthologs("ENSP00000269305")
+    need(q_i["omaid"] == "HUMAN31534", f"resolved to {q_i['omaid']}")
+    need("isoform set it was resolved through" in comp_i, f"completeness {comp_i!r}")
+    ok("when the query is resolved through /isoforms/, that reply's own completeness is carried "
+       "into the answer rather than discarded — 'which entry is the main isoform' was read off a "
+       "collection OMA does not let a client verify either")
     ok("the alternate-isoform path applies the SAME placement guard as the direct one, so a "
        "main isoform that sits in no group and no HOG cannot be reached through /isoforms/ "
        "and answered with an empty collection")
     # the orthologs endpoint is unpaginated today; if that changes, say so rather than truncate
+    grp0 = {"group_nr": 1458663, "members": [entry(seq=False)]}
     L = {"extra": link(next="https://omabrowser.org/x")}
     use(Resp(VER), Resp(entry()), Resp([orth()], **L))
     raises(oma.OmaError, oma.orthologs, "P04637", text="/orthologs/ now sends a Link header")
     iso2 = entry(omaid="HUMAN31536", nr=24438218, main=False, group=0, hog="")
-    use(Resp(VER), Resp(iso2), Resp([entry(seq=False)], **L))
+    use(Resp(VER), Resp(iso2), Resp([entry(omaid="HUMAN31536", nr=24438218, main=False, group=0, hog="", seq=False), entry(seq=False)], **L))
     raises(oma.OmaError, oma.orthologs, "ENSP00000269305", text="/isoforms/ now sends a Link header")
-    grp0 = {"group_nr": 1458663, "members": [entry(seq=False)]}
     use(Resp(entry()), Resp(grp0, **L))
     raises(oma.OmaError, oma.oma_group, "P04637", text="/group/1458663/ now sends a Link header")
     use(Resp(entry()), Resp({"hog_id": "HOG:F0782425.2c.7a", "level": "Primates",
@@ -2727,6 +3029,21 @@ def _absence():
     ok("a Link header appearing on /orthologs/, /isoforms/, /group/ or /hog/.../members/ raises "
        "on each of them — none of those four paginates today, and a first page must never pass "
        "for the whole collection if one starts")
+    # ...and the same four with an EMPTY Link, which is the decision this page made explicitly.
+    E = {"extra": {"Link": ""}}
+    use(Resp(VER), Resp(entry()), Resp([orth()], **E))
+    raises(oma.OmaError, oma.orthologs, "P04637", text="/orthologs/ now sends a Link header ('')")
+    use(Resp(VER), Resp(iso2), Resp([entry(omaid="HUMAN31536", nr=24438218, main=False, group=0,
+                                           hog="", seq=False), entry(seq=False)], **E))
+    raises(oma.OmaError, oma.orthologs, "ENSP00000269305", text="/isoforms/ now sends a Link header ('')")
+    use(Resp(entry()), Resp(grp0, **E))
+    raises(oma.OmaError, oma.oma_group, "P04637", text="/group/1458663/ now sends a Link header ('')")
+    use(Resp(entry()), Resp({"hog_id": "HOG:F0782425.2c.7a", "level": "Primates",
+                             "members": [entry(seq=False)]}, **E))
+    raises(oma.OmaError, oma.hog_members, "P04637", text="members/ now sends a Link header ('')")
+    ok("an EMPTY Link header raises on all four unpaged endpoints too — empty is not 'no "
+       "pagination', it is a header this page has never seen, and reading it as an absence "
+       "would decide completeness by assumption")
 
 
 def _shapes():
@@ -2922,13 +3239,20 @@ def _pagination():
     ok("a continuation that skips a page raises — it makes the right NUMBER of requests and "
        "drops every row on the page it jumped over")
     use(g1, g2, page([pair(1, 1)], 1, next=f"{P}?page=2", last=f"{P}?page=2"),
-        page([pair(2, 2)], 1))
-    raises(oma.OmaError, oma.pairs, "HUMAN", "YEAST", text="page 1 answered twice")
-    ok("a request for page 2 answered from the page-1 url raises — the page number is read off "
-       "the url the server answered, not the one asked for, so this reads as page 1 twice")
+        *[page([pair(2, 2)], 1)] * TRIES_)
+    raises(oma.OmaError, oma.pairs, "HUMAN", "YEAST", text="was answered from")
+    ok("a request for page 2 answered from the page-1 url is refused by the transport rule — "
+       "the reply must come from the url that was asked for, query included")
     use(g1, g2, *[Resp([pair(1, 1)], url="https://omabrowser.org/api/pairs/HUMAN/MOUSE/")] * TRIES_)
     raises(oma.OmaError, oma.pairs, "HUMAN", "YEAST", text="was answered from")
     ok("a pairs request answered from a different path on the same host raises")
+    # The guarantee's edge: a redirect to a FILTERED view of the same path, whose own
+    # X-Total-Count is accurate for the filtered table.
+    use(g1, g2, *[Resp([pair(1, 1)], extra={"X-Total-Count": "1"},
+                       url=f"{P}?rel_type=1%3A1")] * TRIES_)
+    raises(oma.OmaError, oma.pairs, "HUMAN", "YEAST", text="was answered from")
+    ok("a redirect to ?rel_type=1:1 is refused even though its X-Total-Count matches the rows "
+       "it returned — the count would be accurate for a different question than the one asked")
     use(g1, g2, page([pair(1, 1)], 1, next=f"{P}?page=2", last=f"{P}?page=2"), page([], 2))
     raises(oma.OmaError, oma.pairs, "HUMAN", "YEAST", text="page 2 of 2 is empty")
     ok("a walk that ends on an empty page raises rather than succeeding one row short")
@@ -2946,9 +3270,11 @@ def _pagination():
     use(g1, g2, page([pair(1, 1)], 1, next=f"{P}?page=x"))
     raises(oma.OmaError, oma.pairs, "HUMAN", "YEAST", text="page parameter")
     ok("a continuation whose page parameter is not a number raises")
-    use(g1, g2, page([pair(1, 1)], 3, next=f"{P}?page=4", last=f"{P}?page=4"))
-    raises(oma.OmaError, oma.pairs, "HUMAN", "YEAST", text="first reply answered page 3")
-    ok("a first reply that answers page 3 raises — every row before it would be missing")
+    use(g1, g2, *[page([pair(1, 1)], 3, next=f"{P}?page=4", last=f"{P}?page=4")] * TRIES_)
+    raises(oma.OmaError, oma.pairs, "HUMAN", "YEAST", text="was answered from")
+    ok("a first reply that answers from the page-3 url is refused: with the transport rule in "
+       "place the page the server answers can no longer differ from the page asked for, which "
+       "is what the walk's own first-page and sequence checks then rest on")
     use(g1, g2, page([pair(1, 1)], 1, next=f"{P}?page=2", last=f"{P}?page=3"),
         page([pair(2, 2)], 2, next=f"{P}?page=1", last=f"{P}?page=3"))
     raises(oma.OmaError, oma.pairs, "HUMAN", "YEAST", text='rel="next" on page 2 points backwards')
@@ -2957,11 +3283,17 @@ def _pagination():
     raises(oma.OmaError, oma.pairs, "HUMAN", "YEAST", text="carries no rel=")
     ok("an empty Link header on a paginated endpoint raises — it is neither a continuation nor "
        "an absence of one, and guessing which would decide completeness by assumption")
-    use(g1, g2, page([pair(1, 1)], 1, next="https://elsewhere.example/api/pairs/HUMAN/YEAST/"))
-    raises(oma.OmaError, oma.pairs, "HUMAN", "YEAST", text="points outside")
-    ok("a rel=\"next\" pointing off the endpoint raises")
+    for rel in ("next", "last", "first", "prev"):
+        use(g1, g2, page([pair(1, 1)], 1,
+                         **{rel: "https://elsewhere.example/api/pairs/HUMAN/YEAST/?page=1"}))
+        raises(oma.OmaError, oma.pairs, "HUMAN", "YEAST", text="which is not this API")
+    ok("a Link rel of ANY kind pointing at another host raises — rel=\"last\" is completeness "
+       "evidence, so another host's ?page=1 must not be able to satisfy the end-of-walk check")
+    use(g1, g2, page([pair(1, 1)], 1, next="https://omabrowser.org/oma/home/?page=2"))
+    raises(oma.OmaError, oma.pairs, "HUMAN", "YEAST", text="which is not this API")
+    ok("a Link pointing outside /api on the right host raises")
     use(g1, g2, *[Resp([pair(1, 1)], url="https://elsewhere.example/api/pairs/HUMAN/YEAST/")] * TRIES_)
-    raises(oma.OmaError, oma.pairs, "HUMAN", "YEAST", text="a redirect left omabrowser.org")
+    raises(oma.OmaError, oma.pairs, "HUMAN", "YEAST", text="was answered from")
     ok("an on-host pair request REDIRECTED to another host raises, so another host's rows "
        "cannot be contributed to a successful walk")
     use(g1, g2, page([pair(1, 1), pair(1, 1)], 1, last=f"{P}?page=1"))
@@ -2987,6 +3319,49 @@ def _pagination():
     ok("an object where a pairs page sends a list is refused")
     raises(ValueError, oma.pairs, "HUMAN", "HUMAN", text="two different genomes")
     ok("a pair of one genome with itself is refused")
+
+    # walk()'s own contract, exercised against a stubbed get(). The transport rule above means a
+    # real reply can no longer come from a different url, so these guards are unreachable from
+    # outside — they are the layer's own invariants, and an unexercised guard is no work.
+    def scripted(*replies):
+        it = iter(replies)
+
+        def fake_get(path, params=None, base=oma.API):
+            obj, hdrs, final = next(it)
+            h = email.message.Message()
+            for k, v in (hdrs or {}).items():
+                h[k] = v
+            return obj, h, final
+        oma.get = fake_get
+
+    real_get = oma.get
+    PP = "/pairs/HUMAN/YEAST/"
+    U = oma.API + PP
+    try:
+        scripted(([pair(1, 1)], {}, U + "?page=3"))
+        raises(oma.OmaError, oma.walk, PP, PP, text="first reply answered page 3")
+        ok("walk(): a first reply answering page 3 raises — every row before it would be missing")
+        scripted(([pair(1, 1)], {"Link": f'<{U}?page=2>; rel="next"'}, U),
+                 ([pair(2, 2)], {}, U))
+        raises(oma.OmaError, oma.walk, PP, PP, text="page 1 answered twice")
+        ok("walk(): the same page answered twice raises")
+        scripted(([pair(1, 1)], {}, oma.API + "/pairs/HUMAN/MOUSE/"))
+        raises(oma.OmaError, oma.walk, PP, PP, text="was answered from")
+        ok("walk(): a reply from a different path raises")
+        # A rel="next" that passes the origin-and-/api check in _links() but names a DIFFERENT
+        # endpoint under /api — continuing there would mix two species pairs into one answer.
+        scripted(([pair(1, 1)],
+                  {"Link": '<https://omabrowser.org/api/pairs/HUMAN/MOUSE/?page=2>; rel="next"'}, U))
+        raises(oma.OmaError, oma.walk, PP, PP, text="points outside")
+        ok("walk(): a rel=\"next\" naming another endpoint under /api raises — same origin and "
+           "same API is not the same table")
+        scripted(([pair(1, 1)], {"Link": '<https://omabrowser.org/api/pairs/HUMAN/YEAST/?page=2>; rel="next"'}, U),
+                 ([pair(2, 2)], {}, U + "?page=2"))
+        rows, pages, comp = oma.walk(PP, PP)
+        need(len(rows) == 2 and pages == [1, 2] and comp.startswith("unverified"), f"{pages} {comp}")
+        ok("walk(): an ordinary two-page walk with no count returns both pages as unverified")
+    finally:
+        oma.get = real_get
 
     # the same walker drives /genome/, which is how the page's genome count is cross-checked
     G = "https://omabrowser.org/api/genome/"
@@ -3032,6 +3407,15 @@ def _pagination():
     raises(oma.OmaError, oma.orthologs, "P04637", text="X-Total-Count is 9 but 1 rows arrived")
     ok("if an unpaged endpoint ever starts sending X-Total-Count it is CHECKED, not ignored — "
        "a count that disagrees with the rows raises")
+    dup = email.message.Message()
+    dup["X-Total-Count"] = "1"
+    dup["X-Total-Count"] = "3"
+    need(dup.get("X-Total-Count") == "1" and dup.get_all("X-Total-Count") == ["1", "3"],
+         "the fixture must really carry the header twice")
+    use(Resp(VER), Resp(entry()), Resp([orth()], extra=dup))
+    raises(oma.OmaError, oma.orthologs, "P04637", text="X-Total-Count sent 2 times")
+    ok("a reply carrying X-Total-Count twice raises — a parser that takes the first value would "
+       "have certified one row against a total of 1 while the server also said 3")
     use(Resp(VER), Resp(entry()), Resp([orth()], extra={"X-Total-Count": "1"}))
     rel_, q_, rows_, comp_ = oma.orthologs("P04637")
     need(comp_.startswith("verified") and "X-Total-Count 1" in comp_, f"completeness {comp_!r}")
@@ -3143,7 +3527,7 @@ def _files():
         ok("a download of the right size with the wrong md5 raises")
         use(Resp(zen()), *[Resp(ZEN_FILE, "application/octet-stream",
                                 url="https://cdn.example/oma-species.txt")] * oma.TRIES)
-        raises(oma.OmaError, oma.species_file, d, REC, text="a redirect left zenodo.org")
+        raises(oma.OmaError, oma.species_file, d, REC, text="was answered from")
         ok("a species-file download redirected off zenodo.org raises even when the bytes match")
         use(Resp(zen(lic="cc-by-nc-4.0")))
         raises(oma.OmaError, oma.species_file, d, REC, text="cc-by-nc-4.0")
@@ -3242,7 +3626,9 @@ def live():
         need(sorted(x["omaid"] for x in r["orthologs"]) == sorted(ids),
              f"{code}: {[x['omaid'] for x in r['orthologs']]}, expected {ids}")
     ok("human p53 is one-to-one in mouse (MOUSE05660), Rattus norvegicus (RATNO03077) and chicken, "
-       "one-to-many in zebrafish and Rattus rattus, and absent from fly, worm, yeast and Arabidopsis")
+       "one-to-many in zebrafish and Rattus rattus, and HAS NO PAIRWISE CALL in fly, worm, yeast "
+       "or Arabidopsis — which is what OMA returned, not a claim that those genes have no "
+       "orthologue there; the Alliance calls fly p53 an orthologue of TP53 by 6 methods")
     raises(ValueError, oma.ortholog_in, answer, "RAT", text="five uppercase")
     raises(oma.NotFound, oma.ortholog_in, answer, "ZZZZZ", text="is unknown")
     ok("RAT — UniProt's code for Rattus norvegicus — is not five characters and is refused; a "
