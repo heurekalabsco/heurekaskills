@@ -81,9 +81,9 @@ first draft of this section claimed, because an unmanifested file is not reliabl
 
 > **Of the files this skill pins, the ones the release's own `md5sum.txt` lists have been
 > stable, and the one file that went was absent from that manifest. Being absent from the
-> manifest is a warning sign, not a prediction — `FB2026_03/precomputed_files/genes/`
-> `fbgn_annotation_ID.tsv.gz` is also unmanifested, and on 2026-12-18 it was still served
-> (HTTP 200, the FB2026_03 bytes).**
+> manifest is a warning sign, not a prediction: `genes/fbgn_annotation_ID.tsv.gz` is listed in
+> FB2026_03's directory index, is absent from FB2026_03's `md5sum.txt`, and on 2026-12-18 was
+> still served — HTTP 200, 239,903 bytes of the real FB2026_03 table.**
 
 So "listed in `md5sum.txt`" is the pin-worthiness test this page now applies, and the
 justification for it is narrow: it is the one property that separated the file that went from
@@ -120,7 +120,7 @@ release number. Unversioned aliases exist for *some* files and not others, measu
 | `alleles/fbal_to_fbgn.tsv.gz` | 404 |
 | `alleles/genotype_phenotype_data.tsv.gz` | 404 |
 | `genes/gene_genetic_interactions.tsv.gz` | 404 |
-| `alleles/fbal_to_fbgn_current.tsv.gz`, `genes/fbgn_annotation_ID_current.tsv.gz` | 404 — the `_current` spelling resolves for none of them |
+| the `_current` spelling of all five, e.g. `alleles/fbal_to_fbgn_current.tsv.gz` | 404 for all five — FlyBase's download page names this spelling, and none of the five resolves |
 
 So one of the five pinned files does have a working fixed URL and the other four do not, and
 the one that does is in **no** release's `md5sum.txt` — so routing through it would give up the
