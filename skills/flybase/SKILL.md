@@ -12,8 +12,8 @@ access: [open]
 datasets: [https://s3ftp.flybase.org/releases/FB2026_04/precomputed_files/synonyms/fb_synonym_fb_2026_04.tsv.gz, https://s3ftp.flybase.org/releases/FB2026_04/precomputed_files/genes/fbgn_annotation_ID_fb_2026_04.tsv.gz, https://s3ftp.flybase.org/releases/FB2026_04/precomputed_files/alleles/fbal_to_fbgn_fb_2026_04.tsv.gz, https://s3ftp.flybase.org/releases/FB2026_04/precomputed_files/alleles/genotype_phenotype_data_fb_2026_04.tsv.gz, https://s3ftp.flybase.org/releases/FB2026_04/precomputed_files/genes/gene_genetic_interactions_fb_2026_04.tsv.gz, https://s3ftp.flybase.org/releases/FB2026_04/precomputed_files/md5sum.txt]
 allowed-tools: Read, Write, Edit, Bash
 verified:
-  date: 2026-12-18
-  against: FlyBase release FB2026_04 precomputed files (generated 2026-11-21 to 2026-11-25, every md5 matching the release's own md5sum.txt) from s3ftp.flybase.org / Python 3.14.6 standard library / macOS 27.2.1
+  date: 2026-12-19
+  against: FlyBase release FB2026_04 precomputed files (generated 2026-11-21 to 2026-11-25, every md5 matching the release's own md5sum.txt) from s3ftp.flybase.org / 44 guard mutations, all caught / Python 3.14.6 standard library / macOS 27.2.1
   executed: 8
   unverified: 0
 ---
@@ -239,7 +239,7 @@ or disagrees.
 headers. They are what `## Try it` uses to confirm the pins are still the manifest's, and what
 `## Moving to a new release` uses to build the next release's pins. Each refuses rather than
 returning a plausible wrong answer: `manifest()` raises on an unreadable, empty or
-duplicate-path manifest instead of returning a dict that is quietly missing or quietly
+conflicting-checksum manifest instead of returning a dict that is quietly missing or quietly
 reordered, and `remote_size()` refuses a reply that is not one of the two `Content-Type`
 spellings FlyBase serves these files as, because an error page returned with HTTP 200 would
 otherwise report its own length as the file's size.
@@ -280,7 +280,9 @@ TERM = re.compile(r"(FBcv|FBbt|GO|SO):\d+")          # phenotypic class, anatomy
 QUALIFIER = re.compile(r"(FBcv|FBdv|GO):\d+")          # phenotypic class, developmental stage, GO
 MD5SUM_LINE = re.compile(r"^([0-9a-f]{32})  (\S+)$")
 RELEASE_IN_NAME = re.compile(r"fb_(\d{4}_\d{2})\.tsv\.gz$")
-DIGITS = re.compile(r"[0-9]{1,19}")       # bounded, so int() below cannot raise ValueError
+DIGITS = re.compile(r"[0-9]+")
+MAX_LENGTH = (1 << 63) - 1                # a Content-Length past this is not a length
+MAX_DIGITS = len(str(MAX_LENGTH))         # 19; keeps int() well inside its 4300-digit limit
 # Content-Type seen on the pinned files, 2026-12-18: text/tab-separated-values under a
 # release path, application/gzip under current/. A FlyBase 404 body is text/html.
 FILE_TYPES = frozenset({"text/tab-separated-values", "application/gzip"})
@@ -314,7 +316,7 @@ def _get(url):
             if r.status != 200:
                 raise FlyBaseError(f"{url}: HTTP {r.status}")
             return r.read().decode("utf-8")
-    except (urllib.error.URLError, http.client.HTTPException, OSError, UnicodeDecodeError) as e:
+    except (urllib.error.URLError, http.client.HTTPException, OSError, UnicodeError) as e:
         raise FlyBaseError(f"{url}: {e}") from e
 
 
@@ -349,24 +351,27 @@ def remote_size(rel, release=RELEASE):
 
     Advisory: the md5 is the binding check. This refuses an error page served with HTTP 200,
     which would otherwise report its own length as the file's size, and refuses a
-    Content-Length that int() would choke on. Two ways it can: str.isdigit() is True for
-    '\u00b2', and Python refuses int() on more than 4300 digits, so DIGITS matches ASCII
-    digits only and caps the count at 19 -- past 2**63 it is not a length anyway."""
+    Content-Length that is not one. str.isdigit() is True for '\u00b2', and Python refuses
+    int() on more than 4300 digits, so the match is ASCII-only and the SIGNIFICANT digits are
+    capped -- leading zeros are legal in a Content-Length and say nothing about its size."""
     url = f"https://s3ftp.flybase.org/releases/{release}/precomputed_files/{rel}"
     try:
         with urllib.request.urlopen(
                 urllib.request.Request(url, headers=UA, method="HEAD"), timeout=120) as r:
-            n, ctype = r.headers.get("Content-Length"), r.headers.get("Content-Type") or ""
-            if r.status != 200 or not DIGITS.fullmatch(n or ""):
-                raise FlyBaseError(f"{url}: HTTP {r.status}, Content-Length {n!r}")
+            n, ctype = (r.headers.get("Content-Length") or "").strip(), r.headers.get("Content-Type") or ""
+            digits = n.lstrip("0") or "0"             # 00000000000000000123 is 123 bytes
+            if r.status != 200 or not DIGITS.fullmatch(n) or len(digits) > MAX_DIGITS:
+                raise FlyBaseError(f"{url}: HTTP {r.status}, Content-Length {n[:40]!r}")
+            if int(digits) > MAX_LENGTH:              # only reachable once int() is known safe
+                raise FlyBaseError(f"{url}: Content-Length {digits} is past {MAX_LENGTH}, not a length")
             if ctype.split(";")[0].strip().lower() not in FILE_TYPES:
                 raise FlyBaseError(
                     f"{url}: Content-Type {ctype!r}. A release file is served as one of "
                     f"{sorted(FILE_TYPES)}; anything else is a page, whose length is not a file size. "
                     f"If FlyBase changed the type, check the URL by hand before widening FILE_TYPES.")
-            return int(n)
-    except (urllib.error.URLError, http.client.HTTPException, OSError) as e:
-        raise FlyBaseError(f"{url}: {e}") from e
+            return int(digits)
+    except (urllib.error.URLError, http.client.HTTPException, OSError, UnicodeError) as e:
+        raise FlyBaseError(f"{url}: {e}") from e      # UnicodeError: a non-ASCII path, raised in urllib
 
 
 def _digest_handle(f):
@@ -579,7 +584,9 @@ PYEOF
 
 ## Get the files
 
-The five files total about 21 MB; on 2026-12-18 they downloaded in 20 seconds.
+The five files total about 21 MB. How long that takes is a fact about your link, not about this
+skill: the same five files took 20 seconds on 2026-12-18 and 68 and 78 seconds on 2026-12-19,
+from the same machine.
 
 ```python
 import json
@@ -607,9 +614,14 @@ agree about these bytes.
 ## Moving to a new release
 
 Run this when `## Try it` reports that a pinned file is gone or no longer in its release's
-manifest, or when you want the newest curation rather than reproducible counts. It prints the
-`FILES` entries for whatever release FlyBase currently serves — md5 from that release's own
-`md5sum.txt`, size from a HEAD request — so re-pinning is a paste, not a measurement exercise.
+manifest, or when you want the newest curation rather than reproducible counts.
+
+**It does not print `FILES` entries, and re-pinning is not a paste.** It prints the first three
+fields of each entry — path, size, md5 — with the md5 from the new release's own `md5sum.txt`
+and the size from a HEAD request. A `FILES` entry has seven fields, so dropping a printed
+triple in whole raises `ValueError: not enough values to unpack (expected 7, got 3)`. Replace
+those three fields in each existing entry and take the remaining four from the second list the
+block prints, which names every per-release literal the helper holds.
 
 ```python
 import flybase as fb
@@ -923,7 +935,9 @@ TERM = re.compile(r"(FBcv|FBbt|GO|SO):\d+")          # phenotypic class, anatomy
 QUALIFIER = re.compile(r"(FBcv|FBdv|GO):\d+")          # phenotypic class, developmental stage, GO
 MD5SUM_LINE = re.compile(r"^([0-9a-f]{32})  (\S+)$")
 RELEASE_IN_NAME = re.compile(r"fb_(\d{4}_\d{2})\.tsv\.gz$")
-DIGITS = re.compile(r"[0-9]{1,19}")       # bounded, so int() below cannot raise ValueError
+DIGITS = re.compile(r"[0-9]+")
+MAX_LENGTH = (1 << 63) - 1                # a Content-Length past this is not a length
+MAX_DIGITS = len(str(MAX_LENGTH))         # 19; keeps int() well inside its 4300-digit limit
 # Content-Type seen on the pinned files, 2026-12-18: text/tab-separated-values under a
 # release path, application/gzip under current/. A FlyBase 404 body is text/html.
 FILE_TYPES = frozenset({"text/tab-separated-values", "application/gzip"})
@@ -957,7 +971,7 @@ def _get(url):
             if r.status != 200:
                 raise FlyBaseError(f"{url}: HTTP {r.status}")
             return r.read().decode("utf-8")
-    except (urllib.error.URLError, http.client.HTTPException, OSError, UnicodeDecodeError) as e:
+    except (urllib.error.URLError, http.client.HTTPException, OSError, UnicodeError) as e:
         raise FlyBaseError(f"{url}: {e}") from e
 
 
@@ -992,24 +1006,27 @@ def remote_size(rel, release=RELEASE):
 
     Advisory: the md5 is the binding check. This refuses an error page served with HTTP 200,
     which would otherwise report its own length as the file's size, and refuses a
-    Content-Length that int() would choke on. Two ways it can: str.isdigit() is True for
-    '\u00b2', and Python refuses int() on more than 4300 digits, so DIGITS matches ASCII
-    digits only and caps the count at 19 -- past 2**63 it is not a length anyway."""
+    Content-Length that is not one. str.isdigit() is True for '\u00b2', and Python refuses
+    int() on more than 4300 digits, so the match is ASCII-only and the SIGNIFICANT digits are
+    capped -- leading zeros are legal in a Content-Length and say nothing about its size."""
     url = f"https://s3ftp.flybase.org/releases/{release}/precomputed_files/{rel}"
     try:
         with urllib.request.urlopen(
                 urllib.request.Request(url, headers=UA, method="HEAD"), timeout=120) as r:
-            n, ctype = r.headers.get("Content-Length"), r.headers.get("Content-Type") or ""
-            if r.status != 200 or not DIGITS.fullmatch(n or ""):
-                raise FlyBaseError(f"{url}: HTTP {r.status}, Content-Length {n!r}")
+            n, ctype = (r.headers.get("Content-Length") or "").strip(), r.headers.get("Content-Type") or ""
+            digits = n.lstrip("0") or "0"             # 00000000000000000123 is 123 bytes
+            if r.status != 200 or not DIGITS.fullmatch(n) or len(digits) > MAX_DIGITS:
+                raise FlyBaseError(f"{url}: HTTP {r.status}, Content-Length {n[:40]!r}")
+            if int(digits) > MAX_LENGTH:              # only reachable once int() is known safe
+                raise FlyBaseError(f"{url}: Content-Length {digits} is past {MAX_LENGTH}, not a length")
             if ctype.split(";")[0].strip().lower() not in FILE_TYPES:
                 raise FlyBaseError(
                     f"{url}: Content-Type {ctype!r}. A release file is served as one of "
                     f"{sorted(FILE_TYPES)}; anything else is a page, whose length is not a file size. "
                     f"If FlyBase changed the type, check the URL by hand before widening FILE_TYPES.")
-            return int(n)
-    except (urllib.error.URLError, http.client.HTTPException, OSError) as e:
-        raise FlyBaseError(f"{url}: {e}") from e
+            return int(digits)
+    except (urllib.error.URLError, http.client.HTTPException, OSError, UnicodeError) as e:
+        raise FlyBaseError(f"{url}: {e}") from e      # UnicodeError: a non-ASCII path, raised in urllib
 
 
 def _digest_handle(f):
@@ -1249,6 +1266,11 @@ live_manifest = fb.manifest()
 ok(pins_in_manifest(live_manifest), "every pinned md5 is the one FB2026_04's own md5sum.txt publishes")
 ok(not pins_in_manifest({k: v for k, v in live_manifest.items() if "fbal_to_fbgn" not in k}),
    "the same check fails when a pinned file is absent from the manifest (FB2026_03's defect)")
+# A path PRESENT with the WRONG checksum. Without this, the whole design -- a pinned md5 that
+# equals FlyBase's published md5 -- is not pinned down: a predicate testing only path
+# membership would pass every other assertion in this block.
+ok(not pins_in_manifest(dict(live_manifest, **{fb.FILES["allele_genes"][0]: "f" * 32})),
+   "and when a pinned path is listed with a different checksum, not merely absent")
 cur = fb.current_release()
 ok(re.fullmatch(r"FB\d{4}_\d{2}", cur), f"current_release() reads a release id from the current manifest ({cur})")
 ok(fb.remote_size(fb.FILES["interactions"][0]) == fb.FILES["interactions"][1],
@@ -1333,7 +1355,22 @@ raises(fb.FlyBaseError, lambda: fb.remote_size("x"), "a Content-Length of '²', 
 serve(b"", "9" * 4301, 200, "application/gzip")
 raises(fb.FlyBaseError, lambda: fb.remote_size("x"), "4301 ASCII digits, not a leaked ValueError")
 serve(b"", "9" * 20, 200, "application/gzip")
-raises(fb.FlyBaseError, lambda: fb.remote_size("x"), "a 20-digit Content-Length, past 2**63")
+raises(fb.FlyBaseError, lambda: fb.remote_size("x"), "a 20-digit Content-Length")
+serve(b"", "9" * 19, 200, "application/gzip")         # 9999999999999999999 > 2**63 - 1
+raises(fb.FlyBaseError, lambda: fb.remote_size("x"), "19 nines, which is past the stated 2**63 bound")
+# Leading zeros are legal in a Content-Length and say nothing about the size. A character
+# count instead of a significant-digit count refuses this valid 123-byte length.
+serve(b"", "0" * 17 + "123", 200, "application/gzip")
+ok(fb.remote_size("x") == 123, "a 20-character Content-Length of 123 bytes is read as 123")
+serve(b"", "1" + "0" * 18, 200, "application/gzip")   # 19 digits, inside 2**63 - 1
+ok(fb.remote_size("x") == 10 ** 18, "19 significant digits inside the bound are accepted")
+# '²' does not separate [0-9] from \d -- re rejects it either way. '٣' does: \d
+# matches it and int() returns 3, so spelling the pattern \d would read a size off a
+# non-ASCII numeral. This is the input that holds the pattern to ASCII.
+serve(b"", "٣", 200, "application/gzip")
+raises(fb.FlyBaseError, lambda: fb.remote_size("x"), "a Content-Length of '٣', which \\d would accept as 3")
+serve(b"", " 123 ", 200, "application/gzip")          # http.client strips; a hand-fed value may not
+ok(fb.remote_size("x") == 123, "a Content-Length padded with spaces is read as 123")
 serve(b"", "123", 206, "application/gzip")
 raises(fb.FlyBaseError, lambda: fb.remote_size("x"), "a 206 HEAD, even with a numeric length")
 # an error page served with HTTP 200 would otherwise report its own length as the file size
@@ -1351,8 +1388,11 @@ for ctype in ("text/tab-separated-values", "application/gzip", "Application/GZIP
     ok(fb.remote_size("x") == 999, f"a release file served as {ctype!r} is accepted")
 # current_release() must return the release its manifest NAMES. Asserting only the shape of
 # the id passes a function that ignores the manifest and returns the pinned release.
-serve(b"a" * 32 + b"  alleles/fbal_to_fbgn_fb_2027_01.tsv.gz\n", "0")
-ok(fb.current_release() == "FB2027_01", "current_release() returns the release its manifest names")
+# FB2027_03: every component differs from the pinned FB2026_04, so neither "return RELEASE"
+# nor a forced year or a forced suffix can pass. A stub sharing either component with the pin
+# leaves that component untested -- FB2027_01 against a _04 pin let a forced _01 through.
+serve(b"a" * 32 + b"  alleles/fbal_to_fbgn_fb_2027_03.tsv.gz\n", "0")
+ok(fb.current_release() == "FB2027_03", "current_release() returns the release its manifest names")
 serve(line + b"1" * 32 + b"  a/y_fb_2026_05.tsv.gz\n", "0")
 raises(fb.FlyBaseError, fb.current_release, "a current manifest naming two releases")
 serve(line * 2, "0")                              # one checksum, stated twice, is no conflict
@@ -1361,6 +1401,13 @@ serve(line + b"1" * 32 + b"  a/x_fb_2026_04.tsv.gz\n", "0")
 raises(fb.FlyBaseError, fb.manifest, "one path with two different checksums, so pins cannot depend on line order")
 serve(b"", "0")
 raises(fb.FlyBaseError, fb.manifest, "an empty manifest")
+# urllib encodes the URL to ASCII and raises UnicodeEncodeError -- a ValueError subclass -- in
+# both of these, before any reply exists. It escapes unless the handler names UnicodeError.
+urllib.request.urlopen = real_urlopen
+raises(fb.FlyBaseError, lambda: fb.remote_size("genes/café.tsv.gz"),
+       "a non-ASCII path in remote_size, not a leaked UnicodeEncodeError")
+raises(fb.FlyBaseError, lambda: fb.manifest("café"),
+       "a non-ASCII release in manifest, not a leaked UnicodeEncodeError")
 serve(good, str(len(good)))
 p = fb.fetch("annotation_ids", dest)
 open(p, "r+b").write(bytes(bad[:200]))                     # corrupt the cached copy in place
@@ -1450,47 +1497,61 @@ PYEOF
 python3 -I tryit.py
 ```
 
-Expect **70** `ok` lines ending in `all checks passed` — 70 assertions from 65 call sites, one
-of which is a six-case loop. Six cold runs of this version on 2026-12-18 took 121, 128, 137,
-179, 187 and 193 seconds. Nearly all of that is the 21 MB download, whose throughput varied several
-fold across the day; the checks themselves are about four seconds of CPU. Earlier figures on
-this page came from shorter versions of the block and have been dropped rather than carried
-over.
+Expect **78** `ok` lines ending in `all checks passed` — 78 assertions from 73 call sites, one
+of which is a six-case loop. **Wall-clock time is not quoted here**, because it is almost
+entirely the 21 MB download and that varied from 20 to 193 seconds on this machine across two
+days. What does not vary is the work: with the files already cached the 78 checks take about
+**2.5 seconds of CPU** (three runs: 3.18, 3.05 and 3.20 s elapsed, 2.50–2.52 s user). Add your
+own download time to that.
 
-Every guard above was mutation-tested on 2026-12-18. **35 single-check mutations** of the
-helper — dropping a raise, widening a predicate, returning an empty result instead of raising,
-returning the pinned release instead of the manifest's — all 35 make this block fail. Treat 35
-as a sample, not a coverage figure: it is the mutations chosen, and the denominator worth
-knowing is the 70 assertions, since a surviving mutation means an assertion that does not
-discriminate. Each compound predicate was mutated one part at a time, so no part rides on
-another: `remote_size()`'s status, digit and `Content-Type` checks separately, and the
-`Content-Type` check's `split`, `strip` and `lower` separately.
+Every guard above was mutation-tested on 2026-12-19. **44 single-check mutations** — dropping a
+raise, widening a predicate, narrowing a bound by one, returning an empty result instead of
+raising, returning the pinned release instead of the manifest's, spelling a character class
+`\d` instead of `[0-9]` — all 44 make this block fail.
 
-**Seven of the new checks did not discriminate when first written, and every one passed while
-the guard it named was dead.** Recorded because the pattern is more useful than the fixes:
+Read 44 as the mutations chosen, not as coverage. The denominator worth knowing is the **78
+assertions**, because a surviving mutation is an assertion that does not discriminate, and over
+four rounds of review 16 of them did not. Each compound predicate was mutated one part at a
+time, so no part rides on another: `remote_size()`'s status, digit-count, value-bound and
+`Content-Type` checks separately, and the `Content-Type` check's `split`, `strip` and `lower`
+separately.
 
-- a stubbed unparsable manifest line was caught by the *no-entries* guard, not the line guard;
-- the non-200 guards in `manifest()` and `remote_size()` were never reached, because a stubbed
-  404 raises inside `urlopen` before any status is read — a non-raising non-200 such as a 206
-  is what reaches them;
-- `remote_size()` accepted an error page served with HTTP 200, reporting the page's own length
-  as the file's size;
-- it accepted a `Content-Length` of `²`, which `str.isdigit()` calls a digit, and 4301 ASCII
-  digits, which Python refuses to convert — each leaking a `ValueError` that is not a
-  `FlyBaseError` and so escapes every caller's `except`;
-- the `Content-Type` positive controls had no whitespace form, so dropping `.strip()` passed
-  all 64 checks of the previous revision while rejecting `application/gzip ; charset=binary`;
-- `current_release()` was asserted by the **shape** of the id it returns, so a version that
-  ignored the manifest and returned the pinned release passed — on the one function whose job
-  is to tell you that you have fallen behind. It is now asserted by value against a stubbed
-  manifest, which tests the function without failing when FlyBase ships a new release;
-- `manifest()` silently kept the last of two checksums for one path, making the pins depend on
-  manifest line order. The first fix then over-corrected and refused a repeated *identical*
-  line, which is no conflict at all; both directions are now asserted.
+**Sixteen checks across four rounds did not discriminate when first written, and every one
+passed while the guard it named was dead.** Eight were test defects and eight were real defects
+in the guards, three of those introduced by an earlier fix. The pattern is more useful than the
+list, so here is the pattern, with the clearest instance of each:
 
-Three were fixed in the tests and four were real defects in the guards. Both
-`Content-Type` spellings FlyBase actually serves are now positive controls, so the fix cannot
-pass by refusing everything.
+- **A different guard answered first.** A stubbed unparsable manifest line was caught by the
+  *no-entries* guard, not the line guard. A negative control has to be bad in exactly one way.
+- **The stub never reached the guard.** The non-200 checks in `manifest()` and `remote_size()`
+  are unreachable from a stubbed 404, because `urlopen` raises before any status is read; only
+  a non-raising non-200, such as a 206, gets there.
+- **The assertion tested the shape, not the value.** `current_release()` was asserted by the
+  *form* of the id, so a version that ignored the manifest and returned the pinned release
+  passed — on the one function whose job is to say you have fallen behind. Worse, the first
+  fix asserted against `FB2027_01` while the pin was `FB2026_04`, which left the suffix
+  untested: forcing the suffix to `_01` still passed. The stub is now `FB2027_03`, differing
+  from the pin in every component.
+- **The negative control was bad in the wrong way.** The pin check's only counter-example
+  *removed* a path from the manifest. Both a checksum comparison and a bare path-membership
+  test reject that, so the single property this design rests on — a pinned md5 equal to
+  FlyBase's published md5 — was not pinned down. A path *present with a different checksum* is
+  now asserted too.
+- **The positive control did not cover the code it protected.** Nothing exercised `.strip()`
+  on either header, so removing it passed while rejecting `application/gzip ; charset=binary`
+  and a padded `Content-Length`. And `²` does not separate `[0-9]` from `\d` — `re` rejects it
+  either way — so the ASCII-only intent was untested until `٣` was added, which `\d` accepts
+  and `int()` reads as 3.
+- **A fix that over-corrected.** Refusing a duplicate manifest path also refused a repeated
+  *identical* line, which is no conflict; bounding `Content-Length` to 19 characters refused
+  `00000000000000000123`, a valid 123-byte length, while still accepting 19 nines, which is
+  past the `2**63` the bound was justified by. Both now assert the accepting direction as well.
+- **The guarantee held on the path that was tested and not beside it.** `int()` was made safe,
+  but `urllib` raises `UnicodeEncodeError` — also a `ValueError` — on a non-ASCII path, before
+  any header exists. Both `manifest()` and `remote_size()` now name `UnicodeError`.
+
+Both `Content-Type` spellings FlyBase actually serves are positive controls, so narrowing that
+check cannot pass by refusing everything.
 
 Two checks are deliberately not asserted, because asserting them would make the page fail for
 the wrong reason:
