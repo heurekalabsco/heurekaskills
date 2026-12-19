@@ -7,9 +7,9 @@ author: Heureka Labs
 version: 1.0.0
 tags: [public-data, orthology, comparative, model-organisms, taxonomy]
 covers: [oma, oma browser, orthologous matrix, orthology, ortholog, orthologue, paralog, paralogue, co-ortholog, hog, hierarchical orthologous group, oma group, strict orthologous group, one to one ortholog, gene family, gene tree, species tree, comparative genomics, cross-species, model organism, human mouse ortholog, zebrafish, drosophila, yeast, arabidopsis, orthoxml, taxonomic level, ancestral gene, sib, swiss institute of bioinformatics]
-papers: [PMID:37962356, PMID:33174605, PMID:23342000, PMID:31235654]
+papers: [PMID:37962356, PMID:33174605, PMID:32089838, PMID:23342000, PMID:31235654]
 access: [open]
-datasets: ["https://omabrowser.org/api/version/", "https://omabrowser.org/api/protein/P04637/orthologs/", "https://omabrowser.org/api/genome/RATNO/", "https://omabrowser.org/api/group/1458663/", "https://omabrowser.org/api/hog/HOG:F0782425/members/?level=Euteleostomi", "https://omabrowser.org/api/pairs/HUMAN/YEAST/", "https://zenodo.org/api/records/23757651", "https://zenodo.org/records/23757651/files/oma-species.txt"]
+datasets: ["https://omabrowser.org/api/version/", "https://omabrowser.org/api/protein/P04637/orthologs/", "https://omabrowser.org/api/genome/RATNO/", "https://omabrowser.org/api/protein/P38398/isoforms/", "https://omabrowser.org/api/group/1458663/", "https://omabrowser.org/api/hog/HOG:F0782425/members/?level=Euteleostomi", "https://omabrowser.org/api/pairs/HUMAN/YEAST/", "https://zenodo.org/api/records/23757651", "https://zenodo.org/records/23757651/files/oma-species.txt"]
 allowed-tools: Read, Write, Edit, Bash
 verified:
   date: 2026-12-19
@@ -105,15 +105,18 @@ sequences came from. Measured on 2026-12-19 across all 2,983 genomes: **27 disti
 the largest being EBI (834 genomes), GenomeReviews (521), EnsemblGenomes (494), NCBI (431),
 Genbank (326), Ensembl (137), RefSeq (124) and JGI (65), with a long tail including WormBase,
 Phytozome, VectorBase, DictyBase, modENCODE, SilkDB, CottonGen and the Broad Institute. That
-file is how you find out whose terms apply to a particular genome's sequences; it is the first
-thing to fetch under *Get the files*.
+file is how you find out **whose terms to go and read** for a particular genome's sequences.
+It identifies provenance and nothing more: it does not say what any of those 27 providers
+permit, and this page does not either. It is the first thing to fetch under *Get the files*
+because it turns an unanswerable question into a per-genome one you can take to the provider.
 
 **What follows for a reader.** Publishing OMA's orthology calls, with attribution, is what the
 licence plainly permits. Re-publishing OMA's sequences in bulk is the case the Exclusions clause
 is about, and this page cannot tell you it is safe — see *What this page could not verify*. The
-helper below never requests sequence unless you ask for it: `protein()` fetches a full record
-because that is the only shape the endpoint serves, but every other call reads records without
-sequence.
+the helper's `full=False` drops the sequence from what it hands back and **does not save
+anything on the wire**: `/protein/{id}/` serves one shape, sequence included, so the bytes
+arrive either way. If you must not hold sequence at all, that is a property of your own storage,
+not something this API offers.
 
 **Cite.** Altenhoff AM, Warwick Vesztrocy A, Bernard C, et al. *Nucleic Acids Res*
 2024;52:D513–D521 (PMID 37962356), and state the release — `All.May2026` here — because
@@ -137,12 +140,21 @@ orthologue in that species".
 were `1:1` and 27 were `1:n`; across the 3,124 human-to-yeast pairs all four appeared —
 `m:n` 1,083, `1:1` 1,073, `m:1` 758, `1:n` 210.
 
-| value | means |
-|---|---|
-| `1:1` | one gene on each side — a **one-to-one orthologue**, the only case where "the orthologue" is a well-formed phrase |
-| `1:n` | one query gene, several target genes — the target lineage duplicated. The targets are **co-orthologues** of the query, and of each other they are paralogues |
-| `m:1` | several query genes, one target gene — the query lineage duplicated |
-| `m:n` | both lineages duplicated |
+| value | means | verdict | hits in that species |
+|---|---|---|---|
+| `1:1` | one gene on each side — the only case where "the orthologue" is a well-formed phrase | `one-to-one` | exactly 1 |
+| `m:1` | several query genes, **one** target gene — the query lineage duplicated | `many-to-one` | exactly 1 |
+| `1:n` | one query gene, several target genes — the target lineage duplicated. The targets are **co-orthologues** of the query, and of each other they are paralogues | `one-to-many` | 2 or more |
+| `m:n` | both lineages duplicated | `many-to-many` | 2 or more |
+
+**Read the verdict off the target half, and check it against the count.** `m:1` names *one*
+gene in the target species, so calling it one-to-many reverses the direction and inverts every
+duplication claim made from it. The right-hand column is not a convention either — it was
+measured on 2026-12-19 across **1,697 species-groupings** from five human genes: `rel_type` was
+never mixed within a species, `1:1` and `m:1` always had exactly one hit there (630 and 542
+cases) and `1:n` and `m:n` always had two or more (136 and 389). So a lone `1:n` hit, or two
+`m:1` hits, is a contradiction rather than an answer, and `ortholog_in()` raises instead of
+returning one.
 
 A one-to-one call is not a claim of equivalent function; it is a claim about the shape of the
 gene history. And `1:1` is a property of the *pair in that release*, not of the gene: human p53
@@ -166,25 +178,35 @@ are the usual source of wrong answers:**
   At `Mammalia` it answered 101 members in 83 species, and at the root, `Euteleostomi`, **130
   members in 108 species**. Taking the default and calling it "p53's HOG" understates it
   fivefold.
-- **Asking above the sub-HOG changes the id in the reply.** At `Mammalia` and `Euteleostomi`
-  the reply's `hog_id` came back as `HOG:F0782425`, without the `.2c.7a` suffix. Read the
-  `hog_id` and `level` out of the reply; never assume the request's values.
+- **The id in the reply shortens to the ancestor that applies at the level you asked for.** At
+  `Mammalia` and `Euteleostomi` the reply's `hog_id` came back as `HOG:F0782425`, without the
+  `.2c.7a` suffix — the suffix names a sub-HOG that exists only below a duplication, so above
+  that boundary the applicable group is the ancestor and OMA says so. It is not simply "any
+  level above the sub-HOG". Read the `hog_id` and `level` out of the reply; never assume the
+  request's values.
 
 **A HOG can hold several genes from one species.** At Primates, p53's HOG held 25 members
 across 23 species: *Aotus nancymaae* contributed three (`AOTNA15067`, `AOTNA17725`,
 `AOTNA32936`). Those three are paralogues of one another inside one HOG, which is exactly what
 makes a HOG a gene family and not a one-per-species set.
 
-**OMA group (also "strict orthologous group")** — a clique in which every member is a pairwise
-orthologue of every other, with **at most one gene per species**. p53's group, 1458663, had
+**OMA group (also "strict orthologous group")** — a **quasi-clique** in the orthology graph,
+with **at most one gene per species**. "Every member is a pairwise orthologue of every other"
+is the idea but not the rule: OMA's own primer says the strict version is too stringent, because
+*"a single missing edge can lead to a gene being excluded from a group. In the OMA algorithm,
+there is therefore a tolerance parameter, such that even if a subset of genes does not form a
+fully connected subgraph, as long as it is only missing a few genes, and as long as each gene
+in the subset belongs to a distinct genome, they can still form an OMA group."* So the
+one-per-species rule is exact and the all-pairs rule is approximate, and this page does not
+claim the second. p53's group, 1458663, had
 **88 members in 88 distinct species** — one each, confirmed — and those 88 members sat in **14
 different HOGs**. So:
 
 > An OMA group is not a HOG, and neither is "the orthologues of this gene". They are three
 > different sets with three different rules, and for p53 they had 88, 130 and 157 members.
 
-Groups are the conservative object: one gene per species, every pair an orthologue, which is
-what makes them usable as phylogenetic markers. They are also *smaller* and they drop genes —
+Groups are the conservative object: one gene per species, and all-but-a-few pairs inferred as
+orthologues, which is what makes them usable as phylogenetic markers. They are also *smaller* and they drop genes —
 *Drosophila melanogaster* is in OMA with 30,719 entries and is not in p53's group.
 
 **When to reach for which.**
@@ -212,6 +234,14 @@ ZENODO = "https://zenodo.org/api/records"
 UA = {"User-Agent": "heurekaskills-oma/1.0 (python urllib)"}
 TRIES, TIMEOUT, MAX_JSON, MAX_FILE = 4, 30, 512 * 2**20, 2 * 2**30
 REL_TYPES = {"1:1", "1:n", "m:1", "m:n"}          # every value seen in All.May2026
+# rel_type reads query:target, so the TARGET side is the second half — and the number of hits
+# in one species must agree with it. Measured 2026-12-19 over 1,697 species-groupings from five
+# human genes (P04637, P60709, P00338, Q9Y6K9 and BRCA1 via its main isoform): rel_type was
+# never mixed within a species, "1:1" and "m:1" always had exactly one hit there (630 and 542
+# cases), and "1:n" and "m:n" always had two or more (136 and 389).
+VERDICTS = {"1:1": ("one-to-one", 1), "m:1": ("many-to-one", 1),
+            "1:n": ("one-to-many", 2), "m:n": ("many-to-many", 2)}
+CODE = re.compile(r"[A-Z0-9]{5}")                 # every one of the 2,983 codes in All.May2026
 OMAID = re.compile(r"[A-Z0-9]{5}[0-9]{5,}")       # HUMAN31534; SALSA120216 in a big genome
 HOGID = re.compile(r"HOG:[A-Z]?[0-9]{7}(\.[0-9a-z]+)*")
 
@@ -248,9 +278,16 @@ def _bad_constant(c):
     raise OmaError(f"non-JSON number {c}")
 
 
-def _read(req, cap):
-    """One request. Returns (body, headers), checked against Content-Length and the cap."""
+def _read(req, cap, host):
+    """One request. Returns (body, headers), checked against Content-Length and the cap.
+
+    `host` is the only host this request may END on. urllib follows redirects silently, so a
+    check on the URL asked for says nothing about the URL answered: an on-host request that is
+    redirected elsewhere would otherwise have its body trusted. Pin the final URL."""
     with urllib.request.urlopen(req, timeout=TIMEOUT) as r:
+        final = urllib.parse.urlsplit(r.url)
+        if final.scheme != "https" or final.netloc != host:
+            raise OmaError(f"{req.full_url} ended at {r.url} — a redirect left {host}")
         if r.status != 200:
             raise OmaError(f"HTTP {r.status}")
         n = r.headers.get("Content-Length")
@@ -265,23 +302,31 @@ def _read(req, cap):
             raise OmaError(f"body over the {cap}-byte cap")
         if n is not None and len(body) != n:
             raise OmaError(f"short body: {len(body)} of {n} bytes")
-        return body, r.headers
+        return body, r.headers, r.url
 
 
-def _detail(raw, ctype):
-    """OMA's error bodies are JSON objects with a 'detail' string. Anything else (Cloudflare's
-    challenge page, the server's own HTML 500) is not an OMA answer at all."""
+def _detail(raw, ctype, length):
+    """OMA's error bodies are JSON objects with a non-blank 'detail' string. Anything else —
+    Cloudflare's challenge page, the server's own HTML 500, a duplicate 'detail' key, a blank
+    one, a body that disagrees with its Content-Length — is not an OMA answer, and must not be
+    allowed to become a NotFound about an identifier. The success path applies these same
+    checks; this is the error path applying them too."""
     if ctype != "application/json":
         return None
-    try:
-        d = json.loads(raw)
-    except ValueError:
+    if length is not None and (not (length.isascii() and length.isdigit())
+                               or int(length) != len(raw)):
         return None
-    return d.get("detail") if isinstance(d, dict) and isinstance(d.get("detail"), str) else None
+    try:
+        d = json.loads(raw, object_pairs_hook=_no_dupes, parse_constant=_bad_constant)
+    except (ValueError, OmaError):
+        return None
+    if not isinstance(d, dict) or not isinstance(d.get("detail"), str) or not d["detail"].strip():
+        return None
+    return d["detail"]
 
 
 def get(path, params=None, base=API):
-    """GET a JSON endpoint. Returns (object, headers).
+    """GET a JSON endpoint. Returns (object, headers, final_url).
 
     A 404 carrying OMA's JSON 'detail' is NotFound (or AmbiguousId); every other failure —
     5xx, 403, an HTML body under any status, an empty body, a truncated body, a bare null —
@@ -293,11 +338,12 @@ def get(path, params=None, base=API):
     if params and "?" in path:
         raise ValueError(f"{path!r} already has a query string; pass params or a query, not both")
     url = base + path + ("?" + urllib.parse.urlencode(params) if params else "")
+    host = urllib.parse.urlsplit(base).netloc
     last = None
     for i in range(TRIES):
         req = urllib.request.Request(url, headers={**UA, "Accept": "application/json"})
         try:
-            raw, h = _read(req, MAX_JSON)
+            raw, h, final = _read(req, MAX_JSON, host)
             ctype = (h.get("Content-Type") or "").split(";")[0].strip()
             if ctype != "application/json":
                 raise OmaError(f"content type {ctype!r}, not application/json, from {url}")
@@ -306,10 +352,11 @@ def get(path, params=None, base=API):
             obj = json.loads(raw, object_pairs_hook=_no_dupes, parse_constant=_bad_constant)
             if not isinstance(obj, (dict, list)):
                 raise OmaError(f"reply is {type(obj).__name__}, not an object or a list, from {url}")
-            return obj, h
+            return obj, h, final
         except urllib.error.HTTPError as e:
             body = e.read(MAX_JSON)
-            det = _detail(body, (e.headers.get("Content-Type") or "").split(";")[0].strip())
+            det = _detail(body, (e.headers.get("Content-Type") or "").split(";")[0].strip(),
+                          e.headers.get("Content-Length"))
             if e.code == 404 and det:
                 if "not unique" in det:
                     raise AmbiguousId(f"OMA refused {url}: {det}") from None
@@ -325,21 +372,46 @@ def get(path, params=None, base=API):
     raise last
 
 
-def _unpaged(h, what):
+def _unpaged(h, what, rows):
     """These endpoints return a whole collection in one reply: /orthologs/, /isoforms/,
-    /group/{nr}/ and /hog/.../members/ all sent no Link header on 2026-12-19, the largest case
-    checked being a 6,341-member HOG at LUCA (3.2 MB). If one ever starts paginating, a client
-    that does not look would keep a first page and call it the answer — so look."""
-    if h.get("Link"):
-        raise OmaError(f"{what} now sends a Link header ({h['Link']}) — it has started "
+    /group/{nr}/ and /hog/.../members/ all sent no Link header and no X-Total-Count on
+    2026-12-19, the largest case checked being a 6,341-member HOG at LUCA (3.2 MB).
+
+    Returns what is known about completeness, which is the honest part. A `Link` header of ANY
+    value — including empty — means the shape changed and raises: empty is not "no pagination",
+    it is a header this helper has never seen and cannot interpret. If OMA ever starts sending
+    X-Total-Count here it is used, because a count that can be checked always beats one that
+    is ignored."""
+    if "Link" in h:
+        raise OmaError(f"{what} now sends a Link header ({h['Link']!r}) — it has started "
                        f"paginating and must be followed to the end before its rows are used")
+    total = _declared_total(h, what)
+    if total is None:
+        return (f"unverified: {rows} rows arrived and {what} sends no X-Total-Count, so a reply "
+                f"that ended early on a complete record cannot be told from a whole one")
+    if total != rows:
+        raise OmaError(f"{what}: X-Total-Count is {total} but {rows} rows arrived")
+    return f"verified: {rows} rows matched X-Total-Count {total}"
 
 
 def _str(d, key, where):
+    """A string field. Whitespace-only counts as empty — a blank identifier is not an
+    identifier, and accepting one lets a blank travel as if it were a name."""
     v = d.get(key)
-    if not isinstance(v, str) or not v:
-        raise OmaError(f"{where}: {key} is {v!r}, not a non-empty string")
+    if not isinstance(v, str) or not v.strip():
+        raise OmaError(f"{where}: {key} is {v!r}, not a non-blank string")
     return v
+
+
+def _declared_total(h, where):
+    """OMA sends X-Total-Count on its paginated endpoints (3,124 for HUMAN/YEAST pairs and
+    2,983 for /genome/ on 2026-12-19) and on none of the others. Returns the integer or None."""
+    v = h.get("X-Total-Count")
+    if v is None:
+        return None
+    if not (v.isascii() and v.isdigit()):
+        raise OmaError(f"{where}: X-Total-Count is {v!r}, not a count")
+    return int(v)
 
 
 def _int(d, key, where):
@@ -352,7 +424,7 @@ def _int(d, key, where):
 def release():
     """The release string and API version, from the live service. Record the release with every
     answer: orthology calls change between releases."""
-    d, _ = get("/version/")
+    d, _, _f = get("/version/")
     if not isinstance(d, dict):
         raise OmaError("version reply is not an object")
     oma, api = _str(d, "oma_version", "version"), _str(d, "api_version", "version")
@@ -371,9 +443,9 @@ def genome(code):
     """One OMA genome. Call this before filtering orthologues by a species code: OMA's codes are
     mostly, but not always, UniProt's. NotFound means the code is wrong, not that a species is
     absent from a result."""
-    if not isinstance(code, str) or not re.fullmatch(r"[A-Z0-9]{5}", code):
+    if not isinstance(code, str) or not CODE.fullmatch(code):
         raise ValueError(f"an OMA species code is five uppercase letters or digits, got {code!r}")
-    d, _ = get(f"/genome/{code}/")
+    d, _, _f = get(f"/genome/{code}/")
     if not isinstance(d, dict):
         raise OmaError("genome reply is not an object")
     if _str(d, "code", "genome") != code:
@@ -399,16 +471,25 @@ def _entry(e, where, full=False):
     if not isinstance(sp, dict):
         raise OmaError(f"{where}: species is {str(sp)[:60]}")
     code = _str(sp, "code", f"{where} species")
-    if not omaid.startswith(code):
-        raise OmaError(f"{where}: omaid {omaid} does not start with its species code {code}")
+    # The code is what every per-species filter keys on, so a malformed one does not merely
+    # look odd — it silently removes the entry from its own species' results and the answer
+    # becomes "no orthologue there". Hold it to the same five characters as /genome/{code}/.
+    if not CODE.fullmatch(code):
+        raise OmaError(f"{where}: species code {code!r} is not five uppercase characters, so "
+                       f"this entry would not match any genome it is filtered against")
+    if omaid[:len(code)] != code or not omaid[len(code):].isdigit():
+        raise OmaError(f"{where}: omaid {omaid} is not its species code {code} followed by "
+                       f"digits only")
     out = {"entry_nr": _int(e, "entry_nr", where), "omaid": omaid,
            "canonicalid": _str(e, "canonicalid", where), "code": code,
            "species": _str(sp, "species", f"{where} species"),
            "length": _int(e, "sequence_length", where),
            "is_main_isoform": e.get("is_main_isoform"),
            "oma_group": _int(e, "oma_group", where), "oma_hog_id": e.get("oma_hog_id")}
-    if out["is_main_isoform"] not in (True, False):
-        raise OmaError(f"{where}: is_main_isoform is {out['is_main_isoform']!r}")
+    if type(out["is_main_isoform"]) is not bool:
+        raise OmaError(f"{where}: is_main_isoform is {out['is_main_isoform']!r}, not a boolean "
+                       f"(0 and 1 compare equal to False and True, so a membership test would "
+                       f"have accepted them)")
     if not isinstance(out["oma_hog_id"], str):
         raise OmaError(f"{where}: oma_hog_id is {out['oma_hog_id']!r}, not a string")
     if out["oma_hog_id"] and not HOGID.fullmatch(out["oma_hog_id"]):
@@ -433,22 +514,32 @@ def protein(ident, full=True):
     protein id, an OMA id (HUMAN31534) or an OMA entry number. A gene symbol raises AmbiguousId."""
     if not isinstance(ident, str) or not ident.strip() or re.search(r"[\s/?#]", ident):
         raise ValueError(f"not an identifier: {ident!r}")
-    d, _ = get(f"/protein/{urllib.parse.quote(ident, safe='')}/")
+    d, _, _f = get(f"/protein/{urllib.parse.quote(ident, safe='')}/")
     return _entry(d, f"protein {ident}", full=full)
+
+
+def _placed(e, how):
+    """An entry OMA has actually put somewhere. An entry in no group AND no HOG answers every
+    orthology question with an empty collection, so returning one would manufacture absence.
+    Both isoform paths go through this: the directly-resolved one and the one that hops through
+    /isoforms/, which previously checked only the genome."""
+    if not e["oma_group"] and not e["oma_hog_id"]:
+        raise OmaError(f"{e['omaid']} ({how}) sits in no OMA group and no HOG, so OMA's "
+                       f"orthology answers for it are empty for a reason that is not biology")
+    return e
 
 
 def main_isoform(ident):
     """The entry OMA placed in a group and a HOG. A non-main isoform carries oma_group 0, an
     empty oma_hog_id, and an EMPTY ORTHOLOGUE LIST under HTTP 200 — so resolve to the main
-    isoform before asking anything about orthology."""
+    isoform before asking anything about orthology. UniProt's own primary accession can be the
+    non-main entry: P38398 (human BRCA1) is HUMAN34016, whose /orthologs/ is empty, while the
+    main isoform HUMAN34017 has 116."""
     e = protein(ident, full=False)
     if e["is_main_isoform"]:
-        if not e["oma_group"] and not e["oma_hog_id"]:
-            raise OmaError(f"{e['omaid']} is the main isoform yet sits in no group and no HOG; "
-                           f"OMA's orthology answers for it would be empty for an unknown reason")
-        return e
-    d, h = get(f"/protein/{e['entry_nr']}/isoforms/")
-    _unpaged(h, f"/protein/{e['entry_nr']}/isoforms/")
+        return _placed(e, "resolved directly")
+    d, h, _f = get(f"/protein/{e['entry_nr']}/isoforms/")
+    _unpaged(h, f"/protein/{e['entry_nr']}/isoforms/", len(d) if isinstance(d, list) else 0)
     if not isinstance(d, list) or not d:
         raise OmaError(f"{e['omaid']} is not the main isoform and /isoforms/ returned "
                        f"{type(d).__name__} of {len(d) if isinstance(d, list) else '?'}")
@@ -458,21 +549,26 @@ def main_isoform(ident):
         raise OmaError(f"{e['omaid']}: {len(mains)} main isoforms among {len(d)} isoforms")
     if mains[0]["code"] != e["code"]:
         raise OmaError(f"{e['omaid']}: its main isoform {mains[0]['omaid']} is in another genome")
-    return mains[0]
+    return _placed(mains[0], f"reached from {e['omaid']} through /isoforms/")
 
 
 def orthologs(ident):
     """Every pairwise orthologue OMA infers for one entry, with its relation type.
 
-    Returns (release, query_entry, rows). `rel_type` reads query:target — "1:1", "1:n", "m:1"
-    or "m:n". This endpoint does NOT paginate and ignores per_page; the whole list comes back
-    in one reply, so a Link header on it would mean the shape has changed."""
+    Returns (release, query_entry, rows, completeness). `rel_type` reads query:target — "1:1",
+    "1:n", "m:1" or "m:n". This endpoint does NOT paginate and ignores per_page; the whole list
+    comes back in one reply, so a Link header on it would mean the shape has changed.
+
+    `completeness` says what is known about the reply being whole. OMA sends no row count here,
+    so it reads "unverified": a reply cut short between two records is valid JSON of the right
+    shape with a matching Content-Length, and no check on this side can see it. That matters
+    because a missing row for one species reads as "no orthologue in that species"."""
     rel = release()["release"]
     e = main_isoform(ident)
-    d, h = get(f"/protein/{e['entry_nr']}/orthologs/")
-    _unpaged(h, f"/protein/{e['entry_nr']}/orthologs/")
+    d, h, _f = get(f"/protein/{e['entry_nr']}/orthologs/")
     if not isinstance(d, list):
         raise OmaError(f"orthologs reply is {type(d).__name__}, not a list")
+    completeness = _unpaged(h, f"/protein/{e['entry_nr']}/orthologs/", len(d))
     out = []
     for x in d:
         o = _entry(x, f"ortholog of {e['omaid']}")
@@ -489,7 +585,7 @@ def orthologs(ident):
         out.append({**o, "rel_type": kind, "distance": float(dist), "score": float(score)})
     if len({x["entry_nr"] for x in out}) != len(out):
         raise OmaError(f"the same entry appears twice among {e['omaid']}'s orthologs")
-    return rel, e, out
+    return rel, e, out, completeness
 
 
 def ortholog_in(answer, code):
@@ -501,24 +597,34 @@ def ortholog_in(answer, code):
     species code has been confirmed to be a genome in this release, and orthologs() has already
     refused to hand back an empty list for an entry that is not a main isoform in a group or a
     HOG. Every other outcome raises."""
-    if not (isinstance(answer, tuple) and len(answer) == 3 and isinstance(answer[0], str)
-            and isinstance(answer[1], dict) and isinstance(answer[2], list)):
+    if not (isinstance(answer, tuple) and len(answer) == 4 and isinstance(answer[0], str)
+            and isinstance(answer[1], dict) and isinstance(answer[2], list)
+            and isinstance(answer[3], str)):
         raise ValueError("pass the tuple orthologs() returned, not a bare list of orthologues")
-    rel, e, orth = answer
+    rel, e, orth, completeness = answer
     g = genome(code)                                   # a wrong code is NotFound, never "none"
     if e["code"] == code:
         raise ValueError(f"{e['omaid']} is itself in {code}; orthologues are between species")
     hits = sorted((x for x in orth if x["code"] == code), key=lambda x: -x["score"])
     if not hits:
         verdict = "none"
-    elif len(hits) == 1 and hits[0]["rel_type"] == "1:1":
-        verdict = "one-to-one"
     else:
-        verdict = "one-to-many"
-        if any(x["rel_type"] == "1:1" for x in hits):
-            raise OmaError(f"{e['omaid']}: {len(hits)} orthologues in {code} and one of them is "
-                           f"typed 1:1 — the relation type and the count disagree")
-    return {"release": rel, "query": e, "target": g, "verdict": verdict, "orthologs": hits}
+        kinds = {x["rel_type"] for x in hits}
+        if len(kinds) != 1:
+            raise OmaError(f"{e['omaid']}: its {len(hits)} orthologues in {code} carry "
+                           f"{sorted(kinds)} — one species cannot hold two relation types")
+        verdict, least = VERDICTS[kinds.pop()]
+        # The verdict is read off rel_type's TARGET half, not off the hit count, so "m:1" is
+        # many-to-one and never one-to-many. The count then has to agree with the type: a lone
+        # "1:n" hit claims several target genes and shows one, which is a contradiction, not an
+        # answer worth returning.
+        if (len(hits) < least) or (least == 1 and len(hits) != 1):
+            raise OmaError(f"{e['omaid']}: {len(hits)} orthologue(s) in {code} typed "
+                           f"{hits[0]['rel_type']}, which implies "
+                           f"{'exactly one' if least == 1 else 'two or more'} on the target "
+                           f"side — the relation type and the count disagree")
+    return {"release": rel, "query": e, "target": g, "verdict": verdict, "orthologs": hits,
+            "completeness": completeness}
 
 
 def oma_group(ident):
@@ -528,8 +634,7 @@ def oma_group(ident):
     e = main_isoform(ident)
     if not e["oma_group"]:
         raise OmaError(f"{e['omaid']} is in no OMA group (oma_group 0)")
-    d, h = get(f"/group/{e['oma_group']}/")
-    _unpaged(h, f"/group/{e['oma_group']}/")
+    d, h, _f = get(f"/group/{e['oma_group']}/")
     if not isinstance(d, dict):
         raise OmaError("group reply is not an object")
     nr = _int(d, "group_nr", "group")
@@ -538,6 +643,7 @@ def oma_group(ident):
     members = d.get("members")
     if not isinstance(members, list) or not members:
         raise OmaError(f"group {nr}: members is {str(members)[:60]}")
+    completeness = _unpaged(h, f"/group/{nr}/", len(members))
     out = [_entry(x, f"group {nr} member") for x in members]
     codes = [x["code"] for x in out]
     if len(set(codes)) != len(codes):
@@ -548,7 +654,8 @@ def oma_group(ident):
     if any(x["oma_group"] != nr for x in out):
         raise OmaError(f"group {nr} lists a member whose own oma_group differs")
     return {"group_nr": nr, "description": d.get("description"), "fingerprint": d.get("fingerprint"),
-            "members": out, "hogs": sorted({x["oma_hog_id"] for x in out if x["oma_hog_id"]})}
+            "members": out, "hogs": sorted({x["oma_hog_id"] for x in out if x["oma_hog_id"]}),
+            "completeness": completeness}
 
 
 def hog_members(ident, level=None):
@@ -568,8 +675,7 @@ def hog_members(ident, level=None):
     # A multi-word level is form-encoded to level=Homo+sapiens, which OMA accepts (checked
     # against level=Homo%20sapiens: both answered "Homo sapiens" with the same member).
     p = {"level": level} if level is not None else None
-    d, h = get(f"/hog/{urllib.parse.quote(e['oma_hog_id'], safe='')}/members/", p)
-    _unpaged(h, f"/hog/{e['oma_hog_id']}/members/")
+    d, h, _f = get(f"/hog/{urllib.parse.quote(e['oma_hog_id'], safe='')}/members/", p)
     if not isinstance(d, dict):
         raise OmaError("hog members reply is not an object")
     hog_id, lv = _str(d, "hog_id", "hog"), _str(d, "level", "hog")
@@ -583,6 +689,7 @@ def hog_members(ident, level=None):
     members = d.get("members")
     if not isinstance(members, list) or not members:
         raise OmaError(f"HOG {hog_id} at {lv}: members is {str(members)[:60]}")
+    completeness = _unpaged(h, f"/hog/{hog_id}/members/", len(members))
     out = [_entry(x, f"HOG {hog_id} member") for x in members]
     if len({x["entry_nr"] for x in out}) != len(out):
         raise OmaError(f"HOG {hog_id} at {lv} lists an entry twice")
@@ -593,70 +700,154 @@ def hog_members(ident, level=None):
     if not any(x["entry_nr"] == e["entry_nr"] for x in out):
         raise OmaError(f"HOG {hog_id} at {lv} does not list {e['omaid']}, which named it")
     return {"hog_id": hog_id, "level": lv, "query": e, "members": out,
-            "species": sorted({x["code"] for x in out})}
+            "species": sorted({x["code"] for x in out}), "completeness": completeness}
 
 
-_NEXT = re.compile(r'<([^>]+)>;\s*rel="(next|last)"')
+_LINK = re.compile(r'<([^>]+)>;\s*rel="([a-z]+)"')
 
 
-def _links(h):
-    return {rel: url for url, rel in _NEXT.findall(h.get("Link") or "")}
+def _links(h, where):
+    """The Link header as {rel: url}. A header that is present but yields no rel at all — an
+    empty field included — is a shape this helper has not seen and cannot act on."""
+    if "Link" not in h:
+        return {}
+    out = {rel: url for url, rel in _LINK.findall(h["Link"])}
+    if not out:
+        raise OmaError(f"{where}: Link header {h['Link']!r} carries no rel= this helper knows")
+    return out
 
 
-def pairs(code1, code2, cap=100_000):
-    """Every orthologous pair between two genomes, following the Link header to the end.
+def _page_of(url, where):
+    """The `page` number a pagination URL asks for. Page 1 is the unnumbered first request."""
+    q = urllib.parse.parse_qs(urllib.parse.urlsplit(url).query).get("page")
+    if q is None:
+        return 1
+    if len(q) != 1 or not (q[0].isascii() and q[0].isdigit()) or int(q[0]) < 1:
+        raise OmaError(f"{where}: page parameter {q!r} is not a page number")
+    return int(q[0])
 
-    This endpoint paginates at 100 rows and announces rel="next" and rel="last". An unfollowed
-    first page is 100 rows of however many there are, and reads exactly like a complete answer.
-    The walk stops only when a page sends no rel="next", and the number of pages walked is
-    checked against the page number in rel="last"."""
-    if code1 == code2:
-        raise ValueError("a species pair needs two different genomes")
-    g1, g2 = genome(code1), genome(code2)
-    path, params, rows, pages, last_page, seen = f"/pairs/{code1}/{code2}/", None, [], 0, None, set()
+
+def walk(path, where, cap=100_000):
+    """Follow a paginated endpoint to the end and return (rows, pages_seen, completeness).
+
+    Counting requests is not counting pages: a continuation that jumps from page 1 to page 3,
+    or a walk that ends on an empty page, both make the right NUMBER of requests and still drop
+    rows. So this records WHICH page each reply answered and requires the sequence to be exactly
+    1..n with no gap and no repeat, refuses an empty page anywhere, and — where OMA sends
+    X-Total-Count, which it does on /pairs/ and /genome/ — requires the rows to match it.
+    Without that header a walk can only be called well-formed, not verified complete."""
+    rows, seen, params, total, last_page = [], [], None, None, None
+    url = API + path
     while True:
-        d, h = get(path, params)
-        pages += 1
+        d, h, final = get(path, params)
+        # The page number comes from the url the server ANSWERED, not the one asked for: a
+        # continuation that skips a page and a server that answers a different page are two
+        # different faults and both drop rows.
+        fu = urllib.parse.urlsplit(final)
+        if f"{fu.scheme}://{fu.netloc}{fu.path}" != API + path:
+            raise OmaError(f"{where}: a request for page {_page_of(url, where)} was answered "
+                           f"from {final}")
+        page = _page_of(final, where)
+        if not seen and page != 1:
+            raise OmaError(f"{where}: the first reply answered page {page}, not page 1, so "
+                           f"every row before it is missing")
+        if page in seen:
+            raise OmaError(f"{where}: page {page} answered twice during one walk")
+        if seen and page != seen[-1] + 1:
+            raise OmaError(f"{where}: the walk went from page {seen[-1]} to page {page}; a "
+                           f"continuation that skips a page drops every row on it")
+        seen.append(page)
         if not isinstance(d, list):
-            raise OmaError(f"pairs page {pages} is {type(d).__name__}, not a list")
-        if not d and pages == 1:
-            raise OmaError(f"pairs/{code1}/{code2}/ returned an empty first page; OMA has no "
-                           f"pair table for these genomes or the request failed")
-        link = _links(h)
-        if "last" in link:
-            n = urllib.parse.parse_qs(urllib.parse.urlparse(link["last"]).query).get("page", [None])[0]
-            if not (n or "").isdigit():
-                raise OmaError(f"rel=\"last\" has no page number: {link['last']}")
-            if last_page is not None and int(n) != last_page:
-                raise OmaError(f"rel=\"last\" moved from page {last_page} to {n} mid-walk")
-            last_page = int(n)
-        for x in d:
-            a, b = _entry(x.get("entry_1") or {}, "pair entry_1"), _entry(x.get("entry_2") or {}, "pair entry_2")
-            kind = x.get("rel_type")
-            if kind not in REL_TYPES:
-                raise OmaError(f"pair {a['omaid']}/{b['omaid']}: rel_type {kind!r}")
-            if (a["code"], b["code"]) != (code1, code2):
-                raise OmaError(f"pair from {a['code']}/{b['code']}, asked for {code1}/{code2}")
-            key = (a["entry_nr"], b["entry_nr"])
-            if key in seen:
-                raise OmaError(f"pair {a['omaid']}/{b['omaid']} appears twice")
-            seen.add(key)
-            rows.append((a, b, kind))
+            raise OmaError(f"{where} page {page} is {type(d).__name__}, not a list")
+        if not d:
+            raise OmaError(f"{where}: page {page} of {len(seen)} is empty; OMA pointed a "
+                           f"continuation or a rel=\"last\" at a page with no rows")
+        rows += d
         if len(rows) > cap:
-            raise OmaError(f"over {cap} pairs; raise cap deliberately ({code1}/{code2} is large)")
+            raise OmaError(f"{where}: over {cap} rows; raise cap deliberately")
+        n = _declared_total(h, where)
+        if n is not None:
+            if total is not None and n != total:
+                raise OmaError(f"{where}: X-Total-Count moved from {total} to {n} mid-walk")
+            total = n
+        link = _links(h, where)
+        for rel in ("next", "last"):
+            if rel in link and _page_of(link[rel], where) < page:
+                raise OmaError(f"{where}: rel=\"{rel}\" on page {page} points backwards")
+        if "last" in link:
+            n_last = _page_of(link["last"], where)
+            if last_page is not None and n_last != last_page:
+                raise OmaError(f"{where}: rel=\"last\" moved from page {last_page} to {n_last} "
+                               f"mid-walk")
+            last_page = n_last
         nxt = link.get("next")
         if not nxt:
             break
-        u = urllib.parse.urlparse(nxt)
+        u = urllib.parse.urlsplit(nxt)
         if f"{u.scheme}://{u.netloc}{u.path}" != API + path:
-            raise OmaError(f"rel=\"next\" points outside {path}: {nxt}")
-        params = dict(urllib.parse.parse_qsl(u.query)) or None
-    if last_page is None:
-        raise OmaError(f"pairs/{code1}/{code2}/ sent no rel=\"last\"; cannot tell a complete walk "
-                       f"from a truncated one")
-    if pages != last_page:
-        raise OmaError(f"walked {pages} pages but rel=\"last\" said {last_page}")
-    return {"genomes": (g1, g2), "pages": pages, "pairs": rows}
+            raise OmaError(f"{where}: rel=\"next\" points outside {path}: {nxt}")
+        url, params = nxt, dict(urllib.parse.parse_qsl(u.query)) or None
+    # OMA drops rel="last" from the final page (it sends rel="first" and rel="prev" there), so
+    # the figure comes from an earlier page and the walk must have reached exactly it.
+    if last_page is not None and seen[-1] != last_page:
+        raise OmaError(f"{where}: the walk ended on page {seen[-1]} but rel=\"last\" said "
+                       f"page {last_page}")
+    if total is None:
+        return rows, seen, (f"unverified: {len(rows)} rows over pages 1-{seen[-1]} and {where} "
+                            f"sends no X-Total-Count")
+    if total != len(rows):
+        raise OmaError(f"{where}: X-Total-Count is {total} but the walk collected {len(rows)} "
+                       f"rows over pages 1-{seen[-1]}")
+    return rows, seen, f"verified: {len(rows)} rows over pages 1-{seen[-1]} matched X-Total-Count {total}"
+
+
+def genomes():
+    """Every genome in the release, walked to the end. Cross-checks the species file: on
+    2026-12-19 both gave 2,983, with the same set of codes."""
+    rows, pages, completeness = walk("/genome/", "/genome/", cap=20_000)
+    out = {}
+    for x in rows:
+        if not isinstance(x, dict):
+            raise OmaError(f"/genome/: row is {type(x).__name__}, not an object")
+        code = _str(x, "code", "/genome/ row")
+        if not CODE.fullmatch(code):
+            raise OmaError(f"/genome/: code {code!r} is not five uppercase characters")
+        if code in out:
+            raise OmaError(f"/genome/ lists {code} twice")
+        out[code] = {"species": _str(x, "species", f"/genome/ {code}"),
+                     "taxon_id": _int(x, "taxon_id", f"/genome/ {code}")}
+    return {"genomes": out, "pages": len(pages), "completeness": completeness}
+
+
+def pairs(code1, code2, cap=100_000):
+    """Every orthologous pair between two genomes, walked to the end.
+
+    This endpoint paginates at 100 rows, announces rel="next" and rel="last", and sends
+    X-Total-Count (3,124 for HUMAN/YEAST on 2026-12-19). An unfollowed first page is 100 rows
+    of however many there are and reads exactly like a complete answer."""
+    if code1 == code2:
+        raise ValueError("a species pair needs two different genomes")
+    g1, g2 = genome(code1), genome(code2)
+    where = f"/pairs/{code1}/{code2}/"
+    raw, pages, completeness = walk(where, where, cap=cap)
+    rows, seen = [], set()
+    for x in raw:
+        if not isinstance(x, dict):
+            raise OmaError(f"{where}: row is {type(x).__name__}, not an object")
+        a = _entry(x.get("entry_1") or {}, "pair entry_1")
+        b = _entry(x.get("entry_2") or {}, "pair entry_2")
+        kind = x.get("rel_type")
+        if kind not in REL_TYPES:
+            raise OmaError(f"pair {a['omaid']}/{b['omaid']}: rel_type {kind!r}")
+        if (a["code"], b["code"]) != (code1, code2):
+            raise OmaError(f"pair from {a['code']}/{b['code']}, asked for {code1}/{code2}")
+        key = (a["entry_nr"], b["entry_nr"])
+        if key in seen:
+            raise OmaError(f"pair {a['omaid']}/{b['omaid']} appears twice")
+        seen.add(key)
+        rows.append((a, b, kind))
+    return {"genomes": (g1, g2), "pages": len(pages), "pairs": rows,
+            "completeness": completeness}
 
 
 # ---- the release files -------------------------------------------------------------------
@@ -666,41 +857,63 @@ def pairs(code1, code2, cap=100_000):
 SPECIES_RECORD = "23757651"            # Zenodo version All.May2026.2, DOI 10.5281/zenodo.23757651
 
 
-def zenodo_file(record, name):
-    """The manifest entry Zenodo publishes for one file of one version record: its size and its
-    md5. Raises NotFound naming the record and the file when the record no longer carries it."""
-    d, _ = get(f"/{record}", base=ZENODO)
+def zenodo_manifest(record):
+    """One Zenodo version record's file list, fetched once: {name: {"size", "md5"}} plus the
+    record's version and licence. Asking for two names through two fetches cannot prove
+    anything about either, because the two answers may describe different records — so take the
+    manifest once and ask it both questions."""
+    d, _, _f = get(f"/{record}", base=ZENODO)
     if not isinstance(d, dict):
         raise OmaError("Zenodo record reply is not an object")
     files = d.get("files")
     if not isinstance(files, list) or not files:
         raise OmaError(f"Zenodo record {record} lists no files")
-    lic = (d.get("metadata") or {}).get("license") or {}
-    hit = [f for f in files if f.get("key") == name]
-    if len(hit) != 1:
-        raise NotFound(f"Zenodo record {record} ({d.get('metadata', {}).get('version')}) carries "
-                       f"{len(hit)} files named {name!r}, of {len(files)}: "
-                       f"{sorted(f.get('key') for f in files)[:6]}…")
-    f = hit[0]
-    size, chk = _int(f, "size", f"{record}/{name}"), _str(f, "checksum", f"{record}/{name}")
-    if not chk.startswith("md5:") or not re.fullmatch(r"[0-9a-f]{32}", chk[4:]):
-        raise OmaError(f"{record}/{name}: checksum {chk!r} is not an md5")
-    return {"record": record, "version": d.get("metadata", {}).get("version"),
-            "license": lic.get("id"), "name": name, "size": size, "md5": chk[4:]}
+    meta = d.get("metadata") or {}
+    rid = d.get("id")
+    if str(rid) != str(record):
+        raise OmaError(f"asked Zenodo for record {record}, reply is record {rid!r}")
+    out = {}
+    for f in files:
+        if not isinstance(f, dict):
+            raise OmaError(f"Zenodo record {record}: file entry is {type(f).__name__}")
+        name = _str(f, "key", f"{record} file")
+        if name in out:
+            raise OmaError(f"Zenodo record {record} lists {name!r} twice")
+        size = _int(f, "size", f"{record}/{name}")
+        chk = _str(f, "checksum", f"{record}/{name}")
+        if size < 1:
+            raise OmaError(f"{record}/{name}: size is {size}")
+        if not chk.startswith("md5:") or not re.fullmatch(r"[0-9a-f]{32}", chk[4:]):
+            raise OmaError(f"{record}/{name}: checksum {chk!r} is not an md5")
+        out[name] = {"size": size, "md5": chk[4:]}
+    return {"record": str(record), "version": meta.get("version"),
+            "license": ((meta.get("license") or {}).get("id")), "files": out}
+
+
+def zenodo_file(name, manifest):
+    """One file's size and md5 from a manifest already in hand. Raises NotFound naming the
+    record, its version and how many files it does hold, so a renamed or withdrawn pinned
+    object fails loudly instead of being retried into silence."""
+    if name not in manifest["files"]:
+        raise NotFound(f"Zenodo record {manifest['record']} ({manifest['version']}) carries no "
+                       f"file named {name!r}, of {len(manifest['files'])}: "
+                       f"{sorted(manifest['files'])[:6]}…")
+    return {"record": manifest["record"], "version": manifest["version"],
+            "license": manifest["license"], "name": name, **manifest["files"][name]}
 
 
 def species_file(dest=".", record=SPECIES_RECORD):
     """Download oma-species.txt for the pinned release, check it against Zenodo's own manifest,
     write it with a sidecar, and return {code: row}. The Source column names the upstream the
     sequences for each genome came from — the third parties OMA's licence note points at."""
-    meta = zenodo_file(record, "oma-species.txt")
+    meta = zenodo_file("oma-species.txt", zenodo_manifest(record))
     if meta["license"] != "cc-by-4.0":
         raise OmaError(f"Zenodo record {record} is licensed {meta['license']!r}, not cc-by-4.0")
     url = f"https://zenodo.org/records/{record}/files/oma-species.txt?download=1"
     last = None
     for i in range(TRIES):
         try:
-            raw, h = _read(urllib.request.Request(url, headers=UA), MAX_FILE)
+            raw, h, _f = _read(urllib.request.Request(url, headers=UA), MAX_FILE, "zenodo.org")
             if len(raw) != meta["size"]:
                 raise OmaError(f"wrong size: {len(raw)} bytes, the manifest says {meta['size']}")
             got = hashlib.md5(raw).hexdigest()
@@ -754,7 +967,7 @@ def _parse_species(raw):
         if len(f) != len(SPECIES_HEADER):
             raise OmaError(f"oma-species.txt line {n} has {len(f)} columns, not {len(SPECIES_HEADER)}")
         row = dict(zip(SPECIES_HEADER, f))
-        if not re.fullmatch(r"[A-Z0-9]{5}", row["OMA_Code"]):
+        if not CODE.fullmatch(row["OMA_Code"]):
             raise OmaError(f"oma-species.txt line {n}: {row['OMA_Code']!r} is not a species code")
         if row["OMA_Code"] in out:
             raise OmaError(f"oma-species.txt lists {row['OMA_Code']} twice")
@@ -782,30 +995,53 @@ Paths **end in a slash**. Without one OMA answers HTTP 301 with a `Location`; `u
 it, but a client that does not would see only the redirect, so the helper refuses a slashless
 path before making the request.
 
+**A redirect is checked where it lands, not where it was aimed.** `urllib` follows redirects
+silently, so a check on the URL you asked for says nothing about the URL that answered: an
+on-host request redirected elsewhere would otherwise have its body trusted, and an empty list
+from another host would become `none`. Every reply is therefore pinned to the host it was
+supposed to come from — `omabrowser.org` for the API, `zenodo.org` for the release file — using
+the final URL `urllib` reports, and anything downgraded to `http` is refused too. The one
+redirect that is expected is `omabrowser.org/<release>/<file>` → Zenodo, which is why the helper
+fetches Zenodo directly instead.
+
 ## Is there a one-to-one orthologue in that species?
 
 ```python
 import oma
 
 answer = oma.orthologs("P04637")           # human p53, by UniProt accession
-release, query, rows = answer
+release, query, rows, completeness = answer
 print(f"{query['omaid']} ({query['canonicalid']}), {query['species']}, OMA group "
       f"{query['oma_group']}, HOG {query['oma_hog_id']}")
 print(f"{len(rows)} orthologues across {len({r['code'] for r in rows})} species in {release}")
+print(f"completeness: {completeness[:60]}…")
 
 for code in ("MOUSE", "RATNO", "RATRT", "DANRE", "CHICK", "DROME", "YEAST"):
     r = oma.ortholog_in(answer, code)
     hits = ", ".join(f"{x['omaid']} ({x['canonicalid']}) {x['rel_type']}" for x in r["orthologs"])
-    print(f"  {r['target']['species'][:28]:<28} {r['verdict']:<12} {hits or '-'}")
+    print(f"  {r['target']['species'][:28]:<28} {r['verdict']:<13} {hits or '-'}")
 
-try:
-    oma.ortholog_in(answer, "RAT")         # UniProt's code for Rattus norvegicus
-except ValueError as e:
-    print("refused:", e)
-try:
-    oma.protein("TP53")                    # a gene symbol
-except oma.AmbiguousId as e:
-    print("refused:", str(e).split(": ", 1)[1])
+# UniProt's own accession for BRCA1 is not OMA's main isoform, and answers [] under HTTP 200.
+direct = oma.protein("P38398", full=False)
+print(f"P38398 resolves to {direct['omaid']}, main isoform {direct['is_main_isoform']}, "
+      f"group {direct['oma_group']}")
+_, main, brca, _c = oma.orthologs("P38398")
+print(f"  the main isoform is {main['omaid']} ({main['canonicalid']}) with {len(brca)} "
+      f"orthologues, all {sorted({x['rel_type'] for x in brca})}")
+
+# m:1 does not occur for p53, so here is one that does: human LDHA, whose own lineage
+# duplicated into LDHA/LDHB/LDHC, against a mosquito that kept a single copy.
+ldh = oma.orthologs("P00338")
+for code in ("MOUSE", "AEDAE"):
+    r = oma.ortholog_in(ldh, code)
+    print(f"LDHA in {r['target']['species'][:24]:<24} {r['verdict']:<13} "
+          f"{[(x['omaid'], x['rel_type']) for x in r['orthologs']]}")
+
+for bad in ("RAT", "TP53"):
+    try:
+        oma.ortholog_in(answer, bad) if bad == "RAT" else oma.protein(bad)
+    except (ValueError, oma.AmbiguousId) as e:
+        print(f"refused {bad}: {str(e).split(': ')[-1]}")
 ```
 
 Output on 2026-12-19:
@@ -813,15 +1049,20 @@ Output on 2026-12-19:
 ```text
 HUMAN31534 (P53_HUMAN), Homo sapiens, OMA group 1458663, HOG HOG:F0782425.2c.7a
 157 orthologues across 143 species in All.May2026
-  Mus musculus                 one-to-one   MOUSE05660 (P53_MOUSE) 1:1
-  Rattus norvegicus            one-to-one   RATNO03077 (ENSRNOP00000092831.1) 1:1
-  Rattus rattus                one-to-many  RATRT23580 (XP_032768227.1) 1:n, RATRT08728 (XP_032750564.1) 1:n
-  Danio rerio                  one-to-many  DANRE35793 (G1K2L5) 1:n, DANRE49028 (ENSDARP00000145150.1) 1:n
-  Gallus gallus                one-to-one   CHICK68530 (P53_CHICK) 1:1
-  Drosophila melanogaster      none         -
-  Saccharomyces cerevisiae (st none         -
-refused: an OMA species code is five uppercase letters or digits, got 'RAT'
-refused: requested id 'TP53' is not unique
+completeness: unverified: 157 rows arrived and /protein/24438216/orthologs…
+  Mus musculus                 one-to-one    MOUSE05660 (P53_MOUSE) 1:1
+  Rattus norvegicus            one-to-one    RATNO03077 (ENSRNOP00000092831.1) 1:1
+  Rattus rattus                one-to-many   RATRT23580 (XP_032768227.1) 1:n, RATRT08728 (XP_032750564.1) 1:n
+  Danio rerio                  one-to-many   DANRE35793 (G1K2L5) 1:n, DANRE49028 (ENSDARP00000145150.1) 1:n
+  Gallus gallus                one-to-one    CHICK68530 (P53_CHICK) 1:1
+  Drosophila melanogaster      none          -
+  Saccharomyces cerevisiae (st none          -
+P38398 resolves to HUMAN34016, main isoform False, group 0
+  the main isoform is HUMAN34017 (NP_001394514.1) with 116 orthologues, all ['1:1']
+LDHA in Mus musculus             one-to-one    [('MOUSE56002', '1:1')]
+LDHA in Aedes aegypti            many-to-one   [('AEDAE06808', 'm:1')]
+refused RAT: an OMA species code is five uppercase letters or digits, got 'RAT'
+refused TP53: requested id 'TP53' is not unique
 ```
 
 Four things in that output are the point of the page:
@@ -833,17 +1074,49 @@ Four things in that output are the point of the page:
   get a different species, two co-orthologues and no one-to-one relationship at all. One wrong
   code, two different wrong answers. The helper checks the code against `/genome/{code}/` before
   it will report absence, so a bad code raises.
-- **`none` for *Drosophila* and yeast is a real result.** Both genomes are in OMA (30,719 and
-  6,600 entries) and OMA infers no orthologue of human TP53 in either. That is a finding, and
-  it is only trustworthy because the code was checked first.
+- **`none` means OMA returned no pairwise call for that species — which is not the same as the
+  gene having no orthologue there.** Both genomes are in OMA (30,719 and 6,600 entries), the
+  codes were checked first, and OMA infers no pairwise orthologue of human TP53 in either. But
+  the Alliance of Genome Resources calls *Drosophila* `p53` (`FB:FBgn0039044`) an orthologue of
+  human TP53, matched by **6 prediction methods** at stringent filtering (read 2026-12-19;
+  `alliance-genome` is the skill that serves this). Two reference resources disagree, and the
+  disagreement is the finding — so report `none` as *"OMA has no pairwise call"*, never as
+  *"this gene has no orthologue in that species"*. The verdict carries a `completeness` string
+  for the same reason; print it.
 - **The release travels with the answer.** `All.May2026`. Record it.
-- **A non-main isoform answers with an empty list under HTTP 200.** `ENSP00000269305` is a real
-  Ensembl protein id for human p53. It resolves to `HUMAN31536`, whose `is_main_isoform` is
-  `false`, whose `oma_group` is `0` and whose `oma_hog_id` is `""` — and whose `/orthologs/`
-  returns `[]` with HTTP 200. It is the same length as the main isoform, 393 aa, so nothing
-  about the record looks wrong. This is the quietest way to get "no orthologue" for a gene with
-  157 of them. `main_isoform()` resolves it through `/protein/{entry}/isoforms/` (24 isoforms
-  for this gene, exactly one of them main) and every orthology call goes through it.
+- **A non-main isoform answers with an empty list under HTTP 200, and UniProt's own primary
+  accession can be one.** `ENSP00000269305` is a real Ensembl protein id for human p53. It
+  resolves to `HUMAN31536`, `is_main_isoform: false`, `oma_group: 0`, `oma_hog_id: ""`, and its
+  `/orthologs/` returns `[]` with HTTP 200 — at the same 393 aa as the main isoform, so nothing
+  about the record looks wrong.
+
+  **It is worse than a secondary-id problem.** `P38398` is UniProt's primary accession for human
+  BRCA1, and so is the entry name `BRCA1_HUMAN`. Both resolve to `HUMAN34016`, which is **not**
+  OMA's main isoform, sits in no group and no HOG, and answers `/orthologs/` with `[]` under
+  HTTP 200. OMA's main isoform for that gene is `HUMAN34017`, whose `canonicalid` is a RefSeq
+  accession (`NP_001394514.1`), and it has **116 orthologues, every one of them `1:1`**. Ask the
+  obvious question with the obvious identifier and the answer is "BRCA1 has no orthologue in any
+  species". `main_isoform()` resolves through `/protein/{entry}/isoforms/` — 24 isoforms for
+  p53, 32 for BRCA1, exactly one main in each — and every orthology call goes through it.
+
+### Well-framed is not verified complete
+
+A reply can be valid JSON, of the right shape, with a `Content-Length` that matches the bytes
+that arrived, and still be missing records — a body cut between two complete records looks
+exactly like a short answer. No check on the client side can see that, so the honest move is to
+say which of the two you have. **OMA sends `X-Total-Count` on `/pairs/` and `/genome/` and on
+nothing else** (3,124 and 2,983 on 2026-12-19), so every result here carries a `completeness`
+string that reads one of two ways:
+
+- `verified: 3124 rows over pages 1-32 matched X-Total-Count 3124` — the collection was
+  counted against a total the server published.
+- `unverified: 157 rows arrived and /protein/24438216/orthologs/ sends no X-Total-Count, so a
+  reply that ended early on a complete record cannot be told from a whole one` — the reply was
+  well-framed and that is all that is known.
+
+Orthologues, isoforms, OMA groups and HOG members are all in the second category. That is
+exactly where a missing row turns into "no orthologue in that species", which is why
+`ortholog_in()` hands the string back with the verdict rather than printing a bare `none`.
 
 **Which endpoints page, and which do not.** Only `/pairs/{a}/{b}/`, `/genome/` and `/hog/` sent a
 `Link` header on 2026-12-19. `/protein/{id}/orthologs/`, `/protein/{id}/isoforms/`,
@@ -854,8 +1127,10 @@ came back as **6,341 members across 847 species in a single 3.2 MB reply** with 
 
 Absence of a header today is not a promise, so the helper looks for one on **all four** of those
 endpoints and raises if it appears, rather than keeping a first page and calling it the
-collection. That is the same defence `pairs()` applies in reverse, and it is checked on each of
-the four separately in `Try it`.
+collection. A `Link` header of *any* value counts, the empty string included: empty is not
+"no pagination", it is a header this page has never seen, and reading it as an absence would
+decide completeness by assumption. If one of the four ever starts sending `X-Total-Count`, the
+helper checks the rows against it instead of ignoring it.
 
 ## The HOG, read at a level you name
 
@@ -944,11 +1219,12 @@ This endpoint **does** paginate, at 100 rows, and it announces both `rel="next"`
 ```python
 import collections, oma
 
-one_page, _ = oma.get("/pairs/HUMAN/YEAST/")       # what an unpaginated client would keep
+one_page, _, _url = oma.get("/pairs/HUMAN/YEAST/")  # what an unpaginated client would keep
 whole = oma.pairs("HUMAN", "YEAST")
 print(f"first page alone: {len(one_page)} pairs")
 print(f"following Link to the end: {len(whole['pairs'])} pairs over {whole['pages']} pages "
       f"({100 * len(one_page) / len(whole['pairs']):.1f}% of the table on page 1)")
+print(" ", whole["completeness"])
 print(" ", collections.Counter(kind for *_, kind in whole["pairs"]).most_common())
 one_to_one = [(a["canonicalid"], b["canonicalid"]) for a, b, k in whole["pairs"] if k == "1:1"]
 print(f"  {len(one_to_one)} pairs are 1:1; for example {one_to_one[0]}")
@@ -959,16 +1235,27 @@ Output on 2026-12-19:
 ```text
 first page alone: 100 pairs
 following Link to the end: 3124 pairs over 32 pages (3.2% of the table on page 1)
+  verified: 3124 rows over pages 1-32 matched X-Total-Count 3124
   [('m:n', 1083), ('1:1', 1073), ('m:1', 758), ('1:n', 210)]
   1073 pairs are 1:1; for example ('EF1B_HUMAN', 'EF1B_YEAST')
 ```
 
-An unfollowed first page is 100 rows and looks exactly like a complete table. The helper walks
-to the end and then **checks the number of pages it walked against the page number in
-`rel="last"`**; a walk that stops early, a reply that sends no `rel="last"` at all, or a
-`rel="last"` that moves mid-walk all raise, because none of those can be told from a complete
-answer by looking at the rows. `per_page` *is* honoured here, which makes it a trap in the other
-direction — `?per_page=5` turns 32 pages into 625.
+An unfollowed first page is 100 rows and looks exactly like a complete table. **Counting
+requests is not counting pages**: a continuation that jumps from page 1 to page 3, or a walk
+that ends on an empty page, both make the right number of requests and still drop rows. So the
+walk records *which* page each reply answered — taken from the URL the server answered, not the
+one asked for — and requires:
+
+- the page sequence to be exactly 1..n, starting at 1, with no gap and no repeat;
+- no empty page anywhere, first or last;
+- the rows to equal **`X-Total-Count`**, which OMA publishes here (3,124 for HUMAN/YEAST);
+- the walk to end on the page `rel="last"` named. OMA drops `rel="last"` from the final page —
+  it sends `rel="first"` and `rel="prev"` there — so that figure comes from an earlier page,
+  and a `rel="last"` that moves mid-walk raises.
+
+`per_page` *is* honoured here, which makes it a trap in the other direction — `?per_page=5`
+turns 32 pages into 625. The same walker drives `genomes()`, which is how the 2,983 figure in
+this page is reproducible rather than asserted.
 
 Species pairs get large: `HUMAN`/`MOUSE` announced `rel="last"` at page **223** on 2026-12-19,
 so between 22,201 and 22,300 pairs — that walk was not run to the end, and the exact total is
@@ -1007,10 +1294,19 @@ returns `{code: row}`.
 ```python
 import collections, json, oma
 
-sp = oma.species_file("oma_release")               # pinned Zenodo record, md5 from its manifest
+man = oma.zenodo_manifest(oma.SPECIES_RECORD)      # one manifest, asked every question below
+print(f"Zenodo record {man['record']} ({man['version']}, {man['license']}): "
+      f"{len(man['files'])} files")
+print("  oma-groups.orthoXML.gz   ->", oma.zenodo_file("oma-groups.orthoXML.gz", man)["size"],
+      "bytes")
+try:
+    oma.zenodo_file("oma-groups.orthoXML.xml.gz", man)   # the name in OMA's own page metadata
+except oma.NotFound as e:
+    print("  oma-groups.orthoXML.xml.gz ->", str(e).split(", of ")[0].split(") ")[-1])
+
+sp = oma.species_file("oma_release")
 meta = json.load(open("oma_release/oma-species.oma.json"))
-print(f"{len(sp)} genomes in {meta['version']} (Zenodo record {meta['record']}, "
-      f"licence {meta['license']}, {meta['size']} bytes, md5 {meta['md5'][:12]}…)")
+print(f"{len(sp)} genomes in {meta['version']} ({meta['size']} bytes, md5 {meta['md5'][:12]}…)")
 print("  RATNO ->", sp["RATNO"]["Scientific_Name"], "|", sp["RATNO"]["Source"], "|",
       sp["RATNO"]["Release"])
 print("  'RAT' in the file?", "RAT" in sp)
@@ -1018,23 +1314,28 @@ neg = sum(1 for r in sp.values() if int(r["OMA_Taxon_ID"]) < 0)
 print(f"  {neg} genomes carry a negative OMA_Taxon_ID (prokaryotes, derived from GTDB), "
       f"{len(sp) - neg} carry the NCBI id")
 src = collections.Counter(r["Source"] for r in sp.values())
-print(f"  {len(src)} distinct upstream sequence sources:", src.most_common(6))
+print(f"  {len(src)} distinct upstream sequence sources:", src.most_common(4))
 
-try:
-    oma.zenodo_file(oma.SPECIES_RECORD, "oma-groups.orthoXML.xml.gz")
-except oma.NotFound as e:
-    print("pinned-object check:", str(e)[:150])
+walked = oma.genomes()                              # the same figure from the API, independently
+print(f"/genome/ walked: {len(walked['genomes'])} genomes over {walked['pages']} pages")
+print(f"  {walked['completeness']}")
+print("  same set of codes as the file:", set(walked["genomes"]) == set(sp))
 ```
 
 Output on 2026-12-19:
 
 ```text
-2983 genomes in All.May2026.2 (Zenodo record 23757651, licence cc-by-4.0, 415680 bytes, md5 0be0e147d873…)
+Zenodo record 23757651 (All.May2026.2, cc-by-4.0): 26 files
+  oma-groups.orthoXML.gz   -> 301435059 bytes
+  oma-groups.orthoXML.xml.gz -> carries no file named 'oma-groups.orthoXML.xml.gz'
+2983 genomes in All.May2026.2 (415680 bytes, md5 0be0e147d873…)
   RATNO -> Rattus norvegicus | Ensembl | Ensembl 106; mRatBN7.2; GCA_015227675.2
   'RAT' in the file? False
   2162 genomes carry a negative OMA_Taxon_ID (prokaryotes, derived from GTDB), 821 carry the NCBI id
-  27 distinct upstream sequence sources: [('EBI', 834), ('GenomeReviews', 521), ('EnsemblGenomes', 494), ('NCBI', 431), ('Genbank', 326), ('Ensembl', 137)]
-pinned-object check: Zenodo record 23757651 (All.May2026.2) carries 0 files named 'oma-groups.orthoXML.xml.gz', of 26: ['IDHistory-All.Dec2021-to-All.May2026.txt.gz', 'IDH
+  27 distinct upstream sequence sources: [('EBI', 834), ('GenomeReviews', 521), ('EnsemblGenomes', 494), ('NCBI', 431)]
+/genome/ walked: 2983 genomes over 30 pages
+  verified: 2983 rows over pages 1-30 matched X-Total-Count 2983
+  same set of codes as the file: True
 ```
 
 **The file and the API agree, exactly.** Walking `/api/genome/` to the end on 2026-12-19 gave
@@ -1064,6 +1365,16 @@ download.
 
 ## What this page could not verify
 
+- **Whether a reply that ended early on a complete record is whole.** This is the one defect on
+  this page that cannot be closed from the client side. A body cut between two complete records
+  is valid JSON of the right shape, and its `Content-Length` matches the bytes that arrived, so
+  no framing check can see it: remove the mouse row from p53's orthologue list and
+  `ortholog_in(answer, "MOUSE")` returns `none` rather than raising. Where OMA publishes
+  `X-Total-Count` — `/pairs/` and `/genome/` — the rows are checked against it and the result
+  says `verified`. Where it does not — `/orthologs/`, `/isoforms/`, `/group/` and
+  `/hog/.../members/` — the result says `unverified` and why, and a `none` verdict carries that
+  string. Treating well-framed as complete is the mistake; saying which one you have is the
+  remedy available.
 - **Whether any particular upstream's terms actually restrict redistributing the sequences OMA
   carries.** Establishing that means reading 27 providers' terms and checking what permission
   OMA holds from each; it is not settled here, and OMA's own Exclusions clause explicitly puts
@@ -1087,6 +1398,11 @@ download.
   table lists OMA as CC BY-SA 2.5. GlyGen's own dataset API answered with an HTML shell rather
   than data on 2026-12-19, so that entry could not be read to confirm or refute it. It is a
   third party's summary either way; OMA's own agreeing statements govern.
+- **Whether OMA or the Alliance is right about fly p53.** OMA returns no pairwise orthologue of
+  human TP53 in *Drosophila melanogaster*; the Alliance of Genome Resources returns
+  `FB:FBgn0039044` (`p53`) matched by 6 prediction methods at stringent filtering (both read
+  2026-12-19). This page does not adjudicate that — it reports what OMA returned, in words that
+  do not claim more. `alliance-genome` serves the other side.
 - **OMA's rate limit.** None is published and no rate-limit header is sent. 25 consecutive
   requests all returned 200 and no 429 was observed, which bounds nothing. The helper retries
   429 and 5xx and never converts either into an empty result.
@@ -1110,18 +1426,20 @@ download.
   curl -sS -6 -o /dev/null -w 'IPv6 %{http_code} %{time_total}s\n' --max-time 20 https://omabrowser.org/api/version/
   ```
 
-  A healthy host answers `200` on both lines in well under a second. This one answered
-  `IPv4 200` in 0.33–0.38 s across runs and `IPv6 000 20.00s` every time, and the second `curl`
-  exits 28 — so a non-zero exit from that block is the finding, not a failure of the block.
+  On this host the two lines read `IPv4 200` in 0.33–0.38 s across runs and `IPv6 000 20.00s`
+  every time, and the second `curl` exits 28. That is a measurement of one machine's network,
+  not a specification: a host with no IPv6 route at all, or one whose IPv6 works, will print
+  something else. What the block is for is telling you whether the two families differ by
+  seconds on *your* machine — if they do, a stalled request is your route and not OMA.
 
 ## Try it
 
 **Data:** the live OMA REST API (`omabrowser.org/api`, release All.May2026, no key) and
 `oma-species.txt` (415,680 bytes) from Zenodo record 23757651, version All.May2026.2 — both
 CC BY 4.0, both open to anyone. **Run:** the block writes the helper and its checks into a fresh
-directory and runs them; it needs network access and took **98 and 100 seconds** end to end on
-two runs on 2026-12-19, most of that the 32-page `HUMAN`/`YEAST` walk. It makes about 70 requests and
-downloads 406 KB. The 112 stubbed checks run first and need no network at all.
+directory and runs them; it needs network access and took **113 seconds** end to end on
+2026-12-19, most of that the 32-page `HUMAN`/`YEAST` walk and the 30-page `/genome/` walk. The
+**148 stubbed checks run first and need no network at all**.
 
 **Expect.** The stubbed part runs first and needs no network. It injects, one at a time, every
 failure this API has been seen to produce — HTTP 403 with Cloudflare's challenge page, HTTP 500
@@ -1143,37 +1461,62 @@ The live part checks invariants and dated observations separately.
   An `m:1` pair is `1:n` from the other side, with more than one partner there. A malformed
   taxonomic level and a malformed `orthologs()` result are both refused before any request. A
   `Link` header appearing on any of the four endpoints that do not paginate raises on each of
-  them. The pinned-object check is two-sided — the real file name resolves from the record and
-  the wrong one raises, in the same pass.
+  them, the empty string included. The pinned-object check is two-sided against **one** manifest
+  — the real name resolves with its exact size and md5, and the wrong name raises — because two
+  fetches could describe two different records. Each of the four relation types maps to its own
+  verdict, checked in both directions, and a hit count that contradicts its type raises. A reply
+  whose final URL left the expected host is refused even when its body is valid. A paginated
+  walk is checked by which pages arrived and how many rows, against `X-Total-Count`. Both
+  isoform paths apply the same placement guard. A species code that is not five uppercase
+  characters raises rather than dropping an entry out of its own species.
 - **Observed values on 2026-12-19, release All.May2026** — these move when OMA rebuilds, so a
   mismatch is drift to investigate, not a bug. P04637 → HUMAN31534, 393 aa, OMA group 1458663,
   HOG `HOG:F0782425.2c.7a`; 157 orthologues across 143 species, 130 typed `1:1` and 27 `1:n`;
   one-to-one in `MOUSE` (MOUSE05660), `RATNO` (RATNO03077) and `CHICK` (CHICK68530), one-to-many
   in `DANRE` and `RATRT`, none in `DROME`, `YEAST`, `CAEEL` or `ARATH`; group 1458663 with 88
   members in 88 species across 14 HOGs; the HOG at 25/23 (Primates, the default), 101/83
-  (Mammalia) and 130/108 (Euteleostomi); `HUMAN`/`YEAST` 3,124 pairs over 32 pages; 2,983
-  genomes from 27 upstream sources.
+  (Mammalia) and 130/108 (Euteleostomi); `HUMAN`/`YEAST` 3,124 pairs over 32 pages matching
+  `X-Total-Count` 3,124, split 1:1 1,073 / m:n 1,083 / m:1 758 / 1:n 210; `/genome/` 2,983 over
+  30 pages matching `X-Total-Count` 2,983 and agreeing code-for-code with the species file;
+  2,983 genomes from 27 upstream sources with 2,162 negative taxon ids; P38398 → HUMAN34016
+  (not main, empty `/orthologs/`) → HUMAN34017 with 116 orthologues all `1:1`; the pinned
+  `oma-groups.orthoXML.gz` at 301,435,059 bytes, md5 `b015a16e0601454c8f667b0fadf2ada8`.
 
 Checks use explicit tests rather than `assert`, so they also run under `python3 -O`. The whole
-block printed `all checks passed (132)` and exited 0 on 2026-12-19 — 112 stubbed and 20 live.
+block printed `all checks passed (172)` and exited 0 on 2026-12-19 — 148 stubbed and 24 live.
 
-**What was mutation-tested, in both directions.** On 2026-12-19 each of the 90 guards in
-`oma.py` written as `if …: raise` was disabled in turn — 90 single-guard mutations — and the
+**What was mutation-tested, in both directions.** On 2026-12-19 each of the 110 guards in
+`oma.py` written as `if …: raise` was disabled in turn — 110 single-guard mutations — and the
 stubbed suite failed on every one. The seven remaining `raise` statements (the two retry
 exhaustions, the `NaN` hook, the UTF-8 and taxon-id handlers, the `NotFound` in `get()`, and the
 re-raise in the atomic file write) were each removed in turn; six made the suite fail. The one
 that did not is the re-raise in the atomic write, which fires only if writing the temporary file
-itself throws, and nothing in the suite makes it — so 96 of the module's 97 `raise` statements
+itself throws, and nothing in the suite makes it — so 116 of the module's 117 `raise` statements
 are known to be load-bearing, and the one that is not is named here rather than counted as
-covered. In the other direction, rewriting every docstring in the module left the suite passing,
+covered. (An independent review then showed why that one matters: removing it lets the helper
+report success with a sidecar pointing at a payload that was never written.) In the other direction, rewriting every docstring in the module left the suite passing,
 so the suite is not failing on incidental change.
 
-Three real defects were found this way and fixed before shipping. The OMA id pattern was pinned
-at five digits, and `SALSA120216` — from a genome with more than 99,999 entries — has six, so
-the helper rejected 2 of p53's 157 orthologues; one example would never have shown it. The loop
-that reads each row's `rel_type` shadowed the release string, so every answer reported its
-release as `1:1`. And `hog_members(ident, "")` fell through to OMA's default level, which is a
-sub-HOG, instead of being refused.
+Defects found this way and fixed before shipping, in the order they were found. The OMA id
+pattern was pinned at five digits, and `SALSA120216` — from a genome with more than 99,999
+entries — has six, so the helper rejected 2 of p53's 157 orthologues; one example would never
+have shown it. The loop that reads each row's `rel_type` shadowed the release string, so every
+answer reported its release as `1:1`. `hog_members(ident, "")` fell through to OMA's default
+level, a sub-HOG, instead of being refused. The sweep also caught a check that a later refactor
+had deleted — the guard on `/orthologs/` returning an object rather than a list went quiet, and
+nothing but the sweep noticed.
+
+An independent review of this page then found more, each reproduced here before it was fixed and
+each now asserted in both directions: a single `m:1` hit was reported as `one-to-many`, reversing
+the direction the table above defines; a reply redirected off `omabrowser.org` had its body
+trusted, so another host's empty list became `none`; the pairs walk counted requests rather than
+pages and ignored `X-Total-Count`, so a continuation that skipped a page still "succeeded"; a
+`species.code` of `MOUSE0` passed validation and then vanished from the `MOUSE` result, yielding
+`none`; the alternate-isoform path skipped the placement guard the direct path applied;
+whitespace-only identifiers and integer `0`/`1` for `is_main_isoform` were accepted, the latter
+because `0 in (True, False)` is true in Python; an error body with a blank or duplicated `detail`
+became a `NotFound` about an identifier; and an empty `Link` header passed the unpaged guard on
+all four endpoints. The one finding that could not be fixed is the first-listed below.
 
 ```bash
 d=$(mktemp -d) || exit 1; cd "$d" || exit 1
@@ -1188,6 +1531,14 @@ ZENODO = "https://zenodo.org/api/records"
 UA = {"User-Agent": "heurekaskills-oma/1.0 (python urllib)"}
 TRIES, TIMEOUT, MAX_JSON, MAX_FILE = 4, 30, 512 * 2**20, 2 * 2**30
 REL_TYPES = {"1:1", "1:n", "m:1", "m:n"}          # every value seen in All.May2026
+# rel_type reads query:target, so the TARGET side is the second half — and the number of hits
+# in one species must agree with it. Measured 2026-12-19 over 1,697 species-groupings from five
+# human genes (P04637, P60709, P00338, Q9Y6K9 and BRCA1 via its main isoform): rel_type was
+# never mixed within a species, "1:1" and "m:1" always had exactly one hit there (630 and 542
+# cases), and "1:n" and "m:n" always had two or more (136 and 389).
+VERDICTS = {"1:1": ("one-to-one", 1), "m:1": ("many-to-one", 1),
+            "1:n": ("one-to-many", 2), "m:n": ("many-to-many", 2)}
+CODE = re.compile(r"[A-Z0-9]{5}")                 # every one of the 2,983 codes in All.May2026
 OMAID = re.compile(r"[A-Z0-9]{5}[0-9]{5,}")       # HUMAN31534; SALSA120216 in a big genome
 HOGID = re.compile(r"HOG:[A-Z]?[0-9]{7}(\.[0-9a-z]+)*")
 
@@ -1224,9 +1575,16 @@ def _bad_constant(c):
     raise OmaError(f"non-JSON number {c}")
 
 
-def _read(req, cap):
-    """One request. Returns (body, headers), checked against Content-Length and the cap."""
+def _read(req, cap, host):
+    """One request. Returns (body, headers), checked against Content-Length and the cap.
+
+    `host` is the only host this request may END on. urllib follows redirects silently, so a
+    check on the URL asked for says nothing about the URL answered: an on-host request that is
+    redirected elsewhere would otherwise have its body trusted. Pin the final URL."""
     with urllib.request.urlopen(req, timeout=TIMEOUT) as r:
+        final = urllib.parse.urlsplit(r.url)
+        if final.scheme != "https" or final.netloc != host:
+            raise OmaError(f"{req.full_url} ended at {r.url} — a redirect left {host}")
         if r.status != 200:
             raise OmaError(f"HTTP {r.status}")
         n = r.headers.get("Content-Length")
@@ -1241,23 +1599,31 @@ def _read(req, cap):
             raise OmaError(f"body over the {cap}-byte cap")
         if n is not None and len(body) != n:
             raise OmaError(f"short body: {len(body)} of {n} bytes")
-        return body, r.headers
+        return body, r.headers, r.url
 
 
-def _detail(raw, ctype):
-    """OMA's error bodies are JSON objects with a 'detail' string. Anything else (Cloudflare's
-    challenge page, the server's own HTML 500) is not an OMA answer at all."""
+def _detail(raw, ctype, length):
+    """OMA's error bodies are JSON objects with a non-blank 'detail' string. Anything else —
+    Cloudflare's challenge page, the server's own HTML 500, a duplicate 'detail' key, a blank
+    one, a body that disagrees with its Content-Length — is not an OMA answer, and must not be
+    allowed to become a NotFound about an identifier. The success path applies these same
+    checks; this is the error path applying them too."""
     if ctype != "application/json":
         return None
-    try:
-        d = json.loads(raw)
-    except ValueError:
+    if length is not None and (not (length.isascii() and length.isdigit())
+                               or int(length) != len(raw)):
         return None
-    return d.get("detail") if isinstance(d, dict) and isinstance(d.get("detail"), str) else None
+    try:
+        d = json.loads(raw, object_pairs_hook=_no_dupes, parse_constant=_bad_constant)
+    except (ValueError, OmaError):
+        return None
+    if not isinstance(d, dict) or not isinstance(d.get("detail"), str) or not d["detail"].strip():
+        return None
+    return d["detail"]
 
 
 def get(path, params=None, base=API):
-    """GET a JSON endpoint. Returns (object, headers).
+    """GET a JSON endpoint. Returns (object, headers, final_url).
 
     A 404 carrying OMA's JSON 'detail' is NotFound (or AmbiguousId); every other failure —
     5xx, 403, an HTML body under any status, an empty body, a truncated body, a bare null —
@@ -1269,11 +1635,12 @@ def get(path, params=None, base=API):
     if params and "?" in path:
         raise ValueError(f"{path!r} already has a query string; pass params or a query, not both")
     url = base + path + ("?" + urllib.parse.urlencode(params) if params else "")
+    host = urllib.parse.urlsplit(base).netloc
     last = None
     for i in range(TRIES):
         req = urllib.request.Request(url, headers={**UA, "Accept": "application/json"})
         try:
-            raw, h = _read(req, MAX_JSON)
+            raw, h, final = _read(req, MAX_JSON, host)
             ctype = (h.get("Content-Type") or "").split(";")[0].strip()
             if ctype != "application/json":
                 raise OmaError(f"content type {ctype!r}, not application/json, from {url}")
@@ -1282,10 +1649,11 @@ def get(path, params=None, base=API):
             obj = json.loads(raw, object_pairs_hook=_no_dupes, parse_constant=_bad_constant)
             if not isinstance(obj, (dict, list)):
                 raise OmaError(f"reply is {type(obj).__name__}, not an object or a list, from {url}")
-            return obj, h
+            return obj, h, final
         except urllib.error.HTTPError as e:
             body = e.read(MAX_JSON)
-            det = _detail(body, (e.headers.get("Content-Type") or "").split(";")[0].strip())
+            det = _detail(body, (e.headers.get("Content-Type") or "").split(";")[0].strip(),
+                          e.headers.get("Content-Length"))
             if e.code == 404 and det:
                 if "not unique" in det:
                     raise AmbiguousId(f"OMA refused {url}: {det}") from None
@@ -1301,21 +1669,46 @@ def get(path, params=None, base=API):
     raise last
 
 
-def _unpaged(h, what):
+def _unpaged(h, what, rows):
     """These endpoints return a whole collection in one reply: /orthologs/, /isoforms/,
-    /group/{nr}/ and /hog/.../members/ all sent no Link header on 2026-12-19, the largest case
-    checked being a 6,341-member HOG at LUCA (3.2 MB). If one ever starts paginating, a client
-    that does not look would keep a first page and call it the answer — so look."""
-    if h.get("Link"):
-        raise OmaError(f"{what} now sends a Link header ({h['Link']}) — it has started "
+    /group/{nr}/ and /hog/.../members/ all sent no Link header and no X-Total-Count on
+    2026-12-19, the largest case checked being a 6,341-member HOG at LUCA (3.2 MB).
+
+    Returns what is known about completeness, which is the honest part. A `Link` header of ANY
+    value — including empty — means the shape changed and raises: empty is not "no pagination",
+    it is a header this helper has never seen and cannot interpret. If OMA ever starts sending
+    X-Total-Count here it is used, because a count that can be checked always beats one that
+    is ignored."""
+    if "Link" in h:
+        raise OmaError(f"{what} now sends a Link header ({h['Link']!r}) — it has started "
                        f"paginating and must be followed to the end before its rows are used")
+    total = _declared_total(h, what)
+    if total is None:
+        return (f"unverified: {rows} rows arrived and {what} sends no X-Total-Count, so a reply "
+                f"that ended early on a complete record cannot be told from a whole one")
+    if total != rows:
+        raise OmaError(f"{what}: X-Total-Count is {total} but {rows} rows arrived")
+    return f"verified: {rows} rows matched X-Total-Count {total}"
 
 
 def _str(d, key, where):
+    """A string field. Whitespace-only counts as empty — a blank identifier is not an
+    identifier, and accepting one lets a blank travel as if it were a name."""
     v = d.get(key)
-    if not isinstance(v, str) or not v:
-        raise OmaError(f"{where}: {key} is {v!r}, not a non-empty string")
+    if not isinstance(v, str) or not v.strip():
+        raise OmaError(f"{where}: {key} is {v!r}, not a non-blank string")
     return v
+
+
+def _declared_total(h, where):
+    """OMA sends X-Total-Count on its paginated endpoints (3,124 for HUMAN/YEAST pairs and
+    2,983 for /genome/ on 2026-12-19) and on none of the others. Returns the integer or None."""
+    v = h.get("X-Total-Count")
+    if v is None:
+        return None
+    if not (v.isascii() and v.isdigit()):
+        raise OmaError(f"{where}: X-Total-Count is {v!r}, not a count")
+    return int(v)
 
 
 def _int(d, key, where):
@@ -1328,7 +1721,7 @@ def _int(d, key, where):
 def release():
     """The release string and API version, from the live service. Record the release with every
     answer: orthology calls change between releases."""
-    d, _ = get("/version/")
+    d, _, _f = get("/version/")
     if not isinstance(d, dict):
         raise OmaError("version reply is not an object")
     oma, api = _str(d, "oma_version", "version"), _str(d, "api_version", "version")
@@ -1347,9 +1740,9 @@ def genome(code):
     """One OMA genome. Call this before filtering orthologues by a species code: OMA's codes are
     mostly, but not always, UniProt's. NotFound means the code is wrong, not that a species is
     absent from a result."""
-    if not isinstance(code, str) or not re.fullmatch(r"[A-Z0-9]{5}", code):
+    if not isinstance(code, str) or not CODE.fullmatch(code):
         raise ValueError(f"an OMA species code is five uppercase letters or digits, got {code!r}")
-    d, _ = get(f"/genome/{code}/")
+    d, _, _f = get(f"/genome/{code}/")
     if not isinstance(d, dict):
         raise OmaError("genome reply is not an object")
     if _str(d, "code", "genome") != code:
@@ -1375,16 +1768,25 @@ def _entry(e, where, full=False):
     if not isinstance(sp, dict):
         raise OmaError(f"{where}: species is {str(sp)[:60]}")
     code = _str(sp, "code", f"{where} species")
-    if not omaid.startswith(code):
-        raise OmaError(f"{where}: omaid {omaid} does not start with its species code {code}")
+    # The code is what every per-species filter keys on, so a malformed one does not merely
+    # look odd — it silently removes the entry from its own species' results and the answer
+    # becomes "no orthologue there". Hold it to the same five characters as /genome/{code}/.
+    if not CODE.fullmatch(code):
+        raise OmaError(f"{where}: species code {code!r} is not five uppercase characters, so "
+                       f"this entry would not match any genome it is filtered against")
+    if omaid[:len(code)] != code or not omaid[len(code):].isdigit():
+        raise OmaError(f"{where}: omaid {omaid} is not its species code {code} followed by "
+                       f"digits only")
     out = {"entry_nr": _int(e, "entry_nr", where), "omaid": omaid,
            "canonicalid": _str(e, "canonicalid", where), "code": code,
            "species": _str(sp, "species", f"{where} species"),
            "length": _int(e, "sequence_length", where),
            "is_main_isoform": e.get("is_main_isoform"),
            "oma_group": _int(e, "oma_group", where), "oma_hog_id": e.get("oma_hog_id")}
-    if out["is_main_isoform"] not in (True, False):
-        raise OmaError(f"{where}: is_main_isoform is {out['is_main_isoform']!r}")
+    if type(out["is_main_isoform"]) is not bool:
+        raise OmaError(f"{where}: is_main_isoform is {out['is_main_isoform']!r}, not a boolean "
+                       f"(0 and 1 compare equal to False and True, so a membership test would "
+                       f"have accepted them)")
     if not isinstance(out["oma_hog_id"], str):
         raise OmaError(f"{where}: oma_hog_id is {out['oma_hog_id']!r}, not a string")
     if out["oma_hog_id"] and not HOGID.fullmatch(out["oma_hog_id"]):
@@ -1409,22 +1811,32 @@ def protein(ident, full=True):
     protein id, an OMA id (HUMAN31534) or an OMA entry number. A gene symbol raises AmbiguousId."""
     if not isinstance(ident, str) or not ident.strip() or re.search(r"[\s/?#]", ident):
         raise ValueError(f"not an identifier: {ident!r}")
-    d, _ = get(f"/protein/{urllib.parse.quote(ident, safe='')}/")
+    d, _, _f = get(f"/protein/{urllib.parse.quote(ident, safe='')}/")
     return _entry(d, f"protein {ident}", full=full)
+
+
+def _placed(e, how):
+    """An entry OMA has actually put somewhere. An entry in no group AND no HOG answers every
+    orthology question with an empty collection, so returning one would manufacture absence.
+    Both isoform paths go through this: the directly-resolved one and the one that hops through
+    /isoforms/, which previously checked only the genome."""
+    if not e["oma_group"] and not e["oma_hog_id"]:
+        raise OmaError(f"{e['omaid']} ({how}) sits in no OMA group and no HOG, so OMA's "
+                       f"orthology answers for it are empty for a reason that is not biology")
+    return e
 
 
 def main_isoform(ident):
     """The entry OMA placed in a group and a HOG. A non-main isoform carries oma_group 0, an
     empty oma_hog_id, and an EMPTY ORTHOLOGUE LIST under HTTP 200 — so resolve to the main
-    isoform before asking anything about orthology."""
+    isoform before asking anything about orthology. UniProt's own primary accession can be the
+    non-main entry: P38398 (human BRCA1) is HUMAN34016, whose /orthologs/ is empty, while the
+    main isoform HUMAN34017 has 116."""
     e = protein(ident, full=False)
     if e["is_main_isoform"]:
-        if not e["oma_group"] and not e["oma_hog_id"]:
-            raise OmaError(f"{e['omaid']} is the main isoform yet sits in no group and no HOG; "
-                           f"OMA's orthology answers for it would be empty for an unknown reason")
-        return e
-    d, h = get(f"/protein/{e['entry_nr']}/isoforms/")
-    _unpaged(h, f"/protein/{e['entry_nr']}/isoforms/")
+        return _placed(e, "resolved directly")
+    d, h, _f = get(f"/protein/{e['entry_nr']}/isoforms/")
+    _unpaged(h, f"/protein/{e['entry_nr']}/isoforms/", len(d) if isinstance(d, list) else 0)
     if not isinstance(d, list) or not d:
         raise OmaError(f"{e['omaid']} is not the main isoform and /isoforms/ returned "
                        f"{type(d).__name__} of {len(d) if isinstance(d, list) else '?'}")
@@ -1434,21 +1846,26 @@ def main_isoform(ident):
         raise OmaError(f"{e['omaid']}: {len(mains)} main isoforms among {len(d)} isoforms")
     if mains[0]["code"] != e["code"]:
         raise OmaError(f"{e['omaid']}: its main isoform {mains[0]['omaid']} is in another genome")
-    return mains[0]
+    return _placed(mains[0], f"reached from {e['omaid']} through /isoforms/")
 
 
 def orthologs(ident):
     """Every pairwise orthologue OMA infers for one entry, with its relation type.
 
-    Returns (release, query_entry, rows). `rel_type` reads query:target — "1:1", "1:n", "m:1"
-    or "m:n". This endpoint does NOT paginate and ignores per_page; the whole list comes back
-    in one reply, so a Link header on it would mean the shape has changed."""
+    Returns (release, query_entry, rows, completeness). `rel_type` reads query:target — "1:1",
+    "1:n", "m:1" or "m:n". This endpoint does NOT paginate and ignores per_page; the whole list
+    comes back in one reply, so a Link header on it would mean the shape has changed.
+
+    `completeness` says what is known about the reply being whole. OMA sends no row count here,
+    so it reads "unverified": a reply cut short between two records is valid JSON of the right
+    shape with a matching Content-Length, and no check on this side can see it. That matters
+    because a missing row for one species reads as "no orthologue in that species"."""
     rel = release()["release"]
     e = main_isoform(ident)
-    d, h = get(f"/protein/{e['entry_nr']}/orthologs/")
-    _unpaged(h, f"/protein/{e['entry_nr']}/orthologs/")
+    d, h, _f = get(f"/protein/{e['entry_nr']}/orthologs/")
     if not isinstance(d, list):
         raise OmaError(f"orthologs reply is {type(d).__name__}, not a list")
+    completeness = _unpaged(h, f"/protein/{e['entry_nr']}/orthologs/", len(d))
     out = []
     for x in d:
         o = _entry(x, f"ortholog of {e['omaid']}")
@@ -1465,7 +1882,7 @@ def orthologs(ident):
         out.append({**o, "rel_type": kind, "distance": float(dist), "score": float(score)})
     if len({x["entry_nr"] for x in out}) != len(out):
         raise OmaError(f"the same entry appears twice among {e['omaid']}'s orthologs")
-    return rel, e, out
+    return rel, e, out, completeness
 
 
 def ortholog_in(answer, code):
@@ -1477,24 +1894,34 @@ def ortholog_in(answer, code):
     species code has been confirmed to be a genome in this release, and orthologs() has already
     refused to hand back an empty list for an entry that is not a main isoform in a group or a
     HOG. Every other outcome raises."""
-    if not (isinstance(answer, tuple) and len(answer) == 3 and isinstance(answer[0], str)
-            and isinstance(answer[1], dict) and isinstance(answer[2], list)):
+    if not (isinstance(answer, tuple) and len(answer) == 4 and isinstance(answer[0], str)
+            and isinstance(answer[1], dict) and isinstance(answer[2], list)
+            and isinstance(answer[3], str)):
         raise ValueError("pass the tuple orthologs() returned, not a bare list of orthologues")
-    rel, e, orth = answer
+    rel, e, orth, completeness = answer
     g = genome(code)                                   # a wrong code is NotFound, never "none"
     if e["code"] == code:
         raise ValueError(f"{e['omaid']} is itself in {code}; orthologues are between species")
     hits = sorted((x for x in orth if x["code"] == code), key=lambda x: -x["score"])
     if not hits:
         verdict = "none"
-    elif len(hits) == 1 and hits[0]["rel_type"] == "1:1":
-        verdict = "one-to-one"
     else:
-        verdict = "one-to-many"
-        if any(x["rel_type"] == "1:1" for x in hits):
-            raise OmaError(f"{e['omaid']}: {len(hits)} orthologues in {code} and one of them is "
-                           f"typed 1:1 — the relation type and the count disagree")
-    return {"release": rel, "query": e, "target": g, "verdict": verdict, "orthologs": hits}
+        kinds = {x["rel_type"] for x in hits}
+        if len(kinds) != 1:
+            raise OmaError(f"{e['omaid']}: its {len(hits)} orthologues in {code} carry "
+                           f"{sorted(kinds)} — one species cannot hold two relation types")
+        verdict, least = VERDICTS[kinds.pop()]
+        # The verdict is read off rel_type's TARGET half, not off the hit count, so "m:1" is
+        # many-to-one and never one-to-many. The count then has to agree with the type: a lone
+        # "1:n" hit claims several target genes and shows one, which is a contradiction, not an
+        # answer worth returning.
+        if (len(hits) < least) or (least == 1 and len(hits) != 1):
+            raise OmaError(f"{e['omaid']}: {len(hits)} orthologue(s) in {code} typed "
+                           f"{hits[0]['rel_type']}, which implies "
+                           f"{'exactly one' if least == 1 else 'two or more'} on the target "
+                           f"side — the relation type and the count disagree")
+    return {"release": rel, "query": e, "target": g, "verdict": verdict, "orthologs": hits,
+            "completeness": completeness}
 
 
 def oma_group(ident):
@@ -1504,8 +1931,7 @@ def oma_group(ident):
     e = main_isoform(ident)
     if not e["oma_group"]:
         raise OmaError(f"{e['omaid']} is in no OMA group (oma_group 0)")
-    d, h = get(f"/group/{e['oma_group']}/")
-    _unpaged(h, f"/group/{e['oma_group']}/")
+    d, h, _f = get(f"/group/{e['oma_group']}/")
     if not isinstance(d, dict):
         raise OmaError("group reply is not an object")
     nr = _int(d, "group_nr", "group")
@@ -1514,6 +1940,7 @@ def oma_group(ident):
     members = d.get("members")
     if not isinstance(members, list) or not members:
         raise OmaError(f"group {nr}: members is {str(members)[:60]}")
+    completeness = _unpaged(h, f"/group/{nr}/", len(members))
     out = [_entry(x, f"group {nr} member") for x in members]
     codes = [x["code"] for x in out]
     if len(set(codes)) != len(codes):
@@ -1524,7 +1951,8 @@ def oma_group(ident):
     if any(x["oma_group"] != nr for x in out):
         raise OmaError(f"group {nr} lists a member whose own oma_group differs")
     return {"group_nr": nr, "description": d.get("description"), "fingerprint": d.get("fingerprint"),
-            "members": out, "hogs": sorted({x["oma_hog_id"] for x in out if x["oma_hog_id"]})}
+            "members": out, "hogs": sorted({x["oma_hog_id"] for x in out if x["oma_hog_id"]}),
+            "completeness": completeness}
 
 
 def hog_members(ident, level=None):
@@ -1544,8 +1972,7 @@ def hog_members(ident, level=None):
     # A multi-word level is form-encoded to level=Homo+sapiens, which OMA accepts (checked
     # against level=Homo%20sapiens: both answered "Homo sapiens" with the same member).
     p = {"level": level} if level is not None else None
-    d, h = get(f"/hog/{urllib.parse.quote(e['oma_hog_id'], safe='')}/members/", p)
-    _unpaged(h, f"/hog/{e['oma_hog_id']}/members/")
+    d, h, _f = get(f"/hog/{urllib.parse.quote(e['oma_hog_id'], safe='')}/members/", p)
     if not isinstance(d, dict):
         raise OmaError("hog members reply is not an object")
     hog_id, lv = _str(d, "hog_id", "hog"), _str(d, "level", "hog")
@@ -1559,6 +1986,7 @@ def hog_members(ident, level=None):
     members = d.get("members")
     if not isinstance(members, list) or not members:
         raise OmaError(f"HOG {hog_id} at {lv}: members is {str(members)[:60]}")
+    completeness = _unpaged(h, f"/hog/{hog_id}/members/", len(members))
     out = [_entry(x, f"HOG {hog_id} member") for x in members]
     if len({x["entry_nr"] for x in out}) != len(out):
         raise OmaError(f"HOG {hog_id} at {lv} lists an entry twice")
@@ -1569,70 +1997,154 @@ def hog_members(ident, level=None):
     if not any(x["entry_nr"] == e["entry_nr"] for x in out):
         raise OmaError(f"HOG {hog_id} at {lv} does not list {e['omaid']}, which named it")
     return {"hog_id": hog_id, "level": lv, "query": e, "members": out,
-            "species": sorted({x["code"] for x in out})}
+            "species": sorted({x["code"] for x in out}), "completeness": completeness}
 
 
-_NEXT = re.compile(r'<([^>]+)>;\s*rel="(next|last)"')
+_LINK = re.compile(r'<([^>]+)>;\s*rel="([a-z]+)"')
 
 
-def _links(h):
-    return {rel: url for url, rel in _NEXT.findall(h.get("Link") or "")}
+def _links(h, where):
+    """The Link header as {rel: url}. A header that is present but yields no rel at all — an
+    empty field included — is a shape this helper has not seen and cannot act on."""
+    if "Link" not in h:
+        return {}
+    out = {rel: url for url, rel in _LINK.findall(h["Link"])}
+    if not out:
+        raise OmaError(f"{where}: Link header {h['Link']!r} carries no rel= this helper knows")
+    return out
 
 
-def pairs(code1, code2, cap=100_000):
-    """Every orthologous pair between two genomes, following the Link header to the end.
+def _page_of(url, where):
+    """The `page` number a pagination URL asks for. Page 1 is the unnumbered first request."""
+    q = urllib.parse.parse_qs(urllib.parse.urlsplit(url).query).get("page")
+    if q is None:
+        return 1
+    if len(q) != 1 or not (q[0].isascii() and q[0].isdigit()) or int(q[0]) < 1:
+        raise OmaError(f"{where}: page parameter {q!r} is not a page number")
+    return int(q[0])
 
-    This endpoint paginates at 100 rows and announces rel="next" and rel="last". An unfollowed
-    first page is 100 rows of however many there are, and reads exactly like a complete answer.
-    The walk stops only when a page sends no rel="next", and the number of pages walked is
-    checked against the page number in rel="last"."""
-    if code1 == code2:
-        raise ValueError("a species pair needs two different genomes")
-    g1, g2 = genome(code1), genome(code2)
-    path, params, rows, pages, last_page, seen = f"/pairs/{code1}/{code2}/", None, [], 0, None, set()
+
+def walk(path, where, cap=100_000):
+    """Follow a paginated endpoint to the end and return (rows, pages_seen, completeness).
+
+    Counting requests is not counting pages: a continuation that jumps from page 1 to page 3,
+    or a walk that ends on an empty page, both make the right NUMBER of requests and still drop
+    rows. So this records WHICH page each reply answered and requires the sequence to be exactly
+    1..n with no gap and no repeat, refuses an empty page anywhere, and — where OMA sends
+    X-Total-Count, which it does on /pairs/ and /genome/ — requires the rows to match it.
+    Without that header a walk can only be called well-formed, not verified complete."""
+    rows, seen, params, total, last_page = [], [], None, None, None
+    url = API + path
     while True:
-        d, h = get(path, params)
-        pages += 1
+        d, h, final = get(path, params)
+        # The page number comes from the url the server ANSWERED, not the one asked for: a
+        # continuation that skips a page and a server that answers a different page are two
+        # different faults and both drop rows.
+        fu = urllib.parse.urlsplit(final)
+        if f"{fu.scheme}://{fu.netloc}{fu.path}" != API + path:
+            raise OmaError(f"{where}: a request for page {_page_of(url, where)} was answered "
+                           f"from {final}")
+        page = _page_of(final, where)
+        if not seen and page != 1:
+            raise OmaError(f"{where}: the first reply answered page {page}, not page 1, so "
+                           f"every row before it is missing")
+        if page in seen:
+            raise OmaError(f"{where}: page {page} answered twice during one walk")
+        if seen and page != seen[-1] + 1:
+            raise OmaError(f"{where}: the walk went from page {seen[-1]} to page {page}; a "
+                           f"continuation that skips a page drops every row on it")
+        seen.append(page)
         if not isinstance(d, list):
-            raise OmaError(f"pairs page {pages} is {type(d).__name__}, not a list")
-        if not d and pages == 1:
-            raise OmaError(f"pairs/{code1}/{code2}/ returned an empty first page; OMA has no "
-                           f"pair table for these genomes or the request failed")
-        link = _links(h)
-        if "last" in link:
-            n = urllib.parse.parse_qs(urllib.parse.urlparse(link["last"]).query).get("page", [None])[0]
-            if not (n or "").isdigit():
-                raise OmaError(f"rel=\"last\" has no page number: {link['last']}")
-            if last_page is not None and int(n) != last_page:
-                raise OmaError(f"rel=\"last\" moved from page {last_page} to {n} mid-walk")
-            last_page = int(n)
-        for x in d:
-            a, b = _entry(x.get("entry_1") or {}, "pair entry_1"), _entry(x.get("entry_2") or {}, "pair entry_2")
-            kind = x.get("rel_type")
-            if kind not in REL_TYPES:
-                raise OmaError(f"pair {a['omaid']}/{b['omaid']}: rel_type {kind!r}")
-            if (a["code"], b["code"]) != (code1, code2):
-                raise OmaError(f"pair from {a['code']}/{b['code']}, asked for {code1}/{code2}")
-            key = (a["entry_nr"], b["entry_nr"])
-            if key in seen:
-                raise OmaError(f"pair {a['omaid']}/{b['omaid']} appears twice")
-            seen.add(key)
-            rows.append((a, b, kind))
+            raise OmaError(f"{where} page {page} is {type(d).__name__}, not a list")
+        if not d:
+            raise OmaError(f"{where}: page {page} of {len(seen)} is empty; OMA pointed a "
+                           f"continuation or a rel=\"last\" at a page with no rows")
+        rows += d
         if len(rows) > cap:
-            raise OmaError(f"over {cap} pairs; raise cap deliberately ({code1}/{code2} is large)")
+            raise OmaError(f"{where}: over {cap} rows; raise cap deliberately")
+        n = _declared_total(h, where)
+        if n is not None:
+            if total is not None and n != total:
+                raise OmaError(f"{where}: X-Total-Count moved from {total} to {n} mid-walk")
+            total = n
+        link = _links(h, where)
+        for rel in ("next", "last"):
+            if rel in link and _page_of(link[rel], where) < page:
+                raise OmaError(f"{where}: rel=\"{rel}\" on page {page} points backwards")
+        if "last" in link:
+            n_last = _page_of(link["last"], where)
+            if last_page is not None and n_last != last_page:
+                raise OmaError(f"{where}: rel=\"last\" moved from page {last_page} to {n_last} "
+                               f"mid-walk")
+            last_page = n_last
         nxt = link.get("next")
         if not nxt:
             break
-        u = urllib.parse.urlparse(nxt)
+        u = urllib.parse.urlsplit(nxt)
         if f"{u.scheme}://{u.netloc}{u.path}" != API + path:
-            raise OmaError(f"rel=\"next\" points outside {path}: {nxt}")
-        params = dict(urllib.parse.parse_qsl(u.query)) or None
-    if last_page is None:
-        raise OmaError(f"pairs/{code1}/{code2}/ sent no rel=\"last\"; cannot tell a complete walk "
-                       f"from a truncated one")
-    if pages != last_page:
-        raise OmaError(f"walked {pages} pages but rel=\"last\" said {last_page}")
-    return {"genomes": (g1, g2), "pages": pages, "pairs": rows}
+            raise OmaError(f"{where}: rel=\"next\" points outside {path}: {nxt}")
+        url, params = nxt, dict(urllib.parse.parse_qsl(u.query)) or None
+    # OMA drops rel="last" from the final page (it sends rel="first" and rel="prev" there), so
+    # the figure comes from an earlier page and the walk must have reached exactly it.
+    if last_page is not None and seen[-1] != last_page:
+        raise OmaError(f"{where}: the walk ended on page {seen[-1]} but rel=\"last\" said "
+                       f"page {last_page}")
+    if total is None:
+        return rows, seen, (f"unverified: {len(rows)} rows over pages 1-{seen[-1]} and {where} "
+                            f"sends no X-Total-Count")
+    if total != len(rows):
+        raise OmaError(f"{where}: X-Total-Count is {total} but the walk collected {len(rows)} "
+                       f"rows over pages 1-{seen[-1]}")
+    return rows, seen, f"verified: {len(rows)} rows over pages 1-{seen[-1]} matched X-Total-Count {total}"
+
+
+def genomes():
+    """Every genome in the release, walked to the end. Cross-checks the species file: on
+    2026-12-19 both gave 2,983, with the same set of codes."""
+    rows, pages, completeness = walk("/genome/", "/genome/", cap=20_000)
+    out = {}
+    for x in rows:
+        if not isinstance(x, dict):
+            raise OmaError(f"/genome/: row is {type(x).__name__}, not an object")
+        code = _str(x, "code", "/genome/ row")
+        if not CODE.fullmatch(code):
+            raise OmaError(f"/genome/: code {code!r} is not five uppercase characters")
+        if code in out:
+            raise OmaError(f"/genome/ lists {code} twice")
+        out[code] = {"species": _str(x, "species", f"/genome/ {code}"),
+                     "taxon_id": _int(x, "taxon_id", f"/genome/ {code}")}
+    return {"genomes": out, "pages": len(pages), "completeness": completeness}
+
+
+def pairs(code1, code2, cap=100_000):
+    """Every orthologous pair between two genomes, walked to the end.
+
+    This endpoint paginates at 100 rows, announces rel="next" and rel="last", and sends
+    X-Total-Count (3,124 for HUMAN/YEAST on 2026-12-19). An unfollowed first page is 100 rows
+    of however many there are and reads exactly like a complete answer."""
+    if code1 == code2:
+        raise ValueError("a species pair needs two different genomes")
+    g1, g2 = genome(code1), genome(code2)
+    where = f"/pairs/{code1}/{code2}/"
+    raw, pages, completeness = walk(where, where, cap=cap)
+    rows, seen = [], set()
+    for x in raw:
+        if not isinstance(x, dict):
+            raise OmaError(f"{where}: row is {type(x).__name__}, not an object")
+        a = _entry(x.get("entry_1") or {}, "pair entry_1")
+        b = _entry(x.get("entry_2") or {}, "pair entry_2")
+        kind = x.get("rel_type")
+        if kind not in REL_TYPES:
+            raise OmaError(f"pair {a['omaid']}/{b['omaid']}: rel_type {kind!r}")
+        if (a["code"], b["code"]) != (code1, code2):
+            raise OmaError(f"pair from {a['code']}/{b['code']}, asked for {code1}/{code2}")
+        key = (a["entry_nr"], b["entry_nr"])
+        if key in seen:
+            raise OmaError(f"pair {a['omaid']}/{b['omaid']} appears twice")
+        seen.add(key)
+        rows.append((a, b, kind))
+    return {"genomes": (g1, g2), "pages": len(pages), "pairs": rows,
+            "completeness": completeness}
 
 
 # ---- the release files -------------------------------------------------------------------
@@ -1642,41 +2154,63 @@ def pairs(code1, code2, cap=100_000):
 SPECIES_RECORD = "23757651"            # Zenodo version All.May2026.2, DOI 10.5281/zenodo.23757651
 
 
-def zenodo_file(record, name):
-    """The manifest entry Zenodo publishes for one file of one version record: its size and its
-    md5. Raises NotFound naming the record and the file when the record no longer carries it."""
-    d, _ = get(f"/{record}", base=ZENODO)
+def zenodo_manifest(record):
+    """One Zenodo version record's file list, fetched once: {name: {"size", "md5"}} plus the
+    record's version and licence. Asking for two names through two fetches cannot prove
+    anything about either, because the two answers may describe different records — so take the
+    manifest once and ask it both questions."""
+    d, _, _f = get(f"/{record}", base=ZENODO)
     if not isinstance(d, dict):
         raise OmaError("Zenodo record reply is not an object")
     files = d.get("files")
     if not isinstance(files, list) or not files:
         raise OmaError(f"Zenodo record {record} lists no files")
-    lic = (d.get("metadata") or {}).get("license") or {}
-    hit = [f for f in files if f.get("key") == name]
-    if len(hit) != 1:
-        raise NotFound(f"Zenodo record {record} ({d.get('metadata', {}).get('version')}) carries "
-                       f"{len(hit)} files named {name!r}, of {len(files)}: "
-                       f"{sorted(f.get('key') for f in files)[:6]}…")
-    f = hit[0]
-    size, chk = _int(f, "size", f"{record}/{name}"), _str(f, "checksum", f"{record}/{name}")
-    if not chk.startswith("md5:") or not re.fullmatch(r"[0-9a-f]{32}", chk[4:]):
-        raise OmaError(f"{record}/{name}: checksum {chk!r} is not an md5")
-    return {"record": record, "version": d.get("metadata", {}).get("version"),
-            "license": lic.get("id"), "name": name, "size": size, "md5": chk[4:]}
+    meta = d.get("metadata") or {}
+    rid = d.get("id")
+    if str(rid) != str(record):
+        raise OmaError(f"asked Zenodo for record {record}, reply is record {rid!r}")
+    out = {}
+    for f in files:
+        if not isinstance(f, dict):
+            raise OmaError(f"Zenodo record {record}: file entry is {type(f).__name__}")
+        name = _str(f, "key", f"{record} file")
+        if name in out:
+            raise OmaError(f"Zenodo record {record} lists {name!r} twice")
+        size = _int(f, "size", f"{record}/{name}")
+        chk = _str(f, "checksum", f"{record}/{name}")
+        if size < 1:
+            raise OmaError(f"{record}/{name}: size is {size}")
+        if not chk.startswith("md5:") or not re.fullmatch(r"[0-9a-f]{32}", chk[4:]):
+            raise OmaError(f"{record}/{name}: checksum {chk!r} is not an md5")
+        out[name] = {"size": size, "md5": chk[4:]}
+    return {"record": str(record), "version": meta.get("version"),
+            "license": ((meta.get("license") or {}).get("id")), "files": out}
+
+
+def zenodo_file(name, manifest):
+    """One file's size and md5 from a manifest already in hand. Raises NotFound naming the
+    record, its version and how many files it does hold, so a renamed or withdrawn pinned
+    object fails loudly instead of being retried into silence."""
+    if name not in manifest["files"]:
+        raise NotFound(f"Zenodo record {manifest['record']} ({manifest['version']}) carries no "
+                       f"file named {name!r}, of {len(manifest['files'])}: "
+                       f"{sorted(manifest['files'])[:6]}…")
+    return {"record": manifest["record"], "version": manifest["version"],
+            "license": manifest["license"], "name": name, **manifest["files"][name]}
 
 
 def species_file(dest=".", record=SPECIES_RECORD):
     """Download oma-species.txt for the pinned release, check it against Zenodo's own manifest,
     write it with a sidecar, and return {code: row}. The Source column names the upstream the
     sequences for each genome came from — the third parties OMA's licence note points at."""
-    meta = zenodo_file(record, "oma-species.txt")
+    meta = zenodo_file("oma-species.txt", zenodo_manifest(record))
     if meta["license"] != "cc-by-4.0":
         raise OmaError(f"Zenodo record {record} is licensed {meta['license']!r}, not cc-by-4.0")
     url = f"https://zenodo.org/records/{record}/files/oma-species.txt?download=1"
     last = None
     for i in range(TRIES):
         try:
-            raw, h = _read(urllib.request.Request(url, headers=UA), MAX_FILE)
+            raw, h, _f = _read(urllib.request.Request(url, headers=UA), MAX_FILE, "zenodo.org")
             if len(raw) != meta["size"]:
                 raise OmaError(f"wrong size: {len(raw)} bytes, the manifest says {meta['size']}")
             got = hashlib.md5(raw).hexdigest()
@@ -1730,7 +2264,7 @@ def _parse_species(raw):
         if len(f) != len(SPECIES_HEADER):
             raise OmaError(f"oma-species.txt line {n} has {len(f)} columns, not {len(SPECIES_HEADER)}")
         row = dict(zip(SPECIES_HEADER, f))
-        if not re.fullmatch(r"[A-Z0-9]{5}", row["OMA_Code"]):
+        if not CODE.fullmatch(row["OMA_Code"]):
             raise OmaError(f"oma-species.txt line {n}: {row['OMA_Code']!r} is not a species code")
         if row["OMA_Code"] in out:
             raise OmaError(f"oma-species.txt lists {row['OMA_Code']} twice")
@@ -1755,6 +2289,7 @@ import email.message, hashlib, io, json, os, shutil, tempfile, urllib.error
 import oma
 
 n_ok = 0
+TRIES_ = 4          # mirrors oma.TRIES; a literal here would drift silently
 
 
 def ok(msg):
@@ -1782,9 +2317,14 @@ def raises(exc, fn, *a, text="", **kw):
 
 
 class Resp:
-    def __init__(self, body, ctype="application/json", status=200, length=True, extra=None):
+    """A stubbed reply. `url` is the FINAL url urllib reports after redirects. Left unset it
+    becomes the url that was requested — i.e. no redirect, the ordinary case — so a test only
+    has to name it when it is standing in for a redirect."""
+    def __init__(self, body, ctype="application/json", status=200, length=True, extra=None,
+                 url=None):
         self.body = body if isinstance(body, bytes) else json.dumps(body).encode()
         self.status = status
+        self.url = url
         self.headers = email.message.Message()
         if ctype:
             self.headers["Content-Type"] = ctype
@@ -1824,6 +2364,8 @@ class Net:
         if isinstance(x, BaseException):
             raise x
         x._f = io.BytesIO(x.body)        # a reply reused in a list is served whole each time
+        if x.url is None:
+            x.url = req.full_url         # no redirect unless the fixture names one
         return x
 
 
@@ -1868,9 +2410,9 @@ def parsed(e):
     return out
 
 
-def answer_for(*rows, release="All.Test2026", query=None):
+def answer_for(*rows, release="All.Test2026", query=None, completeness="unverified: fixture"):
     """The tuple orthologs() returns, built through the helper's own record checker."""
-    return (release, parsed(query or entry()), [parsed(r) for r in rows])
+    return (release, parsed(query or entry()), [parsed(r) for r in rows], completeness)
 
 
 def link(**rels):
@@ -1896,8 +2438,9 @@ ACAM1\t-644103924\t329726\tRS_GCF_000018105.1\tAcaryochloris marina\tNCBI\t18-MA
 """
 
 
-def zen(name="oma-species.txt", body=ZEN_FILE, lic="cc-by-4.0", version="All.Test2026.2"):
-    return {"metadata": {"license": {"id": lic}, "version": version},
+def zen(name="oma-species.txt", body=ZEN_FILE, lic="cc-by-4.0", version="All.Test2026.2",
+        record="23757651"):
+    return {"id": int(record), "metadata": {"license": {"id": lic}, "version": version},
             "files": [{"key": name, "size": len(body),
                        "checksum": "md5:" + hashlib.md5(body).hexdigest()}]}
 
@@ -1938,6 +2481,17 @@ def _transport():
     need(oma.release()["release"] == "All.Test2026", "recovered")
     need(len(n.urls) == 2, "two attempts")
     ok("a transient 503 followed by a good reply is used")
+    OFF = "https://elsewhere.example/api/version/"
+    use(*[Resp(VER, url=OFF)] * TRIES_)
+    raises(oma.OmaError, oma.release, text="a redirect left omabrowser.org")
+    ok("a reply whose FINAL url is on another host is refused — urllib follows redirects "
+       "silently, so checking the url asked for says nothing about the url answered")
+    use(*[Resp(VER, url="http://omabrowser.org/api/version/")] * TRIES_)
+    raises(oma.OmaError, oma.release, text="a redirect left omabrowser.org")
+    ok("a reply downgraded to http is refused even on the right host")
+    n = use(Resp(VER, url="https://omabrowser.org/api/version/"))
+    need(oma.release()["release"] == "All.Test2026", "an on-host https reply is accepted")
+    ok("an on-host https final url is accepted")
     # 403: Cloudflare's challenge on hog_derived_orthologs/ and close_groups/ — not retried, and
     # emphatically not a NotFound
     n = use(err(403, b"<!DOCTYPE html>Just a moment...", "text/html"))
@@ -1988,6 +2542,23 @@ def _transport():
     e = raises(oma.AmbiguousId, oma.protein, "TP53", text="not unique")
     need(not isinstance(e, oma.NotFound), "AmbiguousId must not be a NotFound subclass")
     ok("a gene symbol OMA calls 'not unique' raises AmbiguousId, distinct from NotFound")
+    for body, why in ((b'{"detail": "   "}', "a blank detail"),
+                      (b'{"detail": "a", "detail": "b"}', "duplicate detail keys"),
+                      (b'{"detail": 7}', "a non-string detail"),
+                      (b'{"other": "x"}', "no detail at all"),
+                      (b'[{"detail": "x"}]', "a list rather than an object")):
+        use(err(404, body))
+        e = raises(oma.OmaError, oma.protein, "ZZZZZ", text="HTTP 404")
+        need(type(e) is oma.OmaError, f"{why} became {type(e).__name__}")
+    ok("an error body with a blank, duplicated, non-string or absent detail is OmaError, not "
+       "NotFound — the error path applies the same checks as the success path")
+    h404 = email.message.Message()
+    h404["Content-Type"] = "application/json"
+    h404["Content-Length"] = "999"
+    use(urllib.error.HTTPError("u", 404, "x", h404, io.BytesIO(b'{"detail": "is unknown"}')))
+    e = raises(oma.OmaError, oma.protein, "ZZZZZ", text="HTTP 404")
+    need(type(e) is oma.OmaError, f"a short error body became {type(e).__name__}")
+    ok("an error body shorter than its Content-Length is OmaError, not NotFound")
     n = use(*[err(404, b"<!DOCTYPE html>404", "text/html")] * oma.TRIES)
     e = raises(oma.OmaError, oma.protein, "P04637", text="HTTP 404")
     need(type(e) is oma.OmaError, f"an HTML 404 must not be NotFound, got {type(e).__name__}")
@@ -2000,7 +2571,7 @@ def _transport():
     ok("an OMA API path without a trailing slash is refused before the request — OMA answers it "
        "with a 301, and a client that does not follow redirects would see only that")
     n = use(Resp([GEN]))
-    got, _ = oma.get("/genome/?page=2")
+    got, _, _u = oma.get("/genome/?page=2")
     need(got == [GEN] and n.urls == ["https://omabrowser.org/api/genome/?page=2"],
          f"{n.urls} -> {got}")
     ok("a path that already carries a query string is accepted, which is how a rel=\"next\" URL "
@@ -2063,8 +2634,32 @@ def _absence():
     bad = answer_for(orth(omaid="DANRE35793", nr=2, code="DANRE", rel="1:1"),
                      orth(omaid="DANRE49028", nr=3, code="DANRE", rel="1:n"))
     use(Resp({**GEN, "code": "DANRE"}))
-    raises(oma.OmaError, oma.ortholog_in, bad, "DANRE", text="the relation type and the count disagree")
-    ok("two orthologues where one is typed 1:1 is a contradiction and raises")
+    raises(oma.OmaError, oma.ortholog_in, bad, "DANRE", text="cannot hold two relation types")
+    ok("two orthologues of one species carrying different relation types is a contradiction")
+
+    # The verdict is read off rel_type's TARGET half. Getting this backwards reverses every
+    # duplication claim made from it, so each of the four types is checked in both directions.
+    for kind, verdict, n in (("1:1", "one-to-one", 1), ("m:1", "many-to-one", 1),
+                             ("1:n", "one-to-many", 2), ("m:n", "many-to-many", 2)):
+        rows = [orth(omaid=f"MOUSE0000{i}", nr=i, canon=f"m{i}", rel=kind) for i in range(1, n + 1)]
+        use(Resp(GEN))
+        r = oma.ortholog_in(answer_for(*rows), "MOUSE")
+        need(r["verdict"] == verdict, f"{kind} with {n} hit(s) gave {r['verdict']!r}, want {verdict!r}")
+        need(len(r["orthologs"]) == n, f"{kind}: {len(r['orthologs'])} hits")
+    ok("each relation type maps to its own verdict — 1:1 one-to-one, m:1 MANY-TO-ONE, "
+       "1:n one-to-many, m:n many-to-many; m:1 names one target gene and must never read as "
+       "one-to-many")
+    for kind, n, why in (("1:1", 2, "exactly one"), ("m:1", 2, "exactly one"),
+                         ("1:n", 1, "two or more"), ("m:n", 1, "two or more")):
+        rows = [orth(omaid=f"MOUSE0000{i}", nr=i, canon=f"m{i}", rel=kind) for i in range(1, n + 1)]
+        use(Resp(GEN))
+        raises(oma.OmaError, oma.ortholog_in, answer_for(*rows), "MOUSE", text=why)
+    ok("a hit count that contradicts its relation type raises in both directions — one 1:n or "
+       "m:n hit, and two 1:1 or m:1 hits, are each refused rather than answered")
+    use(Resp(GEN))
+    r = oma.ortholog_in(answer_for(orth()), "MOUSE")
+    need(r["completeness"].startswith("unverified"), f"completeness {r['completeness']!r}")
+    ok("every verdict carries the completeness basis of the reply it came from")
     use(Resp({**GEN, "code": "HUMAN", "species": "Homo sapiens"}))
     raises(ValueError, oma.ortholog_in, answer, "HUMAN", text="orthologues are between species")
     ok("asking for an orthologue in the query's own genome is refused")
@@ -2082,10 +2677,9 @@ def _absence():
     n = use(Resp(iso), Resp([entry(omaid="HUMAN31533", nr=24438215, main=False, group=0, hog="",
                                    seq=False), entry(seq=False)]),
             Resp([orth()]))
-    rel_, q, rows = ("x", None, None)
     use(Resp(VER), Resp(iso), Resp([entry(omaid="HUMAN31533", nr=24438215, main=False, group=0,
                                           hog="", seq=False), entry(seq=False)]), Resp([orth()]))
-    rel_, q, rows = oma.orthologs("ENSP00000269305")
+    rel_, q, rows, comp_ = oma.orthologs("ENSP00000269305")
     need(q["omaid"] == "HUMAN31534" and len(rows) == 1,
          f"resolved to {q['omaid']} with {len(rows)} orthologs")
     ok("a non-main isoform is resolved to the main isoform before orthologues are read")
@@ -2103,8 +2697,19 @@ def _absence():
     raises(oma.OmaError, oma.orthologs, "ENSP00000269305", text="is in another genome")
     ok("an isoform set whose main entry sits in another genome raises")
     use(Resp(VER), Resp(entry(group=0, hog="")))
-    raises(oma.OmaError, oma.orthologs, "P04637", text="no group and no HOG")
-    ok("a main isoform in neither a group nor a HOG raises rather than answering empty")
+    raises(oma.OmaError, oma.orthologs, "P04637", text="resolved directly) sits in no OMA group")
+    ok("a directly-resolved main isoform in neither a group nor a HOG raises rather than "
+       "answering empty")
+    # The same guard on the OTHER path: an isoform set whose main entry is in the right genome
+    # but sits nowhere. That path used to check only the genome.
+    iso3 = entry(omaid="HUMAN31536", nr=24438218, main=False, group=0, hog="")
+    stray = entry(omaid="HUMAN99999", nr=99999, main=True, group=0, hog="", seq=False)
+    use(Resp(VER), Resp(iso3), Resp([stray]))
+    raises(oma.OmaError, oma.orthologs, "ENSP00000269305",
+           text="through /isoforms/) sits in no OMA group")
+    ok("the alternate-isoform path applies the SAME placement guard as the direct one, so a "
+       "main isoform that sits in no group and no HOG cannot be reached through /isoforms/ "
+       "and answered with an empty collection")
     # the orthologs endpoint is unpaginated today; if that changes, say so rather than truncate
     L = {"extra": link(next="https://omabrowser.org/x")}
     use(Resp(VER), Resp(entry()), Resp([orth()], **L))
@@ -2134,7 +2739,7 @@ def _shapes():
     ok("sequence_length must equal the number of residues")
     use(Resp(VER), Resp(entry()), Resp([orth(omaid="SALSA120216", code="SALSA", nr=9),
                                         orth(omaid="DANRE35793", code="DANRE", nr=8, rel="1:n")]))
-    rel_, q_, rows_ = oma.orthologs("P04637")
+    rel_, q_, rows_, comp_ = oma.orthologs("P04637")
     need(rows_[0]["omaid"] == "SALSA120216", "six digits accepted")
     need(rel_ == "All.Test2026", f"the release came back as {rel_!r} after reading row rel_types")
     need([r["rel_type"] for r in rows_] == ["1:1", "1:n"], f"{rows_}")
@@ -2269,58 +2874,144 @@ def _shapes():
 
 
 def _pagination():
-    """An unfollowed continuation must not read as a complete answer."""
+    """An unfollowed continuation must not read as a complete answer — and neither must a walk
+    that made the right number of requests while skipping a page or ending on an empty one."""
     P = "https://omabrowser.org/api/pairs/HUMAN/YEAST/"
     g1, g2 = Resp({**GEN, "code": "HUMAN", "species": "Homo sapiens"}), \
         Resp({**GEN, "code": "YEAST", "species": "Saccharomyces cerevisiae"})
+
+    def page(rows, n=None, total=None, **rels):
+        extra = dict(link(**rels)) if rels else {}
+        if total is not None:
+            extra["X-Total-Count"] = str(total)
+        url = P if n in (None, 1) else f"{P}?page={n}"
+        return Resp(rows, extra=extra or None, url=url)
+
     n = use(g1, g2,
-            pair_page([pair(1, 1), pair(2, 2)], next=f"{P}?page=2", last=f"{P}?page=3"),
-            pair_page([pair(3, 3)], next=f"{P}?page=3", last=f"{P}?page=3"),
-            pair_page([pair(4, 4, "m:n")], last=f"{P}?page=3"))
+            page([pair(1, 1), pair(2, 2)], 1, 4, next=f"{P}?page=2", last=f"{P}?page=3"),
+            page([pair(3, 3)], 2, 4, next=f"{P}?page=3", last=f"{P}?page=3"),
+            page([pair(4, 4, "m:n")], 3, 4))
     r = oma.pairs("HUMAN", "YEAST")
     need(r["pages"] == 3 and len(r["pairs"]) == 4, f"{r['pages']} pages, {len(r['pairs'])} pairs")
+    need(r["completeness"].startswith("verified") and "X-Total-Count 4" in r["completeness"],
+         f"completeness {r['completeness']!r}")
     need([u for u in n.urls if "page=" in u] == [f"{P}?page=2", f"{P}?page=3"], f"walk {n.urls}")
-    ok("pairs follows rel=\"next\" to the end and returns every page's rows")
-    use(g1, g2, pair_page([pair(1, 1)], next=f"{P}?page=2", last=f"{P}?page=3"),
-        pair_page([pair(2, 2)], last=f"{P}?page=3"))
-    raises(oma.OmaError, oma.pairs, "HUMAN", "YEAST", text='walked 2 pages but rel="last" said 3')
-    ok("a walk that stops before rel=\"last\" raises — a truncated walk is not a complete answer")
-    use(g1, g2, pair_page([pair(1, 1)]))
-    raises(oma.OmaError, oma.pairs, "HUMAN", "YEAST", text='sent no rel="last"')
-    ok("a reply with no rel=\"last\" raises: a complete walk cannot be told from a truncated one")
-    use(g1, g2, pair_page([pair(1, 1)], next=f"{P}?page=2", last=f"{P}?page=x"))
-    raises(oma.OmaError, oma.pairs, "HUMAN", "YEAST", text='rel="last" has no page number')
-    ok("a rel=\"last\" without a page number raises")
-    use(g1, g2, pair_page([pair(1, 1)], next=f"{P}?page=2", last=f"{P}?page=2"),
-        pair_page([pair(2, 2)], last=f"{P}?page=3"))
-    raises(oma.OmaError, oma.pairs, "HUMAN", "YEAST", text="moved from page 2 to 3")
-    ok("rel=\"last\" moving mid-walk raises — the table changed underneath the walk")
-    use(g1, g2, pair_page([pair(1, 1)], next="https://elsewhere.example/x", last=f"{P}?page=2"))
+    ok("pairs follows rel=\"next\" to the end, returns every page's rows, and reports the walk "
+       "as verified when X-Total-Count matches")
+
+    use(g1, g2, page([pair(1, 1)], 1, 4, next=f"{P}?page=2", last=f"{P}?page=2"),
+        page([pair(2, 2)], 2, 4))
+    raises(oma.OmaError, oma.pairs, "HUMAN", "YEAST", text="X-Total-Count is 4 but the walk collected 2")
+    ok("a walk whose rows fall short of X-Total-Count raises — the count OMA publishes is the "
+       "completeness evidence, and ignoring it was the defect")
+    use(g1, g2, page([pair(1, 1)], 1, 99, last=f"{P}?page=1"))
+    raises(oma.OmaError, oma.pairs, "HUMAN", "YEAST", text="X-Total-Count is 99")
+    ok("a single page that disagrees with X-Total-Count raises")
+    use(g1, g2, page([pair(1, 1)], 1, 2, next=f"{P}?page=2", last=f"{P}?page=2"),
+        page([pair(2, 2)], 2, 7))
+    raises(oma.OmaError, oma.pairs, "HUMAN", "YEAST", text="X-Total-Count moved from 2 to 7")
+    ok("X-Total-Count changing mid-walk raises — the table moved underneath the walk")
+    use(g1, g2, page([pair(1, 1)], 1, 2, next=f"{P}?page=2", last=f"{P}?page=2"),
+        page([pair(2, 2)], 2, "x"))
+    raises(oma.OmaError, oma.pairs, "HUMAN", "YEAST", text="X-Total-Count is 'x'")
+    ok("a non-numeric X-Total-Count raises")
+
+    use(g1, g2, page([pair(1, 1)], 1, next=f"{P}?page=3", last=f"{P}?page=3"),
+        page([pair(3, 3)], 3))
+    raises(oma.OmaError, oma.pairs, "HUMAN", "YEAST", text="went from page 1 to page 3")
+    ok("a continuation that skips a page raises — it makes the right NUMBER of requests and "
+       "drops every row on the page it jumped over")
+    use(g1, g2, page([pair(1, 1)], 1, next=f"{P}?page=2", last=f"{P}?page=2"),
+        page([pair(2, 2)], 1))
+    raises(oma.OmaError, oma.pairs, "HUMAN", "YEAST", text="page 1 answered twice")
+    ok("a request for page 2 answered from the page-1 url raises — the page number is read off "
+       "the url the server answered, not the one asked for, so this reads as page 1 twice")
+    use(g1, g2, *[Resp([pair(1, 1)], url="https://omabrowser.org/api/pairs/HUMAN/MOUSE/")] * TRIES_)
+    raises(oma.OmaError, oma.pairs, "HUMAN", "YEAST", text="was answered from")
+    ok("a pairs request answered from a different path on the same host raises")
+    use(g1, g2, page([pair(1, 1)], 1, next=f"{P}?page=2", last=f"{P}?page=2"), page([], 2))
+    raises(oma.OmaError, oma.pairs, "HUMAN", "YEAST", text="page 2 of 2 is empty")
+    ok("a walk that ends on an empty page raises rather than succeeding one row short")
+    use(g1, g2, page([], 1, last=f"{P}?page=1"))
+    raises(oma.OmaError, oma.pairs, "HUMAN", "YEAST", text="page 1 of 1 is empty")
+    ok("an empty first page raises instead of reporting that two genomes share no orthologues")
+    use(g1, g2, page([pair(1, 1)], 1, next=f"{P}?page=2", last=f"{P}?page=3"),
+        page([pair(2, 2)], 2))
+    raises(oma.OmaError, oma.pairs, "HUMAN", "YEAST", text='ended on page 2 but rel="last" said page 3')
+    ok("a walk that stops before the page rel=\"last\" named raises")
+    use(g1, g2, page([pair(1, 1)], 1, next=f"{P}?page=2", last=f"{P}?page=2"),
+        page([pair(2, 2)], 2, last=f"{P}?page=9"))
+    raises(oma.OmaError, oma.pairs, "HUMAN", "YEAST", text='rel="last" moved from page 2 to 9')
+    ok("rel=\"last\" moving mid-walk raises")
+    use(g1, g2, page([pair(1, 1)], 1, next=f"{P}?page=x"))
+    raises(oma.OmaError, oma.pairs, "HUMAN", "YEAST", text="page parameter")
+    ok("a continuation whose page parameter is not a number raises")
+    use(g1, g2, page([pair(1, 1)], 3, next=f"{P}?page=4", last=f"{P}?page=4"))
+    raises(oma.OmaError, oma.pairs, "HUMAN", "YEAST", text="first reply answered page 3")
+    ok("a first reply that answers page 3 raises — every row before it would be missing")
+    use(g1, g2, page([pair(1, 1)], 1, next=f"{P}?page=2", last=f"{P}?page=3"),
+        page([pair(2, 2)], 2, next=f"{P}?page=1", last=f"{P}?page=3"))
+    raises(oma.OmaError, oma.pairs, "HUMAN", "YEAST", text='rel="next" on page 2 points backwards')
+    ok("a continuation pointing at an earlier page raises")
+    use(g1, g2, Resp([pair(1, 1)], extra={"Link": ""}, url=P))
+    raises(oma.OmaError, oma.pairs, "HUMAN", "YEAST", text="carries no rel=")
+    ok("an empty Link header on a paginated endpoint raises — it is neither a continuation nor "
+       "an absence of one, and guessing which would decide completeness by assumption")
+    use(g1, g2, page([pair(1, 1)], 1, next="https://elsewhere.example/api/pairs/HUMAN/YEAST/"))
     raises(oma.OmaError, oma.pairs, "HUMAN", "YEAST", text="points outside")
     ok("a rel=\"next\" pointing off the endpoint raises")
-    use(g1, g2, pair_page([], last=f"{P}?page=1"))
-    raises(oma.OmaError, oma.pairs, "HUMAN", "YEAST", text="empty first page")
-    ok("an empty first page raises instead of reporting that two genomes share no orthologues")
-    use(g1, g2, pair_page([pair(1, 1), pair(1, 1)], last=f"{P}?page=1"))
+    use(g1, g2, *[Resp([pair(1, 1)], url="https://elsewhere.example/api/pairs/HUMAN/YEAST/")] * TRIES_)
+    raises(oma.OmaError, oma.pairs, "HUMAN", "YEAST", text="a redirect left omabrowser.org")
+    ok("an on-host pair request REDIRECTED to another host raises, so another host's rows "
+       "cannot be contributed to a successful walk")
+    use(g1, g2, page([pair(1, 1), pair(1, 1)], 1, last=f"{P}?page=1"))
     raises(oma.OmaError, oma.pairs, "HUMAN", "YEAST", text="appears twice")
     ok("the same pair twice raises")
-    use(g1, g2, pair_page([pair(1, 1)], last=f"{P}?page=1"))
-    raises(oma.OmaError, oma.pairs, "HUMAN", "YEAST", cap=0, text="over 0 pairs")
+    use(g1, g2, page([pair(1, 1)], 1, last=f"{P}?page=1"))
+    raises(oma.OmaError, oma.pairs, "HUMAN", "YEAST", cap=0, text="over 0 rows")
     ok("the row cap stops a walk over a very large species pair")
     bad = pair(1, 1)
     bad["entry_2"]["species"] = {"code": "MOUSE", "taxon_id": 1, "species": "Mus musculus"}
     bad["entry_2"]["omaid"] = "MOUSE00001"
-    use(g1, g2, pair_page([bad], last=f"{P}?page=1"))
+    use(g1, g2, page([bad], 1, last=f"{P}?page=1"))
     raises(oma.OmaError, oma.pairs, "HUMAN", "YEAST", text="asked for HUMAN/YEAST")
     ok("a pair from the wrong genomes raises")
-    use(g1, g2, pair_page([{**pair(1, 1), "rel_type": "one-to-one"}], last=f"{P}?page=1"))
+    use(g1, g2, page([{**pair(1, 1), "rel_type": "one-to-one"}], 1, last=f"{P}?page=1"))
     raises(oma.OmaError, oma.pairs, "HUMAN", "YEAST", text="rel_type 'one-to-one'")
     ok("an unrecognised rel_type raises rather than being passed through")
-    use(g1, g2, Resp({"pairs": [pair(1, 1)]}))
-    raises(oma.OmaError, oma.pairs, "HUMAN", "YEAST", text="pairs page 1 is dict")
+    use(g1, g2, page(["notadict"], 1, last=f"{P}?page=1"))
+    raises(oma.OmaError, oma.pairs, "HUMAN", "YEAST", text="row is str")
+    ok("a pairs row that is not an object raises")
+    use(g1, g2, Resp({"pairs": [pair(1, 1)]}, url=P))
+    raises(oma.OmaError, oma.pairs, "HUMAN", "YEAST", text="page 1 is dict")
     ok("an object where a pairs page sends a list is refused")
     raises(ValueError, oma.pairs, "HUMAN", "HUMAN", text="two different genomes")
     ok("a pair of one genome with itself is refused")
+
+    # the same walker drives /genome/, which is how the page's genome count is cross-checked
+    G = "https://omabrowser.org/api/genome/"
+    use(Resp([{"code": "HUMAN", "taxon_id": 9606, "species": "Homo sapiens"}],
+             extra={**link(next=f"{G}?page=2", last=f"{G}?page=2"), "X-Total-Count": "2"}, url=G),
+        Resp([{"code": "UC098", "taxon_id": -390384419, "species": "bacterium"}],
+             extra={"X-Total-Count": "2"}, url=f"{G}?page=2"))
+    g = oma.genomes()
+    need(set(g["genomes"]) == {"HUMAN", "UC098"} and g["pages"] == 2, f"{g}")
+    need(g["completeness"].startswith("verified"), f"{g['completeness']!r}")
+    ok("genomes() walks /genome/ with the same checks, so the 2,983 figure the page quotes is "
+       "reproducible rather than asserted")
+    use(Resp([{"code": "HUMAN", "taxon_id": 9606, "species": "Homo sapiens"},
+              {"code": "HUMAN", "taxon_id": 9606, "species": "Homo sapiens"}],
+             extra={"X-Total-Count": "2"}, url=G))
+    raises(oma.OmaError, oma.genomes, text="lists HUMAN twice")
+    ok("a genome listed twice raises")
+    use(Resp([{"code": "TOOLONG", "taxon_id": 1, "species": "x"}],
+             extra={"X-Total-Count": "1"}, url=G))
+    raises(oma.OmaError, oma.genomes, text="not five uppercase characters")
+    ok("a malformed species code in the genome list raises")
+    use(Resp(["HUMAN"], extra={"X-Total-Count": "1"}, url=G))
+    raises(oma.OmaError, oma.genomes, text="row is str, not an object")
+    ok("a genome row that is not an object raises")
+
     for bad_rel in (None, "1:1:1", ""):
         use(Resp(VER), Resp(entry()), Resp([orth(rel=bad_rel)]))
         raises(oma.OmaError, oma.orthologs, "P04637", text="rel_type")
@@ -2334,66 +3025,133 @@ def _pagination():
     use(Resp(VER), Resp(entry()), Resp([entry(seq=False, rel_type="1:1", distance=0.0, score=1.0)]))
     raises(oma.OmaError, oma.orthologs, "P04637", text="its own ortholog")
     ok("an entry listed as its own orthologue raises")
-    use(Resp(VER), Resp(entry()), Resp([orth(**{"sequence_length": 0})]))
-    raises(oma.OmaError, oma.orthologs, "P04637", text="sequence_length is 0")
-    ok("a zero sequence_length is refused even where there is no sequence to check it against")
     use(Resp(VER), Resp(entry()), Resp([orth(), orth(canon="other")]))
     raises(oma.OmaError, oma.orthologs, "P04637", text="appears twice among")
     ok("the same entry twice in an orthologue list raises")
+    use(Resp(VER), Resp(entry()), Resp([orth()], extra={"X-Total-Count": "9"}))
+    raises(oma.OmaError, oma.orthologs, "P04637", text="X-Total-Count is 9 but 1 rows arrived")
+    ok("if an unpaged endpoint ever starts sending X-Total-Count it is CHECKED, not ignored — "
+       "a count that disagrees with the rows raises")
+    use(Resp(VER), Resp(entry()), Resp([orth()], extra={"X-Total-Count": "1"}))
+    rel_, q_, rows_, comp_ = oma.orthologs("P04637")
+    need(comp_.startswith("verified") and "X-Total-Count 1" in comp_, f"completeness {comp_!r}")
+    ok("and a count that agrees turns the completeness basis from unverified to verified")
+    # The species code is what every per-species filter keys on: a malformed one removes the
+    # entry from its own species' results, and the answer becomes "no orthologue there".
+    for bad_code in ("MOUSE0", "MOUS", "mouse", "MOUS-"):
+        row = orth()
+        row["species"] = {"code": bad_code, "taxon_id": 10090, "species": "Mus musculus"}
+        use(Resp(VER), Resp(entry()), Resp([row]))
+        raises(oma.OmaError, oma.orthologs, "P04637", text="not five uppercase characters")
+    ok("a species code that is not five uppercase characters raises rather than silently "
+       "dropping the entry out of the species it belongs to")
+    row = orth()
+    row["omaid"] = "MOUSEX5660"
+    use(Resp(VER), Resp(entry()), Resp([row]))
+    raises(oma.OmaError, oma.orthologs, "P04637", text="at least five digits")
+    ok("an omaid whose tail is not all digits raises on the id pattern")
+    row = orth(omaid="MOUSE056600")
+    row["species"] = {"code": "MOUSE", "taxon_id": 10090, "species": "Mus musculus"}
+    use(Resp(VER), Resp(entry()), Resp([dict(row, omaid="MOUSE0566A0")]))
+    raises(oma.OmaError, oma.orthologs, "P04637", text="at least five digits")
+    ok("a non-digit inside the numeric tail raises")
+    use(Resp(VER), Resp(entry()), Resp([{**orth(), "sequence_length": 0}]))
+    raises(oma.OmaError, oma.orthologs, "P04637", text="sequence_length is 0")
+    ok("a zero sequence_length is refused on a record read without its sequence too")
+    iso4 = entry(omaid="HUMAN31536", nr=24438218, main=False, group=0, hog="")
+    use(Resp(VER), Resp(iso4), Resp({"isoforms": []}))
+    raises(oma.OmaError, oma.orthologs, "ENSP00000269305", text="/isoforms/ returned dict")
+    ok("an object where /isoforms/ sends a list raises")
     use(Resp(VER), Resp(entry()), Resp({"orthologs": [orth()]}))
     raises(oma.OmaError, oma.orthologs, "P04637", text="orthologs reply is dict")
-    ok("an object where /orthologs/ sends a list is refused")
+    ok("an object where /orthologs/ sends a list raises")
 
 
 def _files():
-    """The pinned release file: the manifest is read first, and the download is checked against it."""
+    """The pinned release file: one manifest, read once, asked both questions."""
     REC = "23757651"
     use(Resp(zen()))
-    m = oma.zenodo_file(REC, "oma-species.txt")
+    man = oma.zenodo_manifest(REC)
+    need(man["record"] == REC and man["version"] == "All.Test2026.2"
+         and man["license"] == "cc-by-4.0", f"manifest {man}")
+    m = oma.zenodo_file("oma-species.txt", man)
     need(m["md5"] == hashlib.md5(ZEN_FILE).hexdigest() and m["size"] == len(ZEN_FILE), "manifest")
-    ok("the Zenodo manifest entry carries the pinned file's size and md5")
-    use(Resp(zen(name="oma-groups.orthoXML.gz")))
-    e = raises(oma.NotFound, oma.zenodo_file, REC, "oma-species.txt", text="carries 0 files")
-    need(REC in str(e) and "oma-species.txt" in str(e), f"the error names record and file: {e}")
-    ok("a file that has left the pinned record raises NotFound naming the record and the file")
-    use(Resp([zen()]))
-    raises(oma.OmaError, oma.zenodo_file, REC, "oma-species.txt", text="not an object")
-    ok("a list where Zenodo sends a record object is refused")
+    ok("the Zenodo manifest is fetched once and carries every file's size and md5")
+    n = use()
+    e = raises(oma.NotFound, oma.zenodo_file, "oma-groups.orthoXML.xml.gz", man,
+               text="carries no file named")
+    need("of 1" in str(e) and REC in str(e) and "All.Test2026.2" in str(e),
+         f"the refusal names the record, its version and the count: {e}")
+    need(not n.urls, "the absent-name check reuses the manifest instead of fetching again")
+    ok("a name absent from the manifest raises NotFound naming the record, its version and how "
+       "many files it does hold — from the SAME manifest the positive control used, so the two "
+       "answers cannot describe two different records")
+    use(Resp({**zen(), "id": 99999999}))
+    raises(oma.OmaError, oma.zenodo_manifest, REC, text="reply is record")
+    ok("a manifest for another record id raises")
     use(Resp({"metadata": {"license": {"id": "cc-by-4.0"}}, "files": []}))
-    raises(oma.OmaError, oma.zenodo_file, REC, "oma-species.txt", text="lists no files")
+    raises(oma.OmaError, oma.zenodo_manifest, REC, text="lists no files")
     ok("a record with no files raises")
-    use(Resp(zen()))
+    use(Resp([zen()]))
+    raises(oma.OmaError, oma.zenodo_manifest, REC, text="not an object")
+    ok("a list where Zenodo sends a record object is refused")
+    f = zen()
+    f["files"] = ["notadict"]
+    use(Resp(f))
+    raises(oma.OmaError, oma.zenodo_manifest, REC, text="file entry is str")
+    ok("a Zenodo file entry that is not an object raises")
     f = zen()
     f["files"][0]["checksum"] = "sha256:" + "0" * 64
     use(Resp(f))
-    raises(oma.OmaError, oma.zenodo_file, REC, "oma-species.txt", text="is not an md5")
+    raises(oma.OmaError, oma.zenodo_manifest, REC, text="is not an md5")
     ok("a checksum that is not an md5 raises")
+    f = zen()
+    f["files"][0]["size"] = 0
+    use(Resp(f))
+    raises(oma.OmaError, oma.zenodo_manifest, REC, text="size is 0")
+    ok("a zero-size file entry raises")
+    f = zen()
+    f["files"] = f["files"] + [dict(f["files"][0])]
+    use(Resp(f))
+    raises(oma.OmaError, oma.zenodo_manifest, REC, text="twice")
+    ok("a manifest listing one name twice raises")
     d = tempfile.mkdtemp()
     try:
         GZ = "application/octet-stream"
-        use(Resp(zen()), Resp(ZEN_FILE, GZ, extra={"Last-Modified": "Thu, 29 Oct 2026 22:22:02 GMT"}))
-        t = oma.species_file(d, REC)
-        need(set(t) == {"HUMAN", "ACAM1"}, f"parsed {sorted(t)}")
-        need(t["ACAM1"]["Source"] == "NCBI", "the Source column names the upstream provider")
+        use(Resp(zen()), Resp(ZEN_FILE, GZ, extra={"Last-Modified": "Thu, 29 Oct 2026 22:22:02 GMT"},
+                              url="https://zenodo.org/records/23757651/files/oma-species.txt?download=1"))
+        tbl = oma.species_file(d, REC)
+        need(set(tbl) == {"HUMAN", "ACAM1"}, f"parsed {sorted(tbl)}")
+        need(tbl["ACAM1"]["Source"] == "NCBI", "the Source column names the upstream provider")
         side = json.load(open(os.path.join(d, "oma-species.oma.json")))
         need(side["md5"] == hashlib.md5(ZEN_FILE).hexdigest() and side["genomes"] == 2, f"sidecar {side}")
         need(os.path.exists(os.path.join(d, f"oma-species.{side['md5']}.txt")), "payload on disk")
         ok("the species file is verified against the manifest, written with a sidecar, and parsed")
-        use(Resp(zen()), *[Resp(ZEN_FILE[:-10], GZ)] * oma.TRIES)
+
+        def dl(body, **kw):
+            return Resp(body, "application/octet-stream",
+                        url="https://zenodo.org/records/23757651/files/oma-species.txt?download=1",
+                        **kw)
+
+        use(Resp(zen()), *[dl(ZEN_FILE[:-10])] * oma.TRIES)
         raises(oma.OmaError, oma.species_file, d, REC, text="wrong size")
         ok("a download whose size disagrees with the manifest raises")
         other = ZEN_FILE.replace(b"Homo sapiens", b"Homo sapiexs")
         need(len(other) == len(ZEN_FILE), "same length, different bytes")
-        use(Resp(zen()), *[Resp(other, GZ)] * oma.TRIES)
+        use(Resp(zen()), *[dl(other)] * oma.TRIES)
         raises(oma.OmaError, oma.species_file, d, REC, text="wrong md5")
         ok("a download of the right size with the wrong md5 raises")
+        use(Resp(zen()), *[Resp(ZEN_FILE, "application/octet-stream",
+                                url="https://cdn.example/oma-species.txt")] * oma.TRIES)
+        raises(oma.OmaError, oma.species_file, d, REC, text="a redirect left zenodo.org")
+        ok("a species-file download redirected off zenodo.org raises even when the bytes match")
         use(Resp(zen(lic="cc-by-nc-4.0")))
         raises(oma.OmaError, oma.species_file, d, REC, text="cc-by-nc-4.0")
         ok("a record whose Zenodo licence is no longer cc-by-4.0 stops the download")
         use(Resp(zen()), err(404))
         raises(oma.NotFound, oma.species_file, d, REC, text="gone from Zenodo record")
         ok("a 404 on the pinned file raises NotFound naming the record")
-        use(Resp(zen()), *[Resp(b"<!DOCTYPE html><html>", GZ)] * oma.TRIES)
+        use(Resp(zen()), *[dl(b"<!DOCTYPE html><html>")] * oma.TRIES)
         raises(oma.OmaError, oma.species_file, d, REC, text="wrong size")
         ok("an HTML shell served in place of the file fails the size check")
         before = sorted(os.listdir(d))
@@ -2413,7 +3171,10 @@ def _files():
                        (b"\xff\xfe", "not UTF-8")):
         d = tempfile.mkdtemp()
         try:
-            use(Resp(zen(body=body)), *[Resp(body, "application/octet-stream")] * oma.TRIES)
+            use(Resp(zen(body=body)),
+                *[Resp(body, "application/octet-stream",
+                       url="https://zenodo.org/records/23757651/files/oma-species.txt?download=1")]
+                * oma.TRIES)
             raises(oma.OmaError, oma.species_file, d, REC, text=text)
             need(os.listdir(d) == [], f"nothing written: {os.listdir(d)}")
         finally:
@@ -2445,14 +3206,18 @@ def live():
     iso = oma.protein("ENSP00000269305", full=False)
     need(iso["omaid"] == "HUMAN31536" and iso["is_main_isoform"] is False, f"{iso}")
     need(iso["oma_group"] == 0 and iso["oma_hog_id"] == "", "no group, no HOG")
-    raw, _ = oma.get(f"/protein/{iso['entry_nr']}/orthologs/")
+    main = oma.protein("P04637")
+    need(iso["length"] == main["length"] == 393,
+         f"the non-main isoform is {iso['length']} aa and the main one {main['length']} aa; both "
+         f"were 393, which is why nothing about the record looks wrong")
+    raw, _, _u = oma.get(f"/protein/{iso['entry_nr']}/orthologs/")
     need(raw == [], f"OMA answers {len(raw)} orthologs for the non-main isoform, expected 0")
     need(oma.main_isoform("ENSP00000269305")["omaid"] == "HUMAN31534", "resolved to the main isoform")
     ok("ENSP00000269305 is HUMAN31536, not a main isoform, and OMA answers its /orthologs/ with an "
        "empty list under HTTP 200; the helper resolves it to HUMAN31534 instead")
 
     answer = oma.orthologs("P04637")
-    rel, q, rows = answer
+    rel, q, rows, completeness = answer
     need(q["omaid"] == "HUMAN31534", "query entry")
     need(len(rows) == 157, f"{len(rows)} orthologs, measured 157 on 2026-12-19")
     need(len({x["code"] for x in rows}) == 143, f"{len({x['code'] for x in rows})} species, measured 143")
@@ -2484,6 +3249,48 @@ def live():
        "well-formed but unused code raises NotFound. OMA's code is RATNO, and RATRT is Rattus "
        "rattus, a different species")
 
+    # BRCA1: UniProt's OWN primary accession is not OMA's main isoform. Without the hop through
+    # /isoforms/, OMA answers "no orthologue in any species" for a gene with 116.
+    b_direct = oma.protein("P38398", full=False)
+    need(b_direct["omaid"] == "HUMAN34016" and b_direct["is_main_isoform"] is False,
+         f"P38398 -> {b_direct['omaid']}, main {b_direct['is_main_isoform']}")
+    need(b_direct["oma_group"] == 0 and b_direct["oma_hog_id"] == "", f"{b_direct}")
+    b_raw, _, _u = oma.get(f"/protein/{b_direct['entry_nr']}/orthologs/")
+    need(b_raw == [], f"HUMAN34016 answered {len(b_raw)} orthologs, expected 0")
+    b_rel, b_q, b_rows, b_comp = oma.orthologs("P38398")
+    need(b_q["omaid"] == "HUMAN34017" and b_q["oma_group"] == 1121153, f"{b_q}")
+    need(len(b_rows) == 116 and {r["rel_type"] for r in b_rows} == {"1:1"},
+         f"{len(b_rows)} orthologs, types {sorted({r['rel_type'] for r in b_rows})}")
+    need(oma.ortholog_in((b_rel, b_q, b_rows, b_comp), "MOUSE")["verdict"] == "one-to-one", "mouse")
+    ok("P38398 — UniProt's own accession for human BRCA1 — is HUMAN34016, NOT OMA's main "
+       "isoform, in no group and no HOG, and its /orthologs/ is empty under HTTP 200. The "
+       "helper resolves it to HUMAN34017 and finds 116 orthologues, all 1:1. The isoform trap "
+       "is not confined to secondary ids")
+
+    # The verdict mapping rests on an invariant, so check the invariant on live data rather
+    # than only on fixtures: rel_type never mixes within a species, and the hit count agrees.
+    seen_kinds = set()
+    for gene, answer in (("P04637", answer), ("P38398", (b_rel, b_q, b_rows, b_comp))):
+        per = {}
+        for r in answer[2]:
+            per.setdefault(r["code"], []).append(r["rel_type"])
+        for code, kk in per.items():
+            need(len(set(kk)) == 1, f"{gene}/{code} carries {sorted(set(kk))}")
+            k, n = kk[0], len(kk)
+            need((n == 1) == (k in ("1:1", "m:1")),
+                 f"{gene}/{code}: {n} hit(s) typed {k} contradicts the type")
+            seen_kinds.add(k)
+    need(seen_kinds >= {"1:1", "1:n"}, f"types seen live: {sorted(seen_kinds)}")
+    ok(f"live over two genes and {len({r['code'] for r in answer[2]})}+116 species-groupings, "
+       f"rel_type never mixed within a species and the hit count always agreed with the type "
+       f"(exactly one for 1:1 and m:1, two or more for 1:n and m:n)")
+
+    need(answer[3].startswith("unverified") and "X-Total-Count" in answer[3],
+         f"orthologs completeness {answer[3]!r}")
+    ok("the orthologue reply reports its completeness as UNVERIFIED and says why — OMA sends no "
+       "row count there, so a reply cut short between two records cannot be told from a whole "
+       "one, and a 'none' verdict inherits that caveat rather than hiding it")
+
     g = oma.oma_group("P04637")
     need(g["group_nr"] == 1458663 and len(g["members"]) == 88, f"{len(g['members'])} members")
     need(len({m['code'] for m in g['members']}) == 88, "one entry per species")
@@ -2497,7 +3304,9 @@ def live():
         levels[lv] = (h["hog_id"], h["level"], len(h["members"]), len(h["species"]))
     need(levels[None] == ("HOG:F0782425.2c.7a", "Primates", 25, 23), f"default {levels[None]}")
     need(levels["Euteleostomi"] == ("HOG:F0782425", "Euteleostomi", 130, 108), f"root {levels['Euteleostomi']}")
-    need(levels["Mammalia"][2] == 101 and levels["Homininae"][2] == 4, f"{levels}")
+    need(levels["Mammalia"] == ("HOG:F0782425", "Mammalia", 101, 83), f"Mammalia {levels['Mammalia']}")
+    need(levels["Homininae"] == ("HOG:F0782425.2c.7a", "Homininae", 4, 4), f"{levels['Homininae']}")
+    need(levels["Primates"] == levels[None], "an explicit Primates equals the default")
     ok("the default HOG level is Primates with 25 members in 23 species, NOT the root: at "
        "Euteleostomi the same HOG has 130 members in 108 species, and the reply's hog_id loses "
        "its .2c.7a suffix")
@@ -2510,22 +3319,33 @@ def live():
     raises(oma.NotFound, oma.hog_members, "P04637", "Nonsense", text="Invalid or unknown level")
     ok("an unknown level is a JSON 404")
 
+    gw = oma.genomes()
+    need(len(gw["genomes"]) == 2983 and gw["pages"] == 30, f"{len(gw['genomes'])} over {gw['pages']}")
+    need(gw["completeness"] == "verified: 2983 rows over pages 1-30 matched X-Total-Count 2983",
+         f"genome walk completeness {gw['completeness']!r}")
+    ok(f"/genome/ walked to the end: {len(gw['genomes'])} genomes over {gw['pages']} pages, "
+       f"VERIFIED against X-Total-Count rather than counted and hoped for")
+
     p = oma.pairs("HUMAN", "YEAST")
     need(p["pages"] == 32, f"{p['pages']} pages, measured 32 on 2026-12-19")
     need(len(p["pairs"]) == 3124, f"{len(p['pairs'])} pairs, measured 3124 on 2026-12-19")
-    first, _ = oma.get("/pairs/HUMAN/YEAST/")
+    first, _, _u = oma.get("/pairs/HUMAN/YEAST/")
     need(len(first) == 100, f"first page {len(first)} rows")
     need(len(first) < len(p["pairs"]), "the first page is not the answer")
-    ok(f"HUMAN/YEAST has {len(p['pairs'])} orthologous pairs over {p['pages']} pages; the "
-       f"unfollowed first page is {len(first)} rows, 3.2% of the table")
+    need(p["completeness"] == "verified: 3124 rows over pages 1-32 matched X-Total-Count 3124",
+         f"pairs completeness {p['completeness']!r}")
+    ok(f"HUMAN/YEAST has {len(p['pairs'])} orthologous pairs over {p['pages']} pages, VERIFIED "
+       f"against X-Total-Count 3124; the unfollowed first page is {len(first)} rows, 3.2% of "
+       f"the table")
     kinds = {t: sum(1 for *_, r in p["pairs"] if r == t) for t in oma.REL_TYPES}
-    need(sum(kinds.values()) == len(p["pairs"]) and all(kinds[t] for t in oma.REL_TYPES),
-         f"all four relation types appear: {kinds}")
-    ok(f"all four relation types appear between human and yeast: {kinds}")
+    need(kinds == {"1:1": 1073, "m:n": 1083, "m:1": 758, "1:n": 210},
+         f"per-type pair counts {kinds}, measured 1:1 1073 / m:n 1083 / m:1 758 / 1:n 210")
+    need(sum(kinds.values()) == len(p["pairs"]), "the four types account for every pair")
+    ok(f"each relation type has its own measured count between human and yeast: {kinds}")
     # rel_type reads entry_1:entry_2 here, as it reads query:target on /orthologs/. Check it by
     # mirroring: an m:1 pair must be 1:n from the other side, with more than one partner.
     a, b, _ = next(r for r in p["pairs"] if r[2] == "m:1")
-    _, _, from_b = oma.orthologs(b["omaid"])
+    _, _, from_b, _c = oma.orthologs(b["omaid"])
     mirror = [r for r in from_b if r["code"] == "HUMAN"]
     need(len(mirror) > 1 and {r["rel_type"] for r in mirror} == {"1:n"},
          f"{b['omaid']} -> HUMAN is {len(mirror)} partners typed "
@@ -2541,10 +3361,15 @@ def live():
         need(len(sp) == 2983, f"{len(sp)} genomes, measured 2983 on 2026-12-19")
         need(sp["RATNO"]["Scientific_Name"] == "Rattus norvegicus", f"{sp['RATNO']}")
         need("RAT" not in sp, "RAT is not a code in this release")
-        need(int(sp["ACAM1"]["OMA_Taxon_ID"]) < 0, "prokaryote taxon ids are negative")
+        neg = sum(1 for r in sp.values() if int(r["OMA_Taxon_ID"]) < 0)
+        need((neg, len(sp) - neg) == (2162, 821),
+             f"{neg} negative and {len(sp) - neg} non-negative OMA_Taxon_ID, measured 2162/821")
         srcs = {r["Source"] for r in sp.values()}
         need(len(srcs) == 27, f"{len(srcs)} upstream sources, measured 27")
         need({"Ensembl", "RefSeq", "NCBI", "EnsemblGenomes", "WormBase"} <= srcs, f"{sorted(srcs)[:8]}")
+        need(set(sp) == set(gw["genomes"]),
+             f"the species file and the /genome/ walk disagree: "
+             f"{sorted(set(sp) ^ set(gw['genomes']))[:5]}")
         side = json.load(open(os.path.join(d, "oma-species.oma.json")))
         need(side["license"] == "cc-by-4.0" and side["version"] == "All.May2026.2", f"{side}")
         ok(f"oma-species.txt from the pinned record: {len(sp)} genomes, {len(srcs)} distinct "
@@ -2557,18 +3382,25 @@ def live():
            "and NCBI 431 genomes")
     finally:
         shutil.rmtree(d)
-    # Positive control first: the real name must RESOLVE from the same record in the same call,
-    # or "the wrong name raises" would also be satisfied by a record this helper cannot read.
-    real = oma.zenodo_file(oma.SPECIES_RECORD, "oma-groups.orthoXML.gz")
-    need(real["size"] > 10**8 and len(real["md5"]) == 32 and real["version"] == "All.May2026.2",
-         f"the real HOG file did not resolve: {real}")
-    e2 = raises(oma.NotFound, oma.zenodo_file, oma.SPECIES_RECORD, "oma-groups.orthoXML.xml.gz",
-                text="carries 0 files")
-    need("of 26" in str(e2), f"the refusal does not say the record was read whole: {e2}")
-    ok(f"the pinned-object check is two-sided — oma-groups.orthoXML.gz resolves from record "
-       f"{oma.SPECIES_RECORD} at {real['size']} bytes, md5 {real['md5'][:12]}…, while "
-       f"oma-groups.orthoXML.xml.gz (the name in OMA's own page metadata) is absent from the "
-       f"same 26-file record and raises NotFound")
+    # ONE manifest, asked both questions. Two fetches could describe two different records, so
+    # "the real name resolves" and "the wrong name raises" would not be about the same object.
+    man = oma.zenodo_manifest(oma.SPECIES_RECORD)
+    need(man["version"] == "All.May2026.2" and man["license"] == "cc-by-4.0", f"{man['version']}")
+    need(len(man["files"]) == 26, f"{len(man['files'])} files, measured 26")
+    real = oma.zenodo_file("oma-groups.orthoXML.gz", man)
+    need((real["size"], real["md5"]) == (301435059, "b015a16e0601454c8f667b0fadf2ada8"),
+         f"the real HOG file is {real['size']} bytes / {real['md5']}, measured 301435059 / "
+         f"b015a16e0601454c8f667b0fadf2ada8")
+    e2 = raises(oma.NotFound, oma.zenodo_file, "oma-groups.orthoXML.xml.gz", man,
+                text="carries no file named")
+    need("of 26" in str(e2) and oma.SPECIES_RECORD in str(e2), f"{e2}")
+    sp_meta = oma.zenodo_file("oma-species.txt", man)
+    need((sp_meta["size"], sp_meta["md5"]) == (415680, "0be0e147d873e195c8d84d3a7d485638"),
+         f"oma-species.txt is {sp_meta['size']} / {sp_meta['md5']}")
+    ok(f"the pinned-object check is two-sided against ONE manifest of {len(man['files'])} files — "
+       f"oma-groups.orthoXML.gz at exactly {real['size']} bytes / md5 {real['md5'][:12]}…, "
+       f"oma-species.txt at {sp_meta['size']} bytes, and oma-groups.orthoXML.xml.gz (the name in "
+       f"OMA's own page metadata) absent and raising NotFound")
 
 
 if __name__ == "__main__":
@@ -2593,6 +3425,9 @@ python3 test_oma.py
   the OMA Ecosystem. *Nucleic Acids Res* 2024;52:D513–D521. PMID 37962356.
 - Altenhoff AM, Train CM, Gilbert KJ, et al. OMA orthology in 2021 — website overhaul, conserved
   isoforms, ancestral gene order and more. *Nucleic Acids Res* 2021;49:D373–D379. PMID 33174605.
+- Zahn-Zabal M, Dessimoz C, Glover NM. Identifying orthologs with OMA — a primer.
+  *F1000Research* 2020;9:27. PMID 32089838. (The source for what an OMA group actually
+  guarantees, quoted above.)
 - Altenhoff AM, Gil M, Gonnet GH, Dessimoz C. Inferring hierarchical orthologous groups from
   orthologous gene pairs. *PLoS One* 2013;8:e53786. PMID 23342000.
 - Altenhoff AM, Levy J, Zarowiecki M, et al. OMA standalone — orthology inference among public
