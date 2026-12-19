@@ -13,7 +13,7 @@ datasets: [https://downloads.yeastgenome.org/curation/chromosomal_feature/archiv
 allowed-tools: Read, Write, Edit, Bash
 verified:
   date: 2026-12-19
-  against: SGD dated archive snapshots - curation build 20261218 and GO build 20261215, every byte matching a sha256 measured on 2026-12-19 / 129 single-point guard mutations over 179 assertion sites, all 129 caught / Python 3.14.6 standard library / macOS 27.2.1
+  against: SGD dated archive snapshots - curation build 20261218 and GO build 20261215, every byte matching a sha256 measured on 2026-12-19 / 129 single-point guard mutations over 181 assertion sites, all 129 caught / Python 3.14.6 standard library / macOS 27.2.1
   executed: 7
   unverified: 0
 ---
@@ -27,8 +27,9 @@ evidence code. Coverage is wide but not uniform: in the snapshot read here every
 Verified ORFs has at least one row in the GO file, **but 195 of them have nothing but `ND` rows** —
 SGD stating that it looked and has no data. 5,588 carry a GO annotation that asserts something, and
 5,659 carry at least one curated phenotype. SGD publishes all of it as tab-separated files, rebuilt
-weekly, **and keeps a dated copy of each weekly build**. This skill reads four of those dated copies — pinned by size and sha256 — and joins
-them on SGD identifiers. The data is **CC BY 4.0**, commercial use included. No account or key.
+weekly, **and keeps a dated copy of each weekly build**. This skill reads four of those dated copies —
+pinned by size and sha256 — and joins them on SGD identifiers. The data is **CC BY 4.0**, commercial use
+included. No account or key.
 
 What SGD's own files add next to the registry's neighbours:
 
@@ -183,7 +184,8 @@ those two deletions. Report both, and do not join on the SGDID when it is false.
 
 A retired *id* resolves too. `S000000666` and `S000000082` are the ids SGD retired, not the ids it now
 serves, and they are what a paper from before the change would cite. Both raise `Retired` carrying the
-record rather than `Unresolved`: the history is in the file, so losing it would be a choice, not a limit.
+record rather than `Unresolved`: the history is in the file, so losing it would be a choice, not a
+limit.
 
 **Never normalise a systematic name.** Strip hyphens and upper-case the 102 retired names and exactly
 one collides with a current feature: `YCR097WA`, deleted as S000000693 on 2006-12-14, against the
@@ -251,12 +253,13 @@ Four things to get right:
   single `ND` row, so a reader who counts rows sees a well-annotated gene and a reader who checks the
   function aspect sees a declared blank.
 - **Rows are not annotations, and triples are not claims either.** 202,490 rows collapse to 63,751
-  distinct object–term–relation triples — *object*, not gene, because 3,138 of the rows are on protein
-  complexes, and the 63,751 include the `ND` rows too. Almost all of the inflation is `IBA`: 104,872
-  rows carry 15,835 triples, because GO Central emits one row per supporting entry in the With/From
-  column — a PANTHER family or an ortholog in another database. 89,021 of those rows name no PANTHER
-  family at all, and one `S000003294` triple is 7 rows citing FlyBase, PANTHER, PomBase, SGD and
-  UniProtKB in turn. Count triples, or say that you counted rows; either way say which.
+  distinct object–term–relation triples — *object*, not gene, because 3,138 of the rows sit on
+  protein complexes, and the 63,751 include the `ND` rows too. The largest single source of the
+  138,739-row excess is `IBA`, whose 104,872 rows carry 15,835 triples: 89,037 duplicate rows, 64.2% of
+  the excess and not the whole of it. The cause is that GO Central emits one row per *supporting entry*
+  in the With/From column — a PANTHER family or an ortholog in another database. 89,021 of those IBA
+  rows name no PANTHER family at all, and one `S000003294` triple is 7 rows citing FlyBase, PANTHER,
+  PomBase, SGD and UniProtKB in turn. Count triples, or say that you counted rows; either way say which.
 - **The extension is part of the claim.** 9,277 rows carry an annotation extension — `occurs_in(...)`,
   `part_of(...)` — and 196,782 carry a gene product form. Two rows can agree on every other column and
   differ only there: `CST9` has two `GO:0003682` rows from PMID 23593021 by IDA, one scoped
@@ -1014,10 +1017,11 @@ Four things to carry forward from that output. `S000002812` is `RPB7`, not the `
 query might suggest. `YAR044W` and `YCR070W` both resolve to a *different* SGDID from the one in the
 paper that used the name, and they differ in the thing that matters: SGD recorded the first as a merge,
 so the claim moves to SWH1, and recorded the second as a deletion, so nothing about CPR4 follows from a
-`YCR070W` result. The same id queried directly — `S000000666` — raises `Retired` with the record rather
-than failing. And `act1` fails here while SGD's own API answers it: `sgd.api_locus("act1")` returns
-S000001855, because the API folds case and the files do not. Choose between `Ambiguous` candidates from
-the paper's context — the chromosome, the allele named, the co-reported genes — never by taking the first.
+`YCR070W` result. The same id queried directly — `S000000666` — raises `Retired` with the record
+rather than failing. And `act1` fails here while SGD's own API answers it: `sgd.api_locus("act1")`
+returns S000001855, because the API folds case and the files do not. Choose between `Ambiguous`
+candidates from the paper's context — the chromosome, the allele named, the co-reported genes — never
+by taking the first.
 
 ## Phenotypes of a gene
 
@@ -1145,9 +1149,10 @@ which assert it. Five measured facts about it, 2026-12-19:
   `is_active_in`, and it writes the two negations as `NOT involved in` and `does NOT enable` — neither of
   which starts with `NOT|` or contains `_NOT_`. Over six loci and 296 rows, seven distinct relations
   appeared. `api_go()` runs the same `_negated()` the file path runs, so all four spellings are flagged.
-- **`PMID:None` is a string the API writes.** Where a GO annotation has no PubMed id, `reference.pubmed_id`
-  is the literal four-word string `PMID:None` rather than an absent key or a JSON null — 247 of those same
-  296 rows. Read naively it becomes a reference called None. `api_go()` reports it as no PubMed id.
+- **`PMID:None` is a string the API writes.** Where a GO annotation has no PubMed id,
+  `reference.pubmed_id` is the literal nine-character string `PMID:None` rather than an absent key or a
+  JSON null — 247 of those same 296 rows. Read as written it becomes a reference called None.
+  `api_go()` reports it as no PubMed id.
 
 **Which to trust.** For anything you will publish, the files — they are dated, digest-pinned and
 re-readable, so a reviewer can fetch the same bytes. Use the API for a Dubious ORF's GO annotations,
@@ -1985,8 +1990,11 @@ ok(len(amb) == 588 and sum(1 for v in amb.values() if spaces(v) == ("alias",)) =
    and sum(1 for v in amb.values() if spaces(v) == ("alias", "standard name")) == 112
    and sum(1 for v in amb.values() if spaces(v) == ("alias", "systematic name")) == 9,
    "588 ambiguous strings: 467 alias-only, 112 alias against a standard name, 9 against a systematic name")
-ok(max(len(v) for v in amb.values()) == 45,
-   "the worst string reaches 45 features, and Ambiguous names all 45")
+e = raises(sgd.Ambiguous, lambda: sgd.resolve(s, "gag-pol fusion protein"),
+           "the string that reaches the most features", "reaches 45 current features")
+ok(max(len(v) for v in amb.values()) == 45 and len(e.candidates) == 45
+   and sum(str(e).count(k) for k in e.candidates) == 45,
+   "the worst string reaches 45 features, and the message names every one of the 45")
 
 # retired names and retired ids: the id in the paper is not the id you get back
 y44 = sgd.resolve(s, "YAR044W")
@@ -2124,9 +2132,12 @@ ok(len(cst9) == 2 and {x["extension"] for x in cst9}
 ok(sum(1 for r in s.go if r[15]) == 9277 and sum(1 for r in s.go if r[16]) == 196782,
    "9,277 rows carry an annotation extension and 196,782 a gene product form")
 iba = [r for r in s.go if r[6] == "IBA"]
+excess = len(s.go) - len({(r[1], r[4], r[3]) for r in s.go})
 ok(len(iba) == 104872 and len({(r[1], r[4], r[3]) for r in iba}) == 15835
    and sum(1 for r in iba if "PANTHER:" not in r[7]) == 89021,
    "104,872 IBA rows carry 15,835 triples, and 89,021 of those rows name no PANTHER family at all")
+ok(excess == 138739 and round(100 * (104872 - 15835) / excess, 1) == 64.2,
+   "IBA accounts for 64.2% of the 138,739-row excess -- the largest share, not almost all of it")
 mito = [r for r in iba if r[1] == "S000003294" and r[4] == "GO:0005743" and r[3] == "is_active_in"]
 ok(len(mito) == 7 and len({r[7] for r in mito}) == 7
    and {r[7].split(":")[0] for r in mito} == {"FB", "PANTHER", "PomBase", "SGD", "UniProtKB"},
@@ -2590,9 +2601,9 @@ PYEOF
 python3 -I tryit.py
 ```
 
-Expect 209 `ok` lines ending in `all checks passed`. On 2026-12-19 a cold run took 125 seconds, most of
+Expect 211 `ok` lines ending in `all checks passed`. On 2026-12-19 a cold run took 125 seconds, most of
 it downloading; with the four files already cached it takes about 32, most of that waiting on SGD's API.
-The 179 assertion sites in the block were checked against 129 single-point mutations of the helper,
+The 181 assertion sites in the block were checked against 129 single-point mutations of the helper,
 applied one at a time, and every one of the 129 made the run fail. Some fail at a named assertion, some
 by raising mid-run, which fails the run too. Where a mutation would be caught by a neighbouring guard
 rather than the one it aims at, the assertion checks the refusal's *text* as well as its type, so a
