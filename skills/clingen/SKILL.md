@@ -74,11 +74,11 @@ thereto." So every download this skill reads was checked column by column on 202
   gene pages, which this skill does not read.
 - The **actionability** feed is the exception, and the one place this skill removes something
   rather than passing it on. All 334 disease entries in the Adult feed and all 340 in the
-  Pediatric one carry an OMIM MIM number, and the `label` beside it is OMIM's preferred title
-  (322 of the Adult 334 entirely in capitals, the other 12 capitals around a `CoA` or a `cblA`).
-  ClinGen's own title for the same document is none of those: not one of the 292 is in that
-  form. The feed also carries `geneOmim` on every gene entry and `disOmim` inside every outcome
-  scoring block.
+  Pediatric one carry an OMIM MIM number, and the `label` beside it, where there is one — 330 of
+  the Adult 334 and all 340 Pediatric — is OMIM's preferred title: 322 and 332 of those entirely
+  in capitals, the other 16 capitals around a `CoA` or a `cblA`. ClinGen's own title for the same
+  document is none of those: not one of the 292 is in that form. The feed also carries `geneOmim`
+  on every gene entry and `disOmim` inside every outcome scoring block.
 
   So `strip_omim()` removes `omim`, `geneOmim`, `disOmim` and the `label` beside them **before
   the body is parsed**, which puts the removal ahead of every output rather than only in front
@@ -3408,16 +3408,24 @@ for r in genes38:
 off = [b["name"] for b in bed if (b["chrom"], b["start0"], b["end0"]) not in loc.get(b["name"], [])]
 if off:
     fail(f"{len(off)} BED rows disagree with the TSV interval: {off[:5]}")
-raw_tsv_starts = {int(r[3].split(":")[1].split("-")[0]) for r in
-                  [l.split("\t") for l in open(
-                      os.path.join(cache, "ClinGen_gene_curation_list_GRCh38.tsv")).read().splitlines()
-                   if l and not l.startswith("#")] if "chr" in r[3].lower()}
-bed_starts = {b["start0"] for b in bed}
-if not raw_tsv_starts.isdisjoint(bed_starts):
-    fail("a TSV start matches a BED start unconverted; the files do not differ by one base")
+# Read the one-base difference out of the two files' raw text, not out of the two parsers: a
+# check that takes both numbers from code that already applied the conversion would agree with
+# itself whichever direction the conversion went.
+with open(os.path.join(cache, "ClinGen_gene_curation_list_GRCh38.tsv")) as f:
+    tsv_chd = [l for l in f.read().splitlines() if l.startswith("CHD1L\t")]
+with open(os.path.join(cache, "ClinGen_haploinsufficiency_gene_GRCh38.bed")) as f:
+    bed_chd = [l for l in f.read().splitlines() if "\tCHD1L\t" in l]
+if len(tsv_chd) != 1 or len(bed_chd) != 1:
+    fail(f"expected one CHD1L row in each file: {len(tsv_chd)}, {len(bed_chd)}")
+if "chr1:147172747-147295762" not in tsv_chd[0]:
+    fail(f"the curation list no longer writes CHD1L as chr1:147172747-147295762: {tsv_chd[0]}")
+if not bed_chd[0].startswith("chr1\t147172746\t147295762\t"):
+    fail(f"the BED no longer writes CHD1L as chr1 147172746 147295762: {bed_chd[0]}")
 ok(f"all {len(bed)} haploinsufficiency BED rows carry the TSV's interval once the TSV's 1-based "
-   f"inclusive form is converted to 0-based half-open, and not one of the "
-   f"{len(raw_tsv_starts)} TSV starts matches any BED start before the conversion")
+   f"inclusive form is converted to 0-based half-open, and the two files' raw text for CHD1L "
+   f"shows the one-base difference the conversion exists for: the curation list writes "
+   f"chr1:147172747-147295762 and the BED writes chr1 147172746 147295762, same end, start one "
+   f"lower")
 
 # The cross-file check: the only thing that can see a complete row dropped from the middle of
 # one of these files is the other file that carries the same row.
@@ -4568,7 +4576,8 @@ It checks:
   the two pseudoautosomal genes that make GRCh37 longer and their coordinates on each chromosome;
   that every gene scored 0 or 40 reads as evaluated and every unscored one does not; that regions
   written `tbd` are kept with no interval; that every haploinsufficiency BED row carries the
-  TSV's interval once converted and that no TSV start matches a BED start before the conversion;
+  TSV's interval once converted, and that the two files' raw text for CHD1L shows the one-base
+  difference the conversion exists for — read from the bytes, not from the two parsers;
   `cross_check()` on both builds and both axes; that the oddly-cased `Chr…` rows parse; the four
   genes and three regions over 1q21.1 BP2–BP4, with CHD1L's absolute coordinates pinned as
   literals rather than read out of the file being tested; that RBM8A is `Definitive` for validity
