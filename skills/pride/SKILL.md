@@ -9,19 +9,20 @@ tags: [proteomics, mass-spectrometry, pride, public-data, multi-omics]
 covers: [proteomics, proteome, mass spectrometry, phosphoproteomics, lipidomics, immunopeptidomics, LC-MS/MS, shotgun proteomics, data-independent acquisition, TMT, SILAC, label-free, mzML, mzIdentML, mzTab, Orbitrap, timsTOF, MaxQuant, DIA-NN, PXD, ProteomeXchange, liver, heart, blood plasma, kidney, brain, human, mouse, hepatocellular carcinoma, aging]
 papers: [PMID:39494541, PMID:34723319, PMID:36370099, PMID:20716697, PMID:40915658]
 access: [open]
-datasets: ['https://www.ebi.ac.uk/pride/ws/archive/v3/search/projects?keyword=liver&pageSize=1', https://www.ebi.ac.uk/pride/ws/archive/v3/projects/PXD050610, https://www.ebi.ac.uk/pride/ws/archive/v3/projects/PXD074038, https://www.ebi.ac.uk/pride/ws/archive/v3/projects/PXD000001/files/all, https://www.ebi.ac.uk/pride/ws/archive/v3/files/checksum/PXD000001, https://ftp.pride.ebi.ac.uk/pride/data/archive/2026/05/PXD074038/GSTM3_SDRF.sdrf.tsv]
+datasets: ['https://www.ebi.ac.uk/pride/ws/archive/v3/search/projects?keyword=liver&pageSize=1', https://www.ebi.ac.uk/pride/ws/archive/v3/projects/PXD050610, https://www.ebi.ac.uk/pride/ws/archive/v3/projects/PXD074038, https://www.ebi.ac.uk/pride/ws/archive/v3/projects/PXD000001/files/all, https://www.ebi.ac.uk/pride/ws/archive/v3/files/checksum/PXD000001, https://ftp.pride.ebi.ac.uk/pride/data/archive/2026/05/PXD074038/GSTM3_SDRF.sdrf.tsv, https://ftp.pride.ebi.ac.uk/pride/data/archive/2025/03/PXD055605/]
 allowed-tools: Read, Write, Edit, Bash
 verified:
-  date: 2026-12-16
-  against: PRIDE Archive REST API v3, api-docs info.version 3.0, OpenAPI 3.0.1 / Python 3.13.18 standard library only / curl 8.5.0 / all 11 fenced blocks re-run 2026-12-16 in page order and Try it re-run cold in a fresh empty directory with all 39 of its shape assertions passing; the accession resolver re-run against live ProteomeCentral and again with ProteomeCentral forced to 503 and to unreachable, to exercise the states it reports on failure
-  executed: 11
-  unverified: 0
+  date: 2026-12-19
+  against: PRIDE Archive REST API v3, api-docs info.version 3.0, OpenAPI 3.0.1 / Python 3.14.6 standard library only / curl 8.7.1 / 9 of the 11 fenced blocks re-run 2026-12-19, each reproducing its recorded output byte for byte. Every failure path was mutation-tested by replaying injected 404, 429, 500, 503, HTML, bare null, bare list and read-timeout responses through the page's own code and confirming the assertion or guard fires, with a passing control beside each — 23 cases on the accession resolver, 11 on the embargo scan, 9 on the checksum parsers, 9 on the protein lookup, 8 on the file classifier, 7 on the file-type assertions, 6 on the listing-completeness assertion, 5 on the published-MD5 assertion and 4 on the search header
+  executed: 9
+  unverified: 2
+  unverified_reason: audit_listing and Try it both enumerate PXD055605 (8,741 files), and on 2026-12-19 EBI served that project's /files/all and /files/checksum at minutes per request — one did not complete in 30 minutes, the other in 60 — while /projects/count took 31 s in the same window and the file host refused connections twice. Re-run both when the service recovers; nothing in either block changed except the assertions, which were mutation-tested offline against the page's own text
 ---
 # PRIDE Archive
 
 PRIDE (EMBL-EBI) is the largest public repository of mass-spectrometry proteomics
-data and the founding member of ProteomeXchange. On 2026-12-16 it held **43,362
-projects and 3,960,578 files across 5,874 organisms** — raw spectra, processed
+data and the founding member of ProteomeXchange. On 2026-12-19 it held **43,404
+projects and 3,968,924 files across 5,879 organisms** — raw spectra, processed
 identifications, and the methods text that came with them.
 
 No account, no API key, no licence click-through. Everything below reads a public
@@ -74,61 +75,106 @@ import json, urllib.error, urllib.request
 
 V3 = "https://www.ebi.ac.uk/pride/ws/archive/v3"
 PROXI = "https://proteomecentral.proteomexchange.org/api/proxi/v0.1/datasets"
+PRIDE_STATUS = {"PUBLIC", "PRIVATE", "NOT_FOUND"}       # everything /status may say
+
+def fetch(url, timeout):
+    """(code, body, failure) — `code` is None when there was no answer at all.
+
+    An HTTP error IS an answer: PROXI puts its `error_code` in the 404 body, so the
+    body has to survive a non-200 status. A timeout, a DNS failure, a refused
+    connection or a reset is NOT an answer, and keeping those two apart is the whole
+    job here. Collapse them and an outage becomes a claim about the accession.
+    """
+    try:
+        with urllib.request.urlopen(url, timeout=timeout) as r:
+            return r.status, r.read(), None
+    except urllib.error.HTTPError as e:
+        return e.code, e.read(), None
+    except Exception as e:                  # URLError, TimeoutError, reset, bad TLS
+        return None, b"", f"{type(e).__name__}: {e}"
+
+def json_object(body):
+    """The body as a JSON object, or None if it is not one.
+
+    HTML, a bare `null`, a list and a truncated response all return None rather
+    than raising a JSONDecodeError out of the resolver or an AttributeError one
+    line later. `null` is the nasty one: it parses, and then it has no `.get`.
+    """
+    try:
+        value = json.loads(body)
+    except ValueError:
+        return None
+    return value if isinstance(value, dict) else None
 
 def where_is(accession):
     """Resolve an accession to (repository, state, note).
 
-    Five states, not two. PRIDE's 404 is identical for an embargoed dataset, one
-    held elsewhere, and an accession that was never issued. PRIDE's own /status
-    separates PRIDE-held from not-PRIDE-held and answers in under a second, so it
-    is asked FIRST; ProteomeCentral then attributes whatever PRIDE does not hold.
+    `state` is one of four words: public, embargoed, never issued, unresolved.
+    PRIDE's 404 is identical for an embargoed dataset, one held elsewhere, and an
+    accession that was never issued. PRIDE's own /status separates PRIDE-held from
+    not-PRIDE-held and answers in under a second, so it is asked FIRST;
+    ProteomeCentral then attributes whatever PRIDE does not hold.
 
-    "never issued" is reported only on positive evidence (PROXI's NoSuchIdentifier).
-    When ProteomeCentral cannot be reached or answers anything else, the state is
-    "unresolved" — not knowing and knowing there is nothing are different answers.
+    Every definite answer rests on a successful request that said so. A failed
+    request is never evidence: `never issued` needs PROXI's NoSuchIdentifier in a
+    404, not in a 503, and a 200 that is not a dataset record is an outage rather
+    than a dataset held nowhere. Everything else is `unresolved` — not knowing and
+    knowing there is nothing are different answers, and only one of them tells an
+    author to go and correct a valid accession.
     """
-    try:
-        with urllib.request.urlopen(f"{V3}/projects/{accession}", timeout=60) as r:
-            return "PRIDE", "public", json.loads(r.read())["title"][:60]
-    except urllib.error.HTTPError as e:
-        if e.code != 404:
-            raise
+    code, body, failure = fetch(f"{V3}/projects/{accession}", 60)
+    if failure:
+        return "?", "unresolved", f"PRIDE /projects did not answer ({failure})"
+    if code == 200:
+        rec = json_object(body)
+        if rec is None:
+            return "?", "unresolved", "PRIDE /projects 200 with a non-JSON body"
+        return "PRIDE", "public", (rec.get("title") or "")[:60]
+    if code != 404:
+        return "?", "unresolved", f"PRIDE /projects HTTP {code}"
 
-    status = None                      # PRIDE's own answer, before anyone else's
-    try:
-        with urllib.request.urlopen(f"{V3}/status/{accession}", timeout=30) as r:
-            status = r.read().decode().strip()
-    except Exception:
+    # PRIDE's own answer, before anyone else's. Only the three documented words
+    # count as an answer; an error page is not a quieter way of saying NOT_FOUND.
+    code, body, failure = fetch(f"{V3}/status/{accession}", 30)
+    status = body.decode(errors="replace").strip() if code == 200 else None
+    if status not in PRIDE_STATUS:
         status = None
+    note = f"PRIDE /status={status}" if status else "PRIDE /status unavailable"
     if status == "PRIVATE":
         return "PRIDE", "embargoed", "/status=PRIVATE — accession is valid, data not yet released"
+    if status == "PUBLIC":
+        # /projects 404 and /status PUBLIC cannot both be true. Report the
+        # contradiction; do not pick whichever endpoint answered second.
+        return "PRIDE", "unresolved", "/projects 404 but /status=PUBLIC — PRIDE disagrees with itself"
 
-    try:
-        with urllib.request.urlopen(f"{PROXI}/{accession}", timeout=90) as r:
-            px = json.loads(r.read())
-    except urllib.error.HTTPError as e:
-        try:
-            body = json.loads(e.read())        # the 404 BODY is the answer, not the code
-        except ValueError:
-            body = {}
-        err = body.get("error_code")
+    code, body, failure = fetch(f"{PROXI}/{accession}", 90)
+    if failure:
+        return "?", "unresolved", f"ProteomeCentral did not answer ({failure}); {note}"
+    px = json_object(body)
+    if px is None:
+        return "?", "unresolved", f"ProteomeCentral HTTP {code}, body is not a JSON object; {note}"
+    if code == 404:
+        err = px.get("error_code")          # the 404 BODY is the answer, not the code
         if err == "DatasetNotYetReleased":
-            return (body.get("repository") or "?", "embargoed",
+            return (px.get("repository") or "?", "embargoed",
                     "accession is valid — data embargoed, not yet released")
         if err == "NoSuchIdentifier":
-            return "none", "never issued", (body.get("description") or "no record")[:70]
+            return "none", "never issued", (px.get("description") or "no record")[:70]
+        return "?", "unresolved", f"ProteomeCentral 404, error_code={err!r}; {note}"
+    if code != 200:
+        # A 429 or a 503 can carry an error_code too, and it means the request
+        # failed — not that the identifier was never reserved.
         return ("?", "unresolved",
-                f"ProteomeCentral HTTP {e.code}, no error_code"
-                + (f"; PRIDE /status={status}" if status else "; PRIDE /status unavailable"))
-    except urllib.error.URLError as e:
-        return ("?", "unresolved",
-                f"ProteomeCentral unreachable ({e.reason})"
-                + (f"; PRIDE /status={status}" if status else ""))
+                f"ProteomeCentral HTTP {code}; error_code={px.get('error_code')!r} "
+                f"not trusted on a failed request; {note}")
 
-    repo = (px.get("datasetSummary") or {}).get("hostingRepository") or "?"
+    summary = px.get("datasetSummary")
+    if not isinstance(summary, dict) or not summary.get("hostingRepository"):
+        return "?", "unresolved", f"ProteomeCentral 200 without a hostingRepository; {note}"
     link = next((l["value"] for l in (px.get("fullDatasetLinks") or [])
-                 if "URI" in (l.get("name") or "")), "")
-    return repo, "public", (px.get("title") or "")[:34] + ("  " + link if link else "")
+                 if isinstance(l, dict) and "URI" in (l.get("name") or "")), "")
+    return (summary["hostingRepository"], "public",
+            (px.get("title") or "")[:34] + ("  " + link if link else ""))
 
 for acc in ["PXD050610", "PXD074038", "PAD000052", "PXD082693", "PXD073836",
             "PXD067722", "PXD082740", "PXD082748", "PXD999999999"]:
@@ -157,17 +203,35 @@ point of the state, not a defect in the example. Of the 47 accessions
 5 MassIVE) and none were unissued, so the band immediately below the newest public
 accession is almost entirely embargoed rather than empty.
 
-**`unresolved` is the fifth state, and it exists because the other four are claims.**
-`never issued` is only ever returned when ProteomeCentral positively says so. If
-ProteomeCentral answers a `503`, or an HTML error page, or cannot be reached at all,
-the honest answer is that the accession could not be resolved — reported with what
-PRIDE's own `/status` said, so the caller can see how far the resolution got.
-Verified 2026-12-16 by holding PRIDE live and forcing ProteomeCentral to `503`:
-`PXD082740` still resolves as PRIDE-held and embargoed, because `/status` is now
-consulted before ProteomeCentral rather than after it, and `PXD999999999` reports
-`unresolved` rather than claiming the accession does not exist. Telling an author
-their valid accession was never issued, on the strength of a third-party outage,
-is the failure this ordering removes.
+**`unresolved` exists because the other three states are claims, and a failed
+request is not evidence for any of them.** `public`, `embargoed` and `never issued`
+are each returned only on a *successful* request that said so. Everything else
+resolves to `unresolved`, carrying what PRIDE's own `/status` managed to say, so the
+caller can see how far the resolution got. Each row below was a way this resolver
+previously manufactured a definite answer out of a failure, and each was re-checked
+on 2026-12-19 by replaying the injected response through `where_is` and reading what
+came back:
+
+| injected | before | now |
+|---|---|---|
+| PROXI `500`/`503`/`429` carrying `NoSuchIdentifier` | `never issued` | `unresolved` |
+| PROXI `200` with `{}` or with an error envelope | `('?', 'public', '')` | `unresolved` |
+| PROXI `200` with an HTML error page | `JSONDecodeError` escapes | `unresolved` |
+| PROXI `404` with the body `null` | `AttributeError` escapes | `unresolved` |
+| a read timeout on PROXI | `TimeoutError` escapes | `unresolved` |
+| `/projects` 404 while `/status` says `PUBLIC` | `never issued` | `unresolved`, naming the contradiction |
+
+The error code is checked against the HTTP status that carried it, because an
+`error_code` in a `503` means the request failed — not that the identifier was never
+reserved. And an unparsed body is never read as a missing field: `{}`, `null` and an
+HTML gateway page used to arrive as "ProteomeCentral has no record", which is a claim
+about the accession assembled out of a claim about the network.
+
+With ProteomeCentral forced to `503` and again unreachable, `PXD082740` still resolves
+as PRIDE-held and embargoed, because `/status` is consulted before ProteomeCentral
+rather than after it, and `PXD999999999` reports `unresolved` rather than denying the
+accession exists. Telling an author their valid accession was never issued, on the
+strength of a third-party outage, is the failure this ordering removes.
 
 `MSV…` (MassIVE), `JPST…` (jPOST) and `IPX…` (iProX) native accessions are never in
 PRIDE, and PROXI does not index them either — `MSV000078568` returns
@@ -186,7 +250,7 @@ One endpoint. `keyword` is the free-text term, `filter` narrows on controlled fi
 curl -s -D - -o /dev/null \
   "https://www.ebi.ac.uk/pride/ws/archive/v3/search/projects?keyword=liver&pageSize=1" \
   | grep -i total_records
-# total_records: 2383        # observed 2026-12-10
+# total_records: 2399        # observed 2026-12-19
 ```
 
 That `grep` is not decoration. **The body is a bare JSON list with no hit count, no
@@ -205,6 +269,11 @@ def search(keyword="", filters=(), page=0, page_size=25,
 
     total_hits comes from the `total_records` RESPONSE HEADER — the body is a
     bare JSON list with no count and no next-page link in it.
+
+    Raises if that header is missing. `headers.get("total_records", 0)` would turn
+    its disappearance into a hit count of zero, which is the one answer a search
+    must never invent: "no project matches this keyword" is a statement about the
+    archive, and a missing header is a statement about the response.
     """
     q = urllib.parse.urlencode({
         "keyword": keyword,
@@ -215,7 +284,11 @@ def search(keyword="", filters=(), page=0, page_size=25,
         "sortDirection": direction,
     })
     with urllib.request.urlopen(f"{V3}/search/projects?{q}", timeout=60) as r:
-        return json.loads(r.read()), int(r.headers.get("total_records", 0))
+        records, total = json.loads(r.read()), r.headers.get("total_records")
+    if total is None:
+        raise RuntimeError("no total_records header — the count lives only there, so "
+                           "this response carries no hit count at all; do not read it as 0")
+    return records, int(total)
 
 hits, total = search("liver", ["organisms==Homo sapiens (human)",
                                "submissionType==COMPLETE"], page_size=5)
@@ -231,20 +304,20 @@ for f in ["organisms==Homo sapiens (human)", "organism==Homo sapiens (human)"]:
 ```
 
 ```
-162 matching projects; showing 5
+163 matching projects; showing 5
   PXD079508  COMPLETE 2026-10-26  Optimised haemoglobin depletion improves clinical proteomi
   PXD078552  COMPLETE 2026-09-07  Deuterium oxide labeling methods for bulk and single muscl
   PXD077494  COMPLETE 2026-09-14  Human Muscle protein responses to exercise during low carb
   PXD076381  COMPLETE 2026-11-04  Proteomic Profiling of Chondrocytes Secretome post-exposur
   PXD076274  COMPLETE 2026-11-04  Proteomic Profiling of Chondrocytes Secretome post-exposur
-  filter 'organisms==Homo sapiens (human)'      -> 1034 hits
-  filter 'organism==Homo sapiens (human)'       -> 2383 hits
+  filter 'organisms==Homo sapiens (human)'      -> 1041 hits
+  filter 'organism==Homo sapiens (human)'       -> 2399 hits
 ```
 
 Three behaviours that will bite:
 
 - **A wrong filter field name is silently ignored.** `organism==` (singular) returns
-  2383 — the *unfiltered* count — where `organisms==` returns 1034. No 400, no warning,
+  2399 — the *unfiltered* count — where `organisms==` returns 1041. No 400, no warning,
   no error key. You get every project in the keyword result and believe you filtered
   to human. Assert that a filter reduced the count before trusting it.
 - **`pageSize` is capped at 100 server-side.** Asking for 1000 returns 100, again with
@@ -256,23 +329,36 @@ Three behaviours that will bite:
 
 `keyword` is matched across the accession, the title, the people **and both free-text
 protocol fields** — and every record carries a `highlights` object naming the field
-that matched, with the matching snippet in `<em>` tags. Observed 2026-08-18:
+that matched, with the matching snippet in `<em>` tags. Re-measured 2026-12-19, hits
+and keys both read off the live response (`prideArchiveType` is on every hit and is
+omitted from the key column):
 
-| keyword | hits | `highlights` key on the top hit |
+| keyword | hits | `highlights` keys on the top hit |
 |---|---|---|
-| `PXD050610` | 1 | `accession` — exact match |
-| `Age-OME` | 1 | `title`, `references` |
-| `QSonica` | 149 | `sampleProcessingProtocol` — a sonicator brand |
-| `deoxycholate` | 2258 | `sampleProcessingProtocol` — a lysis detergent |
-| `ThermoRawFileParser` | 65 | `dataProcessingProtocol` — a conversion tool |
-| `Malecki` | 5 | `labPIs` |
-| `GSE263566` | 0 | none — linked accessions are **not** indexed |
+| `PXD050610` | 1 | `accession`, `id`, `projectFileNames` — exact match |
+| `Age-OME` | 1 | `references`, `title` |
+| `QSonica` | 163 | `sampleProcessingProtocol` — a sonicator brand |
+| `deoxycholate` | 2458 | `sampleProcessingProtocol` — a lysis detergent |
+| `ThermoRawFileParser` | 67 | `dataProcessingProtocol` — a conversion tool |
+| `Malecki` | 6 | `labPIs` |
+| `GSE263566` | 0 | no hits — linked accessions are **not** indexed |
 
-The `highlights` value for `keyword=QSonica` on its top hit, verbatim:
+The `highlights` value for `keyword=QSonica`, verbatim from `PXD084949` — which was
+the first hit on 2026-12-19, not a fixed property of the query, so check the
+accession before comparing:
 
-    {"sampleProcessingProtocol": ["Samples were homogenized in 250 µL of 5% SDS,
-      100 mM TEAB and sonicated (<em>QSonica</em>, Newtown, CT, USA) for 5 cycles
-      with 1 min incubation on ice after each cycle."]}
+    {"sampleProcessingProtocol": ["Lysate from Mtb-infected or mock-infected cells
+      was sonicated using a Q500 ultrasonic bath sonicator (<em>Qsonica</em>) in five
+      30-second pulses at an amplitude of 60%, cleared by centrifugation at 16,000 x
+      g for"], "prideArchiveType": ["<em>MS</em>"]}
+
+Two things that output shows. The snippet is **truncated mid-sentence** — it is a
+highlight fragment, not the field, so read `sampleProcessingProtocol` itself before
+quoting anything. And the match is **case-insensitive**: the indexed text reads
+`Qsonica` where the query said `QSonica`.
+
+`prideArchiveType` appears alongside the real match on every hit and is noise here;
+the keys worth reading are the protocol fields, the title and `labPIs`.
 
 So you can search on method — a lysis buffer, an enzyme, a search-engine version, an
 instrument brand — which no structured field exposes, and `highlights` tells you
@@ -280,23 +366,24 @@ whether the hit came from the methods or merely from a title. That is the most u
 thing this endpoint does and it is invisible from the field list.
 
 **Do not stack words into `keyword`.** Multi-word behaviour is unstable to the point
-of being unusable: `liver phosphoproteomics` returns 5 hits and
-`phosphoproteomics liver` returns 2, where each word alone returns thousands. Word
-order changing the count is proof this is not a boolean AND. Put one term in
-`keyword` and express everything else as a `filter` — `keyword=liver` with
-`filter=keywords==Phosphoproteomics` returns 44, and `keyword=phosphoproteomics` with
-`filter=organismsPart==Liver` returns 58.
+of being unusable: on 2026-12-19 `liver phosphoproteomics` returned 6 hits and
+`phosphoproteomics liver` returned 2, where `liver` alone returned 2,397 and
+`phosphoproteomics` alone 1,767. Word order changing the count is proof this is not a
+boolean AND. Put one term in `keyword` and express everything else as a `filter` —
+`keyword=liver` with `filter=keywords==Phosphoproteomics` returned 50, and
+`keyword=phosphoproteomics` with `filter=organismsPart==Liver` returned 70.
 
 ### Get the filter vocabulary from the facets, never from memory
 
 Filter values must match the indexed term. They are matched case-insensitively but
-they are **not substrings** — `organisms==Homo sapiens` matches the two projects
-whose organism string is literally that, not the 1,034 labelled
-`Homo sapiens (human)`. Read the vocabulary off `/facet/projects`, which also gives
-you the size of each slice before you commit to it:
+they are **not substrings** — with `keyword=liver` on 2026-12-19,
+`organisms==Homo sapiens` matched the **2** projects whose organism string is
+literally that, not the **1,041** labelled `Homo sapiens (human)`. Read the
+vocabulary off `/facet/projects`, which also gives you the size of each slice before
+you commit to it:
 
 ```python
-import json, urllib.parse, urllib.request
+import json, textwrap, urllib.parse, urllib.request
 
 V3 = "https://www.ebi.ac.uk/pride/ws/archive/v3"
 
@@ -307,32 +394,37 @@ def facets(keyword="", filters=(), n=10):
         return json.loads(r.read())
 
 f = facets("phosphoproteomics", n=6)
-print("facet dimensions:", ", ".join(sorted(f)))
+print(textwrap.fill("facet dimensions: " + ", ".join(sorted(f)), 79))
 print()
 for dim in ("submissionType", "organisms", "instruments", "experimentTypes",
             "otherOmicsLinks", "diseases"):
-    items = sorted(f.get(dim, {}).items(), key=lambda kv: -kv[1])[:6]
-    print(f"{dim}:")
-    for name, count in items:
-        print(f"    {count:>6}  {name}")
+    items = sorted(f.get(dim, {}).items(), key=lambda kv: -kv[1])[:3]
+    print(f"{dim + ':':<18}" + " · ".join(f"{name} {count}" for name, count in items))
 ```
 
-Observed 2026-12-10 for `keyword=phosphoproteomics`:
+Observed 2026-12-19 for `keyword=phosphoproteomics` — printed verbatim, including the
+facet terms in full, because the indexed term is what a `filter` has to match and an
+abbreviation of it matches nothing:
 
 ```
-facet dimensions: additionalAttributes, allCountries, diseases, experimentTypes,
-experimentalFactors, instruments, keywords, organisms, organismsPart,
-otherOmicsLinks, projectTags, publicationDate, qcAcquisitionMethods, qcAvailable,
-qcMs1Spectra, qcMs2Resolutions, qcMs2Spectra, qcRunDuration, quantificationMethods,
-softwares, submissionDate, submissionType, updatedDate
+facet dimensions: additionalAttributes, allCountries, diseases,
+experimentTypes, experimentalFactors, instruments, keywords, organisms,
+organismsPart, otherOmicsLinks, projectTags, publicationDate,
+qcAcquisitionMethods, qcAvailable, qcMs1Spectra, qcMs2Resolutions,
+qcMs2Spectra, qcRunDuration, quantificationMethods, softwares, submissionDate,
+submissionType, updatedDate
 
-submissionType:   PARTIAL 1444 · COMPLETE 308 · PRIDE 9
-organisms:        Homo sapiens (human) 984 · Mus musculus (mouse) 385 · S. cerevisiae 63
-instruments:      Q Exactive 447 · Orbitrap Fusion Lumos 279 · Q Exactive HF 233
-experimentTypes:  Shotgun proteomics 1097 · Bottom-up proteomics 375 · DDA 221
-otherOmicsLinks:  NONE 1115 · PRIDE 483 · GEO 147 · BioProject 61 · ArrayExpress 17
-diseases:         Normal 94 · Breast cancer 65 · Acute leukemia 60
+submissionType:   PARTIAL 1449 · COMPLETE 309 · PRIDE 9
+organisms:        Homo sapiens (human) 986 · Mus musculus (mouse) 388 · Mus musculus 65
+instruments:      Q Exactive 448 · Orbitrap Fusion Lumos 281 · Q Exactive HF 234
+experimentTypes:  Shotgun proteomics 1097 · Bottom-up proteomics 379 · Data-dependent acquisition 223
+otherOmicsLinks:  NONE 1121 · PRIDE 483 · GEO 147
+diseases:         Normal 104 · Breast cancer 65 · Acute leukemia 60
 ```
+
+`Mus musculus (mouse)` and a bare `Mus musculus` are two separate terms with two
+separate counts, which is the clearest illustration on this page of why the
+vocabulary has to be read off the facets rather than typed from memory.
 
 Most dimensions in that list are valid `filter` fields. The two date facets take a
 year. The six `qc…` dimensions are newer than the rest of this page and they do not
@@ -355,21 +447,34 @@ them together, per project, before a single byte moves.
 | value | accession prefix | what the submitter deposited | what you can do with it |
 |---|---|---|---|
 | `COMPLETE` | `PXD` | raw + peak lists + identifications in a result format | load the identifications directly |
-| `PARTIAL` | `PXD` | raw + whatever the search engine emitted | re-search from raw, or reverse-engineer one vendor file |
+| `PARTIAL` | `PXD` | raw + whatever the search engine emitted | parse the submitter's own search output; re-search from raw only if there is none |
 | `PRIDE` | `PRD` | legacy pre-2012 PRIDE XML submissions | historical; expect no modern format |
 | `AFFINITY` | `PAD` | affinity proteomics (Olink, SomaScan), not mass spectrometry | different assay entirely |
 
 **Not every PRIDE accession starts with `PXD`.** The legacy and affinity tiers use
 their own prefixes — `PRD000749` and `PAD000052` are both PRIDE-held and resolve
 through every endpoint below, but neither is registered with ProteomeXchange, so
-PROXI returns `NoSuchIdentifier` for them. There were 524 `PRIDE`-type and 30
-`AFFINITY` projects on 2026-08-18. Regex-validating input as `^PXD\d+$` silently
-rejects both.
+PROXI returns `NoSuchIdentifier` for them. Regex-validating input as `^PXD\d+$`
+silently rejects both.
+
+**`AFFINITY` is no longer reachable from search, only by accession.** On 2026-08-18
+the archive held 524 `PRIDE`-type and 30 `AFFINITY` projects. On 2026-12-19 the
+unfiltered `submissionType` facet reads `PARTIAL 35645 · COMPLETE 7208 · PRIDE 524` —
+**no `AFFINITY` bucket at all** — `filter=submissionType==AFFINITY` returns 0, and
+`keyword=PAD000052` returns 0 hits, while `/projects/PAD000052` returns the record
+with `submissionType: AFFINITY`. So the affinity tier has left the search index while
+staying in the project API. Two consequences: a survey built on `/search/projects`
+cannot see it even in principle, and a zero from an `AFFINITY` filter is a fact about
+the index, not a count of affinity submissions.
 
 **`PARTIAL` is the common case, by a wide margin.** For `keyword=liver` on
 2026-08-18: PARTIAL 1792, COMPLETE 385, PRIDE 15, AFFINITY 1. A pipeline that assumes
-processed results exist will fail on four datasets in five, so filter for
-`submissionType==COMPLETE` up front unless you are prepared to re-search raw files.
+a **PSI standard result format** exists will find none on four datasets in five, so
+filter for `submissionType==COMPLETE` up front when your code parses mzIdentML or
+mzTab. That is not the same as assuming no identifications exist — see *A PARTIAL
+submission is not an unidentified one* below, which is the correction that matters
+most on this page: the usual cost of a PARTIAL is parsing somebody else's format,
+not re-searching their raw files.
 
 **The two protocol fields are the methods section**, and they carry detail the
 structured metadata does not. For the dataset below, the CV-declared software is
@@ -533,10 +638,13 @@ header, so a paging loop there is at least self-checking.
 all you need to make the go/no-go call. `/projects/{acc}/files/count` gives the bare
 integer.
 
-Verified against `/files/count` on projects of 8, 26, 27, 1026, 1938, 2384, 8240 and
-8741 files: **`/files/all` really is unpaginated** — it returned every indexed file
-each time, and it ignores `pageSize` if you pass one. The default 100 on the paginated
-`/files` sibling is the trap; `/files/all` is not.
+**`/files/all` really is unpaginated** — it returns every indexed file and it ignores
+`pageSize` if you pass one. The default 100 on the paginated `/files` sibling is the
+trap; `/files/all` is not. That was first checked against `/files/count` on projects
+of 8, 26, 27, 1026, 1938, 2384, 8240 and 8741 files; of those, 27 (`PXD074038`) and
+8,741 (`PXD055605`) were re-confirmed on 2026-12-19, and `## Try it` re-checks the
+8,741-file case on every run — against the project directory as well as against
+`/files/count`, because those two both read the same index.
 
 ```python
 import json, urllib.parse, urllib.request
@@ -573,22 +681,59 @@ def inventory(accession):
         print(f"  {cat:<20} {len(group):>4} files  {tot/1e6:>10.1f} MB  .{' .'.join(exts)}")
     return by_cat
 
-def identifications(cats):
-    """What processed identifications this project ships, in PRIDE's own terms.
+PSI_RESULT = (".mzid", ".mzidentml", ".mztab")
+LEGACY_XML = "pride_exp_complete_"         # PRIDE XML — needs a PRIDE XML parser
 
-    Three cases, not two. RESULT is mzIdentML/mzTab/PRIDE XML, which PRIDE links to
-    the spectra. SEARCH is the submitter's own search-engine output, which PRIDE
+def stem(name):
+    """Lowercased, with one trailing `.gz` removed, so `.mzid.gz` still reads as
+    mzIdentML and `PRIDE_Exp_Complete_*.xml.gz` still reads as PRIDE XML."""
+    low = name.lower()
+    return low[:-3] if low.endswith(".gz") else low
+
+def identifications(by_cat):
+    """What processed identifications this project ships, and in whose format.
+
+    Three cases, not two. RESULT is a format PRIDE recognises as a result and links
+    to the spectra. SEARCH is the submitter's own search-engine output, which PRIDE
     requires on every PARTIAL submission and which DOES contain the peptide and
     protein identifications — it just is not in a format the repository can link.
     Only a project with neither has to be searched from the raw files.
-    """
-    if "RESULT" in cats:
-        return "yes, RESULT — PSI standard format, linked to the spectra"
-    if "SEARCH" in cats:
-        return "yes, SEARCH — search-engine output, parse or convert it yourself"
-    return "NO — neither RESULT nor SEARCH; reanalysis from raw required"
 
-for acc in ("PXD050610", "PXD074038"):
+    Takes the FILE RECORDS, not the category names, and names the format from the
+    FILENAME. The category says a result exists; only the filename says what can
+    read it, and `RESULT` is not a synonym for mzIdentML — an Olink `.csv` and a
+    2012 PRIDE XML both sit under it (see the named cases further down). Returning
+    "PSI standard format" off the label alone states the second claim without
+    checking it.
+
+    Raises on an empty listing rather than reporting "reanalysis required".
+    /files/all answers 200 with `[]` for an accession PRIDE does not hold, so "no
+    categories" is indistinguishable from "no project" — and a typo must not come
+    back as a fact about somebody's data.
+    """
+    if not by_cat:
+        raise LookupError(
+            "no files in the listing — /files/all answers 200 with [] for an accession "
+            "PRIDE does not hold, so this is not evidence of a project without results; "
+            "resolve the accession with where_is() first")
+    result = [f["fileName"] for f in by_cat.get("RESULT", ())]
+    search = [f["fileName"] for f in by_cat.get("SEARCH", ())]
+    if result:
+        names = [stem(n) for n in result]
+        if any(n.endswith(PSI_RESULT) for n in names):
+            how = "PSI standard (mzIdentML/mzTab), linked to the spectra"
+        elif any(n.startswith(LEGACY_XML) for n in names):
+            how = "legacy PRIDE XML — needs a PRIDE XML parser, not an mzIdentML one"
+        else:
+            exts = sorted({"." + n.rsplit(".", 1)[-1] for n in names})
+            how = f"NOT a PSI format ({', '.join(exts)}) — read one before choosing a parser"
+        return f"yes, RESULT ({len(result)} files) — {how}"
+    if search:
+        return (f"yes, SEARCH ({len(search)} files) — the submitter's search-engine output; "
+                f"identify the engine from the extension, then parse or convert it")
+    return "NO — neither RESULT nor SEARCH; reanalysis from the raw files required"
+
+for acc in ("PXD050610", "PXD074038", "PAD000052"):
     cats = inventory(acc)
     print(f"  -> processed identifications: {identifications(cats)}")
     print()
@@ -603,7 +748,7 @@ PXD050610: 27 files
   EXPERIMENTAL DESIGN     1 files         0.0 MB  .tsv
   RAW                    25 files     66464.1 MB  .raw
   SEARCH                  1 files        51.4 MB  .xlsx
-  -> processed identifications: yes, SEARCH — search-engine output, parse or convert it yourself
+  -> processed identifications: yes, SEARCH (1 files) — the submitter's search-engine output; identify the engine from the extension, then parse or convert it
 
 PXD074038: 27 files
   EXPERIMENTAL DESIGN     2 files         0.0 MB  .tsv
@@ -612,14 +757,22 @@ PXD074038: 27 files
   RAW                     5 files       349.8 MB  .raw
   RESULT                  5 files       203.7 MB  .mzid
   SEARCH                  5 files        90.0 MB  .msf
-  -> processed identifications: yes, RESULT — PSI standard format, linked to the spectra
+  -> processed identifications: yes, RESULT (5 files) — PSI standard (mzIdentML/mzTab), linked to the spectra
+
+PAD000052: 3 files
+  EXPERIMENTAL DESIGN     1 files         0.6 MB  .tsv
+  RAW                     1 files         1.6 MB  .parquet
+  RESULT                  1 files        58.6 MB  .csv
+  -> processed identifications: yes, RESULT (1 files) — NOT a PSI format (.csv) — read one before choosing a parser
 
 example URL: https://ftp.pride.ebi.ac.uk/pride/data/archive/2026/05/PXD074038/GSTM3_SDRF.sdrf.tsv
 ```
 
 That contrast is `submissionType` made concrete. PXD050610 is PARTIAL: 66 GB of
 vendor `.raw` and one 51 MB spreadsheet. PXD074038 is COMPLETE: five `.mzid` files
-you can parse today.
+you can parse today. PAD000052 is the row that shows why the category label is not
+the format — it is `AFFINITY`, its `RESULT` is an Olink NPX `.csv`, and an
+mzIdentML parser pointed at it fails on a file the index said was a result.
 
 **A PARTIAL submission is not an unidentified one, and reading it that way sends
 people back to a search engine they do not need.** PRIDE's own submission guidance
@@ -661,14 +814,36 @@ def list_files(accession, name_filter=None):
         return json.loads(r.read())
 
 def manifest(accession):
-    """The archive's own manifest: fileName -> (md5, bytes). This is what is on disk."""
+    """The archive's own manifest: fileName -> (md5, bytes). This is what is on disk.
+
+    Parsed strictly, because an empty manifest is the input to every conclusion
+    below. An HTML error page and a truncated body both yield zero rows, and zero
+    rows make every indexed file look like one PRIDE published no checksum for.
+    An unreadable manifest is an outage; raise on it rather than reporting it as
+    an absence of checksums. Only a genuinely ZERO-BYTE body returns {} — that is
+    what PRIDE sends for an accession it does not hold (verified 2026-12-19 on
+    PXD999999999: HTTP 200, 0 bytes), and audit_listing's own guard is what reads
+    it correctly. A header with no rows under it is therefore a truncated
+    response, never an empty project.
+    """
     with urllib.request.urlopen(f"{V3}/files/checksum/{accession}", timeout=300) as r:
-        rows = r.read().decode().splitlines()
+        lines = r.read().decode().splitlines()
+    if not lines:
+        return {}                              # no project; audit_listing catches it
+    head = lines[0].split("\t")
+    if len(head) != 3 or not head[0].startswith("File-Name"):
+        raise RuntimeError(f"/files/checksum/{accession}: not the 3-column TSV this parses "
+                           f"— first line {lines[0][:80]!r} of {len(lines)}")
     out = {}
-    for line in rows[1:]:                      # row 0 is the header
+    for line in lines[1:]:                     # row 0 is the header
+        if not line.strip():
+            continue
         c = line.split("\t")
-        if len(c) >= 3:
-            out[c[0]] = (c[1], int(c[2]))
+        if len(c) != 3 or len(c[1]) != 32:
+            raise RuntimeError(f"/files/checksum/{accession}: unparsable row {line[:80]!r}")
+        out[c[0]] = (c[1], int(c[2]))
+    if not out:
+        raise RuntimeError(f"/files/checksum/{accession}: a header and no rows — truncated")
     return out
 
 def audit_listing(accession):
@@ -805,7 +980,11 @@ submissions contain no PSI format at all; and `.psdb` (PeptideShaker) and `.adat
 
 `if "RESULT" in categories: parse_mzid(...)` is therefore wrong on four of those five
 rows. Branch on the filename. PRIDE XML is readable, but it needs a PRIDE XML parser,
-not an mzIdentML one, and an `AFFINITY` `RESULT` needs neither.
+not an mzIdentML one, and an `AFFINITY` `RESULT` needs neither. That is why
+`identifications()` above takes the file records rather than the category names: the
+category says a result exists, the filename says what can read it, and a function
+that answers the first question in the words of the second is the bug this table
+describes.
 
 `EXPERIMENTAL DESIGN` is an SDRF-Proteomics file mapping each raw file to its sample,
 condition and replicate. It appears on only about 10% of submissions but it is the
@@ -846,15 +1025,23 @@ into an empty expected value that never matches, so a naive equality assert repo
 `MD5 MISMATCH want= got=<hash>` on a perfectly intact download. That is a false
 corruption alarm, and it aborts the loop. Distinguish the two cases explicitly.
 
-**`fileSizeBytes` is not always the size on disk**, and it is wrong by different
-amounts in different directions. Measured on `PXD000001`, 2026-12-16:
+**`fileSizeBytes` is not always the size on disk**, and where it is wrong it is an
+**overestimate** — on every file measured here, by amounts spanning four orders of
+magnitude. Measured on `PXD000001`, re-measured 2026-12-19 by fetching each file and
+counting the bytes that arrived:
 
-| file | `fileSizeBytes` | served | checksum TSV |
-|---|---|---|---|
-| `PRIDE_Exp_Complete_Ac_22134.pride.mgf.gz` (`PEAK`) | 16,448,103 | 5,984,662 | no row |
-| `PRIDE_Exp_Complete_Ac_22134.pride.mztab.gz` (`OTHER`) | 497,985 | 103,845 | no row |
-| `PRIDE_Exp_Complete_Ac_22134.xml.gz` (`RESULT`) | 10,677,205 | 10,668,000 | 10,668,000 |
-| `PXD000001_community_annotated.sdrf.tsv` (`EXPERIMENTAL DESIGN`) | 4,120 | 4,120 | 4,120 |
+| file | `fileSizeBytes` | served | record − served | checksum TSV |
+|---|---|---|---|---|
+| `PRIDE_Exp_Complete_Ac_22134.pride.mgf.gz` (`PEAK`) | 16,448,103 | 5,984,662 | +10,463,441 | no row |
+| `PRIDE_Exp_Complete_Ac_22134.pride.mztab.gz` (`OTHER`) | 497,985 | 103,845 | +394,140 | no row |
+| `PRIDE_Exp_Complete_Ac_22134.xml.gz` (`RESULT`) | 10,677,205 | 10,668,000 | +9,205 | 10,668,000 |
+| `PXD000001_community_annotated.sdrf.tsv` (`EXPERIMENTAL DESIGN`) | 4,120 | 4,120 | 0 | 4,120 |
+
+All four differences are zero or positive, so a size check written as
+`downloaded < fileSizeBytes` will fire on an intact file and a check written as
+`downloaded > fileSizeBytes` will never fire at all. Four files is far too small a
+sample to call that a rule of the archive — what it does establish is that the
+direction cannot be assumed from this page, and neither can its absence.
 
 Where the TSV has a row, its `File-Size` matched the server exactly. **The two badly
 wrong records are precisely the two with no TSV row at all** — both are `generated/`
@@ -889,9 +1076,27 @@ project = api(f"/projects/{ACC}")
 files = api(f"/projects/{ACC}/files/all")
 
 # MD5s are not on the file records for a modern submission; they are here, as TSV.
+# Parse it STRICTLY. An HTML error page, an empty body and a truncated response all
+# split into zero usable rows, and zero rows then read as "PRIDE published no
+# checksums for this project" — a claim about the archive assembled out of a failed
+# request, which this loop would print against every file it fetched.
 with urllib.request.urlopen(f"{V3}/files/checksum/{ACC}", timeout=300) as r:
     lines = r.read().decode().splitlines()
-md5s = {c[0]: c[1] for c in (l.split("\t") for l in lines[1:]) if len(c) >= 2}
+head = lines[0].split("\t") if lines else []
+if len(head) != 3 or not head[0].startswith("File-Name"):
+    raise RuntimeError(f"/files/checksum/{ACC}: not the 3-column TSV this parses — "
+                       f"first line {(lines[0] if lines else '')[:80]!r} of {len(lines)}. "
+                       f"Treat an unreadable manifest as an outage, NEVER as 'no "
+                       f"published checksums'.")
+rows = [l.split("\t") for l in lines[1:] if l.strip()]
+if not rows:
+    raise RuntimeError(f"/files/checksum/{ACC}: a header and no rows. PRIDE answers with a "
+                       f"ZERO-BYTE body for an accession it does not hold, so a header with "
+                       f"nothing under it is a truncated response, not an empty project.")
+md5s = {c[0]: c[1] for c in rows if len(c) == 3 and len(c[1]) == 32}
+if len(md5s) != len(rows):
+    raise RuntimeError(f"/files/checksum/{ACC}: {len(rows) - len(md5s)} of {len(rows)} rows "
+                       f"carry no 32-character MD5 — a damaged manifest, not a missing checksum")
 
 # The manifest is the directory; the index is not. Say so before anything moves.
 unindexed = sorted((set(md5s) - {f["fileName"] for f in files}) - HOUSEKEEPING)
@@ -948,7 +1153,7 @@ print("manifest records submissionType:", project["submissionType"],
       "| licence:", project.get("license"))
 ```
 
-Run 2026-12-10:
+Run 2026-12-19:
 
 ```
   EXPERIMENTAL DESIGN         2,210 B  md5 OK  PXD074038_community_annotated.sdrf.tsv
@@ -961,6 +1166,16 @@ Run 2026-12-10:
 3 files, 44.2 MB -> Data/pride/PXD074038
 manifest records submissionType: COMPLETE | licence: Creative Commons Public Domain (CC0)
 ```
+
+**The MD5 check earned its place during this page's own verification, and the way it
+did is worth knowing.** On 2026-12-19 the first run of this block aborted on
+`AssertionError: MD5 MISMATCH H3_30.mzid want=89f01ab97077a1dede0f6ec1fef40b23
+got=239bcb28396d9645afb1f613185cdcc2`. The file on disk was **38,242,131 bytes —
+exactly the published size**, so every length check passed; only the hash caught it.
+Re-fetching the same URL returned the published size *and* the published MD5, so the
+served file is intact and the first transfer was not. A corrupt transfer that keeps
+the byte count is the case a size comparison cannot see, which is why
+`fileSizeBytes` is for planning a transfer and the TSV is for validating one.
 
 Change `ACC` to `PXD000001` and the same block reports what the previous paragraphs
 warned about, rather than crashing on it:
@@ -1055,8 +1270,10 @@ trouble.
 
 Vendor raw formats need a converter before most open tooling will read them —
 `.raw`, `.d`, `.wiff` and `.tdf` are all proprietary containers. That conversion step
-is the real cost of a PARTIAL submission, and it is why the COMPLETE filter is worth
-applying first.
+is the real cost of going back to the spectra, which is what the COMPLETE filter
+spares you. It is *not* the ordinary cost of a PARTIAL submission: a PARTIAL carries
+`SEARCH` files with the identifications already in them, and the raw files are only
+on the critical path when you need to re-search rather than re-read.
 
 ## Going the other way — from a protein to datasets
 
@@ -1068,20 +1285,66 @@ genuinely useful for *has anyone seen this protein, and where*.
 import json, urllib.error, urllib.request
 
 V3 = "https://www.ebi.ac.uk/pride/ws/archive/v3"
+CONTROL = "P9WHE3"          # small, indexed; proves the route answers at all
+
+def fetch(url, timeout):
+    """(code, body, failure) — `code` is None when there was no answer at all."""
+    try:
+        with urllib.request.urlopen(url, timeout=timeout) as r:
+            return r.status, r.read(), None
+    except urllib.error.HTTPError as e:
+        return e.code, e.read(), None
+    except Exception as e:
+        return None, b"", f"{type(e).__name__}: {e}"
 
 def projects_reporting(uniprot_accession):
     """PRIDE projects whose identifications include this protein.
 
-    404 means 'not in the protein index', NOT 'never observed'. The index covers a
-    subset of submissions, so absence is not evidence.
+    Returns a list, or None for 'this accession is not in the protein index'. A 404
+    means that, NOT 'never observed' — the index covers the submissions PRIDE has
+    processed, so absence is not evidence.
+
+    What *also* is not evidence: a route change, a gateway error page, an index
+    outage. All three arrive as a 404 and used to come back as the same None this
+    example prints as "not in the protein index". So a 404 reads as absence only
+    when its body is the API's own JSON error envelope AND a protein known to be
+    indexed still resolves in the same run. Everything else raises.
+
+    A 200 is checked too: `{"projects": null}` and a missing key are malformed
+    bodies, not empty indexes, and the record's own `n_datasets` is an independent
+    count of the same list — if it disagrees, the list arrived truncated.
     """
+    code, body, failure = fetch(f"{V3}/proteins/{uniprot_accession}", 600)
+    if failure:
+        raise RuntimeError(f"/proteins/{uniprot_accession} did not answer ({failure})")
     try:
-        with urllib.request.urlopen(f"{V3}/proteins/{uniprot_accession}", timeout=90) as r:
-            return json.loads(r.read())["projects"]
-    except urllib.error.HTTPError as e:
-        if e.code == 404:
-            return None
-        raise
+        rec = json.loads(body)
+    except ValueError:
+        rec = None
+    if not isinstance(rec, dict):
+        raise RuntimeError(f"/proteins/{uniprot_accession} HTTP {code}: body is not a "
+                           f"JSON object ({body[:80]!r}) — an error page, not an answer")
+    if code == 200:
+        projects, n = rec.get("projects"), rec.get("n_datasets")
+        if not isinstance(projects, list):
+            raise RuntimeError(f"/proteins/{uniprot_accession} HTTP 200 with "
+                               f"projects={projects!r} — malformed, not an empty index")
+        if n != len(projects):
+            raise RuntimeError(f"/proteins/{uniprot_accession}: n_datasets {n} != "
+                               f"{len(projects)} project ids returned — truncated response")
+        return projects
+    if code != 404:
+        raise RuntimeError(f"/proteins/{uniprot_accession} HTTP {code}: {rec}")
+    if rec.get("status") != 404:
+        raise RuntimeError(f"/proteins/{uniprot_accession}: a 404 whose body is not the "
+                           f"API's error envelope ({rec}) — an error, not an absence")
+    if uniprot_accession != CONTROL:
+        probe, _, probe_failure = fetch(f"{V3}/proteins/{CONTROL}", 600)
+        if probe_failure or probe != 200:
+            raise RuntimeError(f"/proteins/{uniprot_accession} answered 404 and the control "
+                               f"{CONTROL} answered {probe_failure or probe} — the index is "
+                               f"not answering, so this 404 says nothing about the accession")
+    return None
 
 for prot in ("P04637", "P00533", "P68871", "P02768", "Q9BYF1"):
     hits = projects_reporting(prot)
@@ -1114,9 +1377,28 @@ proteomics, and the three that did resolve reported well over an order of magnit
 fewer projects than they do now — P04637 (TP53) went from 131 projects to 4,556. On
 2026-12-10 every real UniProt accession tried resolved, including ones outside the
 human core: P0DTC2 (SARS-CoV-2 spike) returned 93 projects and P9WHE3
-(*M. tuberculosis*) 54; on 2026-12-16 they returned 84 and 55. A 404 now means the
-accession itself is unknown here — a malformed identifier returns one (verified
-2026-12-16), a plausible one generally does not.
+(*M. tuberculosis*) 54; on 2026-12-16 they returned 84 and 55, and on 2026-12-19 the
+same 84 and 55. A 404 now means the accession itself is unknown here — `ZZZZZZ` and
+`P99999999` each returned one on 2026-12-19, a plausible accession generally does not.
+
+**Read a 404 here only when you can show the route was answering.** The index is one
+Elasticsearch service, and its path appears in the 404 body: `{"timestamp": …,
+"path": "/pride/elastic/ws/proteins/ZZZZZZ", "status": 404, "error": "Not Found"}`.
+That envelope is the same for an unknown accession and for a backend failure dressed
+as a 404, so the body alone cannot separate them — which is why the function above
+re-probes a protein known to be indexed before it reports absence, and raises when
+that control does not answer either. A 404 that only means "the index is down" was
+previously indistinguishable from "this protein is not in the index", and this page
+tells readers to report the latter in a methods section.
+
+The record carries its own cross-check: `n_datasets` is an integer alongside the
+`projects` list, and on all seven accessions measured on 2026-12-19 the two agreed
+exactly. That makes a truncated list detectable, which `len(projects)` on its own is
+not. The same record also splits the count into evidence tiers —
+`n_datasets_strong` / `n_datasets_supported` / `n_datasets_weak`, 2,881 / 1,023 / 652
+for P04637 — so the headline figure bundles strong and weak identifications together.
+Which tier belongs in a given claim is a judgement this page does not make for you,
+but quoting the total as "projects that detected this protein" overstates it.
 
 **The counts are not monotonic, so do not treat them as a growth curve.** Every one of
 the five fell between 2026-12-10 and 2026-12-16 — P04637 5,019 → 4,556, Q9BYF1 2,105
@@ -1127,6 +1409,13 @@ this page has not established it) the number is a reading taken on a date, not a
 cumulative total: quote it with the date attached, and re-measure rather than
 extrapolating from the figures above.
 
+Re-measured 2026-12-19: all five returned **exactly** the 2026-12-16 figures, and so
+did P0DTC2 and P9WHE3, while `/projects/count` read 43,404 — 42 above the figure this
+page recorded two days earlier. So the fall is not a steady decline either: two days
+of archive growth moved none of these seven. One unmoved reading does not establish a
+period and neither does one fall, but together they do rule out the one thing a
+reader is tempted to assume, that the series tracks the size of the archive.
+
 The epistemic caution still holds, in a weaker form: the index reports
 identifications from the submissions PRIDE has processed, so a miss is still not
 proof the protein was never observed. Never report "not detected in PRIDE" from this
@@ -1136,9 +1425,10 @@ property of the endpoint, and re-measure before you design around it.
 
 ## Which API version, and what the version prefix does not do
 
-The current base is `https://www.ebi.ac.uk/pride/ws/archive/v3`, tested here on
-2026-12-10. Its own OpenAPI document lives at `/v3/v3/api-docs` — the doubled `v3` is
-correct, not a typo, and there is no `/api-docs` at the base.
+The current base is `https://www.ebi.ac.uk/pride/ws/archive/v3`. Its own OpenAPI
+document lives at `/v3/v3/api-docs` — the doubled `v3` is correct, not a typo, and
+there is no `/api-docs` at the base. Re-read 2026-12-19: it still declares
+`info.version` **3.0** and `openapi` **3.0.1**.
 
 The trap is subtle and worth knowing before you debug something that looks like data
 corruption. **`v1`, `v2`, `v3` and the unversioned path all return byte-identical
@@ -1204,7 +1494,17 @@ the shape you parse, and treat any surviving v1/v2 URL as already migrated.
   repeated identical requests returned 931 and 932 for the same filter within
   seconds. It did not reproduce on 2026-12-10 — six identical calls all returned
   1034 — so treat it as intermittent rather than fixed. Either way, do not build an
-  equality assertion on a hit count; assert direction and magnitude.
+  equality assertion on a hit count; assert direction and magnitude. Separately, the
+  archive moves under you: `keyword=liver` read 2,399 and then 2,397 about twenty
+  minutes apart on 2026-12-19, which is drift rather than wobble and has the same
+  consequence for an equality assertion.
+- **The API can be minutes-slow, and the slowness is not uniform.** On 2026-12-19
+  `/projects/count` — a five-byte response — took 31 s during one window and under a
+  second in another; `/projects/PXD055605/files/all` and `/files/checksum/PXD055605`
+  (8,741 files each) did not complete inside 30 minutes; and `/search/projects`
+  exceeded a 60-second read timeout once. Size the timeouts in your own code for the
+  bad window, run requests serially rather than in parallel, and **never** treat a
+  timeout as an empty result.
 - **`submissionType` describes the deposit, not the quality.** COMPLETE means a
   standard format was supplied, not that the FDR was sensible, the FASTA was right,
   or the quantification is comparable to yours. That judgement is in the protocol
@@ -1241,13 +1541,16 @@ failure mode a URL check cannot see.
     https://www.ebi.ac.uk/pride/ws/archive/v3/projects/PXD074038
     https://www.ebi.ac.uk/pride/ws/archive/v3/projects/PXD000001/files/all
     https://www.ebi.ac.uk/pride/ws/archive/v3/files/checksum/PXD000001
+    https://ftp.pride.ebi.ac.uk/pride/data/archive/2025/03/PXD055605/
 
 `PXD050610` is a human cardiac aging study (heart, Orbitrap Fusion Lumos, DIA), a
 **PARTIAL** submission paired with GEO series GSE263566. `PXD074038` is a hepatic
 GSTM3 co-immunoprecipitation study, a **COMPLETE** submission with mzIdentML results.
 The other four are the counter-examples this skill was corrected against:
 
-- `PXD055605` — 8,741 files, to prove `/files/all` is genuinely unpaginated.
+- `PXD055605` — 8,741 files, to prove `/files/all` is genuinely unpaginated. Its
+  **project directory on the file server** is read as well, because it is the one
+  inventory here that the API's index does not produce.
 - `PXD000001` — the archive's first dataset, where the file index lists 9 files and the
   checksum manifest 11 (housekeeping excluded), and they share only 7: four data files on
   disk are missing from the index, and the 2 generated files it does list have no MD5.
@@ -1259,10 +1562,17 @@ The other four are the counter-examples this skill was corrected against:
 The embargo check resolves its own accession at run time from the band below the
 newest public submission, because any specific embargoed accession becomes public
 eventually. All datasets are public and need no account or licence acceptance. Last
-confirmed reachable 2026-12-16.
+confirmed reachable 2026-12-19.
+
+**Budget time, and do not read slowness as failure.** On 2026-12-19 this block's
+heaviest calls — `/projects/PXD055605/files/all` and the project directory listing —
+were minutes rather than seconds, and `/search/projects` exceeded a 60-second read
+timeout at least once. The timeouts in the code are per socket read, not per request,
+so a dribbling response is not bounded by them. A `TimeoutError` out of this block is
+a statement about the service on the day, not about the skill.
 
 ```python
-import json, urllib.error, urllib.parse, urllib.request
+import html, json, re, urllib.error, urllib.parse, urllib.request
 
 V3 = "https://www.ebi.ac.uk/pride/ws/archive/v3"
 
@@ -1336,10 +1646,31 @@ assert complete["references"][0]["pubmedID"] == 0, complete["references"]
 # Not "COMPLETE has identifications and PARTIAL has none": PRIDE requires SEARCH on
 # every PARTIAL submission and those files carry the identifications. What the
 # PARTIAL project lacks is a PSI standard format the repository can link to spectra.
+#
+# Assert the COUNTS and the FILENAMES, not the keys. `{"SEARCH": 0}` satisfies
+# `"SEARCH" in p_types` while saying the opposite of what this check claims, and
+# `{"RESULT": 0}` does the same on the other side — so key presence cannot carry
+# either half. The category totals are then reconciled against /files/count, which
+# is computed by a different endpoint, and the format claim is read off the
+# extensions rather than inferred from the label.
 p_types, _ = api("/files/getCountOfFilesByType/PXD050610")
 c_types, _ = api("/files/getCountOfFilesByType/PXD074038")
-assert "RESULT" not in p_types and "SEARCH" in p_types, p_types
-assert "RESULT" in c_types, c_types
+assert "RESULT" not in p_types, p_types
+assert isinstance(p_types.get("SEARCH"), int) and p_types["SEARCH"] >= 1, p_types
+assert isinstance(c_types.get("RESULT"), int) and c_types["RESULT"] >= 1, c_types
+assert sum(p_types.values()) == int(text("/projects/PXD050610/files/count")), p_types
+assert sum(c_types.values()) == int(text("/projects/PXD074038/files/count")), c_types
+
+p_files, _ = api("/projects/PXD050610/files/all")
+c_files, _ = api("/projects/PXD074038/files/all")
+p_search = [f["fileName"] for f in p_files if f["fileCategory"]["value"] == "SEARCH"]
+c_result = [f["fileName"] for f in c_files if f["fileCategory"]["value"] == "RESULT"]
+assert len(p_search) == p_types["SEARCH"] and p_search, (p_search, p_types)
+assert len(c_result) == c_types["RESULT"] and c_result, (c_result, c_types)
+# The COMPLETE project's RESULT really is mzIdentML, and the PARTIAL project's
+# SEARCH really is not a PSI format. `RESULT` alone would not have said either.
+assert all(n.lower().endswith(".mzid") for n in c_result), c_result
+assert not any(n.lower().endswith((".mzid", ".mztab")) for n in p_search), p_search
 
 # --- 8. file locations are ftp:// and Aspera only; MD5s live elsewhere ---
 files, _ = api("/projects/PXD074038/files/all")
@@ -1353,21 +1684,56 @@ assert len(cols) == 3 and len(cols[1]) == 32, cols
 # --- 9. /files/all really is unpaginated, on a project of several thousand files ---
 # The absolute count is an OBSERVED value: PRIDE adds files to published projects
 # (check 10 below records one such addition), so pinning 8,741 would fail on a valid
-# response. What is invariant is that /files/all agrees with /files/count and is not
-# truncated at the paginated sibling's cap, so that is what is asserted; the count
-# itself is reported.
+# response. What is invariant is that /files/all is not truncated at the paginated
+# sibling's cap and really does enumerate the project, so that is what is asserted;
+# the count itself is reported.
+#
+# `len(/files/all) == /files/count` on its own is TWO READS OF ONE INDEX, and length
+# is all it looks at: an array of 8,741 copies of a single record satisfies it, and
+# so does a JSON object with 8,741 keys. Two sides agreeing is not a reference. So
+# the records are checked for distinctness, and the resulting name set is reconciled
+# against the project DIRECTORY on the file server — a different host and a different
+# system, which is the only inventory here that is not derived from the API's index.
+HOUSEKEEPING = {"submission.px", "README.txt", "checksum.txt"}
 big_files, _ = api("/projects/PXD055605/files/all")
+assert isinstance(big_files, list), type(big_files)
 big_declared = int(text("/projects/PXD055605/files/count"))
+big_names = {f["fileName"] for f in big_files}
 assert len(big_files) == big_declared, (len(big_files), big_declared)
+assert len(big_names) == len(big_files), \
+    f"/files/all returned {len(big_files)} records for only {len(big_names)} distinct names"
 assert len(big_files) > 100, f"/files/all truncated to the paginated cap: {len(big_files)}"
 assert len(api("/projects/PXD055605/files?pageSize=1000")[0]) == 100, "paginated sibling caps at 100"
+
+ftp_root = api("/projects/files-path/PXD055605")[0]["ftp"]
+with urllib.request.urlopen(
+        ftp_root.replace("ftp://ftp.pride.ebi.ac.uk/", "https://ftp.pride.ebi.ac.uk/") + "/",
+        timeout=300) as r:
+    page = r.read().decode(errors="replace")
+# Apache autoindex. Skip the sort links (?C=…) and the parent link (ends in /).
+on_disk = {html.unescape(m) for m in re.findall(r'href="([^"?/]+)"', page)} - HOUSEKEEPING
+assert len(on_disk) >= big_declared, (len(on_disk), big_declared)
+assert big_names <= on_disk, \
+    f"indexed but not in the project directory: {sorted(big_names - on_disk)[:5]}"
+# And the tail: page the PAGINATED sibling to the end of the DIRECTORY's extent, not
+# of /files/count's, and require those records to be inside what /files/all returned.
+# Truncation that caps /files/all and /files/count together still satisfies every
+# length test above — it is only visible against a size neither of them produced.
+tail = []
+for tail_page in range(-(-max(big_declared, len(on_disk)) // 100) - 1, -1, -1):
+    tail, _ = api(f"/projects/PXD055605/files?pageSize=100&page={tail_page}")
+    if tail:
+        break
+tail_names = {f["fileName"] for f in tail}
+assert tail_names, "the paginated sibling returned nothing on any page"
+assert tail_names <= big_names, \
+    f"/files/all is missing the tail of the project: {sorted(tail_names - big_names)[:5]}"
 
 # --- 10. THE FILE INDEX IS NOT THE DIRECTORY. PXD000001: 9 indexed, 12 on disk. ---
 # The absolute count is an observed value and PRIDE does add files to old projects:
 # this asserted `== 8` until 2026-12-10, when a community-annotated SDRF made it 9.
 # What is invariant is that the index agrees with /files/count and is SHORTER than
 # the manifest, so that is what is pinned here; the count is reported, not asserted.
-HOUSEKEEPING = {"submission.px", "README.txt", "checksum.txt"}
 one_files, _ = api("/projects/PXD000001/files/all")
 one_names = {f["fileName"] for f in one_files}
 one_manifest = {l.split("\t")[0] for l in text("/files/checksum/PXD000001").splitlines()[1:] if l.strip()}
@@ -1389,8 +1755,15 @@ md5s = {c[0]: c[1] for c in (l.split("\t") for l in
         text("/files/checksum/PXD000001").splitlines()[1:]) if len(c) >= 2}
 generated = sorted(one_names - set(md5s))
 assert len(generated) == 2 and all(g.startswith("PRIDE_Exp_Complete_Ac_22134.pride") for g in generated), generated
-assert md5s.get(generated[0]) is None and md5s.get(generated[0], "") == "", \
-    "absent MD5 must not be read as an empty expected value"
+# Both halves of the distinction have to be present IN THE DATA. `md5s.get(k) is None
+# and md5s.get(k, "") == ""` is true of any absent key in any dict, so asserting it
+# checks dict.get's signature and nothing about PRIDE — a check that cannot fail.
+# What can fail: these two files being absent from the manifest while a sibling in the
+# same listing carries a real 32-character digest from the same response.
+assert all(g not in md5s for g in generated), generated
+with_md5 = sorted(one_names & set(md5s))
+assert with_md5, "no indexed file has a published MD5 — the manifest is not covering this project"
+assert len(md5s[with_md5[0]]) == 32, (with_md5[0], md5s[with_md5[0]])
 
 # --- 12. the record's `checksum` is not always empty, and when set it is SHA-1 not MD5 ---
 legacy, _ = api("/projects/PRD000749")
@@ -1419,24 +1792,53 @@ assert aff_result and aff_result[0].endswith(".csv"), aff_result
 # exercised rather than failed. An empty band is a valid state of the archive,
 # not a broken skill, and asserting over it is how a check starts crying wolf.
 assert code(f"{V3}/projects/PXD999999999")[0] == 404, "a never-issued accession 404s"
-assert text("/status/PXD999999999", timeout=30).strip() == "NOT_FOUND", "never issued"
+NEVER = text("/status/PXD999999999", timeout=30).strip()
+assert NEVER == "NOT_FOUND", f"never issued: /status said {NEVER[:40]!r}"
+
+# An empty band is a valid state of the archive. A band NOBODY COULD READ is not an
+# empty band, and the difference is the whole value of this step: every accession has
+# to come back with one of /status's three documented words before "none embargoed"
+# is reportable. Injecting 404, 429, 500, 503 or an HTML body on every request used
+# to print exactly the same `NOT EXERCISED` line as a genuinely unembargoed band, so
+# a PRIDE outage read as a fact about PRIDE's submissions.
+PRIDE_STATUS = {"PUBLIC", "PRIVATE", "NOT_FOUND"}
+
+def status_of(acc, tries=2):
+    """One of PRIDE_STATUS, or None when PRIDE did not answer at all.
+
+    None is not a status and must not be handled like one. The retry is for the
+    transient timeout /status does occasionally throw on a first request; what it
+    must not do is let a sustained failure pass as an answer.
+    """
+    for _ in range(tries):
+        try:
+            s = text(f"/status/{acc}", timeout=30).strip()
+        except Exception:                 # HTTP error, timeout, reset
+            continue
+        if s in PRIDE_STATUS:
+            return s                      # an error page is not a quieter NOT_FOUND
+    return None
 
 newest = next(r["accession"] for r in api(
     "/search/projects?pageSize=20&sortFields=submissionDate&sortDirection=DESC")[0]
     if r["accession"].startswith("PXD"))
-held, scanned = None, 0
+held, scanned, unread = None, 0, []
 for n in range(int(newest[3:]) - 1, int(newest[3:]) - 61, -1):
     acc = f"PXD{n:06d}"
     scanned += 1
-    try:
-        if text(f"/status/{acc}", timeout=30).strip() == "PRIVATE":
-            held = acc
-            break
-    except urllib.error.HTTPError:
-        continue
+    state = status_of(acc)
+    if state is None:
+        unread.append(acc)
+    elif state == "PRIVATE":
+        held = acc
+        break
 if held:
     assert code(f"{V3}/projects/{held}")[0] == 404, "an embargoed project 404s like a bad accession"
-    assert text(f"/status/{held}", timeout=30).strip() == "PRIVATE", "/status is the discriminator"
+    assert status_of(held) == "PRIVATE", "/status is the discriminator"
+else:
+    assert not unread, (
+        f"/status did not answer for {len(unread)} of the {scanned} accessions scanned "
+        f"({unread[:5]}) — the band was not read, so it cannot be reported empty")
 # NOT_FOUND spans 'another repository holds it' and 'never issued': PXD082693 is a
 # public iProX dataset and reads the same as the nonexistent accession above.
 assert text("/status/PXD082693", timeout=30).strip() == "NOT_FOUND", "other-repo reads NOT_FOUND"
@@ -1459,7 +1861,7 @@ print("PRD000749     :", legacy["submissionType"], "| record checksum lengths:",
       "(SHA-1, not the TSV's 32-char MD5)")
 print("PAD000052     :", aff["submissionType"], "| RESULT", aff_result)
 print("embargoed     :", f"{held} -> /projects 404, /status PRIVATE" if held
-      else f"NOT EXERCISED - no PRIDE embargo among the {scanned} below {newest}")
+      else f"NOT EXERCISED - all {scanned} accessions below {newest} answered, none PRIVATE")
 print("never issued  : PXD999999999 -> /projects 404, /status NOT_FOUND")
 print("all shape assertions passed")
 ```
@@ -1480,7 +1882,12 @@ not that the archive grew:
   everything, **equal to `/files/count`** and well past the paginated cap. The
   equality is the invariant; PXD055605's absolute row count is an observed value and
   is reported rather than asserted, because PRIDE does add files to published
-  projects.
+  projects. That equality is **two reads of one index and checks only a length**, so
+  it is not left to carry the claim on its own: the records must be distinct files,
+  and every indexed name must appear in the project **directory on the file server**,
+  which is a different host and is not derived from the index at all. An array of
+  8,741 copies of one record, and a JSON object with 8,741 keys, both satisfied the
+  length equality — two sides agreeing is not a reference.
 - A **misspelled filter field is ignored, not rejected** — `organism==` returns the
   unfiltered total while `organisms==` narrows it. If those two ever agree, either
   the server started validating field names or the plural stopped working, and both
@@ -1496,7 +1903,12 @@ not that the archive grew:
   PARTIAL one has `SEARCH`. Both are processed identifications; the difference is the
   format and whether PRIDE can link it to the spectra. The absence of `RESULT` means
   *parse the submitter's own search output*, **not** *reanalyse from raw* — only a
-  project with neither category needs that.
+  project with neither category needs that. The assertion is on the **counts and the
+  filenames**, not on which keys exist: `{"SEARCH": 0}` satisfies `"SEARCH" in types`
+  and says the opposite, and `{"RESULT": 0}` does the same on the other side. The
+  category totals are reconciled against `/files/count`, and the format half is read
+  off the extensions — the COMPLETE project's `RESULT` really ends in `.mzid` and the
+  PARTIAL project's `SEARCH` really does not.
 - `publicFileLocations` offers exactly `{FTP Protocol, Aspera Protocol}` — **no
   HTTPS** — and the MD5 is a 32-character hex string in the second column of the
   checksum TSV.
@@ -1524,41 +1936,52 @@ not that the archive grew:
   `/projects/` and `PRIVATE` from `/status/` — asserted only *if the scan finds one*
   in the 60 accessions below the newest public submission. Whether any exists on a
   given day is a fact about the archive and not about the skill, so an empty band is
-  printed as `NOT EXERCISED` rather than failed. A public dataset held by
+  printed as `NOT EXERCISED` rather than failed. **`NOT EXERCISED` now requires that
+  the band was actually read**: every accession has to come back with one of
+  `/status`'s three words, and a scan where any of them did not answer fails with the
+  list instead. Injecting a 404, 429, 500, 503 or an HTML body on all 60 requests used
+  to print exactly the line a genuinely unembargoed band prints, which turned a PRIDE
+  outage into a statement about PRIDE's submissions. An empty band and an unread band
+  are not the same reading. A public dataset held by
   another repository, `PXD082693` at iProX, also reads `NOT_FOUND` — so `/status`
   separates *PRIDE-held* from *not PRIDE-held* and does not separate the two kinds of
   `NOT_FOUND`. Splitting those needs ProteomeCentral. If `/status` ever stops
   answering `PRIVATE`, the discriminator inside this API is gone and the resolver must
   say so rather than guess.
 
-Observed 2026-12-16 against API `info.version` **3.0** (OpenAPI 3.0.1) — these move
+Observed 2026-12-19 against API `info.version` **3.0** (OpenAPI 3.0.1) — these move
 as the archive grows, so treat a mismatch as drift to investigate rather than a
 failure:
 
-- `keyword=liver` → 2397 hits · `organisms==Homo sapiens (human)` → 1040 ·
-  submissionType facet `COMPLETE 409, PRIDE 15, PARTIAL 1973` (no `AFFINITY` in this
-  keyword's slice on this date; there was one in 2026-08)
+- `keyword=liver` → 2399 hits · `organisms==Homo sapiens (human)` → 1041 ·
+  submissionType facet `COMPLETE 409, PRIDE 15, PARTIAL 1975`. No `AFFINITY` in this
+  keyword's slice, and none anywhere: that tier has left the search index — see
+  *`AFFINITY` is no longer reachable from search* above
 - PXD050610 → `{"SEARCH": 1, "EXPERIMENTAL DESIGN": 1, "RAW": 25}`, 27 files,
   66.5 GB, `otherOmicsLinks ['geo:GSE263566']`
 - PXD074038 → `{"OTHER": 5, "SEARCH": 5, "EXPERIMENTAL DESIGN": 2, "RAW": 5,
   "PEAK": 5, "RESULT": 5}`, 27 files, ~688 MB
-- PXD000001 → index 9 · manifest 12 · not indexed
+- PAD000052 → 3 files; `RESULT` is 1 × `.csv` and `RAW` is 1 × `.parquet`, so this
+  `AFFINITY` project has no PSI format and no spectra
+- PXD000001 → index 9 · manifest 12 rows, 7 of which cover an indexed file while the
+  2 `generated/` derivatives have none · not indexed
   `['PRIDE_Exp_mzData_Ac_22134.xml.gz', 'PXD000001_mztab.txt', two 20141210 files]`
 - PXD050610, PXD074038 and PXD000001 each gained a community-annotated SDRF file since
   2026-08 (PXD074038's own `GSTM3_SDRF.sdrf.tsv` was already there), which is why several
   counts here are one higher than the 2026-08 run recorded
+- Protein index: P04637 4,556 · P00533 7,272 · P68871 9,634 · P02768 11,182 ·
+  Q9BYF1 1,387 — each equal to the record's own `n_datasets`, which is the
+  cross-check the reverse lookup now makes
+- Archive scale: 43,404 projects · 3,968,924 files · 5,879 organisms
 - The embargo check resolved `PXD088984`, the first hit in its scan below the newest
-  public accession `PXD088985`. 20 of the 24 accessions immediately below that one
-  were embargoed when this was measured, which is why the scan almost always finds
-  one on the first few tries — and why it is reported rather than asserted when it
-  does not. It will resolve a different accession on your run, and that is the check
-  working
-- Archive scale: 43,362 projects · 3,960,578 files · 5,874 organisms
-- The ±1 wobble described above **did** reproduce on this date, and within a single
-  hour: the unfiltered total read 2397 while the ignored-filter total read 2395 in one
-  run and 2397 in the next, against an archive that was being written to throughout.
-  That is exactly the drift the tolerance of 2 exists to absorb, and it is the reason
-  the two totals are compared with a tolerance rather than for equality
+  public accession `PXD088985`, when that scan was last measured on 2026-12-16. It
+  will resolve a different accession on your run, and that is the check working —
+  which is also why an empty band is reported rather than asserted, *provided every
+  accession in it answered*
+- `keyword=liver` read **2,399 and then 2,397** about twenty minutes apart on this
+  date. That is drift in the archive rather than the ±1 wobble described above, and
+  it has the same consequence: the two totals in check 3 are compared with a
+  tolerance of 2 and never for equality
 
 
 ## Sources
