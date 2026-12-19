@@ -13,7 +13,7 @@ datasets: [https://www.pombase.org/data/releases/pombase-2026-12-01/misc/gene_ID
 allowed-tools: Read, Write, Edit, Bash
 verified:
   date: 2026-12-19
-  against: PomBase monthly release pombase-2026-12-01 (eight files, sha256-pinned) and the live v2 JSON API from www.pombase.org / Python 3.14.6 standard library / macOS 27.2
+  against: PomBase monthly release pombase-2026-12-01 (eight files, sha256-pinned) and the live v2 JSON API from www.pombase.org / Python 3.14.6 standard library / macOS 27.2.1
   executed: 7
   unverified: 0
 ---
@@ -99,16 +99,21 @@ Bähler J, Mata J, Wood V. PomBase in 2026: expanding knowledge, modeling connec
 
 ## Releases are monthly, dated, and kept
 
-PomBase publishes a release on the first of each month into
-`https://www.pombase.org/data/releases/pombase-<date>/`, and the directory is written once.
-Listed on 2026-12-19: **60 monthly releases** from `pombase-2022-01-02` to
-`pombase-2026-12-01`, ten yearly archives `2012/` to `2021/`, and `latest/`.
-The oldest of those,
-`pombase-2022-01-02/pombase-2022-01-02.phaf.gz`, still answers 200 with
-`Last-Modified: Wed, 05 Jan 2022 04:11:20 GMT` — nearly five years on, that file has not been
-rewritten. That is what makes sha256 pins usable here, and why a result can name the release it
-came from. What is pruned, if anything, is older than the monthly scheme: the yearly
-directories were not checked.
+PomBase publishes a release at the start of each month into
+`https://www.pombase.org/data/releases/pombase-<date>/`. Listed on 2026-12-19: **60 monthly
+releases** from `pombase-2022-01-02` to `pombase-2026-12-01`, ten yearly archives `2012/` to
+`2021/`, and `latest/`. 56 of the 60 are dated the first of the month and four the second
+(`2022-01-02`, `2022-12-02`, `2023-08-02`, `2023-12-02`), so read the date off the directory
+name rather than assuming it.
+
+What a release does after it is published was checked by `Last-Modified`, which is the only
+evidence the server offers: `pombase-2022-01-02/pombase-2022-01-02.phaf.gz` still answers 200
+with `Last-Modified: Wed, 05 Jan 2022 04:11:20 GMT`, and `pombase-2026-11-01.phaf.gz` with
+`Sun, 01 Nov 2026 09:17:36 GMT`. Nearly five years on, nothing has rewritten the first of those
+files. Two observations are not a retention policy — PomBase publishes none, and a header can
+be wrong — so this skill does not rely on the directory being immutable: it checks the size and
+the sha256 of every file against the pins on every read, and says which release an answer came
+from. The yearly archives were not opened, so nothing here says what is pruned.
 
 To find the current release, list `data/releases/latest/`: the files inside are named with the
 release date (`pombase-2026-12-01.phaf.gz`), so one directory listing gives you both the latest
@@ -117,10 +122,12 @@ archives sort between the monthly directories.
 
 **The live JSON API is a different snapshot.** On 2026-12-19
 `https://www.pombase.org/api/v2/dataset/latest/data/metadata` reported
-`db_creation_datetime: 2026-12-18 19:54` and `date_version: 2026-12-19`: it is rebuilt daily and
-runs ahead of the monthly files. Counts from the API and counts from a release will not agree,
-and a difference between them is a date, not a bug. This skill answers from the release files and
-uses the API only for a live existence check.
+`db_creation_datetime: 2026-12-18 19:54` and `date_version: 2026-12-19` — a build from the
+previous evening, seventeen days past the release this skill reads. One metadata read says the
+two snapshots differ, not how often the API is rebuilt, and nothing here depends on a cadence.
+What matters is the difference: counts from the API and counts from a release will not agree, and
+a difference between them is a date, not a bug. This skill answers from the release files and
+uses the API only for a live existence check. Read `metadata` yourself if you need the build date.
 
 **Two API paths fail open, and a 200 from either proves nothing.** The retired `api/v1/...`
 answered **200 with the website's HTML** for all four gene paths tried — `SPBC11B10.09`,
@@ -138,30 +145,54 @@ A status check alone passes the first two. `api_gene()` therefore fixes the path
 `api/v2/dataset/latest/` — it takes no dataset argument, so neither wrong path is reachable
 through it — and requires `application/json` before it reads anything.
 
+**The URL that matters is the one the reply came from, and only one 404 means absence.** A
+redirect can land a 200 with a plausible body, or a 404, somewhere else entirely, so `api_gene()`
+compares `response.url` with the URL it asked for on the success path *and* on the error path —
+the same check the release downloader makes. And `Unknown`, which says this gene does not exist
+in fission yeast, is raised only for PomBase's own missing-gene reply: **HTTP 404, `text/plain`,
+and the body `no page for: <the id asked for>`**, measured on 2026-12-19 for `SPAC1805.17c`,
+`SPBC11B10.9` and `spbc11b10.09`. An HTML 404 page, a 404 from another host, a 404 naming a
+different gene and a 503 are all `PombaseError`: a service that is down must not be able to
+say that a gene does not exist.
+
 ## The data model
 
 **Two identifier systems, and the systematic one is case-sensitive.** Every gene has a
-systematic id — `SPBC11B10.09` — and most have a short standard name — `cdc2`. In
+systematic id — `SPBC11B10.09` — and a minority have a short standard name — `cdc2`. In
 `misc/gene_IDs_names.tsv` on 2026-12-01 there are 12,689 genes, 4,542 of them with a standard
-name and 8,147 without, plus 2,670 synonyms of which 613 are retired systematic ids. The API is
-case-sensitive on the systematic id: `SPBC11B10.09` answers 200, `spbc11b10.09` and
-`Spbc11b10.09` both answer 404, and `SPBC11B10.9` — the leading zero dropped — is a 404 as well,
-not a near miss.
+name and 8,147 without, plus 2,670 synonym entries — 2,587 distinct spellings — of which 613
+entries are systematic ids, 599 distinct. The API is case-sensitive on the systematic id:
+`SPBC11B10.09` answers 200, `spbc11b10.09` and `Spbc11b10.09` both answer 404, and
+`SPBC11B10.9` — the leading zero dropped — is a 404 as well, not a near miss.
 
-Resolving a name is not a lookup, because the vocabularies overlap:
+Resolving a name is not a lookup, because the vocabularies overlap. `resolve()` tries an exact
+systematic id, then an exact standard name, then an exact synonym, and only then one
+case-insensitive pass; the counts below are what that order does, measured by running it over
+every spelling in the file rather than by counting index entries:
 
 - **133 current standard names are also some other gene's synonym.** `abc1` is the standard name
   of `SPAC9E9.12c` and a synonym of `SPBC2D10.18`. One index over both columns makes 197
   spellings look ambiguous; trying the standard names first and the synonyms only after settles
-  133 of them, and no standard name reaches two genes.
+  133 of them, and no standard name reaches two genes. None of the 133 is shadowed by its own
+  gene's synonym — the synonym always belongs to a different gene.
 - **The other 64 reach more than one gene for real**, 8 of them retired systematic ids.
   `SPAC1834.12` reaches both `SPAC17D4.01` and `SPAC1834.13`. Those raise `Ambiguous` and name
-  both genes rather than returning one.
+  both genes rather than returning one. None of the 64 is a current systematic id, so the first
+  step never settles one of them quietly.
+- **A spelling can be both a current id and another gene's synonym**, twice here:
+  `SPNCRNA.2001` is a gene and `SPNCRNA.1710`'s synonym, and `SPNCRNA.814` is a gene and
+  `SPSNORNA.50`'s synonym. The current gene wins, and `matched` reads `systematic_id`.
 - **Case matters for names too, in exactly one place.** Folding case merges one pair and splits
   nothing: `exo5` is the standard name of `SPBC685.02` while `Exo5` is a synonym of
   `SPAC13F5.06c` (sec10). Matched exactly, each reaches its own gene; `EXO5` matches neither
   exactly and raises `Ambiguous`. That is the only spelling in the file where case decides, and
   it is why the case-insensitive pass runs last and reports itself in `matched`.
+- **The case rule differs between current and retired systematic ids**, because a retired id is
+  carried as a synonym and the folded pass covers synonyms. `spbc11b10.09` is `Unknown` — a
+  current id spelled wrongly stays wrong — but `spac1610.05` reaches `SPAC1002.01` and reports
+  `case_insensitive_synonym` with the real spelling `SPAC1610.05`. Of the 599 id-shaped synonyms,
+  591 resolve that way lower-cased and 8 raise `Ambiguous`. Read `matched`: it is the difference
+  between a current identifier and a case-folded retired one.
 
 **A phenotype belongs to an allele, under a condition.** PomBase's phenotype file is the PHAF, a
 20-column table whose header names the columns. One row is one FYPO term observed in one allele,
@@ -177,8 +208,11 @@ and the columns that qualify it are what a flattened export loses:
 | `Evidence` | the assay, from a 33-value vocabulary (`cell growth assay evidence` on 109,467 of 183,176 rows) |
 | `Genotype description` | the genetic background, where one was recorded |
 
-The top-level `pombase-2026-12-01.phaf.gz` is **single-locus haploid** annotations only: it is
-byte-identical to `misc/single_locus_haploid_phenotype_annotations_taxon_4896.phaf`. Diploid and
+The top-level `pombase-2026-12-01.phaf.gz` is **single-locus haploid** annotations only:
+decompressed it is 35,133,389 bytes, and those bytes are identical to the uncompressed
+`misc/single_locus_haploid_phenotype_annotations_taxon_4896.phaf`, which is the same length and
+the same sha256 (`b330dba18f2288ba…`, both measured 2026-12-19). The gzip is 2,505,641 bytes, so
+the two files are not byte-identical as they sit on the server — their contents are. Diploid and
 multi-locus phenotypes sit in separate files, named under *Not covered*. So an empty result from
 this skill means "no single-locus haploid phenotype", which is a narrower statement than "no
 phenotype", and the skill says which one it is making.
@@ -190,12 +224,15 @@ Three things in those columns will mislead code written against their names:
   2026-12-19) says: "Penetrance describes the proportion of a population that shows a cell-level
   phenotype. Use decimals, percents, or 'high' (above 80%), 'medium' (20-80%), or 'low' (less
   than 20%)." The same page says `Severity` was formerly called expressivity and takes `high`
-  (strong), `medium` or `low` (weak). What arrives in the file is wider than that: of 289
-  distinct `Penetrance` spellings, 205 are plain numbers and the rest are those words, plus
-  `complete`, plus percentages that are not values — `>30`, `60-70`, `~10`, `<98.2`. `float()`
-  raises on 84 of the 289 and, worse, a regex that strips the prefix turns `>30` into 30.
-  `quantity()` returns a `kind` and leaves `percent` as `None` for every form that is not an
-  exact number, so a mean over a column never silently mixes a band with a measurement.
+  (strong), `medium` or `low` (weak). What arrives in the file is wider than that: of the 288
+  distinct non-empty `Penetrance` spellings, 205 are plain numbers, 4 are words (`high`,
+  `medium`, `low`, `complete`) and 79 are percentages that are not values — `>30`, `60-70`,
+  `~10`, `<98.2`, `~90-95`. `float()` raises on all 83 of the non-numbers and, worse, a regex
+  that strips the prefix turns `>30` into 30. `quantity()` returns a `kind` and leaves `percent`
+  as `None` for every form that is not an exact number, so a mean over a column never silently
+  mixes a band with a measurement. It is narrower than the upload guidance rather than wider: a
+  bare `~` and a trailing `%` both raise, because neither occurs in this release and reading a
+  number out of a spelling PomBase has not used would be a guess.
   `Penetrance` is recorded on 9,946 of the 183,176 rows and `Severity` on 16,214, two of which
   carry two comma-joined values in opposite orders (`variable severity,high` and
   `high,variable severity`).
@@ -214,17 +251,33 @@ unique across all 16,815 alleles, and it reaches one for all but **4** of the 15
 their place in the result with `allele_id: None` and a stated reason, because dropping them
 would silently shrink four genes' phenotype lists.
 
-**GO comes in two files that do not agree.** The advertised `pombase-2026-12-01.gaf.gz` is
-PomBase-style: no header lines, 45,647 rows, and the qualifier column empty on 44,920 of them.
-`misc/go_style_gaf.tsv` is GAF 2.2: five `!` header lines, 47,411 rows, and a relation on every
-row — `enables` 17,111, `is_active_in` 14,479, `involved_in` 11,619, `part_of` 3,485,
-`contributes_to` 494, and 223 rows prefixed `NOT|`. The 1,764-row difference is exactly the `ND`
-annotations: 1,764 of them in the GAF 2.2 file, none in the other, nothing in the other that is
-not in this one, and 93 genes that appear only here. This skill reads the GAF 2.2 file, because
-`enables` and `is_active_in` are different claims and because **a `NOT|` qualifier inverts the
-annotation**: read the aspect and drop the qualifier and 223 rows say the opposite of what
-PomBase curated. `go_annotations()` returns `relation` with the prefix stripped and `negated` as
-a separate flag, and it checks each term's GO namespace against the row's aspect column.
+A name is a weaker key than an id, so the join also checks that the rows it is about to merge
+describe the same mutation. Every PHAF row's `Allele type` and `Allele description` must match
+the catalog record the id came from, and rows whose allele is not in the catalog must agree with
+each other. The rule is exact equality because exact equality is what this release shows: on
+2026-12-19 not one of the 183,139 joinable rows differed from the catalog's description by so
+much as a space, and not one of the 15,333 `(gene, allele name)` pairs carried two descriptions
+or two types. Two rows naming `cdc2-33` with `A177T` and `G146D` are two mutations; without the
+check they would land in one group under one allele id.
+
+**GO comes in two files that do not agree.** `misc/go_style_gaf.tsv`, the file this skill reads,
+is GAF 2.2: five `!` header lines, 47,411 rows, and a relation on every row — `enables` 17,111,
+`is_active_in` 14,479, `involved_in` 11,619, `part_of` 3,485 and `contributes_to` 494, which is
+47,188, plus 223 rows that prefix one of those relations with `NOT|`.
+
+The advertised `pombase-2026-12-01.gaf.gz` is PomBase-style: no header lines, 45,647 rows, and
+the qualifier column empty on 44,920 of them. The two were compared on 2026-12-19 by downloading
+the advertised file and matching rows on gene, GO id, reference, evidence code, aspect and
+assigner: the 1,764-row difference is exactly the `ND` annotations — 1,764 of them in the GAF 2.2
+file, none in the other, nothing in the other that is not in this one, and 93 genes that appear
+only here. The `Try it` block does not re-check that comparison, because the skill does not
+download the advertised file; re-run it yourself if you need it.
+
+This skill reads the GAF 2.2 file, because `enables` and `is_active_in` are different claims and
+because **a `NOT|` qualifier inverts the annotation**: read the aspect and drop the qualifier and
+223 rows say the opposite of what PomBase curated. `go_annotations()` returns `relation` with the
+prefix stripped and `negated` as a separate flag, and it checks each term's GO namespace against
+the row's aspect column.
 
 **Orthology has three answers, not two.** `pombase-2026-12-01.human-orthologs.txt.gz` has 5,113
 rows. 1,482 of them read `NONE`, which means PomBase looked for a human ortholog and found none
@@ -232,11 +285,11 @@ rows. 1,482 of them read `NONE`, which means PomBase looked for a human ortholog
 which is a different thing: 7,524 of them carry an ncRNA, tRNA or rRNA identifier prefix and no
 listed gene does, so the file is about protein-coding genes and the other 52 absences are
 unexplained. `human_orthologs()` raises `NotAssessed` for all of them rather than returning an
-empty list that would read like a curated NONE. Among
-the rest, `|` separates alternative orthologs (1,066 rows, `CDK1|CDK2|CDK3` for cdc2) and `+`
-joins human genes that match different regions of one pombe gene (9 rows,
-`CIAO1(C)+NUBP2(N)`). The pombe side carries a terminus marker too, on six rows:
-`SPBC405.01(N)` and `SPCC569.08c(C)` are both orthologs of GART, one per end.
+empty list that would read like a curated NONE. Among the rest, `|` separates alternative
+orthologs (1,066 rows, `CDK1|CDK2|CDK3` for cdc2) and `+` joins human genes that match different
+regions of one pombe gene (9 rows, `CIAO1(C)+NUBP2(N)`). The pombe side carries a terminus
+marker too, on six rows: `SPBC405.01(N)` and `SPCC569.08c(C)` are both orthologs of GART, one
+per end.
 
 ## Set up the helper
 
@@ -253,20 +306,27 @@ they are what keeps the column order fixed. The helper reads each file once and 
 and sha256 of those bytes before parsing them. It then checks that the text is LF-only and
 newline-terminated, that the header line is byte-for-byte the pinned one, that every row has the
 documented number of fields, and that the systematic-id column holds a systematic id. A
-`PombaseError` never means "no data".
+`PombaseError` never means "no data" — and a local-filesystem failure is one too, rather than an
+`OSError` a caller would have to tell apart from an empty answer.
+
+Every record the helper hands out is read-only. `tables()` is built once and every other door
+reads it, so a record the caller holds would otherwise be the cache's own dict: editing the
+`allele_id` or `gene` of a record `alleles()` returned would change what the next `phenotypes()`
+call answers about a different question. `gene()` returns a fresh copy, `alleles()` returns
+read-only records, and the four tables themselves refuse insertion and deletion.
 
 ```bash
 cat > pombase.py <<'PYEOF'
 """PomBase monthly release 2026-12-01: pinned files, verified, parsed, joined on systematic ids."""
-import gzip, hashlib, http.client, json, os, re, tempfile, urllib.error, urllib.request
+import gzip, hashlib, http.client, json, os, re, tempfile, types, urllib.error, urllib.request
 
 RELEASE = "2026-12-01"
 BASE = "https://www.pombase.org/data/releases/pombase-2026-12-01/"
 UA = {"User-Agent": "heurekaskills-pombase/1.0"}
 # name: (path under the release, bytes, sha256, fields per row, exact header line, systematic-id
-# column) -- measured 2026-12-19. A monthly release directory is written once and never
-# rewritten: pombase-2022-01-02 still serves its files with their January 2022 Last-Modified,
-# so these pins stay valid. None for the header means the file has none.
+# column) -- measured 2026-12-19. PomBase publishes no checksums, so these pins are checked on
+# every read rather than assumed to hold: see fetch() and text(). None for the header means the
+# file has none.
 FILES = {
     "names": ("misc/gene_IDs_names.tsv", 223808,
               "9844b36b6fc02638841b16a769625a5cbd75478828e87ab028a108f13dcc05ea", 3,
@@ -301,13 +361,14 @@ ALLELE_ID = re.compile(r"SP[A-Z0-9.]+[a-z]?:allele-[0-9]+")
 # SPBC405.01(N), SPCC569.08c(C) and so on, where one human gene matches two pombe genes.
 TERMINUS_ID = re.compile(SYSID.pattern + r"(?:\([NC]\))?")
 ID_RE = {"orthologs": TERMINUS_ID}
-FYPO, GO_ID = (re.compile(p + r":[0-9]{7}") for p in ("FYPO", "GO"))
 PMID = re.compile(r"PMID:[0-9]+")
 EVIDENCE = re.compile(r"[A-Z]{2,3}")
 ASPECT = {"C": "cellular_component", "P": "biological_process", "F": "molecular_function"}
 # PHAF Penetrance and Severity are free text. These are the only words in either column in the
 # 2026-12-01 file; every other Penetrance cell is a percentage, exact or not.
 QUALITATIVE = ("high", "medium", "low", "complete", "variable severity")
+# The whole body PomBase's API sends for a gene path it has no gene for, before the id.
+MISSING_GENE = "no page for: "
 DEST = "pombase_2026-12-01"
 
 
@@ -339,6 +400,14 @@ def _digest(f):
     return n, sha.hexdigest()
 
 
+def _arrived_at(url, got):
+    """Refuse a reply that arrived somewhere other than where it was sent. Called on the success
+    path AND the error path of every request: a redirect can carry a plausible 200 from another
+    host, and a 404 from another host is not this host saying the thing does not exist."""
+    if got != url:
+        raise PombaseError(f"{url}: the reply arrived from {got!r}, not the URL requested")
+
+
 def _sidecar(path, url, n, sha):
     want = {"url": url, "release": RELEASE, "bytes": n, "sha256": sha}
     try:
@@ -354,7 +423,16 @@ def _sidecar(path, url, n, sha):
 
 
 def fetch(name, dest=DEST):
-    """The local path of a pinned file, downloaded and verified if it is not already here."""
+    """The local path of a pinned file, downloaded and verified if it is not already here. A
+    local-filesystem failure comes back as a PombaseError too: an OSError reaching the caller
+    would be one more thing they have to tell apart from 'no data'."""
+    try:
+        return _fetch(name, dest)
+    except OSError as e:
+        raise PombaseError(f"{FILES[name][0]}: {e}") from e
+
+
+def _fetch(name, dest):
     rel, size, sha = FILES[name][:3]
     url, path = BASE + rel, os.path.join(dest, rel.replace("/", "__"))
     os.makedirs(dest, exist_ok=True)
@@ -373,8 +451,7 @@ def fetch(name, dest=DEST):
                     if r.status != 200 or length != str(size):   # a 206 or 304 is not the file
                         raise PombaseError(
                             f"{url}: HTTP {r.status}, Content-Length {length}, pinned {size}")
-                    if r.url != url:                # check where we ARRIVED, not what we sent
-                        raise PombaseError(f"{url}: redirected to {r.url}")
+                    _arrived_at(url, r.url)         # check where we ARRIVED, not what we sent
                     got = 0
                     while got <= size:
                         block = r.read(min(1 << 20, size + 1 - got))
@@ -398,8 +475,11 @@ def fetch(name, dest=DEST):
 def text(name, dest=DEST):
     """The verified text of a pinned file. The bytes checked are the bytes decoded."""
     rel, size, sha = FILES[name][:3]
-    with open(fetch(name, dest), "rb") as f:
-        data = f.read()
+    try:
+        with open(fetch(name, dest), "rb") as f:
+            data = f.read()
+    except OSError as e:                            # a local read failure is not 'no data' either
+        raise PombaseError(f"{rel}: {e}") from e
     if (len(data), hashlib.sha256(data).hexdigest()) != (size, sha):
         raise PombaseError(f"{rel}: the cached file changed after it was verified")
     if rel.endswith(".gz"):
@@ -482,8 +562,17 @@ def _term(terms, termid, source):
 _cache = {}
 
 
+def _record(**fields):
+    """One cache record, handed out read-only. tables() is built once and every door reads it, so
+    a record a caller received must not be the cache's own dict: editing an allele's id or gene
+    would otherwise change what the NEXT phenotype join or allele listing answers. Every value in
+    a record is itself immutable -- a string, None, or a tuple."""
+    return types.MappingProxyType(fields)
+
+
 def tables(dest=DEST):
-    """Genes, the name index and alleles, built once from the pinned files."""
+    """Genes, the name index and alleles, built once from the pinned files and handed out
+    read-only, records and indexes alike."""
     if dest in _cache:
         return _cache[dest]
     genes, index = {}, {}
@@ -494,8 +583,8 @@ def tables(dest=DEST):
         for s in syns:
             if s != s.strip():
                 raise PombaseError(f"names: {sysid} has the padded synonym {s!r}")
-        genes[sysid] = {"systematic_id": sysid, "name": gene_name if gene_name != "" else None,
-                        "synonyms": syns}
+        genes[sysid] = _record(systematic_id=sysid,
+                               name=gene_name if gene_name != "" else None, synonyms=syns)
         keys = ([(gene_name, "standard_name")] if gene_name != "" else [])
         for key, kind in keys + [(s, "synonym") for s in syns]:
             index.setdefault((key, kind), set()).add(sysid)
@@ -507,11 +596,13 @@ def tables(dest=DEST):
             raise PombaseError(f"alleles: {aid} or ({g}, {aname}) appears twice")
         if aname == "" or atype == "":
             raise PombaseError(f"alleles: {aid} has no name or no type")
-        alleles[aid] = by_gene[(g, aname)] = {
-            "allele_id": aid, "gene": g, "allele_name": aname, "allele_type": atype,
-            "allele_description": adesc,
-            "references": tuple(r for r in refs.split(",") if r != "")}
-    _cache[dest] = (genes, index, alleles, by_gene)
+        alleles[aid] = by_gene[(g, aname)] = _record(
+            allele_id=aid, gene=g, allele_name=aname, allele_type=atype,
+            allele_description=adesc,
+            references=tuple(r for r in refs.split(",") if r != ""))
+    index = {k: frozenset(v) for k, v in index.items()}   # a caller cannot add a gene to a name
+    _cache[dest] = tuple(types.MappingProxyType(m)        # nor a name, allele or gene to a table
+                         for m in (genes, index, alleles, by_gene))
     return _cache[dest]
 
 
@@ -559,8 +650,11 @@ def alleles(query, dest=DEST):
 
 def quantity(value):
     """What a PHAF Penetrance or Severity cell holds: nothing, one or more qualitative values,
-    an exact percentage, or an inexact one. It never turns a cell that is not a number into
-    one -- `>30`, `60-70` and `~10` are 84 of the 289 spellings in this release."""
+    an exact percentage, or an inexact one. It never turns a cell that is not a number into one.
+    Of the 288 non-empty Penetrance spellings in this release, 205 are plain numbers, 79 are
+    inexact percentages like `>30`, `60-70` and `~10`, and 4 are words. The accepted forms are
+    those 288 and nothing wider: a bare `~` and a trailing `%` both raise, because neither
+    occurs here and reading a number out of a spelling PomBase has not used would be a guess."""
     if value == "":
         return {"raw": value, "kind": "not recorded", "percent": None, "words": ()}
     words = tuple(v for v in value.split(",") if v != "")
@@ -579,25 +673,39 @@ def phenotypes(query, dest=DEST):
     g = gene(query, dest)["systematic_id"]
     by_gene = tables(dest)[3]
     fypo, fyeco = obo("fypo", dest), obo("fyeco", dest)
-    out = []
+    out, unresolved = [], {}
     for r in rows("phaf", dest):
         if r[1] != g:
             continue
-        if (r[0] != "PomBase" or not FYPO.fullmatch(r[2]) or not PMID.fullmatch(r[17])
+        if (r[0] != "PomBase" or not PMID.fullmatch(r[17])
                 or r[18] != "4896" or r[9] == "" or r[11] == "" or r[12] == ""):
-            raise PombaseError(f"phaf: malformed row for {r[1]}: {r[0]!r} {r[2]!r} {r[9]!r} "
+            raise PombaseError(f"phaf: malformed row for {r[1]}: {r[0]!r} {r[9]!r} "
                                f"{r[11]!r} {r[12]!r} {r[17]!r} {r[18]!r}")
+        # The FYPO column and the condition column carry no separate shape check, because the
+        # term lookup is already stricter than one: every key in fypo.obo is an FYPO id and
+        # every key in fyeco.obo is an FYECO id (8,562 and 448, checked), so anything that is
+        # not one -- a GO id, a swapped column, free text -- is not a key either and _term
+        # refuses it by name. A shape check here could never fire on a file with these pins.
         fypo_name = _term(fypo, r[2], FILES["fypo"][0])
-        # Every condition must be a term in PomBase's own condition ontology. There is no
-        # separate shape check: removing one changed nothing, because a string that is not an
-        # FYECO id is not a key in fyeco.obo either, and a wrong-ontology id in this column --
-        # a swapped column, say -- is refused for the same reason.
         conditions = tuple(c for c in r[13].split(",") if c != "")
         condition_names = tuple(_term(fyeco, c, FILES["fyeco"][0]) for c in conditions)
+        # The join key is (gene, allele name), so two rows that disagree about WHICH MUTATION
+        # that allele is would be merged into one allele with one id. The allele type and the
+        # allele description both have to agree -- with all-allele-details.tsv where the id came
+        # from, and, where no id could be found, with the other rows sharing the name. Exact
+        # equality is the rule because it holds exactly in this release: on 2026-12-19 none of
+        # the 183,139 joinable rows differs from the catalog's description by so much as a
+        # space, and none of the 15,333 (gene, allele name) pairs carries two descriptions or
+        # two types.
         rec = by_gene.get((g, r[9]))
-        if rec is not None and rec["allele_type"] != r[11]:
-            raise PombaseError(f"phaf: {rec['allele_id']} is a {rec['allele_type']} in "
-                               f"{FILES['alleles'][0]} and a {r[11]} here")
+        want = ((rec["allele_type"], rec["allele_description"]) if rec is not None
+                else unresolved.setdefault(r[9], (r[11], r[3])))
+        if want != (r[11], r[3]):
+            where = (FILES["alleles"][0] if rec is not None
+                     else f"another PHAF row for ({g}, {r[9]})")
+            raise PombaseError(
+                f"phaf: allele {r[9]} of {g} is a {r[11]} described as {r[3]!r} here and a "
+                f"{want[0]} described as {want[1]!r} in {where}")
         out.append({
             "gene": g, "gene_symbol": r[8],
             "allele_id": rec["allele_id"] if rec is not None else None,
@@ -640,10 +748,12 @@ def go_annotations(query, dest=DEST):
             continue
         negated = r[3].startswith("NOT|")
         relation = r[3][4:] if negated else r[3]
-        if (r[0] != "PomBase" or not GO_ID.fullmatch(r[4]) or not EVIDENCE.fullmatch(r[6])
+        if (r[0] != "PomBase" or not EVIDENCE.fullmatch(r[6])
                 or r[8] not in ASPECT or r[12] != "taxon:4896" or relation == "" or r[14] == ""):
-            raise PombaseError(f"gaf: malformed row for {g}: {r[3]!r} {r[4]!r} {r[6]!r} "
+            raise PombaseError(f"gaf: malformed row for {g}: {r[3]!r} {r[6]!r} "
                                f"{r[8]!r} {r[12]!r} {r[14]!r}")
+        # The GO id column carries no shape check either, for the same reason: all 48,453 keys
+        # in go-basic.obo are GO ids, so anything else in this column is not a key.
         go_name = _term(terms, r[4], FILES["go"][0])
         if terms[r[4]][1] != ASPECT[r[8]]:
             raise PombaseError(f"gaf: {r[4]} is in {terms[r[4]][1]}, annotated in aspect {r[8]}")
@@ -688,20 +798,33 @@ def api_gene(systematic_id):
     never mix counts from the two. Two neighbouring paths answer 200 with the website's HTML
     for anything, including a gene that does not exist: the retired /api/v1/..., and /api/v2/
     under any dataset but `latest`. Neither is reachable from here -- the path is fixed -- and
-    an application/json body is still required before anything is read."""
+    an application/json body is still required before anything is read.
+
+    Only PomBase's own missing-gene reply becomes Unknown. Any other 404 -- a service failure,
+    a captive portal, a path that moved -- is a PombaseError, because 'this gene does not exist'
+    is a claim about fission yeast and a generic 404 does not support it."""
     if not SYSID.fullmatch(systematic_id):
         raise ValueError(f"not a systematic id: {systematic_id!r}")
     url = f"https://www.pombase.org/api/v2/dataset/latest/data/gene/{systematic_id}"
     try:
         with urllib.request.urlopen(urllib.request.Request(url, headers=UA), timeout=120) as r:
+            _arrived_at(url, r.url)                 # where we ARRIVED, not what we sent
             ctype = r.headers.get_content_type()
             if r.status != 200 or ctype != "application/json":
                 raise PombaseError(f"{url}: HTTP {r.status}, Content-Type {ctype!r}")
             body = r.read()
     except urllib.error.HTTPError as e:
-        if e.code == 404:
-            raise Unknown(f"{systematic_id}: the API serves no gene page (HTTP 404)") from e
-        raise PombaseError(f"{url}: HTTP {e.code}") from e
+        _arrived_at(url, e.url)                     # an error is a reply, and it has a URL too
+        ctype = e.headers.get_content_type() if e.headers is not None else None
+        err = e.read()                              # HTTPError always has a readable body
+        # PomBase's own answer for a gene path it has no gene for, measured 2026-12-19:
+        # 404, text/plain, body `no page for: <the id asked for>` and nothing else.
+        if (e.code, ctype, err) == (404, "text/plain",
+                                    f"{MISSING_GENE}{systematic_id}".encode()):
+            raise Unknown(f"{systematic_id}: PomBase answers "
+                          f"'{MISSING_GENE}{systematic_id}' (HTTP 404)") from e
+        raise PombaseError(f"{url}: HTTP {e.code}, Content-Type {ctype!r}, body {err[:120]!r} "
+                           f"-- not PomBase's missing-gene reply") from e
     except (urllib.error.URLError, http.client.HTTPException, OSError) as e:
         raise PombaseError(f"{url}: {e}") from e
     try:
@@ -721,7 +844,7 @@ PYEOF
 ## Get the files
 
 The eight files total 52,619,989 bytes — 50 MiB, most of it `go-basic.obo`. On 2026-12-19 they
-downloaded in 136 seconds.
+downloaded and verified in 147 seconds.
 
 ```python
 import json
@@ -870,14 +993,17 @@ print("relations:", dict(Counter(r["relation"] for r in go)))
 print("assigned_by:", dict(Counter(r["assigned_by"] for r in go)))
 for r in go:
     if r["negated"]:
-        print(f"NOT {r['relation']} {r['go_id']} {r['go_name']} ({r['evidence']}, {r['reference']})")
+        print(f"NOT {r['relation']} {r['go_id']} {r['go_name']}"
+              f" ({r['evidence']}, {r['reference']}, assigned by {r['assigned_by']})")
 
-tfb5 = p.go_annotations("tfb5")
-print(f"\ntfb5 has {len(tfb5)} GO rows and no phenotype row in the PHAF:")
+# Read the phenotypes BEFORE saying anything about them: an absence you have not established is
+# not an absence, and the read can fail.
+tfb5, tfb5_ph, tfb5_al = p.go_annotations("tfb5"), p.phenotypes("tfb5"), p.alleles("tfb5")
+print(f"\ntfb5 has {len(tfb5)} GO rows and {len(tfb5_ph)} phenotype rows in the PHAF:")
 for r in tfb5:
     print(f"   {r['go_id']}  {r['aspect']}  {r['relation']:12} {r['go_name'][:40]:40}"
           f"  {r['evidence']:4} {r['assigned_by']}")
-print("phenotypes:", p.phenotypes("tfb5"), "| alleles:", p.alleles("tfb5"))
+print("phenotypes:", tfb5_ph, "| alleles:", tfb5_al)
 ```
 
 Output, 2026-12-19:
@@ -887,9 +1013,9 @@ Output, 2026-12-19:
 evidence: {'EXP': 279, 'IDA': 53, 'IMP': 38, 'IPI': 10, 'IGI': 4}
 relations: {'is_active_in': 36, 'part_of': 2, 'involved_in': 49, 'enables': 297}
 assigned_by: {'PomBase': 384}
-NOT involved_in GO:0051292 nuclear pore complex assembly (EXP, PMID:35354597)
+NOT involved_in GO:0051292 nuclear pore complex assembly (EXP, PMID:35354597, assigned by PomBase)
 
-tfb5 has 7 GO rows and no phenotype row in the PHAF:
+tfb5 has 7 GO rows and 0 phenotype rows in the PHAF:
    GO:0005829  C  is_active_in cytosol                                   HDA  PomBase
    GO:0005634  C  is_active_in nucleus                                   HDA  PomBase
    GO:0000439  C  part_of      transcription factor TFIIH core complex   IBA  GO_Central
@@ -905,13 +1031,18 @@ row — cdc2 is annotated as **not** involved in nuclear pore complex assembly. 
 distinguishes `enables` from `is_active_in` and `part_of`, which the advertised PomBase-style
 GAF cannot. `assigned_by` says whose annotation it is: tfb5's three `IBA` rows come from
 GO_Central's phylogenetic inference, not from fission yeast experiments, and they carry the Gene
-Ontology Consortium's licence rather than PomBase's.
+Ontology Consortium's licence rather than PomBase's. Print `assigned_by` on every row you show,
+the negated ones included — it is the licence basis for the 9,068 rows PomBase did not curate,
+and a row shown without it cannot be credited.
 
 tfb5 is also a worked example of a real negative. It is a gene, it has GO annotations, and it
 has no phenotype annotation and no allele on record. `phenotypes()` returns `[]` and `alleles()`
 returns `[]`; an unknown gene raises `Unknown` and a failed download raises `PombaseError`. The
-three cases never look alike. Of the 12,689 genes in this release, 7,481 have no single-locus
-haploid phenotype row, so an empty list is the common answer rather than a suspicious one.
+three cases never look alike — which is why the example above reads the phenotypes before it
+prints how many there are. An absence printed ahead of the read is a claim no read has backed:
+if the PHAF fails, the line is already on the screen. Of the 12,689 genes in this release, 7,481
+have no single-locus haploid phenotype row, so an empty list is the common answer rather than a
+suspicious one.
 
 ## Human orthologs, and the live API
 
@@ -934,9 +1065,13 @@ for q in ["cdc2", "tfb5", "SPAC1002.01", "SPBC405.01", "SPAC13D1.01c"]:
 
 d = p.api_gene("SPBC11B10.09")
 mine = [k for k, v in d["alleles_by_uniquename"].items() if v["gene_uniquename"] == "SPBC11B10.09"]
+# An entry's id and the gene it declares are two claims. Check they agree rather than trusting
+# either alone: an id prefixed with another gene would be a foreign allele claiming to be cdc2's.
+foreign = [k for k in mine if not k.startswith("SPBC11B10.09:allele-")]
 print(f"\napi: {d['uniquename']} {d['name']} — {d['product']}")
 print(f"api: deletion_viability={d['deletion_viability']},"
-      f" {len(mine)} cdc2 alleles of {len(d['alleles_by_uniquename'])} in the payload")
+      f" {len(mine)} cdc2 alleles of {len(d['alleles_by_uniquename'])} in the payload,"
+      f" {len(foreign)} of them carrying another gene's id")
 try:
     p.api_gene("SPAC1805.17c")
 except p.Unknown as e:
@@ -953,8 +1088,8 @@ SPBC405.01     -> GART (pombe N terminus)
 SPAC13D1.01c   -> NotAssessed: SPAC13D1.01c is not listed in pombase-2026-12-01.human-orthologs.txt.gz
 
 api: SPBC11B10.09 cdc2 — cyclin-dependent protein kinase Cdk1/Cdc2
-api: deletion_viability=inviable, 83 cdc2 alleles of 265 in the payload
-api: SPAC1805.17c: the API serves no gene page (HTTP 404)
+api: deletion_viability=inviable, 83 cdc2 alleles of 265 in the payload, 0 of them carrying another gene's id
+api: SPAC1805.17c: PomBase answers 'no page for: SPAC1805.17c' (HTTP 404)
 ```
 
 The reverse direction is a scan of the same file: GART reaches `SPBC405.01` and `SPCC569.08c`,
@@ -962,14 +1097,24 @@ one per terminus, so a human gene can map to several fission yeast genes as well
 way round.
 
 The API call is the only live request this skill makes, and it is for existence and for the
-daily build's view of a gene — the product name, `deletion_viability`, the ortholog and interaction payloads. Its
-`alleles_by_uniquename` holds every allele named anywhere in the gene's annotations, including
-alleles of *other* genes that appear in multi-locus genotypes: 265 entries for cdc2, of which 83
-are cdc2's. Filter on `gene_uniquename`. And read it with `.get`: the API omits a key rather
-than sending an empty one, so a gene with no allele has no `alleles_by_uniquename` at all and an
-unnamed gene has no `name`.
+current build's view of a gene — the product name, `deletion_viability`, the ortholog and
+interaction payloads. Its `alleles_by_uniquename` holds every allele named anywhere in the gene's
+annotations, including alleles of *other* genes that appear in multi-locus genotypes: 265 entries
+for cdc2, of which 83 are cdc2's. Filter on `gene_uniquename`, and check that each entry's id is
+prefixed with the gene it declares — the id and the declaration are two claims, and one of them
+being right does not make the other right. All 83 agreed on 2026-12-19, and no entry outside the
+83 carried a `SPBC11B10.09:` id.
+
+Read the payload with `.get`: on the three genes checked here the API omits a key rather than
+sending an empty one — cdc2 has `alleles_by_uniquename` and 83 alleles, tfb5 (SPBC32F12.15) has
+no `alleles_by_uniquename` at all and no `*_phenotype` key under `cv_annotations`, and the
+unnamed `SPAC1002.20` has no `name`. Three genes are not a documented contract, so treat an
+absent key as "PomBase did not say", not as zero, and never the other way round.
 
 ## Not covered
+
+Every size and row count below was measured on 2026-12-19 from the release directory; the
+`Try it` block does not re-check them, because the skill never downloads these files.
 
 - **Multi-locus and diploid phenotypes.** `misc/single_locus_diploid_phenotype_annotations.tsv`
   and `misc/dominant_diploid_annotations.tsv` hold them; the PHAF read here is single-locus
@@ -985,60 +1130,80 @@ unnamed gene has no `name`.
   as the human file.
 - **Sequence and coordinates.** The `fasta/` and `gff/` directories, and the per-chromosome
   coordinate tables in `misc/`.
-- **The bulk database.** `pombase-2026-12-01.chado_dump.gz` is 87 MB, `api_maps.sqlite3.zst` is
-  153 MB and the packaged web image is 1.7 GB. None of them is needed to answer a question about
-  a gene; do not download them for one.
+- **The bulk database.** `pombase-2026-12-01.chado_dump.gz` is 91,116,795 bytes,
+  `api_maps.sqlite3.zst` is 160,100,330 and `pombase-web-2026-12-01-prod.docker_image.xz` is
+  1,774,974,204. None of them is needed to answer a question about a gene; do not download them
+  for one.
 - **Genome-browser tracks and Research Spotlight images**, which the terms page excludes from
   CC BY. Nothing here reads them.
 
 ## Try it
 
 Self-contained: it makes its own directory, writes the helper, downloads the eight pinned files
-(50 MiB), checks durable facts of the pombase-2026-12-01 release and the live v2 API, then feeds
-every guard a stubbed bad download, bad file or bad row so a broken guard fails here rather than
-in a result.
+(50 MiB), checks the pombase-2026-12-01 release and the live v2 API, then feeds every guard a
+stubbed bad download, bad file, bad row or bad reply so a broken guard fails here rather than in
+a result.
 
-A release directory is written once and kept, so the file-derived values below are exact for
-pombase-2026-12-01 rather than drifting. These are the invariants:
+The file-derived values below are of the pombase-2026-12-01 release, and the suite refuses any
+file whose sha256 is not the pinned one, so a value that moves means a different file rather than
+a drifting number. These are the checks:
 
 - 12,689 genes, 4,542 of them with a standard name; 16,815 alleles; 183,176 phenotype rows over
-  5,208 genes; 47,411 GAF rows over 5,326 genes; 5,113 orthology rows;
+  5,208 genes; 47,411 GAF rows over 5,326 genes; 5,113 orthology rows; the eight pins total
+  52,619,989 bytes;
 - 8,562 FYPO, 448 FYECO and 48,453 GO terms, two FYPO terms carrying no name;
 - `cdc2` is SPBC11B10.09, `Exo5` is sec10 and `exo5` is not, `EXO5` and `SPAC1834.12` are
-  refused as ambiguous, and a lower-case systematic id is Unknown rather than corrected;
-- cdc2 has 83 alleles (allele-1 to allele-83) and 415 phenotype rows over 72 of them;
-  cdc2delta is allele-1 with 11 rows, cdc2-33 is allele-6 (A177T) with 53, cdc2-1w is allele-10
-  (G146D) with 23, cdc2-3w is allele-12 with 48;
+  refused as ambiguous, a lower-case current systematic id is Unknown rather than corrected, and
+  a lower-case retired one resolves as `case_insensitive_synonym`;
+- all 83 cdc2 allele records match `all-allele-details.tsv` field for field, allele-1 to
+  allele-83; 415 phenotype rows over 72 of those alleles; every one of the 72 groups carries its
+  catalog id on every row, and all 72 row counts are pinned — cdc2delta is allele-1 with 11,
+  cdc2-33 is allele-6 (A177T) with 53, cdc2-1w is allele-10 (G146D) with 23 and cdc2-3w is
+  allele-12 with 48;
 - FYPO:0000400 belongs to cdc2-33 and not to cdc2-1w, all three of its rows carry FYECO:0000229,
   and 19 cdc2-33 rows in total were observed at that condition; FYPO:0006909 belongs to cdc2-1w
   and to no other allele;
-- 133 standard names are also another gene's synonym, 64 spellings stay ambiguous after
-  standard-name-first, and no standard name reaches two genes;
+- editing a record or a table a call returned changes nothing the next call answers;
+- 197 spellings reach two genes over the two name columns pooled: the resolver settles 133 on a
+  standard name and refuses 64, 8 of them retired ids and none a current one; no standard name
+  reaches two genes;
+- the PHAF column facts: `Expression` empty on 142,579 rows and `Condition` on 35,118,
+  `Penetrance` on 9,946 and `Severity` on 16,214, `Genotype description` on 105,615,
+  `Parental strain` reading `972 h-` and `Strain name (background)` empty on all 183,176 rows, a
+  33-value `Evidence` vocabulary, and the 289 distinct `Penetrance` cells sorted into the four
+  kinds `quantity()` names — 205 exact, 79 inexact, 4 words and one not recorded;
+- the licence basis: all 183,176 PHAF rows are PomBase curation on taxon 4896, and `go-basic.obo`
+  and `fypo-simple-pombase.obo` carry CC BY 4.0 in their own headers while `fyeco.obo` carries
+  no licence line;
 - cdc2 has 384 GO rows over 61 terms, exactly one of them negated (NOT involved_in GO:0051292);
-- 9,068 GAF rows were assigned by someone other than PomBase, and 223 are negated;
+- every GAF assigner, not just the total: PomBase 38,343, GO_Central 5,876, InterPro 1,440,
+  UniProt 1,166, GOC 432, RHEA 74, RNAcentral 52, CACAO 20, CAFA 8, which is the 9,068 rows
+  PomBase did not curate; 223 rows negated and 1,764 carrying `ND`;
 - 37 PHAF rows name an allele that `all-allele-details.tsv` does not list;
 - tfb5 (SPBC32F12.15) is a real gene with 7 GO rows, no allele and no phenotype row, and the
-  daily API agrees that it has no phenotype annotation of any kind.
+  live API agrees that it has no phenotype annotation of any kind.
 
-The API checks are **observed values on a daily build** and will move: cdc2's
+The API checks are **observed values on a build that moves** and will change: cdc2's
 `deletion_viability` of `inviable` and the shape of its payload are the claims, not a count. The
-API assertions that are invariants are that `api/v1`, and `api/v2` under a dated dataset, both
-answer `200 text/html` for a gene that does not exist while `api/v2/dataset/latest` answers
-`404`.
+API assertions that do not move are that `api/v1`, and `api/v2` under a dated dataset, both
+answer `200 text/html` for a gene that does not exist, while `api/v2/dataset/latest` answers
+`404 text/plain` with the body `no page for: <id>` — and that only that reply becomes `Unknown`,
+while an HTML 404, a 404 from another host, a 404 naming another gene, a 410 and a 503 are all
+`PombaseError`.
 
 ```bash
 d=$(mktemp -d) || exit 1; cd "$d" || exit 1
 cat > pombase.py <<'PYEOF'
 """PomBase monthly release 2026-12-01: pinned files, verified, parsed, joined on systematic ids."""
-import gzip, hashlib, http.client, json, os, re, tempfile, urllib.error, urllib.request
+import gzip, hashlib, http.client, json, os, re, tempfile, types, urllib.error, urllib.request
 
 RELEASE = "2026-12-01"
 BASE = "https://www.pombase.org/data/releases/pombase-2026-12-01/"
 UA = {"User-Agent": "heurekaskills-pombase/1.0"}
 # name: (path under the release, bytes, sha256, fields per row, exact header line, systematic-id
-# column) -- measured 2026-12-19. A monthly release directory is written once and never
-# rewritten: pombase-2022-01-02 still serves its files with their January 2022 Last-Modified,
-# so these pins stay valid. None for the header means the file has none.
+# column) -- measured 2026-12-19. PomBase publishes no checksums, so these pins are checked on
+# every read rather than assumed to hold: see fetch() and text(). None for the header means the
+# file has none.
 FILES = {
     "names": ("misc/gene_IDs_names.tsv", 223808,
               "9844b36b6fc02638841b16a769625a5cbd75478828e87ab028a108f13dcc05ea", 3,
@@ -1073,13 +1238,14 @@ ALLELE_ID = re.compile(r"SP[A-Z0-9.]+[a-z]?:allele-[0-9]+")
 # SPBC405.01(N), SPCC569.08c(C) and so on, where one human gene matches two pombe genes.
 TERMINUS_ID = re.compile(SYSID.pattern + r"(?:\([NC]\))?")
 ID_RE = {"orthologs": TERMINUS_ID}
-FYPO, GO_ID = (re.compile(p + r":[0-9]{7}") for p in ("FYPO", "GO"))
 PMID = re.compile(r"PMID:[0-9]+")
 EVIDENCE = re.compile(r"[A-Z]{2,3}")
 ASPECT = {"C": "cellular_component", "P": "biological_process", "F": "molecular_function"}
 # PHAF Penetrance and Severity are free text. These are the only words in either column in the
 # 2026-12-01 file; every other Penetrance cell is a percentage, exact or not.
 QUALITATIVE = ("high", "medium", "low", "complete", "variable severity")
+# The whole body PomBase's API sends for a gene path it has no gene for, before the id.
+MISSING_GENE = "no page for: "
 DEST = "pombase_2026-12-01"
 
 
@@ -1111,6 +1277,14 @@ def _digest(f):
     return n, sha.hexdigest()
 
 
+def _arrived_at(url, got):
+    """Refuse a reply that arrived somewhere other than where it was sent. Called on the success
+    path AND the error path of every request: a redirect can carry a plausible 200 from another
+    host, and a 404 from another host is not this host saying the thing does not exist."""
+    if got != url:
+        raise PombaseError(f"{url}: the reply arrived from {got!r}, not the URL requested")
+
+
 def _sidecar(path, url, n, sha):
     want = {"url": url, "release": RELEASE, "bytes": n, "sha256": sha}
     try:
@@ -1126,7 +1300,16 @@ def _sidecar(path, url, n, sha):
 
 
 def fetch(name, dest=DEST):
-    """The local path of a pinned file, downloaded and verified if it is not already here."""
+    """The local path of a pinned file, downloaded and verified if it is not already here. A
+    local-filesystem failure comes back as a PombaseError too: an OSError reaching the caller
+    would be one more thing they have to tell apart from 'no data'."""
+    try:
+        return _fetch(name, dest)
+    except OSError as e:
+        raise PombaseError(f"{FILES[name][0]}: {e}") from e
+
+
+def _fetch(name, dest):
     rel, size, sha = FILES[name][:3]
     url, path = BASE + rel, os.path.join(dest, rel.replace("/", "__"))
     os.makedirs(dest, exist_ok=True)
@@ -1145,8 +1328,7 @@ def fetch(name, dest=DEST):
                     if r.status != 200 or length != str(size):   # a 206 or 304 is not the file
                         raise PombaseError(
                             f"{url}: HTTP {r.status}, Content-Length {length}, pinned {size}")
-                    if r.url != url:                # check where we ARRIVED, not what we sent
-                        raise PombaseError(f"{url}: redirected to {r.url}")
+                    _arrived_at(url, r.url)         # check where we ARRIVED, not what we sent
                     got = 0
                     while got <= size:
                         block = r.read(min(1 << 20, size + 1 - got))
@@ -1170,8 +1352,11 @@ def fetch(name, dest=DEST):
 def text(name, dest=DEST):
     """The verified text of a pinned file. The bytes checked are the bytes decoded."""
     rel, size, sha = FILES[name][:3]
-    with open(fetch(name, dest), "rb") as f:
-        data = f.read()
+    try:
+        with open(fetch(name, dest), "rb") as f:
+            data = f.read()
+    except OSError as e:                            # a local read failure is not 'no data' either
+        raise PombaseError(f"{rel}: {e}") from e
     if (len(data), hashlib.sha256(data).hexdigest()) != (size, sha):
         raise PombaseError(f"{rel}: the cached file changed after it was verified")
     if rel.endswith(".gz"):
@@ -1254,8 +1439,17 @@ def _term(terms, termid, source):
 _cache = {}
 
 
+def _record(**fields):
+    """One cache record, handed out read-only. tables() is built once and every door reads it, so
+    a record a caller received must not be the cache's own dict: editing an allele's id or gene
+    would otherwise change what the NEXT phenotype join or allele listing answers. Every value in
+    a record is itself immutable -- a string, None, or a tuple."""
+    return types.MappingProxyType(fields)
+
+
 def tables(dest=DEST):
-    """Genes, the name index and alleles, built once from the pinned files."""
+    """Genes, the name index and alleles, built once from the pinned files and handed out
+    read-only, records and indexes alike."""
     if dest in _cache:
         return _cache[dest]
     genes, index = {}, {}
@@ -1266,8 +1460,8 @@ def tables(dest=DEST):
         for s in syns:
             if s != s.strip():
                 raise PombaseError(f"names: {sysid} has the padded synonym {s!r}")
-        genes[sysid] = {"systematic_id": sysid, "name": gene_name if gene_name != "" else None,
-                        "synonyms": syns}
+        genes[sysid] = _record(systematic_id=sysid,
+                               name=gene_name if gene_name != "" else None, synonyms=syns)
         keys = ([(gene_name, "standard_name")] if gene_name != "" else [])
         for key, kind in keys + [(s, "synonym") for s in syns]:
             index.setdefault((key, kind), set()).add(sysid)
@@ -1279,11 +1473,13 @@ def tables(dest=DEST):
             raise PombaseError(f"alleles: {aid} or ({g}, {aname}) appears twice")
         if aname == "" or atype == "":
             raise PombaseError(f"alleles: {aid} has no name or no type")
-        alleles[aid] = by_gene[(g, aname)] = {
-            "allele_id": aid, "gene": g, "allele_name": aname, "allele_type": atype,
-            "allele_description": adesc,
-            "references": tuple(r for r in refs.split(",") if r != "")}
-    _cache[dest] = (genes, index, alleles, by_gene)
+        alleles[aid] = by_gene[(g, aname)] = _record(
+            allele_id=aid, gene=g, allele_name=aname, allele_type=atype,
+            allele_description=adesc,
+            references=tuple(r for r in refs.split(",") if r != ""))
+    index = {k: frozenset(v) for k, v in index.items()}   # a caller cannot add a gene to a name
+    _cache[dest] = tuple(types.MappingProxyType(m)        # nor a name, allele or gene to a table
+                         for m in (genes, index, alleles, by_gene))
     return _cache[dest]
 
 
@@ -1331,8 +1527,11 @@ def alleles(query, dest=DEST):
 
 def quantity(value):
     """What a PHAF Penetrance or Severity cell holds: nothing, one or more qualitative values,
-    an exact percentage, or an inexact one. It never turns a cell that is not a number into
-    one -- `>30`, `60-70` and `~10` are 84 of the 289 spellings in this release."""
+    an exact percentage, or an inexact one. It never turns a cell that is not a number into one.
+    Of the 288 non-empty Penetrance spellings in this release, 205 are plain numbers, 79 are
+    inexact percentages like `>30`, `60-70` and `~10`, and 4 are words. The accepted forms are
+    those 288 and nothing wider: a bare `~` and a trailing `%` both raise, because neither
+    occurs here and reading a number out of a spelling PomBase has not used would be a guess."""
     if value == "":
         return {"raw": value, "kind": "not recorded", "percent": None, "words": ()}
     words = tuple(v for v in value.split(",") if v != "")
@@ -1351,25 +1550,39 @@ def phenotypes(query, dest=DEST):
     g = gene(query, dest)["systematic_id"]
     by_gene = tables(dest)[3]
     fypo, fyeco = obo("fypo", dest), obo("fyeco", dest)
-    out = []
+    out, unresolved = [], {}
     for r in rows("phaf", dest):
         if r[1] != g:
             continue
-        if (r[0] != "PomBase" or not FYPO.fullmatch(r[2]) or not PMID.fullmatch(r[17])
+        if (r[0] != "PomBase" or not PMID.fullmatch(r[17])
                 or r[18] != "4896" or r[9] == "" or r[11] == "" or r[12] == ""):
-            raise PombaseError(f"phaf: malformed row for {r[1]}: {r[0]!r} {r[2]!r} {r[9]!r} "
+            raise PombaseError(f"phaf: malformed row for {r[1]}: {r[0]!r} {r[9]!r} "
                                f"{r[11]!r} {r[12]!r} {r[17]!r} {r[18]!r}")
+        # The FYPO column and the condition column carry no separate shape check, because the
+        # term lookup is already stricter than one: every key in fypo.obo is an FYPO id and
+        # every key in fyeco.obo is an FYECO id (8,562 and 448, checked), so anything that is
+        # not one -- a GO id, a swapped column, free text -- is not a key either and _term
+        # refuses it by name. A shape check here could never fire on a file with these pins.
         fypo_name = _term(fypo, r[2], FILES["fypo"][0])
-        # Every condition must be a term in PomBase's own condition ontology. There is no
-        # separate shape check: removing one changed nothing, because a string that is not an
-        # FYECO id is not a key in fyeco.obo either, and a wrong-ontology id in this column --
-        # a swapped column, say -- is refused for the same reason.
         conditions = tuple(c for c in r[13].split(",") if c != "")
         condition_names = tuple(_term(fyeco, c, FILES["fyeco"][0]) for c in conditions)
+        # The join key is (gene, allele name), so two rows that disagree about WHICH MUTATION
+        # that allele is would be merged into one allele with one id. The allele type and the
+        # allele description both have to agree -- with all-allele-details.tsv where the id came
+        # from, and, where no id could be found, with the other rows sharing the name. Exact
+        # equality is the rule because it holds exactly in this release: on 2026-12-19 none of
+        # the 183,139 joinable rows differs from the catalog's description by so much as a
+        # space, and none of the 15,333 (gene, allele name) pairs carries two descriptions or
+        # two types.
         rec = by_gene.get((g, r[9]))
-        if rec is not None and rec["allele_type"] != r[11]:
-            raise PombaseError(f"phaf: {rec['allele_id']} is a {rec['allele_type']} in "
-                               f"{FILES['alleles'][0]} and a {r[11]} here")
+        want = ((rec["allele_type"], rec["allele_description"]) if rec is not None
+                else unresolved.setdefault(r[9], (r[11], r[3])))
+        if want != (r[11], r[3]):
+            where = (FILES["alleles"][0] if rec is not None
+                     else f"another PHAF row for ({g}, {r[9]})")
+            raise PombaseError(
+                f"phaf: allele {r[9]} of {g} is a {r[11]} described as {r[3]!r} here and a "
+                f"{want[0]} described as {want[1]!r} in {where}")
         out.append({
             "gene": g, "gene_symbol": r[8],
             "allele_id": rec["allele_id"] if rec is not None else None,
@@ -1412,10 +1625,12 @@ def go_annotations(query, dest=DEST):
             continue
         negated = r[3].startswith("NOT|")
         relation = r[3][4:] if negated else r[3]
-        if (r[0] != "PomBase" or not GO_ID.fullmatch(r[4]) or not EVIDENCE.fullmatch(r[6])
+        if (r[0] != "PomBase" or not EVIDENCE.fullmatch(r[6])
                 or r[8] not in ASPECT or r[12] != "taxon:4896" or relation == "" or r[14] == ""):
-            raise PombaseError(f"gaf: malformed row for {g}: {r[3]!r} {r[4]!r} {r[6]!r} "
+            raise PombaseError(f"gaf: malformed row for {g}: {r[3]!r} {r[6]!r} "
                                f"{r[8]!r} {r[12]!r} {r[14]!r}")
+        # The GO id column carries no shape check either, for the same reason: all 48,453 keys
+        # in go-basic.obo are GO ids, so anything else in this column is not a key.
         go_name = _term(terms, r[4], FILES["go"][0])
         if terms[r[4]][1] != ASPECT[r[8]]:
             raise PombaseError(f"gaf: {r[4]} is in {terms[r[4]][1]}, annotated in aspect {r[8]}")
@@ -1460,20 +1675,33 @@ def api_gene(systematic_id):
     never mix counts from the two. Two neighbouring paths answer 200 with the website's HTML
     for anything, including a gene that does not exist: the retired /api/v1/..., and /api/v2/
     under any dataset but `latest`. Neither is reachable from here -- the path is fixed -- and
-    an application/json body is still required before anything is read."""
+    an application/json body is still required before anything is read.
+
+    Only PomBase's own missing-gene reply becomes Unknown. Any other 404 -- a service failure,
+    a captive portal, a path that moved -- is a PombaseError, because 'this gene does not exist'
+    is a claim about fission yeast and a generic 404 does not support it."""
     if not SYSID.fullmatch(systematic_id):
         raise ValueError(f"not a systematic id: {systematic_id!r}")
     url = f"https://www.pombase.org/api/v2/dataset/latest/data/gene/{systematic_id}"
     try:
         with urllib.request.urlopen(urllib.request.Request(url, headers=UA), timeout=120) as r:
+            _arrived_at(url, r.url)                 # where we ARRIVED, not what we sent
             ctype = r.headers.get_content_type()
             if r.status != 200 or ctype != "application/json":
                 raise PombaseError(f"{url}: HTTP {r.status}, Content-Type {ctype!r}")
             body = r.read()
     except urllib.error.HTTPError as e:
-        if e.code == 404:
-            raise Unknown(f"{systematic_id}: the API serves no gene page (HTTP 404)") from e
-        raise PombaseError(f"{url}: HTTP {e.code}") from e
+        _arrived_at(url, e.url)                     # an error is a reply, and it has a URL too
+        ctype = e.headers.get_content_type() if e.headers is not None else None
+        err = e.read()                              # HTTPError always has a readable body
+        # PomBase's own answer for a gene path it has no gene for, measured 2026-12-19:
+        # 404, text/plain, body `no page for: <the id asked for>` and nothing else.
+        if (e.code, ctype, err) == (404, "text/plain",
+                                    f"{MISSING_GENE}{systematic_id}".encode()):
+            raise Unknown(f"{systematic_id}: PomBase answers "
+                          f"'{MISSING_GENE}{systematic_id}' (HTTP 404)") from e
+        raise PombaseError(f"{url}: HTTP {e.code}, Content-Type {ctype!r}, body {err[:120]!r} "
+                           f"-- not PomBase's missing-gene reply") from e
     except (urllib.error.URLError, http.client.HTTPException, OSError) as e:
         raise PombaseError(f"{url}: {e}") from e
     try:
@@ -1489,7 +1717,8 @@ def api_gene(systematic_id):
     return d
 PYEOF
 cat > tryit.py <<'PYEOF'
-import gzip, hashlib, io, json, os, re, sys, tempfile, urllib.error, urllib.request
+import collections, email.message, gzip, hashlib, io, json, os, re, sys, tempfile
+import urllib.error, urllib.request
 sys.path.insert(0, os.getcwd())
 import pombase as p
 
@@ -1505,21 +1734,30 @@ def ok(cond, what):
 
 
 def raises(kind, fn, what):
+    """The EXACT class, not a subclass: Unknown, Ambiguous and NotAssessed all pass an
+    `except PombaseError`, and which of them a door raises is the answer, not a detail."""
     global n_ok
     try:
         fn()
-    except kind as e:
+    except Exception as e:                       # noqa: BLE001 - a wrong exception is a failure
+        if type(e) is not kind:
+            sys.exit(f"FAIL: {what}: raised {type(e).__name__}, not {kind.__name__}: {e}")
         n_ok += 1
         print("ok  ", what, "->", type(e).__name__)
         return e
-    except Exception as e:                       # noqa: BLE001 - a wrong exception is a failure
-        sys.exit(f"FAIL: {what}: raised {type(e).__name__}: {e}")
     sys.exit(f"FAIL: {what}: did not raise {kind.__name__}")
 
 
 CDC2 = "SPBC11B10.09"
+# cdc2's PHAF row count per allele NUMBER, all 72 of them, measured on the 2026-12-01 release.
+PER_ALLELE = {1: 11, 2: 19, 3: 2, 4: 6, 5: 7, 6: 53, 7: 24, 8: 18, 9: 6, 10: 23, 11: 31, 12: 48,
+              13: 7, 14: 5, 15: 1, 16: 7, 17: 1, 18: 1, 19: 5, 20: 1, 21: 1, 22: 4, 23: 1, 24: 1,
+              25: 1, 26: 1, 27: 4, 28: 1, 29: 4, 30: 1, 31: 7, 32: 5, 33: 5, 34: 1, 35: 1, 36: 1,
+              37: 1, 38: 1, 39: 2, 45: 2, 46: 12, 47: 2, 48: 6, 49: 2, 50: 2, 51: 2, 52: 2, 53: 3,
+              54: 3, 56: 3, 57: 1, 58: 1, 60: 2, 61: 2, 62: 2, 63: 1, 64: 2, 65: 1, 66: 3, 67: 5,
+              68: 3, 70: 8, 71: 4, 72: 2, 73: 3, 74: 3, 75: 1, 76: 1, 77: 1, 78: 1, 81: 1, 83: 9}
 
-# --- live, against the pinned 2026-12-01 release (a release directory is never rewritten) ---
+# --- live, against the pinned 2026-12-01 release: every file's sha256 is checked on each read ---
 genes, index, alleles, by_gene = p.tables()
 ok((len(genes), len(alleles)) == (12689, 16815), "12,689 genes and 16,815 alleles in 2026-12-01")
 ok(sum(1 for g in genes.values() if g["name"] is not None) == 4542, "4,542 genes carry a standard name")
@@ -1542,22 +1780,50 @@ e = raises(p.Ambiguous, lambda: p.gene("SPAC1834.12"),
            "the retired id SPAC1834.12 reaches two current genes and is refused")
 ok(e.genes == ("SPAC17D4.01", "SPAC1834.13"), "the SPAC1834.12 refusal names both genes")
 ok(p.gene("CDC2")["matched"] == "case_insensitive_standard_name", "CDC2 folds to cdc2 and says so")
+ok(p.gene("spac1610.05")["matched"] == "case_insensitive_synonym"
+   and p.gene("spac1610.05")["systematic_id"] == "SPAC1002.01",
+   "a lower-case RETIRED id reaches its gene through the case-folded synonym pass and says so")
+ok(p.gene("SPNCRNA.2001")["matched"] == "systematic_id",
+   "SPNCRNA.2001 is a current id and SPNCRNA.1710's synonym: the current gene wins")
+# The two counts the page states are about the GENES a spelling reaches, so ask the resolver
+# rather than the index: counting index entries would credit a name shadowed by its own gene's
+# synonym, and would call a spelling ambiguous that the resolver reaches as a current id first.
 keys = sorted({k for k, _ in index})
-shadowed = [k for k in keys if (k, "standard_name") in index and (k, "synonym") in index]
-amb = [k for k in keys if len(index.get((k, "standard_name"), ())) > 1
-       or (len(index.get((k, "synonym"), ())) > 1 and (k, "standard_name") not in index)]
-ok(len(shadowed) == 133 and len(amb) == 64 and sum(1 for k in amb if p.SYSID.fullmatch(k)) == 8,
-   "133 standard names are also another gene's synonym; 64 spellings stay ambiguous, 8 of them ids")
+pooled = [k for k in keys if len(index.get((k, "standard_name"), frozenset())
+                                 | index.get((k, "synonym"), frozenset())) > 1]
+settled, still = [], []
+for k in pooled:
+    try:
+        settled.append(p.resolve(k)["matched"])
+    except p.Ambiguous:
+        still.append(k)
+ok(len(pooled) == 197 and len(settled) == 133 and set(settled) == {"standard_name"}
+   and len(still) == 64 and sum(1 for k in still if p.SYSID.fullmatch(k)) == 8
+   and not any(k in genes for k in still),
+   "197 spellings reach two genes over the two columns pooled: the resolver settles 133 on a "
+   "standard name and refuses 64, 8 of them retired ids and none a current one")
+ok(len([k for k in keys if (k, "standard_name") in index and (k, "synonym") in index]) == 133
+   and not any(index[(k, "standard_name")] >= index[(k, "synonym")]
+               for k in keys if (k, "standard_name") in index and (k, "synonym") in index),
+   "each of the 133 is shadowed by ANOTHER gene's synonym, never by its own gene's")
 ok(not any(len(index.get((k, "standard_name"), ())) > 1 for k in keys),
    "no standard name reaches two genes, so standard-name-first is decidable")
 raises(p.Unknown, lambda: p.gene("spbc11b10.09"),
-       "a lower-case systematic id is Unknown, not silently corrected")
+       "a lower-case CURRENT systematic id is Unknown, not silently corrected")
 raises(p.Unknown, lambda: p.gene("notagene"), "an unknown query is Unknown, never an empty result")
 raises(ValueError, lambda: p.gene(" cdc2"), "a padded query is a caller error")
 
 al = p.alleles("cdc2")
-ok(len(al) == 83 and al[0]["allele_id"] == CDC2 + ":allele-1"
-   and al[-1]["allele_id"] == CDC2 + ":allele-83", "cdc2 has 83 alleles, allele-1 through allele-83")
+# Every id and every field of every allele, against the catalog file's own columns -- not four
+# representatives. A wrong id in an allele nobody sampled is a wrong biological answer.
+cat = sorted((r for r in p.rows("alleles") if r[0] == CDC2),
+             key=lambda r: int(r[2].rsplit("-", 1)[1]))
+ok(len(al) == 83
+   and [r[2] for r in cat] == [f"{CDC2}:allele-{i}" for i in range(1, 84)]
+   and [(a["allele_id"], a["allele_name"], a["allele_type"], a["allele_description"]) for a in al]
+   == [(r[2], r[3], r[5], r[4]) for r in cat],
+   "all 83 cdc2 allele records match exports/all-allele-details.tsv field for field, "
+   "allele-1 through allele-83 with no gap and no repeat")
 ph = p.phenotypes("cdc2")
 by_allele = p.phenotypes_by_allele("cdc2")
 ok(len(ph) == 415, "415 single-locus haploid phenotype rows for cdc2")
@@ -1565,12 +1831,19 @@ ok(len(by_allele) == 72, "those rows belong to 72 different alleles, not to cdc2
 ok(len({x["fypo_id"] for x in ph}) == 161 and len({x["reference"] for x in ph}) == 110,
    "161 distinct FYPO terms over 110 publications")
 ok(all(x["allele_id"] is not None for x in ph), "every cdc2 row carries its allele id")
-ids = {name: rows[0]["allele_id"] for name, rows in by_allele.items()}
-ok(ids["cdc2delta"] == CDC2 + ":allele-1" and ids["cdc2-33"] == CDC2 + ":allele-6"
-   and ids["cdc2-1w"] == CDC2 + ":allele-10" and ids["cdc2-3w"] == CDC2 + ":allele-12",
-   "cdc2delta/cdc2-33/cdc2-1w/cdc2-3w are allele-1/-6/-10/-12")
-ok((len(by_allele["cdc2delta"]), len(by_allele["cdc2-33"]), len(by_allele["cdc2-3w"])) == (11, 53, 48),
-   "11 rows for the deletion, 53 for cdc2-33, 48 for cdc2-3w")
+# The 72 groups, each by its catalog id and its row count -- all of them. A group whose rows do
+# not all carry that one id drops out of `got` and the comparison fails.
+name_to_id = {r[3]: r[2] for r in cat}
+got = {aid: len(rs) for name, rs in by_allele.items() for aid in [name_to_id.get(name)]
+       if {x["allele_id"] for x in rs} == {aid}}
+ok(got == {f"{CDC2}:allele-{i}": n for i, n in PER_ALLELE.items()},
+   "each of the 72 cdc2 alleles with phenotype rows carries its catalog id on every row, "
+   "and the 72 row counts are exactly the pinned ones")
+ok((got[CDC2 + ":allele-1"], got[CDC2 + ":allele-6"], got[CDC2 + ":allele-10"],
+    got[CDC2 + ":allele-12"]) == (11, 53, 23, 48)
+   and [name_to_id[n] for n in ("cdc2delta", "cdc2-33", "cdc2-1w", "cdc2-3w")]
+   == [f"{CDC2}:allele-{i}" for i in (1, 6, 10, 12)],
+   "cdc2delta/cdc2-33/cdc2-1w/cdc2-3w are allele-1/-6/-10/-12 with 11/53/23/48 rows")
 ok(by_allele["cdc2-33"][0]["allele_description"] == "A177T"
    and by_allele["cdc2-1w"][0]["allele_description"] == "G146D",
    "cdc2-33 is A177T and cdc2-1w is G146D")
@@ -1600,6 +1873,34 @@ ok(sum(1 for x in ph if x["penetrance"]["kind"] == "qualitative") == 78
    and sum(1 for x in ph if x["penetrance"]["kind"] == "percent") == 12
    and sum(1 for x in ph if x["penetrance"]["kind"] == "inexact percent") == 1,
    "78 cdc2 rows carry a qualitative penetrance, 12 an exact percentage and 1 an inexact one")
+
+# --- what a caller holds is not the shared cache: edit it and the NEXT call is unmoved ---
+a33 = next(a for a in al if a["allele_name"] == "cdc2-33")
+for edit in (lambda: a33.__setitem__("allele_id", "SPAC24H6.05:allele-1"),
+             lambda: a33.__setitem__("gene", "SPAC24H6.05"),
+             lambda: a33.__setitem__("allele_type", "deletion")):
+    try:
+        edit()                                   # a plain dict record would take all three
+    except (TypeError, AttributeError):
+        pass                                     # a read-only record refuses them; re-read either way
+ok(p.phenotypes_by_allele("cdc2")["cdc2-33"][0]["allele_id"] == CDC2 + ":allele-6"
+   and len(p.alleles("cdc2")) == 83
+   and p.alleles("cdc2")[5]["allele_type"] == "amino_acid_mutation",
+   "an edited allele record changes neither the next phenotype join nor the next allele listing")
+g_rec = p.gene("cdc2")
+g_rec["systematic_id"], g_rec["name"] = "SPAC24H6.05", "cdc25"
+ok((p.gene("cdc2")["systematic_id"], p.gene("cdc2")["name"]) == (CDC2, "cdc2"),
+   "and an edited gene record does not change the next lookup")
+for edit in (lambda: index.__setitem__(("cdc2", "standard_name"), frozenset({"SPAC24H6.05"})),
+             lambda: alleles.__delitem__(CDC2 + ":allele-6"),
+             lambda: by_gene.__setitem__((CDC2, "cdc2-33"), alleles[CDC2 + ":allele-1"])):
+    try:
+        edit()
+    except (TypeError, AttributeError):
+        pass
+ok(p.gene("cdc2")["systematic_id"] == CDC2 and len(p.alleles("cdc2")) == 83
+   and p.phenotypes_by_allele("cdc2")["cdc2-33"][0]["allele_id"] == CDC2 + ":allele-6",
+   "nor can the shared tables themselves be edited into a later answer")
 
 go_rows = p.go_annotations("cdc2")
 ok(len(go_rows) == 384 and len({r["go_id"] for r in go_rows}) == 61,
@@ -1633,18 +1934,60 @@ ok(len(absent) == 7576 and sum(1 for g in absent if nc.match(g)) == 7524
    and not any(nc.match(g) for g in listed),
    "7,576 genes are absent from the orthology file, 7,524 of them non-coding, and none listed is")
 
+ok(sum(v[1] for v in p.FILES.values()) == 52619989, "the eight pins total 52,619,989 bytes")
+
 rows_phaf = list(p.rows("phaf"))
 ok(len(rows_phaf) == 183176 and len({r[1] for r in rows_phaf}) == 5208,
    "183,176 PHAF rows over 5,208 genes")
 ok(len({(r[1], r[9]) for r in rows_phaf}) == 15333, "15,333 distinct (gene, allele) pairs")
 ok(sum(1 for r in rows_phaf if (r[1], r[9]) not in by_gene) == 37,
    "37 PHAF rows name an allele that all-allele-details.tsv does not list")
+# The column facts the page states about the PHAF, counted over every row rather than asserted.
+ok((sum(1 for r in rows_phaf if r[4] == ""), sum(1 for r in rows_phaf if r[13] == ""),
+    sum(1 for r in rows_phaf if r[14] != ""), sum(1 for r in rows_phaf if r[15] != ""),
+    sum(1 for r in rows_phaf if r[7] != "")) == (142579, 35118, 9946, 16214, 105615),
+   "Expression empty on 142,579 rows and Condition on 35,118; Penetrance recorded on 9,946, "
+   "Severity on 16,214 and a Genotype description on 105,615")
+ok({r[5] for r in rows_phaf} == {"972 h-"} and {r[6] for r in rows_phaf} == {""},
+   "Parental strain reads 972 h- and Strain name (background) is empty on all 183,176 rows")
+# The licence basis of the page: who curated these rows, and what the ontologies' headers say.
+ok({r[0] for r in rows_phaf} == {"PomBase"} and {r[18] for r in rows_phaf} == {"4896"},
+   "all 183,176 PHAF rows are PomBase curation on taxon 4896, so they are CC BY 4.0 by "
+   "PomBase's own statement and hold no other group's data")
+ok("property_value: terms:license http://creativecommons.org/licenses/by/4.0/" in p.text("go")
+   and "property_value: terms:license https://creativecommons.org/licenses/by/4.0/"
+   in p.text("fypo") and "terms:license" not in p.text("fyeco"),
+   "go-basic.obo and fypo-simple-pombase.obo carry CC BY 4.0 in their own headers, and "
+   "fyeco.obo carries no licence line at all")
+ok(len({r[12] for r in rows_phaf}) == 33
+   and sum(1 for r in rows_phaf if r[12] == "cell growth assay evidence") == 109467,
+   "Evidence is a 33-value vocabulary, cell growth assay evidence on 109,467 of 183,176 rows")
+pen = collections.Counter(p.quantity(v)["kind"] for v in {r[14] for r in rows_phaf})
+ok(dict(pen) == {"not recorded": 1, "percent": 205, "inexact percent": 79, "qualitative": 4},
+   "288 non-empty Penetrance spellings: 205 exact numbers, 79 inexact percentages and 4 words")
+ok({r[15] for r in rows_phaf} == {"", "high", "medium", "low", "variable severity",
+                                  "variable severity,high", "high,variable severity"},
+   "Severity holds six spellings, two of them the same pair of values in opposite orders")
+
 rows_gaf = list(p.rows("gaf"))
 ok(len(rows_gaf) == 47411 and len({r[1] for r in rows_gaf}) == 5326,
    "47,411 GAF rows over 5,326 genes")
-ok(sum(1 for r in rows_gaf if r[14] != "PomBase") == 9068,
-   "9,068 GAF rows were assigned by someone other than PomBase")
-ok(sum(1 for r in rows_gaf if r[3].startswith("NOT|")) == 223, "223 GAF rows are negated")
+# Every assigner, not just the 9,068 aggregate: assigned_by is the licence basis of each row.
+ok(dict(collections.Counter(r[14] for r in rows_gaf)) ==
+   {"PomBase": 38343, "GO_Central": 5876, "InterPro": 1440, "UniProt": 1166, "GOC": 432,
+    "RHEA": 74, "RNAcentral": 52, "CACAO": 20, "CAFA": 8},
+   "the 9,068 non-PomBase GAF rows are GO_Central 5,876, InterPro 1,440, UniProt 1,166, "
+   "GOC 432, RHEA 74, RNAcentral 52, CACAO 20 and CAFA 8")
+ok(sum(n for a, n in collections.Counter(r[14] for r in rows_gaf).items() if a != "PomBase")
+   == 9068, "9,068 GAF rows were assigned by someone other than PomBase")
+ok(dict(collections.Counter(r[3] for r in rows_gaf if not r[3].startswith("NOT|"))) ==
+   {"enables": 17111, "is_active_in": 14479, "involved_in": 11619, "part_of": 3485,
+    "contributes_to": 494},
+   "the 47,188 un-negated rows carry five relations: enables 17,111, is_active_in 14,479, "
+   "involved_in 11,619, part_of 3,485 and contributes_to 494")
+ok(sum(1 for r in rows_gaf if r[3].startswith("NOT|")) == 223
+   and sum(1 for r in rows_gaf if r[6] == "ND") == 1764,
+   "223 GAF rows are negated and 1,764 carry the ND evidence code")
 rows_o = list(p.rows("orthologs"))
 ok(len(rows_o) == 5113 and sum(1 for r in rows_o if r[1] == "NONE") == 1482,
    "5,113 orthology rows, 1,482 of them a curated NONE")
@@ -1654,16 +1997,22 @@ api = p.api_gene(CDC2)
 ok(api["name"] == "cdc2" and api["deletion_viability"] == "inviable",
    "the API calls cdc2 inviable when deleted")
 mine = {k for k, v in api["alleles_by_uniquename"].items() if v["gene_uniquename"] == CDC2}
-ok(len(api["alleles_by_uniquename"]) == 265 and len(mine) == 83,
-   "the API's alleles_by_uniquename holds 265 alleles, 83 of them cdc2's: filter by gene")
+rest = set(api["alleles_by_uniquename"]) - mine
+ok(len(api["alleles_by_uniquename"]) == 265 and len(mine) == 83
+   and all(k.startswith(CDC2 + ":allele-") for k in mine)
+   and not any(k.startswith(CDC2 + ":") for k in rest),
+   "the API's alleles_by_uniquename holds 265 alleles, 83 of them cdc2's: filter by gene, and "
+   "the id each entry carries agrees with the gene it declares")
 t5 = p.api_gene("SPBC32F12.15")
 ok("alleles_by_uniquename" not in t5 and "single_locus_phenotype" not in t5["cv_annotations"]
    and "multi_locus_phenotype" not in t5["cv_annotations"],
-   "the API omits a key rather than sending an empty one, so absent is not present-and-zero")
+   "on tfb5 the API omits a key rather than sending an empty one: absent is not present-and-zero")
 ok(not any(k.endswith("_phenotype") for k in t5["cv_annotations"]),
-   "and tfb5 has no phenotype annotation of any kind on the daily build either, not just no PHAF row")
+   "and tfb5 has no phenotype annotation of any kind on the live build either, not just no PHAF row")
 ok("name" not in p.api_gene("SPAC1002.20"), "an unnamed gene carries no name key")
-raises(p.Unknown, lambda: p.api_gene("SPAC1805.17c"), "a gene that does not exist is a 404")
+e = raises(p.Unknown, lambda: p.api_gene("SPAC1805.17c"), "a gene that does not exist is a 404")
+ok("no page for: SPAC1805.17c" in str(e),
+   "and it is PomBase's own missing-gene reply that was read, not the status code alone")
 raises(p.Unknown, lambda: p.api_gene("SPBC11B10.9"), "SPBC11B10.9 is not SPBC11B10.09")
 raises(ValueError, lambda: p.api_gene("cdc2"), "the API door takes systematic ids only")
 raises(ValueError, lambda: p.api_gene("spbc11b10.09"),
@@ -1806,8 +2155,19 @@ ok("not newline-terminated LF text" in str(e), "and it is the line-ending check 
 e = raises(p.PombaseError, lambda: list(p.rows("orthologs", files(orthologs=ORTHO.rstrip("\n")))),
            "a file with no header line cut mid-row, which would otherwise parse as a short value")
 ok("not newline-terminated LF text" in str(e), "and it is the newline-termination check that refused it")
-raises(p.PombaseError, lambda: list(p.rows("names", files(names=NAMES.encode()[:-5] + b"\xff\n"))),
-       "bytes that are not UTF-8")
+e = raises(p.PombaseError, lambda: list(p.rows("names", files(
+    names=NAMES.encode().replace(b"\tcdk1\n", b"\tcdk\xff\n")))),
+           "a byte that is not UTF-8, inside a row that is otherwise the right width")
+ok("utf-8" in str(e) or "codec" in str(e), "and it is the decode that refused it, not the row")
+unreadable = files(names=NAMES)
+os.remove(os.path.join(unreadable, "misc__gene_IDs_names.tsv"))
+os.mkdir(os.path.join(unreadable, "misc__gene_IDs_names.tsv"))
+e = raises(p.PombaseError, lambda: list(p.rows("names", unreadable)),
+           "a cached path that cannot be read as a file")
+ok("Is a directory" in str(e) or "directory" in str(e).lower(),
+   "and a local-filesystem failure arrives as a PombaseError, not a bare OSError")
+raises(p.PombaseError, lambda: p.fetch("names", unreadable),
+       "fetch() called directly on that path, where text() is not there to catch it")
 raises(p.PombaseError, lambda: list(p.rows("names", files(names=NAMES + "SPAC1.1\tx\n"))),
        "a row with 2 fields where 3 are pinned")
 raises(p.PombaseError, lambda: list(p.rows("names", files(names=NAMES + "cdc2\tcdc2\t\n"))),
@@ -1858,6 +2218,11 @@ p.fetch = _swap
 e = raises(p.PombaseError, lambda: next(gen),
            "a cached file whose bytes changed after it was verified, at the same size")
 ok("changed after it was verified" in str(e), "and the error says the file changed, not that a row is bad")
+os.mkdir(os.path.join(d, "vanished"))
+p.fetch = lambda name, dest=None: os.path.join(d, "vanished")
+e = raises(p.PombaseError, lambda: p.text("names", d),
+           "a verified path that text() then cannot open as a file")
+ok("directory" in str(e).lower(), "and that failure too arrives as a PombaseError")
 p.fetch = real_fetch
 
 # obo()
@@ -1912,6 +2277,10 @@ ok(p.quantity("variable severity,high")["words"] == ("variable severity", "high"
    "a severity cell holding two values keeps both")
 raises(p.PombaseError, lambda: p.quantity("mostly"),
        "a penetrance spelling in none of the known forms is an error, not a silent None")
+raises(p.PombaseError, lambda: p.quantity("~"),
+       "a bare ~ carries no number and is refused rather than read as one")
+raises(p.PombaseError, lambda: p.quantity("30%"),
+       "a trailing % is a spelling this release does not use, so it is refused, not stripped")
 
 # phenotypes()
 raises(p.PombaseError, lambda: p.phenotypes("cdc2", snapshot(
@@ -1921,20 +2290,27 @@ raises(p.PombaseError, lambda: p.phenotypes("cdc2", snapshot(
     phaf=PHAF_HEADER + PH_DEL.replace("\t4896\t", "\t4897\t"))),
        "a PHAF row for S. japonicus (taxon 4897) in the S. pombe file")
 raises(p.PombaseError, lambda: p.phenotypes("cdc2", snapshot(
+    phaf=PHAF_HEADER + PH_DEL.replace("\tPMID:1\t", "\tdoi:10.1000/x\t"))),
+       "a PHAF row whose reference is not a PMID")
+raises(p.PombaseError, lambda: p.phenotypes("cdc2", snapshot(
     phaf=PHAF_HEADER + PH_DEL.replace("FYPO:0002061", "FYPO:9999999"))),
        "a FYPO id that is not a term in the ontology file")
-raises(p.PombaseError, lambda: p.phenotypes("cdc2", snapshot(
+e = raises(p.PombaseError, lambda: p.phenotypes("cdc2", snapshot(
     phaf=PHAF_HEADER + PH_DEL.replace("FYPO:0002061", "GO:0002061"))),
-       "a GO id in the FYPO column")
+           "a GO id in the FYPO column")
+ok("is not a term in " + p.FILES["fypo"][0] in str(e),
+   "and the term lookup is what refused it, by name: a wrong-ontology id is not a key either")
 raises(p.PombaseError, lambda: p.phenotypes("cdc2", snapshot(
     fypo="format-version: 1.2\n\n[Term]\nid: FYPO:0002061\nis_a: FYPO:0000001\n\n")),
        "a FYPO term used by a row but carrying no name")
 raises(p.PombaseError, lambda: p.phenotypes("cdc2", snapshot(
     phaf=PHAF_HEADER + PH_TS.replace("FYECO:0000229", "FYECO:9999999"))),
        "a condition that is not an FYECO term")
-raises(p.PombaseError, lambda: p.phenotypes("cdc2", snapshot(
+e = raises(p.PombaseError, lambda: p.phenotypes("cdc2", snapshot(
     phaf=PHAF_HEADER + PH_TS.replace("FYECO:0000229", "GO:0005634"))),
-       "a GO id in the condition column")
+           "a GO id in the condition column")
+ok("is not a term in " + p.FILES["fyeco"][0] in str(e),
+   "and that refusal names fyeco.obo, so a swapped column cannot pass as a condition")
 raises(p.PombaseError, lambda: p.phenotypes("cdc2", snapshot(
     phaf=PHAF_HEADER + PH_TS.replace("FYECO:0000229", "FYECO:0000229 "))),
        "a condition padded with a trailing space")
@@ -1951,6 +2327,25 @@ raises(p.PombaseError, lambda: p.phenotypes("cdc2", snapshot(
 raises(p.PombaseError, lambda: p.phenotypes("cdc2", snapshot(
     phaf=PHAF_HEADER + PH_TS.replace("\thigh\tlow\t", "\tmostly\tlow\t"))),
        "an unreadable penetrance inside a real row")
+# Two rows that name one allele but describe two different mutations would be merged into one
+# allele carrying one id. Both the catalog and the other rows are consulted.
+raises(p.PombaseError, lambda: p.phenotypes("cdc2", snapshot(
+    phaf=PHAF_HEADER + PH_TS.replace("\tA177T\t", "\tG146D\t", 1))),
+       "a PHAF row describing cdc2-33 as G146D where the catalog says A177T")
+NO_CAT = ALLELES.replace(
+    "SPBC11B10.09\tcdc2\tSPBC11B10.09:allele-6\tcdc2-33\tA177T\tamino_acid_mutation\tPMID:2\n", "")
+e = raises(p.PombaseError, lambda: p.phenotypes("cdc2", snapshot(
+    alleles=NO_CAT,
+    phaf=PHAF_HEADER + PH_TS + PH_TS.replace("\tA177T\t", "\tG146D\t", 1))),
+           "two rows naming one allele the catalog does not list, describing two mutations")
+ok("another PHAF row" in str(e),
+   "and the refusal says it was the other row it disagreed with, not the catalog")
+e = raises(p.PombaseError, lambda: p.phenotypes("cdc2", snapshot(
+    alleles=NO_CAT,
+    phaf=PHAF_HEADER + PH_TS + PH_TS.replace("\tamino_acid_mutation\t", "\tunknown\t", 1))),
+           "two rows naming one unlisted allele with two different allele types")
+ok(len(p.phenotypes("cdc2", snapshot(alleles=NO_CAT, phaf=PHAF_HEADER + PH_TS + PH_TS))) == 2,
+   "while two rows that agree on the mutation stay two rows of one allele")
 d = snapshot(alleles=ALLELES.replace(
     "SPBC11B10.09\tcdc2\tSPBC11B10.09:allele-6\tcdc2-33\tA177T\tamino_acid_mutation\tPMID:2\n", ""))
 out = p.phenotypes("cdc2", d)
@@ -1965,6 +2360,20 @@ ok(p.phenotypes("cdc25", snapshot()) == [],
 raises(p.PombaseError, lambda: p.go_annotations("cdc2", snapshot(
     gaf=GAF_HEADER + GAF_ROW.replace("GO:0004693", "GO:9999999"))),
        "a GO id that is not a term in go-basic.obo")
+e = raises(p.PombaseError, lambda: p.go_annotations("cdc2", snapshot(
+    gaf=GAF_HEADER + GAF_ROW.replace("GO:0004693", "FYPO:0002061"))),
+           "an FYPO id in the GO id column")
+ok("is not a term in " + p.FILES["go"][0] in str(e),
+   "and that refusal names go-basic.obo rather than letting a wrong-ontology id through")
+raises(p.PombaseError, lambda: p.go_annotations("cdc2", snapshot(
+    gaf=GAF_HEADER + GAF_ROW.replace("PomBase\t", "SGD\t", 1))),
+       "a GAF row whose database name is not PomBase")
+raises(p.PombaseError, lambda: p.go_annotations("cdc2", snapshot(
+    gaf=GAF_HEADER + GAF_ROW.replace("\tIDA\t", "\tida\t"))),
+       "a GAF row whose evidence code is not an upper-case code")
+raises(p.PombaseError, lambda: p.go_annotations("cdc2", snapshot(
+    gaf=GAF_HEADER + GAF_ROW.replace("\tF\t", "\tX\t"))),
+       "a GAF row whose aspect letter is none of C, P or F")
 raises(p.PombaseError, lambda: p.go_annotations("cdc2", snapshot(
     gaf=GAF_HEADER + GAF_ROW.replace("\tF\t", "\tP\t"))),
        "a molecular_function term annotated in aspect P")
@@ -2001,10 +2410,14 @@ raises(p.NotAssessed, lambda: p.human_orthologs("cdc25", snapshot()),
 real_urlopen2 = urllib.request.urlopen
 
 
+API_URL = f"https://www.pombase.org/api/v2/dataset/latest/data/gene/{CDC2}"
+ELSEWHERE = f"https://pombase.example.invalid/api/v2/dataset/latest/data/gene/{CDC2}"
+
+
 class ApiResp(io.BytesIO):
-    def __init__(self, body, status, ctype):
+    def __init__(self, body, status, ctype, url):
         super().__init__(body)
-        self.status = status
+        self.status, self.url = status, url
 
         class H:
             def get_content_type(self_inner):
@@ -2018,8 +2431,18 @@ class ApiResp(io.BytesIO):
         self.close()
 
 
-def api_serve(body, status=200, ctype="application/json"):
-    urllib.request.urlopen = lambda *a, **k: ApiResp(body, status, ctype)
+def api_serve(body, status=200, ctype="application/json", url=API_URL):
+    urllib.request.urlopen = lambda *a, **k: ApiResp(body, status, ctype, url)
+
+
+def api_fail(code, body, ctype="text/plain", url=API_URL):
+    """PomBase's reply when it is not a 200: a status, a body and the URL it came from."""
+    headers = None
+    if ctype is not None:
+        headers = email.message.Message()
+        headers["Content-Type"] = ctype
+    urllib.request.urlopen = lambda *a, **k: (_ for _ in ()).throw(
+        urllib.error.HTTPError(url, code, "stub", headers, io.BytesIO(body)))
 
 
 api_serve(b'{"uniquename": "SPBC11B10.09"}', 200, "text/html")
@@ -2029,15 +2452,36 @@ api_serve(b"<!doctype html>", 200, "text/html")
 raises(p.PombaseError, lambda: p.api_gene(CDC2), "a 200 that is HTML rather than JSON")
 api_serve(b'{"uniquename": "SPBC11B10.09"}', 203)
 raises(p.PombaseError, lambda: p.api_gene(CDC2), "a 203 carrying a correct-looking body")
+api_serve(b'{"uniquename": "SPBC11B10.09"}', url=ELSEWHERE)
+e = raises(p.PombaseError, lambda: p.api_gene(CDC2),
+           "a 200 whose JSON answers for the right gene but arrived from another host")
+ok("arrived from" in str(e), "and the refusal names the URL it arrived from")
 api_serve(b'{"uniquename": "SPAC24H6.05"}')
 raises(p.PombaseError, lambda: p.api_gene(CDC2), "a JSON body answering for another gene")
 api_serve(b'["SPBC11B10.09"]')
 raises(p.PombaseError, lambda: p.api_gene(CDC2), "a JSON list where an object is expected")
 api_serve(b"{not json")
 raises(p.PombaseError, lambda: p.api_gene(CDC2), "a body that is not JSON")
-urllib.request.urlopen = lambda *a, **k: (_ for _ in ()).throw(
-    urllib.error.HTTPError("u", 503, "busy", None, None))
+# Only PomBase's own missing-gene reply is absence. Everything else labelled 404 is a failure.
+api_fail(404, f"{p.MISSING_GENE}{CDC2}".encode())
+raises(p.Unknown, lambda: p.api_gene(CDC2), "PomBase's own 404 body is the gene being absent")
+api_fail(404, b"<!doctype html><title>404 Not Found</title>", "text/html")
+raises(p.PombaseError, lambda: p.api_gene(CDC2), "an HTML 404 page is a failure, not an absence")
+api_fail(404, f"{p.MISSING_GENE}{CDC2}".encode(), url=ELSEWHERE)
+raises(p.PombaseError, lambda: p.api_gene(CDC2),
+       "and PomBase's own 404 body from another host is a failure too")
+api_fail(404, f"{p.MISSING_GENE}SPAC24H6.05".encode())
+raises(p.PombaseError, lambda: p.api_gene(CDC2), "a 404 naming a gene we did not ask about")
+api_fail(404, f"{p.MISSING_GENE}{CDC2}".encode(), "application/json")
+raises(p.PombaseError, lambda: p.api_gene(CDC2),
+       "a 404 carrying the right text under the wrong Content-Type")
+api_fail(404, b"", None)
+raises(p.PombaseError, lambda: p.api_gene(CDC2), "a 404 with no Content-Type and no body")
+api_fail(503, b"busy")
 raises(p.PombaseError, lambda: p.api_gene(CDC2), "a 503 is an error, never an empty gene")
+api_fail(410, f"{p.MISSING_GENE}{CDC2}".encode())
+raises(p.PombaseError, lambda: p.api_gene(CDC2),
+       "a 410 carrying PomBase's missing-gene text is still not a 404")
 urllib.request.urlopen = real_urlopen2
 
 p.FILES.clear()
@@ -2047,11 +2491,10 @@ print(f"\nall {n_ok} checks passed")
 PYEOF
 python3 -I tryit.py
 ```
-
-Expect 155 `ok` lines ending in `all 155 checks passed`. Two cold runs in an empty directory on
-2026-12-19 took 207 and 269 seconds, most of it the 50 MiB download. Each of 60 single-change mutations
-of the helper — one guard weakened or removed at a time — makes this suite fail.
-
+Expect 202 `ok` lines ending in `all 202 checks passed`. Two cold runs in an empty directory on
+2026-12-19 took 161 and 193 seconds, most of it the 50 MiB download. Each of 97 single-change
+mutations of the helper — one guard weakened, re-aimed or removed at a time — makes this suite
+fail.
 
 ## Sources
 
