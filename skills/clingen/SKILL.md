@@ -218,9 +218,10 @@ is the only check here that can catch a complete row dropped from the middle of 
 drops those rows silently, so the helper folds the case and then checks the chromosome against
 the build.
 
-**Most curated regions are benign population regions.** Of the 516 GRCh38 region rows, 246 names
-carry a gnomAD-SV identifier and 183 a DGV Gold Standard one, and 359 score 40 for
-haploinsufficiency. A region being in the file says nothing; read its score.
+**Most curated regions are benign population regions.** Of the 516 GRCh38 region rows, 429 are
+named "… population region", 246 carrying a `gnomAD-SV` identifier and 183 a
+`DGV_Gold_Standard_June_2021_gssv…` one, and 359 score 40 for haploinsufficiency. A region being
+in the file says nothing; read its score.
 
 **The recurrent-CNV BED holds two kinds of row.** Orange rows are the recurrent regions and
 black rows (`itemRgb` `0,0,0`) are the segmental-duplication breakpoints that flank them — on
@@ -234,10 +235,10 @@ directory index, because releases prune files and a pinned URL eventually 404s �
 `README` says as much, and announced on 18 March 2026 that V2.0 would stay "for the short term".
 Do not take the version from the track line inside the file: on 2026-12-19
 `ClinGen_recurrent_CNV_V2.1-hg38.bed` announces itself as `ClinGen_recurrent_CNV_V2.0-hg38`, and
-the GRCh37 file of the same version calls itself `ClinGen Recurrent CNV` with no version in it at
-all. `listing()` caches the index like every other file, so a
-cached index keeps resolving to the version that was newest when you fetched it: delete the
-cache, or pass a fresh `cache_dir`, when you want to pick up a release.
+the GRCh37 file of the same version calls itself `ClinGen Recurrent CNV` with no version in it
+at all. `listing()` caches the index like every other file, so a cached index keeps resolving to
+the version that was newest when you fetched it: delete the cache, or pass a fresh `cache_dir`,
+when you want to pick up a release.
 
 **And the two builds' recurrent-CNV files are not the same shape.** GRCh38 puts the column header
 on its own `#` line and names the track after the file. GRCh37 glues the header onto the track
