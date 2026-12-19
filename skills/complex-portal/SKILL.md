@@ -488,10 +488,12 @@ print("paged and deduplicated:", len(search_all("ndc80")))
 - **An unmatched query is a 200 with zero rows.** `search/zzzzzznotaproteinname` answers
   `totalNumberOfResults: 0`, exactly as a real protein with no complexes would. A zero is only
   informative next to a positive control in the same run.
-- **Large pages come back chunked, with no `Content-Length`, and they do get cut.** One page of
-  the curated human query stopped at 359,785 bytes during this verification. `search_all` is
-  safe against it because `get_json` retries a transport failure and refuses to parse a
-  truncated body, not because the page count came out right.
+- **Large pages come back chunked, with no `Content-Length`, and they do get cut.** Page 1 of
+  the curated human query returned 500 elements of a total of 2,534 — so a one-page read is a
+  20% answer — and page 2 stopped at 359,785 bytes. A reader without the retry and the strict
+  JSON parse gets `http.client.IncompleteRead` at best and a short answer at worst. This is the
+  slowest and least reliable thing in the service; see *What this page could not verify* for how
+  far it was pushed.
 
 Five facets, passed as `facets=` and filtered with `filters=`, all exercised on release
 2026-11-20: `species_f` (28 species, 17,816 human), `predicted_complex_f` (15,794 true, 5,368
@@ -1022,6 +1024,13 @@ over all 30 species files, 21,161 rows, and every checksum verified.
 - **Whether the `number > 500` duplication affects the faceted counts.** `totalNumberOfResults`
   and the facet counts agreed with the tables on every species checked, but the duplication is a
   server defect and its blast radius was not mapped beyond `elements`.
+- **A complete multi-page `search_all` run.** Page 1 of the curated human query (500 of 2,534)
+  was read repeatedly, and an unhardened reader was seen to fail on page 2 with
+  `http.client.IncompleteRead` at 359,785 bytes — which is the behaviour the retry exists for.
+  But a full six-page pull never completed: on the last attempt the hardened reader was still
+  retrying the first page after seven minutes. So `search_all` is verified to refuse a short
+  read and is **not** verified to finish a large one. Prefer the ComplexTab tables for anything
+  that needs the whole set, and treat a wildcard `search` pull as best-effort.
 - **No endpoint was load-tested.** The documented 429 behaviour is modelled in the fault block,
   not observed from the live service; no rate limit was published or hit.
 
