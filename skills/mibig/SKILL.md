@@ -89,9 +89,9 @@ decision you make and not one MIBiG makes for you. What MIBiG does not publish i
 provenance, so you cannot tell from the record which values that curation round moved: of the
 5,083 compound records carrying a SMILES, 2,345 also carry one of those identifiers and 1,622
 carry no chemical-database identifier at all. MIBiG's CC BY 4.0 is the whole of the grant you
-have over those fields. Where clean provenance
-on a structure matters, take the structure from a source that grants it directly and use
-MIBiG for the genomics — see *Joining to other skills*.
+have over those fields. Where clean provenance on a structure matters, take the structure from
+a source that grants it directly and use MIBiG for the genomics — see *Joining to other
+skills*.
 
 ## Finding the release, and which one you are reading
 
