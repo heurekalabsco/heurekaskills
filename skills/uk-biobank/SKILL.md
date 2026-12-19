@@ -1252,6 +1252,10 @@ assert max(n) > 400_000, f"largest count is {max(n):,} — truncated file or mis
 # main_category is an integer id, and not every id used by a field exists in schema 3.
 orphan = sorted({f["main_category"] for f in fields} - set(cat_name))
 print("main_category ids used but absent from schema 3:", orphan)
+# Asserted, because this page states the orphan category as a fact in three places. If UK
+# Biobank ever defines 1000 in schema 3 the lesson survives — a category join must still
+# tolerate misses — but those three passages become wrong and need rewriting.
+assert orphan, "every main_category now resolves; the orphan-category passages are stale"
 
 inst_codes = Counter(f["instanced"] for f in fields)
 arr_codes  = Counter(f["arrayed"] for f in fields)
