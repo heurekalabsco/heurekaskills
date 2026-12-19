@@ -266,6 +266,15 @@ def _same_url(a, b):
             == urllib.parse.parse_qs(ub.query, keep_blank_values=True))
 
 
+def _same_endpoint(url, endpoint):
+    """Same origin and same path, ignoring the query. Used where a URL must name the endpoint
+    being walked but may legitimately carry a different ?page=. The comparison is the same one
+    _read() and release() use — applying a string test here and an origin test there is how an
+    uppercase hostname came to be accepted in two places and refused in the third."""
+    a, b = urllib.parse.urlsplit(url), urllib.parse.urlsplit(endpoint)
+    return _origin(url) == _origin(endpoint) and a.path == b.path
+
+
 class _SameOriginRedirect(urllib.request.HTTPRedirectHandler):
     """Check EVERY hop, not just where the chain lands. A chain that leaves the host and comes
     back ends on the allowed origin while having handed the request to someone else in between,
@@ -578,6 +587,16 @@ def protein(ident, full=True):
     return _entry(d, f"protein {ident}", full=full)
 
 
+def _with_isoform_basis(completeness, e):
+    """If the query had to be resolved through /isoforms/, that reply's completeness is part of
+    this answer's basis too: "which entry is the main isoform" was read off a collection OMA
+    does not let a client verify either. Every call that resolves a query this way carries it —
+    one of them dropping it is how a caveat goes missing from exactly one view."""
+    if not e.get("isoform_completeness"):
+        return completeness
+    return f"{completeness}; and the isoform set it was resolved through was {e['isoform_completeness']}"
+
+
 def _placed(e, how):
     """An entry OMA has actually put somewhere. An entry in no group AND no HOG answers every
     orthology question with an empty collection, so returning one would manufacture absence.
@@ -638,12 +657,8 @@ def orthologs(ident):
     d, h, _f = get(f"/protein/{e['entry_nr']}/orthologs/")
     if not isinstance(d, list):
         raise OmaError(f"orthologs reply is {type(d).__name__}, not a list")
-    completeness = _unpaged(h, f"/protein/{e['entry_nr']}/orthologs/", len(d))
-    # If the query had to be resolved through /isoforms/, that reply's completeness is part of
-    # this answer's basis too: "which entry is the main isoform" was read off a collection that
-    # OMA does not let a client verify either.
-    if e.get("isoform_completeness"):
-        completeness += f"; and the isoform set it was resolved through was {e['isoform_completeness']}"
+    completeness = _with_isoform_basis(
+        _unpaged(h, f"/protein/{e['entry_nr']}/orthologs/", len(d)), e)
     out = []
     for x in d:
         o = _entry(x, f"ortholog of {e['omaid']}")
@@ -733,7 +748,7 @@ def oma_group(ident):
         raise OmaError(f"group {nr} lists a member whose own oma_group differs")
     return {"group_nr": nr, "description": d.get("description"), "fingerprint": d.get("fingerprint"),
             "members": out, "hogs": sorted({x["oma_hog_id"] for x in out if x["oma_hog_id"]}),
-            "completeness": completeness}
+            "completeness": _with_isoform_basis(completeness, e)}
 
 
 def hog_members(ident, level=None):
@@ -778,7 +793,8 @@ def hog_members(ident, level=None):
     if not any(x["entry_nr"] == e["entry_nr"] for x in out):
         raise OmaError(f"HOG {hog_id} at {lv} does not list {e['omaid']}, which named it")
     return {"hog_id": hog_id, "level": lv, "query": e, "members": out,
-            "species": sorted({x["code"] for x in out}), "completeness": completeness}
+            "species": sorted({x["code"] for x in out}),
+            "completeness": _with_isoform_basis(completeness, e)}
 
 
 _LINK = re.compile(r'<([^>]+)>;\s*rel="([a-z]+)"')
@@ -795,8 +811,10 @@ def _links(h, where):
     # rel="last" is completeness evidence, so where it points matters as much as which page it
     # names: another host's ?page=1 would otherwise satisfy the end-of-walk check.
     for rel, u in out.items():
-        if _origin(u) != _origin(API) or not urllib.parse.urlsplit(u).path.startswith(API_PATH):
-            raise OmaError(f"{where}: rel=\"{rel}\" points at {u}, which is not this API")
+        up = urllib.parse.urlsplit(u).path
+        if _origin(u) != _origin(API) or not (up == API_PATH or up.startswith(API_PATH + "/")):
+            raise OmaError(f"{where}: rel=\"{rel}\" points at {u}, which is not this API "
+                           f"(a prefix is not a path boundary — /apiary/ starts with /api)")
     return out
 
 
@@ -826,8 +844,7 @@ def walk(path, where, cap=100_000):
         # The page number comes from the url the server ANSWERED, not the one asked for: a
         # continuation that skips a page and a server that answers a different page are two
         # different faults and both drop rows.
-        fu = urllib.parse.urlsplit(final)
-        if f"{fu.scheme}://{fu.netloc}{fu.path}" != API + path:
+        if not _same_endpoint(final, API + path):
             raise OmaError(f"{where}: a request for page {_page_of(url, where)} was answered "
                            f"from {final}")
         page = _page_of(final, where)
@@ -866,10 +883,10 @@ def walk(path, where, cap=100_000):
         nxt = link.get("next")
         if not nxt:
             break
-        u = urllib.parse.urlsplit(nxt)
-        if f"{u.scheme}://{u.netloc}{u.path}" != API + path:
+        if not _same_endpoint(nxt, API + path):
             raise OmaError(f"{where}: rel=\"next\" points outside {path}: {nxt}")
-        url, params = nxt, dict(urllib.parse.parse_qsl(u.query)) or None
+        url = nxt
+        params = dict(urllib.parse.parse_qsl(urllib.parse.urlsplit(nxt).query)) or None
     # OMA drops rel="last" from the final page (it sends rel="first" and rel="prev" there), so
     # the figure comes from an earlier page and the walk must have reached exactly it.
     if last_page is not None and seen[-1] != last_page:
@@ -1004,8 +1021,12 @@ def species_file(dest=".", record=SPECIES_RECORD):
                 raise OmaError(f"wrong md5: {got}, the manifest says {meta['md5']}")
             break
         except urllib.error.HTTPError as e:
-            last = OmaError(f"HTTP {e.code} for {url}")
-            if e.code == 404:
+            came_from = getattr(e, "url", "") or ""
+            last = OmaError(f"HTTP {e.code} for {url}" if _same_url(came_from, url)
+                            else f"HTTP {e.code} for {url}, answered from {came_from}")
+            # A 404 from a different Zenodo path or query is not this file being withdrawn from
+            # this record. Only the url that was asked for can report that.
+            if e.code == 404 and _same_url(came_from, url):
                 raise NotFound(f"oma-species.txt is gone from Zenodo record {record}") from None
         except (OmaError, http.client.HTTPException, OSError) as e:
             last = e if isinstance(e, OmaError) else OmaError(f"{type(e).__name__}: {e}")
@@ -1095,12 +1116,31 @@ answered. Three rules, because each is a separate way to be answered by the wron
   a fact about OMA's identifiers, so a `detail` string is read as OMA's answer only when the
   error came from the URL that was asked for. Otherwise it is an `OmaError` naming both.
 
-**Compare origins, not strings.** A hostname is case-insensitive and `:443` is the default for
-`https`, so `https://OMABROWSER.ORG:443/api/version/` is the same origin as the plain form and is
-accepted. Refusing it would be a false alarm, and `Try it` asserts both directions.
+**Compare origins, not strings, and do it in exactly one place.** A hostname is
+case-insensitive and `:443` is the default for `https`, so
+`https://OMABROWSER.ORG:443/api/version/` is the same origin as the plain form and is accepted.
+Refusing it would be a false alarm, and `Try it` asserts both directions — for the final URL,
+for the paginated walk's own checks, and for a `rel="next"`. That last one is the lesson: the
+rule was first written as a string comparison in the walker and an origin comparison everywhere
+else, so the same uppercase hostname was accepted by two call sites and refused by the third.
+One comparison function now serves all of them.
+
+**A prefix is not a path boundary.** `rel="last"` must point under `/api`, and
+`/apiary/?page=1` starts with `/api`. The check tests for the path itself or the path followed
+by `/`, because the earlier prefix test accepted a different application on the same host as
+end-of-walk evidence.
 
 The one redirect that is expected is `omabrowser.org/<release>/<file>` → Zenodo. It crosses
 origins, so the helper does not follow it: it fetches Zenodo directly.
+
+**Requiring the query to match exactly is strict, and that strictness was checked against the
+live services before it shipped.** If OMA or Zenodo appended a default parameter to a reply's
+URL, this rule would refuse every real response. On 2026-12-19 neither did: the final URL equalled
+the requested URL on `/api/version/`, `/api/pairs/HUMAN/YEAST/` with and without `?page=`,
+`/api/genome/?page=2`, `/api/protein/P04637/orthologs/`, the Zenodo record and the Zenodo file
+URL including its own `?download=1`. **This is the bound**: should either service begin adding
+one, the helper refuses everything rather than accepting the wrong collection — a loud failure,
+and `Try it` is where you would see it first.
 
 ## Is there a one-to-one orthologue in that species?
 
@@ -1112,12 +1152,15 @@ release, query, rows, completeness = answer
 print(f"{query['omaid']} ({query['canonicalid']}), {query['species']}, OMA group "
       f"{query['oma_group']}, HOG {query['oma_hog_id']}")
 print(f"{len(rows)} orthologues across {len({r['code'] for r in rows})} species in {release}")
-print(f"completeness: {completeness[:60]}…")
 
 for code in ("MOUSE", "RATNO", "RATRT", "DANRE", "CHICK", "DROME", "YEAST"):
     r = oma.ortholog_in(answer, code)
     hits = ", ".join(f"{x['omaid']} ({x['canonicalid']}) {x['rel_type']}" for x in r["orthologs"])
-    print(f"  {r['target']['species'][:28]:<28} {r['verdict']:<13} {hits or '-'}")
+    # A bare "none" is the one line a reader will quote, so the caveat travels ON it rather
+    # than once above the table where it is read as a header and forgotten.
+    if r["verdict"] == "none":
+        hits = f"OMA returned no pairwise call ({r['completeness'].split(':')[0]})"
+    print(f"  {r['target']['species'][:28]:<28} {r['verdict']:<13} {hits}")
 
 # UniProt's own accession for BRCA1 is not OMA's main isoform, and answers [] under HTTP 200.
 direct = oma.protein("P38398", full=False)
@@ -1147,14 +1190,13 @@ Output on 2026-12-19:
 ```text
 HUMAN31534 (P53_HUMAN), Homo sapiens, OMA group 1458663, HOG HOG:F0782425.2c.7a
 157 orthologues across 143 species in All.May2026
-completeness: unverified: 157 rows arrived and /protein/24438216/orthologs…
   Mus musculus                 one-to-one    MOUSE05660 (P53_MOUSE) 1:1
   Rattus norvegicus            one-to-one    RATNO03077 (ENSRNOP00000092831.1) 1:1
   Rattus rattus                one-to-many   RATRT23580 (XP_032768227.1) 1:n, RATRT08728 (XP_032750564.1) 1:n
   Danio rerio                  one-to-many   DANRE35793 (G1K2L5) 1:n, DANRE49028 (ENSDARP00000145150.1) 1:n
   Gallus gallus                one-to-one    CHICK68530 (P53_CHICK) 1:1
-  Drosophila melanogaster      none          -
-  Saccharomyces cerevisiae (st none          -
+  Drosophila melanogaster      none          OMA returned no pairwise call (unverified)
+  Saccharomyces cerevisiae (st none          OMA returned no pairwise call (unverified)
 P38398 resolves to HUMAN34016, main isoform False, group 0
   the main isoform is HUMAN34017 (NP_001394514.1) with 116 orthologues, all ['1:1']
 LDHA in Mus musculus             one-to-one    [('MOUSE56002', '1:1')]
@@ -1223,7 +1265,13 @@ string that reads one of two ways:
 
 Orthologues, isoforms, OMA groups and HOG members are all in the second category. That is
 exactly where a missing row turns into "no orthologue in that species", which is why
-`ortholog_in()` hands the string back with the verdict rather than printing a bare `none`.
+`ortholog_in()` hands the string back with the verdict rather than printing a bare `none` — and
+why the worked example prints it **on the `none` row itself**, not once above the table. A
+caveat that sits above a result is read as a header and forgotten; the line a reader quotes is
+the row. Every call that resolves a query through `/isoforms/` also carries that reply's
+completeness into its own, `orthologs()`, `oma_group()` and `hog_members()` alike: a caveat
+present in one view and missing from the next is worse than none, because the reader learns to
+expect it.
 
 **Which endpoints page, and which do not.** Only `/pairs/{a}/{b}/`, `/genome/` and `/hog/` sent a
 `Link` header on 2026-12-19. `/protein/{id}/orthologs/`, `/protein/{id}/isoforms/`,
@@ -1551,9 +1599,9 @@ you like, which is also why the two-sided check below can be about one record ra
 **Data:** the live OMA REST API (`omabrowser.org/api`, release All.May2026, no key) and
 `oma-species.txt` (415,680 bytes) from Zenodo record 23757651, version All.May2026.2 — both
 CC BY 4.0, both open to anyone. **Run:** the block writes the helper and its checks into a fresh
-directory and runs them; it needs network access and took **111 seconds** end to end on
+directory and runs them; it needs network access and took **112 seconds** end to end on
 2026-12-19, most of that the 32-page `HUMAN`/`YEAST` walk and the 30-page `/genome/` walk. The
-**164 stubbed checks run first and need no network at all**.
+**170 stubbed checks run first and need no network at all**.
 
 **Expect.** The stubbed part runs first and needs no network. It injects, one at a time, every
 failure this API has been seen to produce — HTTP 403 with Cloudflare's challenge page, HTTP 500
@@ -1596,8 +1644,18 @@ The live part checks invariants and dated observations separately.
   (not main, empty `/orthologs/`) → HUMAN34017 with 116 orthologues all `1:1`; the pinned
   `oma-groups.orthoXML.gz` at 301,435,059 bytes, md5 `b015a16e0601454c8f667b0fadf2ada8`.
 
+**The walk is checked at two levels, and the response level is the one that counts.** Most of
+`walk()`'s guards fire through an ordinary reply and are asserted that way: a `rel="next"`
+pointing back at `?page=1` is answered from the URL it asked for, so nothing earlier can see it
+and the repeat guard is the only thing that catches it; a `rel="next"` naming a different
+endpoint under `/api` is an ordinary reply too. `Try it` also drives `walk()` directly against a
+stubbed `get()`, which exercises the layer on its own terms — but that is *additional* coverage,
+not a substitute. Claiming a guard is unreachable is a claim about what cannot happen, and this
+page got that wrong once already: two guards called unreachable were reached with fixture
+responses on the next pass.
+
 Checks use explicit tests rather than `assert`, so they also run under `python3 -O`. The whole
-block printed `all checks passed (188)` and exited 0 on 2026-12-19 — 164 stubbed and 24 live.
+block printed `all checks passed (194)` and exited 0 on 2026-12-19 — 170 stubbed and 24 live.
 
 **What was mutation-tested, in both directions.** On 2026-12-19 each of the 116 guards in
 `oma.py` written as `if …: raise` was disabled in turn — 116 single-guard mutations — and the
@@ -1686,6 +1744,15 @@ def _same_url(a, b):
     return (_origin(a) == _origin(b) and ua.path == ub.path
             and urllib.parse.parse_qs(ua.query, keep_blank_values=True)
             == urllib.parse.parse_qs(ub.query, keep_blank_values=True))
+
+
+def _same_endpoint(url, endpoint):
+    """Same origin and same path, ignoring the query. Used where a URL must name the endpoint
+    being walked but may legitimately carry a different ?page=. The comparison is the same one
+    _read() and release() use — applying a string test here and an origin test there is how an
+    uppercase hostname came to be accepted in two places and refused in the third."""
+    a, b = urllib.parse.urlsplit(url), urllib.parse.urlsplit(endpoint)
+    return _origin(url) == _origin(endpoint) and a.path == b.path
 
 
 class _SameOriginRedirect(urllib.request.HTTPRedirectHandler):
@@ -2000,6 +2067,16 @@ def protein(ident, full=True):
     return _entry(d, f"protein {ident}", full=full)
 
 
+def _with_isoform_basis(completeness, e):
+    """If the query had to be resolved through /isoforms/, that reply's completeness is part of
+    this answer's basis too: "which entry is the main isoform" was read off a collection OMA
+    does not let a client verify either. Every call that resolves a query this way carries it —
+    one of them dropping it is how a caveat goes missing from exactly one view."""
+    if not e.get("isoform_completeness"):
+        return completeness
+    return f"{completeness}; and the isoform set it was resolved through was {e['isoform_completeness']}"
+
+
 def _placed(e, how):
     """An entry OMA has actually put somewhere. An entry in no group AND no HOG answers every
     orthology question with an empty collection, so returning one would manufacture absence.
@@ -2060,12 +2137,8 @@ def orthologs(ident):
     d, h, _f = get(f"/protein/{e['entry_nr']}/orthologs/")
     if not isinstance(d, list):
         raise OmaError(f"orthologs reply is {type(d).__name__}, not a list")
-    completeness = _unpaged(h, f"/protein/{e['entry_nr']}/orthologs/", len(d))
-    # If the query had to be resolved through /isoforms/, that reply's completeness is part of
-    # this answer's basis too: "which entry is the main isoform" was read off a collection that
-    # OMA does not let a client verify either.
-    if e.get("isoform_completeness"):
-        completeness += f"; and the isoform set it was resolved through was {e['isoform_completeness']}"
+    completeness = _with_isoform_basis(
+        _unpaged(h, f"/protein/{e['entry_nr']}/orthologs/", len(d)), e)
     out = []
     for x in d:
         o = _entry(x, f"ortholog of {e['omaid']}")
@@ -2155,7 +2228,7 @@ def oma_group(ident):
         raise OmaError(f"group {nr} lists a member whose own oma_group differs")
     return {"group_nr": nr, "description": d.get("description"), "fingerprint": d.get("fingerprint"),
             "members": out, "hogs": sorted({x["oma_hog_id"] for x in out if x["oma_hog_id"]}),
-            "completeness": completeness}
+            "completeness": _with_isoform_basis(completeness, e)}
 
 
 def hog_members(ident, level=None):
@@ -2200,7 +2273,8 @@ def hog_members(ident, level=None):
     if not any(x["entry_nr"] == e["entry_nr"] for x in out):
         raise OmaError(f"HOG {hog_id} at {lv} does not list {e['omaid']}, which named it")
     return {"hog_id": hog_id, "level": lv, "query": e, "members": out,
-            "species": sorted({x["code"] for x in out}), "completeness": completeness}
+            "species": sorted({x["code"] for x in out}),
+            "completeness": _with_isoform_basis(completeness, e)}
 
 
 _LINK = re.compile(r'<([^>]+)>;\s*rel="([a-z]+)"')
@@ -2217,8 +2291,10 @@ def _links(h, where):
     # rel="last" is completeness evidence, so where it points matters as much as which page it
     # names: another host's ?page=1 would otherwise satisfy the end-of-walk check.
     for rel, u in out.items():
-        if _origin(u) != _origin(API) or not urllib.parse.urlsplit(u).path.startswith(API_PATH):
-            raise OmaError(f"{where}: rel=\"{rel}\" points at {u}, which is not this API")
+        up = urllib.parse.urlsplit(u).path
+        if _origin(u) != _origin(API) or not (up == API_PATH or up.startswith(API_PATH + "/")):
+            raise OmaError(f"{where}: rel=\"{rel}\" points at {u}, which is not this API "
+                           f"(a prefix is not a path boundary — /apiary/ starts with /api)")
     return out
 
 
@@ -2248,8 +2324,7 @@ def walk(path, where, cap=100_000):
         # The page number comes from the url the server ANSWERED, not the one asked for: a
         # continuation that skips a page and a server that answers a different page are two
         # different faults and both drop rows.
-        fu = urllib.parse.urlsplit(final)
-        if f"{fu.scheme}://{fu.netloc}{fu.path}" != API + path:
+        if not _same_endpoint(final, API + path):
             raise OmaError(f"{where}: a request for page {_page_of(url, where)} was answered "
                            f"from {final}")
         page = _page_of(final, where)
@@ -2288,10 +2363,10 @@ def walk(path, where, cap=100_000):
         nxt = link.get("next")
         if not nxt:
             break
-        u = urllib.parse.urlsplit(nxt)
-        if f"{u.scheme}://{u.netloc}{u.path}" != API + path:
+        if not _same_endpoint(nxt, API + path):
             raise OmaError(f"{where}: rel=\"next\" points outside {path}: {nxt}")
-        url, params = nxt, dict(urllib.parse.parse_qsl(u.query)) or None
+        url = nxt
+        params = dict(urllib.parse.parse_qsl(urllib.parse.urlsplit(nxt).query)) or None
     # OMA drops rel="last" from the final page (it sends rel="first" and rel="prev" there), so
     # the figure comes from an earlier page and the walk must have reached exactly it.
     if last_page is not None and seen[-1] != last_page:
@@ -2426,8 +2501,12 @@ def species_file(dest=".", record=SPECIES_RECORD):
                 raise OmaError(f"wrong md5: {got}, the manifest says {meta['md5']}")
             break
         except urllib.error.HTTPError as e:
-            last = OmaError(f"HTTP {e.code} for {url}")
-            if e.code == 404:
+            came_from = getattr(e, "url", "") or ""
+            last = OmaError(f"HTTP {e.code} for {url}" if _same_url(came_from, url)
+                            else f"HTTP {e.code} for {url}, answered from {came_from}")
+            # A 404 from a different Zenodo path or query is not this file being withdrawn from
+            # this record. Only the url that was asked for can report that.
+            if e.code == 404 and _same_url(came_from, url):
                 raise NotFound(f"oma-species.txt is gone from Zenodo record {record}") from None
         except (OmaError, http.client.HTTPException, OSError) as e:
             last = e if isinstance(e, OmaError) else OmaError(f"{type(e).__name__}: {e}")
@@ -3009,6 +3088,21 @@ def _absence():
     ok("when the query is resolved through /isoforms/, that reply's own completeness is carried "
        "into the answer rather than discarded — 'which entry is the main isoform' was read off a "
        "collection OMA does not let a client verify either")
+    # The isoform basis has to reach EVERY view, not just the orthologue one: a caveat present
+    # in one result and missing from the next is worse than no caveat, because the reader
+    # learns to expect it.
+    selfiso2 = entry(omaid="HUMAN31536", nr=24438218, main=False, group=0, hog="", seq=False)
+    grp_iso = {"group_nr": 1458663, "members": [entry(seq=False)]}
+    use(Resp(iso3), Resp([selfiso2, entry(seq=False)]), Resp(grp_iso))
+    gi = oma.oma_group("ENSP00000269305")
+    need("isoform set it was resolved through" in gi["completeness"], f"{gi['completeness']!r}")
+    use(Resp(iso3), Resp([selfiso2, entry(seq=False)]),
+        Resp({"hog_id": "HOG:F0782425.2c.7a", "level": "Primates", "members": [entry(seq=False)]}))
+    hi = oma.hog_members("ENSP00000269305")
+    need("isoform set it was resolved through" in hi["completeness"], f"{hi['completeness']!r}")
+    ok("oma_group() and hog_members() carry the isoform reply's completeness too, not only "
+       "orthologs() — one view dropping it is how a caveat goes missing from exactly the place "
+       "a reader happens to look")
     ok("the alternate-isoform path applies the SAME placement guard as the direct one, so a "
        "main isoform that sits in no group and no HOG cannot be reached through /isoforms/ "
        "and answered with an empty collection")
@@ -3320,9 +3414,42 @@ def _pagination():
     raises(ValueError, oma.pairs, "HUMAN", "HUMAN", text="two different genomes")
     ok("a pair of one genome with itself is refused")
 
-    # walk()'s own contract, exercised against a stubbed get(). The transport rule above means a
-    # real reply can no longer come from a different url, so these guards are unreachable from
-    # outside — they are the layer's own invariants, and an unexercised guard is no work.
+    # RESPONSE-LEVEL controls for the two guards that are reachable through a real reply. A
+    # rel="next" pointing back at ?page=1 is answered from the url that was asked for, so the
+    # transport rule is satisfied and walk()'s own repeat guard is the only thing that catches
+    # it; a rel="next" naming another endpoint under /api is likewise a real reply.
+    use(g1, g2, page([pair(1, 1)], 1, next=f"{P}?page=1"),
+        Resp([pair(2, 2)], url=f"{P}?page=1"))
+    raises(oma.OmaError, oma.pairs, "HUMAN", "YEAST", text="page 1 answered twice")
+    ok("a rel=\"next\" pointing back at page 1 is caught by the repeat guard through a real "
+       "reply — the final url equals the one requested, so nothing earlier can see it")
+    use(g1, g2, page([pair(1, 1)], 1, next="https://omabrowser.org/api/pairs/HUMAN/MOUSE/?page=2"))
+    raises(oma.OmaError, oma.pairs, "HUMAN", "YEAST", text="points outside")
+    ok("a rel=\"next\" naming another endpoint under /api is caught through a real reply too")
+    # And the symmetric error in the walker, which was refusing same-origin spellings that
+    # _read() and release() accept — one rule applied in two places and not the third.
+    for spelling in ("https://OMABROWSER.ORG/api/pairs/HUMAN/YEAST/",
+                     "https://omabrowser.org:443/api/pairs/HUMAN/YEAST/"):
+        use(g1, g2, Resp([pair(1, 1)], extra={"X-Total-Count": "1"}, url=spelling))
+        r = oma.pairs("HUMAN", "YEAST")
+        need(len(r["pairs"]) == 1, f"{spelling} was refused by the walker")
+    use(g1, g2,
+        page([pair(1, 1)], 1, 2, next="https://OMABROWSER.ORG/api/pairs/HUMAN/YEAST/?page=2"),
+        page([pair(2, 2)], 2, 2))
+    need(len(oma.pairs("HUMAN", "YEAST")["pairs"]) == 2, "an uppercase rel=next was refused")
+    ok("the walker accepts the same same-origin spellings _read() and release() do — an "
+       "uppercase host and an explicit :443, in a final url and in a rel=\"next\"")
+    use(g1, g2, Resp([pair(1, 1)], url=P, extra={
+        "X-Total-Count": "1", "Link": '<https://omabrowser.org/apiary/?page=1>; rel="last"'}))
+    raises(oma.OmaError, oma.pairs, "HUMAN", "YEAST", text="a prefix is not a path boundary")
+    ok("rel=\"last\" at /apiary/?page=1 raises — same origin, and /apiary/ starts with /api, "
+       "which is why the check tests a path boundary rather than a string prefix")
+
+    # walk()'s own contract, exercised against a stubbed get(). Four of these guards are
+    # reachable through a real reply as well (two directly above, the skipped page through the
+    # page-sequence test, and the final-url guard through the equivalent-origin spellings); this
+    # exercises the layer on its own terms, which is additional coverage rather than a
+    # substitute for the response-level controls.
     def scripted(*replies):
         it = iter(replies)
 
@@ -3535,6 +3662,11 @@ def _files():
         use(Resp(zen()), err(404))
         raises(oma.NotFound, oma.species_file, d, REC, text="gone from Zenodo record")
         ok("a 404 on the pinned file raises NotFound naming the record")
+        use(Resp(zen()), *[err(404, url="https://zenodo.org/records/99999999/files/other.txt")] * oma.TRIES)
+        e3 = raises(oma.OmaError, oma.species_file, d, REC, text="answered from")
+        need(type(e3) is oma.OmaError, f"an off-path Zenodo 404 became {type(e3).__name__}")
+        ok("a 404 from a DIFFERENT Zenodo path is OmaError, not 'gone from Zenodo record' — only "
+           "the url that was asked for can report that this file was withdrawn")
         use(Resp(zen()), *[dl(b"<!DOCTYPE html><html>")] * oma.TRIES)
         raises(oma.OmaError, oma.species_file, d, REC, text="wrong size")
         ok("an HTML shell served in place of the file fails the size check")
