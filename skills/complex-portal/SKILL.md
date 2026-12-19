@@ -99,18 +99,45 @@ help page, `ftp.ebi.ac.uk` truncates long reads, and a query for a nonexistent p
 import csv, hashlib, http.client, io, json, re, time, urllib.error, urllib.parse, urllib.request
 
 RELEASE = "2026-11-20"                   # pin it; `current` moves under you
+# Constants of the pinned release, measured 2026-12-19. A pinned release cannot move, so
+# these are fixed facts about it, and each one closes a way of certifying a subset.
+MANIFEST_SHA256 = "867b3253eb2236d8d22d23bbb0cf20a7103e6f47464ac859aa7347151cd6bbbe"
+MANIFEST_ENTRIES = 42303
+MANIFEST_TABLES = 30
+RELEASED_COMPLEXES = 21162
+ABSENT_FROM_TABLES = {"CPX-26556"}       # the one released complex no table holds
 WS = "https://www.ebi.ac.uk/intact/complex-ws"
 FTP = f"https://ftp.ebi.ac.uk/pub/databases/intact/complex/{RELEASE}"
+
+def origin_of(url):
+    """(scheme, host, port), case-folded, with the default port made explicit."""
+    u = urllib.parse.urlsplit(url)
+    scheme = u.scheme.lower()
+    return scheme, (u.hostname or "").lower(), u.port or {"http": 80, "https": 443}.get(scheme)
+
+class SameOriginRedirects(urllib.request.HTTPRedirectHandler):
+    """Refuse a redirect off the requested origin, at the hop, before any body is read."""
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        want = getattr(req, "pinned_origin", None) or origin_of(req.full_url)
+        if origin_of(newurl) != want:
+            raise urllib.error.HTTPError(
+                req.full_url, code, f"redirect to another origin: {newurl}", headers, fp)
+        nxt = super().redirect_request(req, fp, code, msg, headers, newurl)
+        if nxt is not None:
+            nxt.pinned_origin = want          # every later hop is judged against the first
+        return nxt
+
+OPENER = urllib.request.build_opener(SameOriginRedirects)
 
 def fetch(url, want, timeout=300, attempts=5):
     """Return the whole body, or raise. A short read is retried, never returned."""
     for i in range(attempts):
         try:
-            with urllib.request.urlopen(url, timeout=timeout) as r:
+            with OPENER.open(url, timeout=timeout) as r:
                 served, ctype = r.geturl(), r.headers.get("Content-Type", "")
                 declared, body = r.headers.get("Content-Length"), r.read()
-            if urllib.parse.urlsplit(served)[:2] != urllib.parse.urlsplit(url)[:2]:
-                raise RuntimeError(f"{url}: redirected to {served} — refusing another origin")
+            if origin_of(served) != origin_of(url):
+                raise RuntimeError(f"{url}: served by {served} — refusing another origin")
             if declared is not None and len(body) != int(declared):
                 raise http.client.IncompleteRead(body, int(declared) - len(body))
             break
@@ -167,12 +194,16 @@ blocks further down:
 
 - **The content type is checked, not just the status.** A 200 carrying `text/html` is a
   failure, because the service root and every website path answer exactly that.
-- **A redirect off the origin is refused.** `urlopen` follows a `302` wherever it points, and a
-  valid-looking JSON page from another host reads as an answer: a redirect to a second local
-  server returned `{"totalNumberOfResults": 0}` and a pager without this guard reported zero
-  complexes. Comparing `r.geturl()` against the scheme and host requested costs nothing and is
-  the only thing standing between a reader and somebody else's reply. A same-origin redirect
-  still follows.
+- **A redirect off the origin is refused at the hop, before its body is read.** `urlopen`
+  follows a `302` wherever it points, and a valid-looking JSON page from another host reads as an
+  answer: a redirect to a second local server returned `{"totalNumberOfResults": 0}` and a pager
+  without this guard reported zero complexes. Three details make the difference between a guard
+  and the look of one. Checking only the **final** URL lets a chain that leaves the origin and
+  comes back pass, and reads the foreign reply before complaining, so the check belongs in a
+  `HTTPRedirectHandler` where each hop is judged against the first. Comparing **raw network
+  locations** rejects honest requests — `WWW.EBI.AC.UK` and an explicit `:443` are the same origin
+  as `www.ebi.ac.uk`, so case-fold the scheme and host and make the default port explicit. And a
+  same-origin redirect must still be followed, or the guard is just an outage.
 - **`Content-Length` is compared against what arrived — a backstop, not the main guard.** Be
   clear about what this does and does not catch. `ftp.ebi.ac.uk` cut a read of `9606.tsv` at
   4,271,724 of 5,362,905 bytes during this verification, and `complex-ws` cut a chunked page at
@@ -275,13 +306,20 @@ def find(*accessions):
     for m in doc["exactMatches"] + doc["partialMatches"]:
         missing, matching = m.get("proteinMissingInComplex"), m.get("matchingProteins")
         # `not None` is True, so a null match list would pass for "nothing missing".
+        ac = m.get("complexAc")
         if not isinstance(missing, list) or not isinstance(matching, list):
-            raise RuntimeError(f"{m.get('complexAc')}: match lists are "
+            raise RuntimeError(f"{ac}: match lists are "
                                f"{type(missing).__name__}/{type(matching).__name__}, not lists")
+        if not all(isinstance(a, str) and a.strip() for a in missing + matching):
+            raise RuntimeError(f"{ac}: a match list holds a blank or non-string entry — "
+                               f"matching={matching}, missing={missing}")
+        both = {a.strip() for a in matching} & {a.strip() for a in missing}
+        if both:
+            raise RuntimeError(f"{ac}: {sorted(both)} listed as both matching and missing")
         if missing:
             continue
         if {a.strip() for a in matching} != set(accessions):
-            raise RuntimeError(f"{m.get('complexAc')}: nothing missing, yet it matches "
+            raise RuntimeError(f"{ac}: nothing missing, yet it matches "
                                f"{matching} rather than {list(accessions)}")
         whole.append(m)
     return doc, whole
@@ -336,29 +374,46 @@ COLUMNS = ["#Complex ac", "Recommended name", "Aliases for complex", "Taxonomy i
            "Complex properties", "Complex assembly", "Ligand", "Disease", "Agonist",
            "Antagonist", "Comment", "Source", "Expanded participant list"]
 
+class Manifest(dict):
+    """A release manifest that has checked its own completeness. Only digests() makes one."""
+    def __init__(self, entries, sha256):
+        super().__init__(entries)
+        self.sha256 = sha256
+
 def digests():
-    """The pinned release's manifest, as {served path: sha256}."""
+    """The pinned release's manifest, checked for its OWN completeness first."""
+    body = fetch(f"{FTP}/SHA256SUMS", "")
+    got = hashlib.sha256(body).hexdigest()
+    if got != MANIFEST_SHA256:
+        raise RuntimeError(f"SHA256SUMS: sha256 {got} against the pinned {MANIFEST_SHA256} — "
+                           f"a manifest cut on an entry boundary parses perfectly well")
+    if not body.endswith(b"\n"):
+        raise RuntimeError("SHA256SUMS: no trailing newline, so the last entry may be cut")
     sums = {}
-    for line in fetch(f"{FTP}/SHA256SUMS", "").decode("utf-8").splitlines():
+    for line in body.decode("utf-8").splitlines():
         digest, _, path = line.partition("  ")
         if len(digest) != 64 or not path.strip():
             raise RuntimeError(f"SHA256SUMS: cannot parse {line[:60]!r}")
         sums[path.strip()] = digest
-    if not sums:
-        raise RuntimeError("SHA256SUMS: no entries")
-    return sums
+    if len(sums) != MANIFEST_ENTRIES:
+        raise RuntimeError(f"SHA256SUMS: {len(sums)} entries against the pinned {MANIFEST_ENTRIES}")
+    return Manifest(sums, got)
 
-def complextab_bytes(taxid, predicted=False, sha256=None):
-    """Download one ComplexTab table and check it against its published digest."""
+def complextab_bytes(taxid, predicted=False, sums=None):
+    """Download one table and check it against ITS OWN entry in the release manifest."""
     name = f"{taxid}_predicted.tsv" if predicted else f"{taxid}.tsv"
-    if not sha256:
-        raise RuntimeError(f"{name}: refusing an unverified table — pass "
-                           f"sha256=digests()['complextab/{name}']")
-    body = fetch(f"{FTP}/complextab/{name}", "tab-separated")
+    path = f"complextab/{name}"
+    if not isinstance(sums, Manifest) or sums.sha256 != MANIFEST_SHA256:
+        raise RuntimeError(f"{name}: pass the manifest from digests(). A plain dict of digests "
+                           f"certifies only that somebody had those digests — including whoever "
+                           f"shortened the file")
+    if path not in sums:
+        raise RuntimeError(f"{path}: not in the release manifest")
+    body = fetch(f"{FTP}/{path}", "tab-separated")
     got = hashlib.sha256(body).hexdigest()
-    if got != sha256:
-        raise RuntimeError(f"{name}: sha256 {got} against published {sha256} — a short read or "
-                           f"a different release, either way not a shorter catalogue")
+    if got != sums[path]:
+        raise RuntimeError(f"{name}: sha256 {got} against the manifest's {sums[path]} — a short "
+                           f"read, another table, or a different release")
     return name, body
 
 def parse_complextab(body, name="complextab"):
@@ -372,11 +427,15 @@ def parse_complextab(body, name="complextab"):
     out = [dict(zip(COLUMNS, r)) for r in rows[1:]]
     if not out:
         raise RuntimeError(f"{name}: header only, no complexes")
+    seen = {r["#Complex ac"] for r in out}
+    if len(seen) != len(out):
+        raise RuntimeError(f"{name}: {len(out)} rows but {len(seen)} distinct accessions — "
+                           f"a duplicate row has displaced a complex")
     return out
 
-def complextab(taxid, predicted=False, sha256=None):
-    """One ComplexTab table, checked against its published digest. No digest, no table."""
-    name, body = complextab_bytes(taxid, predicted, sha256)
+def complextab(taxid, predicted=False, sums=None):
+    """One ComplexTab table, checked against the release manifest. No manifest, no table."""
+    name, body = complextab_bytes(taxid, predicted, sums)
     return parse_complextab(body, name)
 
 PART = re.compile(r"([^|()]+)\((\d+)\)")
@@ -403,7 +462,7 @@ def holds(row, accession):
     return any(i == accession or i.startswith(accession + "-") for i, _ in parts(row))
 
 sums = digests()                                  # one 4.6 MB manifest for the whole release
-curated = complextab(9606, sha256=sums["complextab/9606.tsv"])
+curated = complextab(9606, sums=sums)
 ACC = "P17787"                                    # CHRNB2
 
 exact = [r for r in curated if any(i == ACC for i, _ in parts(r))]
@@ -418,6 +477,22 @@ for r in chains:
 `parse_complextab` turns verified bytes into rows, and `complextab` is the two together for the
 common case. *Get the files* below needs the bytes as well as the rows — to write them to disk —
 and without the split it would download every table twice.
+
+**The digest has to come from a manifest that has checked itself, and it has to be the entry for
+that exact path.** Those two conditions are what make the digest a guarantee rather than a
+gesture, and each closes a way of certifying a short answer:
+
+- A digest handed in as a bare value certifies only that *somebody* had that digest — including
+  whoever shortened the file. So `complextab_bytes` takes the whole manifest and looks the digest
+  up by the path it is about to fetch, and refuses anything that is not a `Manifest` from
+  `digests()`. That also disposes of a digest for a file the manifest does not list, and of the
+  wrong table served at the right URL.
+- **The manifest is itself a file that can end on a complete entry.** A `SHA256SUMS` cut one
+  entry short parses perfectly and yields a manifest that will happily certify the 29 tables it
+  still lists. `digests()` therefore checks the manifest against its own pinned digest, its
+  pinned entry count and a trailing newline *before* returning it. For a pinned release those are
+  constants, which is the other reason not to read from `current/`: against a moving pointer there
+  is nothing to pin them to.
 
 That printed `0` for the exact match and `8` for the chain-aware one. Two of the eight are the
 same two subunits in different ratios — `CPX-168` is 3×α4 with 2×β2 and `CPX-2180` is 2×α4 with
@@ -481,7 +556,7 @@ machine-readable ways to tell, and they agreed exactly on release 2026-11-20:
 | web service | `predictedComplex: false`, `evidenceType.confidenceScore` 3–5 | `predictedComplex: true`, `confidenceScore` 1–2 |
 
 ```python
-predicted = complextab(9606, predicted=True, sha256=sums["complextab/9606_predicted.tsv"])
+predicted = complextab(9606, predicted=True, sums=sums)
 ML = {"ECO:0008004", "ECO:0007653"}
 eco = lambda r: r["Evidence Code"].split("(")[0]
 
@@ -603,10 +678,14 @@ gaps are different in kind, so pick on which gap you can live with:
 | addressable by | free-text query and facets | NCBI taxid, and curated/predicted by file |
 | verifiable | reconcile the paged total against `first=0` | SHA-256 against the published manifest |
 
-Use the tables for anything that has to be complete and reproducible, and reconcile their
-accession count against `release-metadata.json` so the one omission stays a known one rather
-than a surprise. Use `search` when the question is a name or a facet, when you need the single
-complex the tables omit, or when you want the index's own count to check a table against.
+**Neither route alone is complete, so do not ask either to be.** Use the tables when the work
+has to be *reproducible* — they are byte-identical on every download and digest-checkable — and
+reconcile their accession count against `release-metadata.json` so the omission stays a known
+one. When the work has to be *complete*, the tables are not enough on their own: add the
+`ABSENT_FROM_TABLES` accessions from `complex/{CPX}`, which is a one-request top-up for the
+single complex involved on this release, and re-derive that set from the reconciliation rather
+than trusting this page's copy of it. Use `search` when the question is a name or a facet, or
+when you want the index's own count to check a table against.
 
 Five facets, passed as `facets=` and filtered with `filters=`, all exercised on release
 2026-11-20: `species_f` (28 species, 17,816 human), `predicted_complex_f` (15,794 true, 5,368
@@ -631,14 +710,34 @@ guard cannot be doing all the work — and all five benign changes must not.
 ```python
 import http.client, http.server, json, threading, urllib.error, urllib.parse, urllib.request
 
+def origin_of(url):
+    """(scheme, host, port), case-folded, with the default port made explicit."""
+    u = urllib.parse.urlsplit(url)
+    scheme = u.scheme.lower()
+    return scheme, (u.hostname or "").lower(), u.port or {"http": 80, "https": 443}.get(scheme)
+
+class SameOriginRedirects(urllib.request.HTTPRedirectHandler):
+    """Refuse a redirect off the requested origin, at the hop, before any body is read."""
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        want = getattr(req, "pinned_origin", None) or origin_of(req.full_url)
+        if origin_of(newurl) != want:
+            raise urllib.error.HTTPError(
+                req.full_url, code, f"redirect to another origin: {newurl}", headers, fp)
+        nxt = super().redirect_request(req, fp, code, msg, headers, newurl)
+        if nxt is not None:
+            nxt.pinned_origin = want          # every later hop is judged against the first
+        return nxt
+
+OPENER = urllib.request.build_opener(SameOriginRedirects)
+
 def fetch(url, want, timeout=20, attempts=1):
     for i in range(attempts):
         try:
-            with urllib.request.urlopen(url, timeout=timeout) as r:
+            with OPENER.open(url, timeout=timeout) as r:
                 served, ctype = r.geturl(), r.headers.get("Content-Type", "")
                 declared, body = r.headers.get("Content-Length"), r.read()
-            if urllib.parse.urlsplit(served)[:2] != urllib.parse.urlsplit(url)[:2]:
-                raise RuntimeError(f"{url}: redirected to {served} — refusing another origin")
+            if origin_of(served) != origin_of(url):
+                raise RuntimeError(f"{url}: served by {served} — refusing another origin")
             if declared is not None and len(body) != int(declared):
                 raise http.client.IncompleteRead(body, int(declared) - len(body))
             break
@@ -744,9 +843,12 @@ srv.shutdown()
 
 # Refused is not enough: each fault must be refused for its own reason, or a single
 # over-broad guard could be doing all the work and none of these would be tested.
-assert why["404 not found"].startswith("HTTPError"), "a 404 must surface as an HTTP status, not a parse error"
-assert why["429 rate limited"].startswith("HTTPError") and "429" in why["429 rate limited"]
-assert why["503 unavailable"].startswith("HTTPError") and "503" in why["503 unavailable"]
+# Each HTTP fault must be refused *as its own status*. Checking only for "HTTPError" let an
+# unrelated 403 stand in for the 404, the 500 and the empty object and the harness still passed.
+for case, code in [("404 not found", "404"), ("429 rate limited", "429"),
+                   ("500 server error", "500"), ("503 unavailable", "503")]:
+    assert why[case].startswith("HTTPError") and code in why[case], \
+        f"{case}: refused with {why[case]!r}, which does not name HTTP {code}"
 assert "expected json" in why["HTML served as 200"], "an HTML 200 must be refused on content type"
 assert "empty body" in why["empty body"], "an empty body must be named as such"
 assert "not JSON" in why["truncated JSON"], "a truncated body must be refused by the parser"
@@ -754,6 +856,8 @@ assert "IncompleteRead" in why["short read"], \
     "an overstated Content-Length is caught by http.client inside r.read(), before the explicit check"
 assert "decoded to null" in why["null body"], "a null body is not an empty answer"
 assert "not a record" in why["empty list"], "a list where a record belongs is a shape error"
+assert "returned None" in why["empty object"], \
+    "an empty object is caught as the wrong record — it carries no accession at all"
 assert "no participants" in why["no participants"], "an empty participant list must be named"
 assert "CPX-9999" in why["a different complex"], "the wrong record must be named in the refusal"
 assert "stochiometry" in why["stoichiometry respelt"], "the respelt key must be named in the refusal"
@@ -921,62 +1025,94 @@ OUT = pathlib.Path(f"complexportal/{RELEASE}")
 OUT.mkdir(parents=True, exist_ok=True)
 META = ["release-metadata.json", "CORRECTION_NOTICE.txt", "released_complexes.txt"]
 
-# 1. The release must say it is the release you pinned.
-meta = get_json(f"{FTP}/release-metadata.json")
-if meta["release_identifier"] != RELEASE:
-    raise RuntimeError(f"{FTP} calls itself {meta['release_identifier']!r}, not {RELEASE!r}")
+# 1. The manifest first, because it checks its own completeness before anything leans on it.
+sums = digests()
+in_manifest = {q for q in sums if q.startswith("complextab/") and q.endswith(".tsv")}
+if len(in_manifest) != MANIFEST_TABLES:
+    raise RuntimeError(f"{len(in_manifest)} ComplexTab tables against the pinned "
+                       f"{MANIFEST_TABLES} — a missing table is a missing species")
+absent = [m for m in META if m not in sums]
+if absent:
+    raise RuntimeError(f"manifest does not cover {absent}")
 
 # 2. The inventory must come from somewhere other than the manifest you are about to trust.
 listing = fetch(f"{FTP}/complextab/", "html").decode("utf-8", "replace")
 on_disk = {f"complextab/{n}" for n in re.findall(r'href="([^"/]+\.tsv)"', listing)}
-sums = digests()
-in_manifest = {q for q in sums if q.startswith("complextab/") and q.endswith(".tsv")}
 if on_disk != in_manifest:
     raise RuntimeError(f"manifest and directory disagree: only in manifest "
                        f"{sorted(in_manifest - on_disk)}, only on disk {sorted(on_disk - in_manifest)}")
-absent = [m for m in META if m not in sums]
-if absent:
-    raise RuntimeError(f"manifest does not cover {absent}")
+
+# 3. Read the metadata ONCE, from digest-checked bytes, and use that one copy throughout.
+#    Reading it twice let a second response name a later release while the first named this one.
+meta_bytes = fetch(f"{FTP}/release-metadata.json", "json")
+if hashlib.sha256(meta_bytes).hexdigest() != sums["release-metadata.json"]:
+    raise RuntimeError("release-metadata.json: sha256 mismatch against the manifest")
+meta = json.loads(meta_bytes.decode("utf-8"))
+if meta["release_identifier"] != RELEASE:
+    raise RuntimeError(f"{FTP} calls itself {meta['release_identifier']!r}, not {RELEASE!r}")
+if meta["counts"]["released_complexes"] != RELEASED_COMPLEXES:
+    raise RuntimeError(f"{RELEASE} now reports {meta['counts']['released_complexes']} released "
+                       f"complexes, not the pinned {RELEASED_COMPLEXES}")
 print(f"release {RELEASE}: {len(sums)} published digests, {len(in_manifest)} ComplexTab tables, "
       f"manifest agrees with the directory")
 
-# 3. Every table through the digest check, keeping the accessions for the reconciliation.
+# 4. Every table through the digest check, keeping the accessions for the reconciliation.
 seen, per_file = set(), {}
 for path in sorted(in_manifest):
     tsv = path.split("/")[1]
     taxid, is_pred = tsv[:-4].replace("_predicted", ""), tsv.endswith("_predicted.tsv")
-    name, body = complextab_bytes(taxid, predicted=is_pred, sha256=sums[path])
+    name, body = complextab_bytes(taxid, predicted=is_pred, sums=sums)
     rows = parse_complextab(body, name)          # the bytes are fetched and checked once
     per_file[name] = len(rows)
     seen |= {r["#Complex ac"] for r in rows}
     dest = OUT / path
     dest.parent.mkdir(parents=True, exist_ok=True)
     dest.write_bytes(body)
-for m in META:
+(OUT / "release-metadata.json").write_bytes(meta_bytes)      # the copy already checked
+for m in [q for q in META if q != "release-metadata.json"]:
     body = fetch(f"{FTP}/{m}", "")
     if hashlib.sha256(body).hexdigest() != sums[m]:
         raise RuntimeError(f"{m}: sha256 mismatch against the manifest")
     (OUT / m).write_bytes(body)
 
-# 4. Reconcile what you parsed against what the release says it holds.
+# 5. Reconcile against the release, naming the omission rather than tolerating a gap of one.
 released = meta["counts"]["released_complexes"]
+if ABSENT_FROM_TABLES & seen:
+    raise RuntimeError(f"{sorted(ABSENT_FROM_TABLES & seen)} is in the tables after all — "
+                       f"re-measure the omission instead of allowing for it")
 gap = released - len(seen)
-if not 0 <= gap <= 1:
+if gap != len(ABSENT_FROM_TABLES):
     raise RuntimeError(f"parsed {len(seen)} distinct accessions against {released} released — "
-                       f"a gap of {gap}, not the one known omission")
+                       f"a gap of {gap}, not the {len(ABSENT_FROM_TABLES)} known omission "
+                       f"{sorted(ABSENT_FROM_TABLES)}")
 curated_rows = sum(n for f, n in per_file.items() if "_predicted" not in f)
 print(f"wrote {len(in_manifest)} tables and {len(META)} metadata files to {OUT}")
 print(f"distinct accessions: {len(seen)} of {released} released (gap {gap}); "
       f"{curated_rows} curated, {sum(per_file.values()) - curated_rows} predicted")
 ```
 
-Each of the four steps was tested against the shape it exists to refuse. Metadata naming a
-later release, a manifest listing one of two tables, a manifest missing a metadata file, a
-parse holding 17,000 of 21,162 accessions and a parse holding *more* accessions than the release
-reports were all refused; the pinned release, the complete manifest, the one known omission and
-a complete parse were all accepted. Without step 4 in particular, a manifest covering a subset
-of the tables produces "every checksum verified" over a fraction of the catalogue, which is a
-worse outcome than no verification at all, because it is the line a reader believes.
+Each step was tested against the shape it exists to refuse: metadata naming a later release, a
+manifest listing one table fewer or one more than the pinned 30, a listing/manifest mismatch in
+either direction, a manifest missing a metadata file, a parse holding 17,000 of 21,162
+accessions, a parse holding *more* accessions than the release reports, and a parse in which the
+known-absent accession turns up after all. The pinned release, the complete manifest, the one
+known omission and a complete parse were all accepted.
+
+Two of those steps look redundant and are not.
+
+- **Pinning the table count catches what the reconciliation cannot.** A tolerance of "a gap of
+  one" was enough to certify a tree in which both the listing and the manifest omitted the same
+  one-row species table — the gap was still one, so it passed. The allowance now names
+  `ABSENT_FROM_TABLES` rather than a size, so omitting any other table makes the gap two and
+  fails, and the pinned `MANIFEST_TABLES` fails before that even gets a chance.
+- **Read the metadata once.** On one run the first read named `2026-11-20` and a second read of
+  the same URL named `2026-12-12`; the recipe checked the first and would have stored the second
+  under the earlier date. Anything read twice can differ between reads, so the bytes that are
+  checked must be the bytes that are parsed and the bytes that are written.
+
+Without the reconciliation a manifest covering a subset of the tables produces "every checksum
+verified" over a fraction of the catalogue, which is worse than no verification, because it is
+the line a reader believes.
 
 `fetch` is called with an empty `want` for the metadata files because `SHA256SUMS` and
 `CORRECTION_NOTICE.txt` are not reliably served with a content type; the digest is the guard
@@ -1025,7 +1161,8 @@ is a set of accessions rather than one.
 ## Try it
 
 **Data.** Complex Portal release **2026-11-20**, pinned by date rather than read from
-`current/` — the haemoglobin HbA record `CPX-2158`, the nicotinic receptor subunit `P17787` and
+`current/`, with the release manifest checked against its own pinned digest before any table is
+read — the haemoglobin HbA record `CPX-2158`, the nicotinic receptor subunit `P17787` and
 the four shelterin subunits over `complex-ws`, plus the release manifest and the human curated
 and predicted ComplexTab tables (about 15 MB together: 4.6 MB of `SHA256SUMS` and 10.6 MB of
 tables). Open, CC0, no account; all six declared URLs confirmed reachable with a JSON or TSV
@@ -1039,6 +1176,13 @@ otherwise a shorter catalogue rather than an error.
 import csv, hashlib, http.client, io, json, re, time, urllib.error, urllib.parse, urllib.request
 
 RELEASE = "2026-11-20"                   # pin it; `current` moves under you
+# Constants of the pinned release, measured 2026-12-19. A pinned release cannot move, so
+# these are fixed facts about it, and each one closes a way of certifying a subset.
+MANIFEST_SHA256 = "867b3253eb2236d8d22d23bbb0cf20a7103e6f47464ac859aa7347151cd6bbbe"
+MANIFEST_ENTRIES = 42303
+MANIFEST_TABLES = 30
+RELEASED_COMPLEXES = 21162
+ABSENT_FROM_TABLES = {"CPX-26556"}       # the one released complex no table holds
 WS = "https://www.ebi.ac.uk/intact/complex-ws"
 FTP = f"https://ftp.ebi.ac.uk/pub/databases/intact/complex/{RELEASE}"
 COLUMNS = ["#Complex ac", "Recommended name", "Aliases for complex", "Taxonomy identifier",
@@ -1047,14 +1191,34 @@ COLUMNS = ["#Complex ac", "Recommended name", "Aliases for complex", "Taxonomy i
            "Complex properties", "Complex assembly", "Ligand", "Disease", "Agonist",
            "Antagonist", "Comment", "Source", "Expanded participant list"]
 
+def origin_of(url):
+    """(scheme, host, port), case-folded, with the default port made explicit."""
+    u = urllib.parse.urlsplit(url)
+    scheme = u.scheme.lower()
+    return scheme, (u.hostname or "").lower(), u.port or {"http": 80, "https": 443}.get(scheme)
+
+class SameOriginRedirects(urllib.request.HTTPRedirectHandler):
+    """Refuse a redirect off the requested origin, at the hop, before any body is read."""
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        want = getattr(req, "pinned_origin", None) or origin_of(req.full_url)
+        if origin_of(newurl) != want:
+            raise urllib.error.HTTPError(
+                req.full_url, code, f"redirect to another origin: {newurl}", headers, fp)
+        nxt = super().redirect_request(req, fp, code, msg, headers, newurl)
+        if nxt is not None:
+            nxt.pinned_origin = want          # every later hop is judged against the first
+        return nxt
+
+OPENER = urllib.request.build_opener(SameOriginRedirects)
+
 def fetch(url, want, timeout=300, attempts=5):
     for i in range(attempts):
         try:
-            with urllib.request.urlopen(url, timeout=timeout) as r:
+            with OPENER.open(url, timeout=timeout) as r:
                 served, ctype = r.geturl(), r.headers.get("Content-Type", "")
                 declared, body = r.headers.get("Content-Length"), r.read()
-            if urllib.parse.urlsplit(served)[:2] != urllib.parse.urlsplit(url)[:2]:
-                raise RuntimeError(f"{url}: redirected to {served} — refusing another origin")
+            if origin_of(served) != origin_of(url):
+                raise RuntimeError(f"{url}: served by {served} — refusing another origin")
             if declared is not None and len(body) != int(declared):
                 raise http.client.IncompleteRead(body, int(declared) - len(body))
             break
@@ -1135,36 +1299,58 @@ def find(*accessions):
     for m in doc["exactMatches"] + doc["partialMatches"]:
         missing, matching = m.get("proteinMissingInComplex"), m.get("matchingProteins")
         # `not None` is True, so a null match list would pass for "nothing missing".
+        ac = m.get("complexAc")
         if not isinstance(missing, list) or not isinstance(matching, list):
-            raise RuntimeError(f"{m.get('complexAc')}: match lists are "
+            raise RuntimeError(f"{ac}: match lists are "
                                f"{type(missing).__name__}/{type(matching).__name__}, not lists")
+        if not all(isinstance(a, str) and a.strip() for a in missing + matching):
+            raise RuntimeError(f"{ac}: a match list holds a blank or non-string entry — "
+                               f"matching={matching}, missing={missing}")
+        both = {a.strip() for a in matching} & {a.strip() for a in missing}
+        if both:
+            raise RuntimeError(f"{ac}: {sorted(both)} listed as both matching and missing")
         if missing:
             continue
         if {a.strip() for a in matching} != set(accessions):
-            raise RuntimeError(f"{m.get('complexAc')}: nothing missing, yet it matches "
+            raise RuntimeError(f"{ac}: nothing missing, yet it matches "
                                f"{matching} rather than {list(accessions)}")
         whole.append(m)
     return doc, whole
 
+class Manifest(dict):
+    def __init__(self, entries, sha256):
+        super().__init__(entries)
+        self.sha256 = sha256
+
 def digests():
+    body = fetch(f"{FTP}/SHA256SUMS", "")
+    got = hashlib.sha256(body).hexdigest()
+    if got != MANIFEST_SHA256:
+        raise RuntimeError(f"SHA256SUMS: sha256 {got} against the pinned {MANIFEST_SHA256} — "
+                           f"a manifest cut on an entry boundary parses perfectly well")
+    if not body.endswith(b"\n"):
+        raise RuntimeError("SHA256SUMS: no trailing newline, so the last entry may be cut")
     sums = {}
-    for line in fetch(f"{FTP}/SHA256SUMS", "").decode("utf-8").splitlines():
+    for line in body.decode("utf-8").splitlines():
         digest, _, path = line.partition("  ")
         if len(digest) != 64 or not path.strip():
             raise RuntimeError(f"SHA256SUMS: cannot parse {line[:60]!r}")
         sums[path.strip()] = digest
-    if not sums:
-        raise RuntimeError("SHA256SUMS: no entries")
-    return sums
+    if len(sums) != MANIFEST_ENTRIES:
+        raise RuntimeError(f"SHA256SUMS: {len(sums)} entries against the pinned {MANIFEST_ENTRIES}")
+    return Manifest(sums, got)
 
-def complextab(taxid, predicted=False, sha256=None):
+def complextab(taxid, predicted=False, sums=None):
     name = f"{taxid}_predicted.tsv" if predicted else f"{taxid}.tsv"
-    if not sha256:
-        raise RuntimeError(f"{name}: refusing an unverified table")
-    body = fetch(f"{FTP}/complextab/{name}", "tab-separated")
+    path = f"complextab/{name}"
+    if not isinstance(sums, Manifest) or sums.sha256 != MANIFEST_SHA256:
+        raise RuntimeError(f"{name}: pass the manifest from digests(), not a dict of digests")
+    if path not in sums:
+        raise RuntimeError(f"{path}: not in the release manifest")
+    body = fetch(f"{FTP}/{path}", "tab-separated")
     got = hashlib.sha256(body).hexdigest()
-    if got != sha256:
-        raise RuntimeError(f"{name}: sha256 {got} against published {sha256}")
+    if got != sums[path]:
+        raise RuntimeError(f"{name}: sha256 {got} against the manifest's {sums[path]}")
     rows = list(csv.reader(io.StringIO(body.decode("utf-8")), delimiter="\t"))
     if rows[0] != COLUMNS:
         raise RuntimeError(f"{name}: header is {rows[0]}")
@@ -1174,6 +1360,8 @@ def complextab(taxid, predicted=False, sha256=None):
     out = [dict(zip(COLUMNS, r)) for r in rows[1:]]
     if not out:
         raise RuntimeError(f"{name}: header only, no complexes")
+    if len({r["#Complex ac"] for r in out}) != len(out):
+        raise RuntimeError(f"{name}: a duplicate row has displaced a complex")
     return out
 
 PART = re.compile(r"([^|()]+)\((\d+)\)")
@@ -1221,10 +1409,12 @@ paged = search_all("ndc80")
 past_end = search("ndc80", first=10_000, number=10)
 index_human = search("*", first=0, number=1,
                      filters='species_f:("Homo sapiens")')["totalNumberOfResults"]
+# Reported, not asserted on: the live index moves independently of the pinned release, so
+# comparing pinned tables against it manufactures a "short read" the moment curation lands.
 
 sums = digests()
-curated = complextab(9606, sha256=sums["complextab/9606.tsv"])
-predicted = complextab(9606, predicted=True, sha256=sums["complextab/9606_predicted.tsv"])
+curated = complextab(9606, sums=sums)
+predicted = complextab(9606, predicted=True, sums=sums)
 
 doc, whole = find(ACC)
 SHEL = ("Q15554", "P54274", "Q96AP0", "Q9BSI4")        # shelterin subunits
@@ -1273,6 +1463,8 @@ assert {m["complexAc"] for m in whole} == {r["#Complex ac"] for r in cur_hits}, 
     "find and ComplexTab must name the same complexes, not merely the same number of them"
 
 assert shel["exactMatches"] == [], "shelterin is a subset of its complex, so exactMatches is empty"
+assert len(shel_whole) >= 1, \
+    "shelterin's four subunits sit in a curated complex together; zero whole hits is a failure"
 assert len(shel["partialMatches"]) > len(shel_whole), \
     "at least one shelterin partial match must be missing part of the query"
 assert any(m["proteinMissingInComplex"] for m in shel["partialMatches"]), \
@@ -1282,8 +1474,9 @@ assert all({a.strip() for a in m["matchingProteins"]} == set(SHEL) for m in shel
 
 assert dup["size"] >= dup["totalNumberOfResults"], \
     "size is the length of elements and can only exceed the answer, never fall short of it"
-assert len({e["complexAC"] for e in dup["elements"]}) == real["totalNumberOfResults"], \
-    "above number=500 the element list may repeat; the distinct set is still the whole answer"
+assert {e["complexAC"] for e in dup["elements"]} == {e["complexAC"] for e in real["elements"]}, \
+    ("above number=500 the element list may repeat, but it must be the SAME complexes; "
+     "a different set of the same size is not the same answer")
 
 assert chain_ids, "ComplexTab no longer names a mature chain for CHRNB2"
 assert by_chain["exactMatches"] == [] and by_chain["partialMatches"] == [], \
@@ -1298,14 +1491,18 @@ assert {i: n[1] for i, n in api_stoich.items() if n} == tsv_stoich, \
     f"web service {api_stoich} disagrees with ComplexTab {tsv_stoich}"
 assert all(p.get("stoichiometry") is None for p in hba["participants"]), \
     "the correctly spelt key now exists — this page reads 'stochiometry'"
-assert not any(i.startswith("CPX-") for i in tsv_stoich), \
-    f"{CPX} gained a sub-complex participant — the subset relation below holds only without one"
-assert set(expanded) < set(tsv_stoich), \
-    "with no sub-complex to expand, the expanded list is a strict subset of the composition"
+# These two hold for any row, which the earlier pair did not: keyed on the SHARED ids, an
+# expansion that adds a protein no longer raises KeyError, and a row with identical columns
+# no longer fails a strict-subset test with nothing to drop.
+assert all(expanded[i] >= tsv_stoich[i] for i in set(expanded) & set(tsv_stoich)), \
+    "expanding a sub-complex can only add copies of a shared subunit, never remove them"
 assert all(i.startswith(("CHEBI:", "URS")) for i in set(tsv_stoich) - set(expanded)), \
     "only non-UniProt ids may be dropped from the expanded list"
-assert all(expanded[i] >= tsv_stoich[i] for i in expanded), \
-    "expanding a sub-complex can only add copies of a shared subunit, never remove them"
+# And these two are about CPX-2158 in particular, which is why they name it.
+assert not any(i.startswith("CPX-") for i in tsv_stoich), \
+    f"{CPX} gained a sub-complex participant, so it is no longer the no-expansion example"
+assert set(tsv_stoich) - set(expanded) == {"CHEBI:30413"}, \
+    f"{CPX}'s expanded list should drop the haem and nothing else"
 
 assert {r["#Complex ac"] for r in curated}.isdisjoint({r["#Complex ac"] for r in predicted}), \
     "a complex may not be both curated and predicted"
@@ -1313,10 +1510,16 @@ assert all(eco(r) in ML for r in predicted), "a predicted row must carry a machi
 assert not any(eco(r) in ML for r in curated), "a curated row must not"
 assert all(all(n == 0 for _, n in parts(r)) for r in predicted), \
     "predicted complexes carry no stoichiometry"
-assert len(curated) + len(predicted) <= meta["counts"]["released_complexes"], \
+assert meta["release_identifier"] == RELEASE, \
+    f"the pinned directory calls itself {meta['release_identifier']!r}, not {RELEASE!r}"
+assert meta["counts"]["released_complexes"] == RELEASED_COMPLEXES, \
+    f"{RELEASE} now reports {meta['counts']['released_complexes']} released, not {RELEASED_COMPLEXES}"
+assert len(curated) + len(predicted) <= RELEASED_COMPLEXES, \
     "the per-species files cannot hold more than the release"
-assert 0 <= index_human - (len(curated) + len(predicted)) <= 1, \
-    f"human tables hold {len(curated) + len(predicted)} against {index_human} in the index — a short read"
+assert len({r["#Complex ac"] for r in curated + predicted}) == len(curated) + len(predicted), \
+    "a duplicate accession across the two human tables"
+assert ABSENT_FROM_TABLES.isdisjoint({r["#Complex ac"] for r in curated}), \
+    f"{sorted(ABSENT_FROM_TABLES)} is in ComplexTab after all — re-measure the omission"
 
 print("OK: errors raise, zero is controlled, pages reconcile, the two routes disagree as documented")
 ```
