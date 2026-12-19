@@ -436,11 +436,14 @@ Two consequences that the arithmetic alone will not tell you, both from UK Bioba
 published documentation rather than from the catalogue:
 
 - A **bulk** field's slots are *files*, and `ukbfetch` works from a list of
-  `eid  <field>_<instance>_<array>` pairs — one line per slot that exists. The main dataset
-  does not carry them as data: "If you have a bulk data field in your application basket,
+  `eid  <field>_<instance>_<array>` pairs — one line per slot that exists. The dataset does
+  get a column, but not the data: "If you have a bulk data field in your application basket,
   there will be a column for it in your main dataset; however only the field ID will be
   present rather than the actual contents of the bulk data." So a bulk field's product is a
-  file budget and a transfer budget, not a column of measurements.
+  file budget and a transfer budget. The guide does not say whether that presence column is
+  one column or one per slot, and the catalogue does not publish it either, so this page
+  counts bulk slots as files and leaves the dataset width for bulk fields unstated rather
+  than guessing at it — which is also why the summary below reports the two separately.
 - A **record** field's own slots *are* values and do arrive: field `30900`'s Showcase page
   reports 55,290 items over 53,039 participants across four declared instances, with a
   published distribution — it is the inventory count the glossary describes. What stays
