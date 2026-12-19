@@ -227,10 +227,10 @@ cat > oma.py <<'PYEOF'
 """OMA Browser (omabrowser.org) client: pairwise orthologue calls with their relation type,
 HOG membership at a named taxonomic level, OMA groups, whole species-pair tables and the
 release species file. Standard library only. OMA's orthology data: CC BY 4.0."""
-import hashlib, http.client, json, os, re, tempfile, time, urllib.error, urllib.parse, urllib.request
+import hashlib, http.client, json, os, posixpath, re, tempfile, time, urllib.error, urllib.parse, urllib.request
 
 API = "https://omabrowser.org/api"
-API_PATH = urllib.parse.urlsplit(API).path
+API_PATH = posixpath.normpath(urllib.parse.urlsplit(API).path)
 ZENODO = "https://zenodo.org/api/records"
 UA = {"User-Agent": "heurekaskills-oma/1.0 (python urllib)"}
 TRIES, TIMEOUT, MAX_JSON, MAX_FILE = 4, 30, 512 * 2**20, 2 * 2**30
@@ -256,12 +256,26 @@ def _origin(url):
             u.port or {"https": 443, "http": 80}.get(u.scheme.lower()))
 
 
+def _path(url):
+    """A URL's path with dot segments resolved. `/api/../apiary/` is `/apiary`, and a boundary
+    test on the unresolved string accepts it as being under /api — so resolve before comparing,
+    and do it for every relation rather than only the ones that get fetched. `rel="last"` is
+    never fetched and is exactly what the completeness check keys on."""
+    return posixpath.normpath(urllib.parse.urlsplit(url).path or "/")
+
+
+def _under_api(url):
+    """True when `url` is this API or something under it, on this origin."""
+    up = _path(url)
+    return _origin(url) == _origin(API) and (up == API_PATH or up.startswith(API_PATH + "/"))
+
+
 def _same_url(a, b):
     """Same origin, same path, same query. The query matters: a redirect from a table to a
     FILTERED view of the same path answers a different question, and its (accurate) row count
     would then certify the wrong collection."""
     ua, ub = urllib.parse.urlsplit(a), urllib.parse.urlsplit(b)
-    return (_origin(a) == _origin(b) and ua.path == ub.path
+    return (_origin(a) == _origin(b) and _path(a) == _path(b)
             and urllib.parse.parse_qs(ua.query, keep_blank_values=True)
             == urllib.parse.parse_qs(ub.query, keep_blank_values=True))
 
@@ -271,8 +285,7 @@ def _same_endpoint(url, endpoint):
     being walked but may legitimately carry a different ?page=. The comparison is the same one
     _read() and release() use — applying a string test here and an origin test there is how an
     uppercase hostname came to be accepted in two places and refused in the third."""
-    a, b = urllib.parse.urlsplit(url), urllib.parse.urlsplit(endpoint)
-    return _origin(url) == _origin(endpoint) and a.path == b.path
+    return _origin(url) == _origin(endpoint) and _path(url) == _path(endpoint)
 
 
 class _SameOriginRedirect(urllib.request.HTTPRedirectHandler):
@@ -587,6 +600,37 @@ def protein(ident, full=True):
     return _entry(d, f"protein {ident}", full=full)
 
 
+ISO_JOIN = "; and the isoform set it was resolved through was "
+
+
+def basis(completeness):
+    """A short label for a `completeness` string, composing EVERY basis it carries.
+
+    A result can rest on two independent collections — the one it asked for, and the isoform
+    set the query was resolved through — and either can be unverifiable. Reporting only the
+    first is how a row came to read "verified" while the isoform set behind it was not, which
+    is the reassuring half of two uncertainties. If either is unverified the label says so and
+    names which, so a one-line display cannot lose the caveat."""
+    if not isinstance(completeness, str) or not completeness.strip():
+        raise OmaError(f"completeness is {completeness!r}")
+    parts = completeness.split(ISO_JOIN)
+    if len(parts) > 2:
+        raise OmaError("completeness carries the isoform join more than once")
+    names = ("the collection", "the isoform set")
+    bad = []
+    for name, part in zip(names, parts):
+        head = part.split(":")[0].strip()
+        if head not in ("verified", "unverified"):
+            raise OmaError(f"completeness basis {head!r} is neither verified nor unverified")
+        if head == "unverified":
+            bad.append(name)
+    if not bad:
+        return "verified"
+    if len(bad) == len(parts) > 1:
+        return "unverified (both the collection and the isoform set)"
+    return f"unverified ({bad[0]})"
+
+
 def _with_isoform_basis(completeness, e):
     """If the query had to be resolved through /isoforms/, that reply's completeness is part of
     this answer's basis too: "which entry is the main isoform" was read off a collection OMA
@@ -594,7 +638,7 @@ def _with_isoform_basis(completeness, e):
     one of them dropping it is how a caveat goes missing from exactly one view."""
     if not e.get("isoform_completeness"):
         return completeness
-    return f"{completeness}; and the isoform set it was resolved through was {e['isoform_completeness']}"
+    return f"{completeness}{ISO_JOIN}{e['isoform_completeness']}"
 
 
 def _placed(e, how):
@@ -811,10 +855,10 @@ def _links(h, where):
     # rel="last" is completeness evidence, so where it points matters as much as which page it
     # names: another host's ?page=1 would otherwise satisfy the end-of-walk check.
     for rel, u in out.items():
-        up = urllib.parse.urlsplit(u).path
-        if _origin(u) != _origin(API) or not (up == API_PATH or up.startswith(API_PATH + "/")):
-            raise OmaError(f"{where}: rel=\"{rel}\" points at {u}, which is not this API "
-                           f"(a prefix is not a path boundary — /apiary/ starts with /api)")
+        if not _under_api(u):
+            raise OmaError(f"{where}: rel=\"{rel}\" points at {u} (path {_path(u)}), which is "
+                           f"not this API — a prefix is not a path boundary, and dot segments "
+                           f"are resolved first because /api/../apiary/ is /apiary")
     return out
 
 
@@ -1125,10 +1169,15 @@ rule was first written as a string comparison in the walker and an origin compar
 else, so the same uppercase hostname was accepted by two call sites and refused by the third.
 One comparison function now serves all of them.
 
-**A prefix is not a path boundary.** `rel="last"` must point under `/api`, and
-`/apiary/?page=1` starts with `/api`. The check tests for the path itself or the path followed
-by `/`, because the earlier prefix test accepted a different application on the same host as
-end-of-walk evidence.
+**A prefix is not a path boundary, and a path is not a string.** `rel="last"` must point under
+`/api`, and `/apiary/?page=1` starts with `/api`, so the check tests for the path itself or the
+path followed by `/`. That is still not enough on its own: `/api/../apiary/` resolves to
+`/apiary` while *starting* with `/api/`, so dot segments are resolved before anything is
+compared. The rule runs over **every** relation, not only the ones that get fetched —
+`rel="last"` is never fetched and is exactly what the completeness check keys on, which is why
+it was the one left behind. And normalising refuses lookalikes without refusing equivalents:
+`/api/../api/pairs/HUMAN/YEAST/` resolves to the endpoint itself and is accepted, which `Try it`
+asserts alongside the refusals.
 
 The one redirect that is expected is `omabrowser.org/<release>/<file>` → Zenodo. It crosses
 origins, so the helper does not follow it: it fetches Zenodo directly.
@@ -1159,7 +1208,10 @@ for code in ("MOUSE", "RATNO", "RATRT", "DANRE", "CHICK", "DROME", "YEAST"):
     # A bare "none" is the one line a reader will quote, so the caveat travels ON it rather
     # than once above the table where it is read as a header and forgotten.
     if r["verdict"] == "none":
-        hits = f"OMA returned no pairwise call ({r['completeness'].split(':')[0]})"
+        # oma.basis() composes every basis the result carries, so a verified collection resting
+        # on an unverified isoform set cannot print as "verified". See "Well-framed is not
+        # verified complete" for what an unverified basis does and does not rule out.
+        hits = f"OMA returned no pairwise call; completeness {oma.basis(r['completeness'])}"
     print(f"  {r['target']['species'][:28]:<28} {r['verdict']:<13} {hits}")
 
 # UniProt's own accession for BRCA1 is not OMA's main isoform, and answers [] under HTTP 200.
@@ -1195,8 +1247,8 @@ HUMAN31534 (P53_HUMAN), Homo sapiens, OMA group 1458663, HOG HOG:F0782425.2c.7a
   Rattus rattus                one-to-many   RATRT23580 (XP_032768227.1) 1:n, RATRT08728 (XP_032750564.1) 1:n
   Danio rerio                  one-to-many   DANRE35793 (G1K2L5) 1:n, DANRE49028 (ENSDARP00000145150.1) 1:n
   Gallus gallus                one-to-one    CHICK68530 (P53_CHICK) 1:1
-  Drosophila melanogaster      none          OMA returned no pairwise call (unverified)
-  Saccharomyces cerevisiae (st none          OMA returned no pairwise call (unverified)
+  Drosophila melanogaster      none          OMA returned no pairwise call; completeness unverified (the collection)
+  Saccharomyces cerevisiae (st none          OMA returned no pairwise call; completeness unverified (the collection)
 P38398 resolves to HUMAN34016, main isoform False, group 0
   the main isoform is HUMAN34017 (NP_001394514.1) with 116 orthologues, all ['1:1']
 LDHA in Mus musculus             one-to-one    [('MOUSE56002', '1:1')]
@@ -1268,10 +1320,28 @@ exactly where a missing row turns into "no orthologue in that species", which is
 `ortholog_in()` hands the string back with the verdict rather than printing a bare `none` — and
 why the worked example prints it **on the `none` row itself**, not once above the table. A
 caveat that sits above a result is read as a header and forgotten; the line a reader quotes is
-the row. Every call that resolves a query through `/isoforms/` also carries that reply's
-completeness into its own, `orthologs()`, `oma_group()` and `hog_members()` alike: a caveat
-present in one view and missing from the next is worse than none, because the reader learns to
-expect it.
+the row.
+
+**A result can rest on two collections, and a one-line display must not show only the kinder
+one.** Every call that resolves a query through `/isoforms/` carries that reply's completeness
+into its own — `orthologs()`, `oma_group()` and `hog_members()` alike — so a result can be
+verified in the collection it asked for and unverified in the isoform set behind it. Summarising
+by taking the first basis printed `verified` on exactly that case, which is the reassuring half
+of two uncertainties and the opposite of what putting the caveat on the row was for.
+`basis(completeness)` composes them and names which is weak:
+
+| what the result rests on | `basis()` |
+|---|---|
+| both counted against a published total | `verified` |
+| the collection has no count | `unverified (the collection)` |
+| the collection counted, the isoform set not | `unverified (the isoform set)` |
+| neither counted | `unverified (both the collection and the isoform set)` |
+
+The row therefore reads `OMA returned no pairwise call; completeness unverified (the
+collection)` — a status and the word `completeness`, which is the field name to search for and
+the heading of this section, so the reader can get from the row to what an unverified basis
+does and does not rule out. A string that is blank, carries an unrecognised basis, or repeats
+the isoform join raises rather than being summarised into something cheerful.
 
 **Which endpoints page, and which do not.** Only `/pairs/{a}/{b}/`, `/genome/` and `/hog/` sent a
 `Link` header on 2026-12-19. `/protein/{id}/orthologs/`, `/protein/{id}/isoforms/`,
@@ -1599,9 +1669,9 @@ you like, which is also why the two-sided check below can be about one record ra
 **Data:** the live OMA REST API (`omabrowser.org/api`, release All.May2026, no key) and
 `oma-species.txt` (415,680 bytes) from Zenodo record 23757651, version All.May2026.2 — both
 CC BY 4.0, both open to anyone. **Run:** the block writes the helper and its checks into a fresh
-directory and runs them; it needs network access and took **112 seconds** end to end on
+directory and runs them; it needs network access and took **108 seconds** end to end on
 2026-12-19, most of that the 32-page `HUMAN`/`YEAST` walk and the 30-page `/genome/` walk. The
-**170 stubbed checks run first and need no network at all**.
+**174 stubbed checks run first and need no network at all**.
 
 **Expect.** The stubbed part runs first and needs no network. It injects, one at a time, every
 failure this API has been seen to produce — HTTP 403 with Cloudflare's challenge page, HTTP 500
@@ -1650,20 +1720,30 @@ pointing back at `?page=1` is answered from the URL it asked for, so nothing ear
 and the repeat guard is the only thing that catches it; a `rel="next"` naming a different
 endpoint under `/api` is an ordinary reply too. `Try it` also drives `walk()` directly against a
 stubbed `get()`, which exercises the layer on its own terms — but that is *additional* coverage,
-not a substitute. Claiming a guard is unreachable is a claim about what cannot happen, and this
-page got that wrong once already: two guards called unreachable were reached with fixture
-responses on the next pass.
+not a substitute.
+
+**One guard has layer coverage only, and it is named here rather than counted with the rest.**
+The walker's own endpoint check cannot fire through a reply, because `_read()` admits a reply
+only when its final URL *equals* the URL requested, and that is strictly stronger than the
+"same origin and same path" the walker asks for. That is an implication, not a hope, so `Try it`
+checks the implication itself: every final URL equal to its request is also same-origin and
+same-path with the endpoint. If that ever stopped holding, a response-level control would
+become both possible and necessary, and the check is what would say so.
+
+Claiming a guard is unreachable is a claim about what cannot happen, and this page got that
+wrong once: two guards called unreachable were reached with fixture responses on the next pass.
+The difference between that claim and this one is that this one is demonstrated.
 
 Checks use explicit tests rather than `assert`, so they also run under `python3 -O`. The whole
-block printed `all checks passed (194)` and exited 0 on 2026-12-19 — 170 stubbed and 24 live.
+block printed `all checks passed (198)` and exited 0 on 2026-12-19 — 174 stubbed and 24 live.
 
-**What was mutation-tested, in both directions.** On 2026-12-19 each of the 116 guards in
-`oma.py` written as `if …: raise` was disabled in turn — 116 single-guard mutations — and the
+**What was mutation-tested, in both directions.** On 2026-12-19 each of the 119 guards in
+`oma.py` written as `if …: raise` was disabled in turn — 119 single-guard mutations — and the
 stubbed suite failed on every one. The seven remaining `raise` statements (the two retry
 exhaustions, the `NaN` hook, the UTF-8 and taxon-id handlers, the `NotFound` in `get()`, and the
 re-raise in the atomic file write) were each removed in turn; six made the suite fail. The one
 that did not is the re-raise in the atomic write, which fires only if writing the temporary file
-itself throws, and nothing in the suite makes it — so 122 of the module's 123 `raise` statements
+itself throws, and nothing in the suite makes it — so 125 of the module's 126 `raise` statements
 are known to be load-bearing, and the one that is not is named here rather than counted as
 covered. (An independent review then showed why that one matters: removing it lets the helper
 report success with a sidecar pointing at a payload that was never written.) In the other direction, rewriting every docstring in the module left the suite passing,
@@ -1707,10 +1787,10 @@ cat > oma.py <<'PYEOF'
 """OMA Browser (omabrowser.org) client: pairwise orthologue calls with their relation type,
 HOG membership at a named taxonomic level, OMA groups, whole species-pair tables and the
 release species file. Standard library only. OMA's orthology data: CC BY 4.0."""
-import hashlib, http.client, json, os, re, tempfile, time, urllib.error, urllib.parse, urllib.request
+import hashlib, http.client, json, os, posixpath, re, tempfile, time, urllib.error, urllib.parse, urllib.request
 
 API = "https://omabrowser.org/api"
-API_PATH = urllib.parse.urlsplit(API).path
+API_PATH = posixpath.normpath(urllib.parse.urlsplit(API).path)
 ZENODO = "https://zenodo.org/api/records"
 UA = {"User-Agent": "heurekaskills-oma/1.0 (python urllib)"}
 TRIES, TIMEOUT, MAX_JSON, MAX_FILE = 4, 30, 512 * 2**20, 2 * 2**30
@@ -1736,12 +1816,26 @@ def _origin(url):
             u.port or {"https": 443, "http": 80}.get(u.scheme.lower()))
 
 
+def _path(url):
+    """A URL's path with dot segments resolved. `/api/../apiary/` is `/apiary`, and a boundary
+    test on the unresolved string accepts it as being under /api — so resolve before comparing,
+    and do it for every relation rather than only the ones that get fetched. `rel="last"` is
+    never fetched and is exactly what the completeness check keys on."""
+    return posixpath.normpath(urllib.parse.urlsplit(url).path or "/")
+
+
+def _under_api(url):
+    """True when `url` is this API or something under it, on this origin."""
+    up = _path(url)
+    return _origin(url) == _origin(API) and (up == API_PATH or up.startswith(API_PATH + "/"))
+
+
 def _same_url(a, b):
     """Same origin, same path, same query. The query matters: a redirect from a table to a
     FILTERED view of the same path answers a different question, and its (accurate) row count
     would then certify the wrong collection."""
     ua, ub = urllib.parse.urlsplit(a), urllib.parse.urlsplit(b)
-    return (_origin(a) == _origin(b) and ua.path == ub.path
+    return (_origin(a) == _origin(b) and _path(a) == _path(b)
             and urllib.parse.parse_qs(ua.query, keep_blank_values=True)
             == urllib.parse.parse_qs(ub.query, keep_blank_values=True))
 
@@ -1751,8 +1845,7 @@ def _same_endpoint(url, endpoint):
     being walked but may legitimately carry a different ?page=. The comparison is the same one
     _read() and release() use — applying a string test here and an origin test there is how an
     uppercase hostname came to be accepted in two places and refused in the third."""
-    a, b = urllib.parse.urlsplit(url), urllib.parse.urlsplit(endpoint)
-    return _origin(url) == _origin(endpoint) and a.path == b.path
+    return _origin(url) == _origin(endpoint) and _path(url) == _path(endpoint)
 
 
 class _SameOriginRedirect(urllib.request.HTTPRedirectHandler):
@@ -2067,6 +2160,37 @@ def protein(ident, full=True):
     return _entry(d, f"protein {ident}", full=full)
 
 
+ISO_JOIN = "; and the isoform set it was resolved through was "
+
+
+def basis(completeness):
+    """A short label for a `completeness` string, composing EVERY basis it carries.
+
+    A result can rest on two independent collections — the one it asked for, and the isoform
+    set the query was resolved through — and either can be unverifiable. Reporting only the
+    first is how a row came to read "verified" while the isoform set behind it was not, which
+    is the reassuring half of two uncertainties. If either is unverified the label says so and
+    names which, so a one-line display cannot lose the caveat."""
+    if not isinstance(completeness, str) or not completeness.strip():
+        raise OmaError(f"completeness is {completeness!r}")
+    parts = completeness.split(ISO_JOIN)
+    if len(parts) > 2:
+        raise OmaError("completeness carries the isoform join more than once")
+    names = ("the collection", "the isoform set")
+    bad = []
+    for name, part in zip(names, parts):
+        head = part.split(":")[0].strip()
+        if head not in ("verified", "unverified"):
+            raise OmaError(f"completeness basis {head!r} is neither verified nor unverified")
+        if head == "unverified":
+            bad.append(name)
+    if not bad:
+        return "verified"
+    if len(bad) == len(parts) > 1:
+        return "unverified (both the collection and the isoform set)"
+    return f"unverified ({bad[0]})"
+
+
 def _with_isoform_basis(completeness, e):
     """If the query had to be resolved through /isoforms/, that reply's completeness is part of
     this answer's basis too: "which entry is the main isoform" was read off a collection OMA
@@ -2074,7 +2198,7 @@ def _with_isoform_basis(completeness, e):
     one of them dropping it is how a caveat goes missing from exactly one view."""
     if not e.get("isoform_completeness"):
         return completeness
-    return f"{completeness}; and the isoform set it was resolved through was {e['isoform_completeness']}"
+    return f"{completeness}{ISO_JOIN}{e['isoform_completeness']}"
 
 
 def _placed(e, how):
@@ -2291,10 +2415,10 @@ def _links(h, where):
     # rel="last" is completeness evidence, so where it points matters as much as which page it
     # names: another host's ?page=1 would otherwise satisfy the end-of-walk check.
     for rel, u in out.items():
-        up = urllib.parse.urlsplit(u).path
-        if _origin(u) != _origin(API) or not (up == API_PATH or up.startswith(API_PATH + "/")):
-            raise OmaError(f"{where}: rel=\"{rel}\" points at {u}, which is not this API "
-                           f"(a prefix is not a path boundary — /apiary/ starts with /api)")
+        if not _under_api(u):
+            raise OmaError(f"{where}: rel=\"{rel}\" points at {u} (path {_path(u)}), which is "
+                           f"not this API — a prefix is not a path boundary, and dot segments "
+                           f"are resolved first because /api/../apiary/ is /apiary")
     return out
 
 
@@ -3100,6 +3224,21 @@ def _absence():
         Resp({"hog_id": "HOG:F0782425.2c.7a", "level": "Primates", "members": [entry(seq=False)]}))
     hi = oma.hog_members("ENSP00000269305")
     need("isoform set it was resolved through" in hi["completeness"], f"{hi['completeness']!r}")
+    J = oma.ISO_JOIN
+    V, U = "verified: 1 rows matched X-Total-Count 1", "unverified: 5 rows arrived and x"
+    for s, want in ((V, "verified"),
+                    (U, "unverified (the collection)"),
+                    (V + J + U, "unverified (the isoform set)"),
+                    (U + J + V, "unverified (the collection)"),
+                    (U + J + U, "unverified (both the collection and the isoform set)")):
+        need(oma.basis(s) == want, f"basis({s[:28]}…) = {oma.basis(s)!r}, want {want!r}")
+    ok("basis() composes EVERY basis a result carries, so a verified collection resting on an "
+       "unverified isoform set reads 'unverified (the isoform set)' and not 'verified' — "
+       "reporting only the first is how a row showed the reassuring half of two uncertainties")
+    for bad in ("", "   ", "maybe: 1 rows", V + J + V + J + V, None):
+        raises(oma.OmaError, oma.basis, bad)
+    ok("a completeness string that is blank, carries an unknown basis, or repeats the isoform "
+       "join raises rather than being summarised into something cheerful")
     ok("oma_group() and hog_members() carry the isoform reply's completeness too, not only "
        "orthologs() — one view dropping it is how a caveat goes missing from exactly the place "
        "a reader happens to look")
@@ -3439,11 +3578,53 @@ def _pagination():
     need(len(oma.pairs("HUMAN", "YEAST")["pairs"]) == 2, "an uppercase rel=next was refused")
     ok("the walker accepts the same same-origin spellings _read() and release() do — an "
        "uppercase host and an explicit :443, in a final url and in a rel=\"next\"")
+    # Every relation, every spelling. rel="last" is never fetched and is exactly what the
+    # completeness check keys on, so it needs the same normalise-then-compare as the rest.
+    for rel in ("last", "next", "first", "prev"):
+        for off in ("https://omabrowser.org/apiary/?page=1",
+                    "https://omabrowser.org/api/../apiary/?page=1",
+                    "https://omabrowser.org/api/x/../../apiary/?page=1",
+                    "https://omabrowser.org/apiary/../apiary/?page=1"):
+            use(g1, g2, Resp([pair(1, 1)], url=P,
+                             extra={"X-Total-Count": "1", "Link": f'<{off}>; rel="{rel}"'}))
+            raises(oma.OmaError, oma.pairs, "HUMAN", "YEAST", text="which is not this API")
+    need(oma._path("https://omabrowser.org/api/../apiary/") == "/apiary", "normalisation")
+    need(oma._path("https://omabrowser.org/api/x/../../apiary/") == "/apiary", "deep normalisation")
+    ok("every Link relation is normalised before it is compared, so /apiary/, /api/../apiary/ "
+       "and /api/x/../../apiary/ are all refused on all four relations — a boundary test on the "
+       "unresolved string accepts a dot-segment path as being under /api")
     use(g1, g2, Resp([pair(1, 1)], url=P, extra={
-        "X-Total-Count": "1", "Link": '<https://omabrowser.org/apiary/?page=1>; rel="last"'}))
-    raises(oma.OmaError, oma.pairs, "HUMAN", "YEAST", text="a prefix is not a path boundary")
-    ok("rel=\"last\" at /apiary/?page=1 raises — same origin, and /apiary/ starts with /api, "
-       "which is why the check tests a path boundary rather than a string prefix")
+        "X-Total-Count": "1",
+        "Link": f'<https://omabrowser.org/api/../api/pairs/HUMAN/YEAST/?page=1>; rel="last"'}))
+    need(len(oma.pairs("HUMAN", "YEAST")["pairs"]) == 1,
+         "a dot-segment path that resolves BACK under /api must still be accepted")
+    ok("and the symmetric error: /api/../api/pairs/HUMAN/YEAST/ resolves to the endpoint itself "
+       "and is accepted, so normalising refuses lookalikes without refusing equivalents")
+
+    # The walker's own endpoint guard has LAYER COVERAGE ONLY, and this is why rather than an
+    # assertion that it cannot be reached: _read() admits a reply only when its final url equals
+    # the url requested, and that is strictly stronger than "same origin and same path", which
+    # is all the walker asks. So no reply _read() passes can fail the walker's check. The
+    # implication is the thing to check, because if it ever stopped holding a response-level
+    # control would become both possible and necessary.
+    for final, requested, endpoint in (
+            ("https://omabrowser.org/api/pairs/HUMAN/YEAST/?page=2",
+             "https://omabrowser.org/api/pairs/HUMAN/YEAST/?page=2",
+             "https://omabrowser.org/api/pairs/HUMAN/YEAST/"),
+            ("https://OMABROWSER.ORG:443/api/pairs/HUMAN/YEAST/",
+             "https://omabrowser.org/api/pairs/HUMAN/YEAST/",
+             "https://omabrowser.org/api/pairs/HUMAN/YEAST/"),
+            ("https://omabrowser.org/api/../api/genome/?page=3",
+             "https://omabrowser.org/api/genome/?page=3",
+             "https://omabrowser.org/api/genome/")):
+        need(oma._same_url(final, requested), f"fixture: {final} should pass _read()")
+        need(oma._same_endpoint(final, endpoint),
+             f"_read() admitted {final} but the walker's endpoint guard would reject it — the "
+             f"guard is reachable at the response level and needs a control there")
+    ok("the walker's endpoint guard is unreachable through any reply _read() admits, and that "
+       "is shown by the implication rather than asserted: every final url equal to its request "
+       "is also same-origin-and-same-path with the endpoint. It therefore has LAYER COVERAGE "
+       "ONLY, which the page says in those words")
 
     # walk()'s own contract, exercised against a stubbed get(). Four of these guards are
     # reachable through a real reply as well (two directly above, the skipped page through the
