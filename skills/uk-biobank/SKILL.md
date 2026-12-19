@@ -12,8 +12,8 @@ access: [open, controlled]
 datasets: ['https://biobank.ndph.ox.ac.uk/showcase/scdown.cgi?fmt=txt&id=1']
 allowed-tools: Read, Write, Edit, Bash
 verified:
-  date: 2026-12-18
-  against: Showcase schema 1 max version 2025-09-20, 11,821 fields, 4,164,390 bytes, sha256 2d7b5f39…10210cc6, byte-identical on the primary, the crystal mirror and the /ukb path 2026-12-18 / schema 3 410 rows cp1252, schema 9 12 rows, schema 2 858, schema 13 362, coding 143 2,923 / all 7 fenced blocks re-run end to end against the live Showcase 2026-12-18, every recorded output byte-identical / column model built from UK Biobank's item_type and Records glossary entries, the Data Access Guide's F-I.A header format, and the live pages for 23400, 41270, 40000, 30069, 30900, 30901-30904, which agree with the slot arithmetic; reported as DECLARED slots because all five category-1839 fields populate 3 of 4 declared instances and 30904 and 30069 are marked restricted, so the delivered width is unpublished / categories 2000 and 2002-2005 against label.cgi — only 2000 lists nothing, the others list 11/22/8/10 / Olink headcount cross-checked against the UKB-PPP QC companion doc, 54,054 individuals / label.cgi listing == live ids on all 22 categories holding a retired field, field.cgi scrape a superset on all 22 / MUTATION COVERAGE — 37 of 37 assertions in Try it fire under at least one mutation and hold under 11 benign changes; 31 of 31 SystemExit guards in the other four blocks fire under an injected body; two assertions that could not fire were deleted rather than counted / truncation measured both ways — a cut connection raises IncompleteRead, chunked or not, but a properly terminated short answer does not, and this host sends no Content-Length, so each loader carries a row-count floor and the page says what the floor cannot catch / access and fees pages answer HTTP 403 to automated clients and were read via the Internet Archive — apply-for-access snapshot 2026-11-19, page stamp 18 November 2026; fees snapshot 2026-12-09, page stamp 26 November 2026, every fee row verbatim; AMS read live 2026-12-18, still closed / Python 3.13.18 standard library only / curl 8.5.0
+  date: 2026-12-19
+  against: Showcase schema 1 max version 2025-09-20, 11,821 fields, 4,164,390 bytes, sha256 2d7b5f39…10210cc6, byte-identical on the primary, the crystal mirror and the /ukb path / schema 3 410 rows cp1252, schema 9 12 rows, schema 2 858, schema 13 362, coding 143 2,923 / verification run spans 2026-12-18 and 2026-12-19 and the catalogue did not change between them; dates in the body say which day each measurement was taken / all 7 fenced blocks re-run end to end against the live Showcase 2026-12-19, every recorded output byte-identical, Try it writes nothing / slot counts reported as DECLARED throughout, including inside shape — all five category-1839 fields declare Defined (4) and populate three instances, 30904 and 30069 are marked restricted, and no open source says an unpopulated declared slot is emitted, so the delivered width is unpublished and 15 and 20 are both candidates / categories 2000 and 2002-2005 against label.cgi — only 2000 lists nothing, the others list 11/22/8/10 / Olink headcount cross-checked against the UKB-PPP QC companion doc, 54,054 individuals / label.cgi listing == live ids on all 22 categories holding a retired field, field.cgi scrape a superset on all 22 / MUTATION COVERAGE — 38 of 38 assertions in Try it fire under at least one mutation and hold under 11 benign changes; 32 of 32 SystemExit guards in the other four blocks fire under an injected body; three assertions that could not fire were deleted across rounds rather than counted / truncation measured both ways — a cut connection raises IncompleteRead, chunked or not, but a properly terminated short answer does not, and this host sends no Content-Length, so each loader carries a row-count floor counted on rows that begin with an id, and the page states what the floor and the manifest digests cannot establish / access and fees pages answer HTTP 403 to automated clients and were read via the Internet Archive — apply-for-access snapshot 2026-11-19 page stamp 18 November 2026, fees snapshot 2026-12-09 page stamp 26 November 2026 with all ten money figures verbatim and the covers column a paraphrase; AMS read live 2026-12-18, still closed / Python 3.13.18 standard library only / curl 8.5.0
   executed: 7
   unverified: 0
 ---
@@ -83,7 +83,10 @@ fetch() {                                     # $1 = url, $2 = destination
   # A header-only or part-way body has the right first line and the right shape. Only a
   # size expectation catches that, and this host sends no Content-Length to compare with.
   # 11,821 data rows on 2026-12-18; the floor sits well under any count seen here.
-  rows=$(( $(grep -c '' "$tmp") - 1 ))
+  # Count lines that START WITH A FIELD ID, not all lines: `grep -c ''` counts blank ones
+  # too, so a short body padded with newlines cleared a line-count floor and reached `mv`.
+  # This also matches what the Python loaders see, since csv skips blank rows.
+  rows=$(grep -c '^[0-9]' "$tmp")
   if [ "$rows" -lt 10000 ]; then
     echo "FAIL: $1 returned $rows data rows, under the 10000 floor — a short answer" >&2
     rm -f "$tmp"; return 1
@@ -98,7 +101,7 @@ shasum -a 256 primary.tsv mirror.tsv
 cut -f1,2,13,24 primary.tsv | head -3
 ```
 
-Printed 2026-12-18:
+Printed 2026-12-19:
 
 ```
  4164390 primary.tsv
@@ -145,9 +148,25 @@ exists as absent. Measured on 2026-12-18:
   `Content-Length`**, so there is no promised byte count to compare against.
 
 So every loader below also carries a **row-count floor**, which is the only check here that
-comes from outside the body. It catches a short answer that drops a useful fraction of the
-table. It does not catch one that clears the floor — if you need that guarantee, keep a copy
-and compare digests, which is what the manifest in *Get the files* is for.
+comes from outside the body. Be clear about what it buys, because it is less than it looks:
+
+- It catches a short answer that drops a useful fraction of the table, and nothing else. A
+  short answer that clears the floor is not detectable here.
+- **It cannot tell a truncation from a real shrinkage.** A table that legitimately fell below
+  the floor would be reported as a short answer. That is the trade — the catalogue has only
+  grown in this skill's records, so a floor well under the current count costs nothing — but
+  the diagnosis is a guess about cause, not a measurement of it.
+- Counting is on rows that begin with an id, not on lines. `grep -c ''` counts blank lines
+  too, and a short body padded with newlines cleared a line-count floor in an earlier version
+  of the two shell blocks below.
+
+The manifest in *Get the files* records a SHA-256 per source file, which is the right tool
+for comparing one run against another — but it is not a completeness check either. It covers
+**schemas 1, 3 and 9 only**: nothing in this page checksums coding 143. And a digest
+mismatch says the bytes differ, not why: UK Biobank rebuilds the catalogue continuously, so a
+mismatch is the expected result of a normal rebuild and cannot by itself be read as a
+truncation. What makes a digest useful is comparing it against a copy whose row count you
+also kept.
 
 The tables worth knowing, all at `scdown.cgi?fmt=txt&id=<n>`:
 
@@ -323,7 +342,7 @@ print()
 triage(r"liver iron|townsend")
 ```
 
-Printed 2026-12-18:
+Printed 2026-12-19:
 
 ```
 query '\\bliver\\b'  min_n=10000
@@ -464,8 +483,10 @@ The slot arithmetic is the same for every field and it is published: a field bec
 `instances x array indices` slots, and the main dataset's column headers are, in UK
 Biobank's words, "in the format `F-I.A` where `F` is the Data-Field number, `I` is the
 instance index and `A` is the array index" (Data Access Guide, *The structure of a main
-dataset*). So the product **is** the column count for any field whose values are in the
-main dataset, and `instance_min`/`instance_max`/`array_min`/`array_max` give it exactly.
+dataset*). So a field delivered in the main dataset is named `F-I.A` per slot, and
+`instance_min`/`instance_max`/`array_min`/`array_max` give the **declared** slot count
+exactly. They do not give the delivered column count: no open source says whether a declared
+instance that nobody populated is emitted as a column. Treat the product as an upper bound.
 
 What differs by `item_type` is what one slot holds, and that is where a budget goes wrong.
 UK Biobank's own glossary defines the four:
@@ -489,9 +510,11 @@ published documentation rather than from the catalogue:
   one column or one per slot, and the catalogue does not publish it either, so this page
   counts bulk slots as files and leaves the dataset width for bulk fields unstated rather
   than guessing at it — which is also why the summary below reports the two separately.
-- A **record** field's own slots *are* values and do arrive: field `30900`'s Showcase page
-  reports 55,290 items over 53,039 participants across four declared instances, with a
-  published distribution — it is the inventory count the glossary describes. What stays
+- A **record** field has values of its own, and they do arrive: field `30900`'s Showcase
+  page reports 55,290 items over 53,039 participants, broken out across **three** of its
+  four declared instances, with a published distribution — it is the inventory count the
+  glossary describes. Whether the fourth, empty, declared instance also becomes a column is
+  not stated anywhere open, which is the gap this page keeps naming. What stays
   outside the dataset is the table it unlocks: "Record-level data is tabular data that is
   too complex in structure to fit into a main UKB dataset", reached through the Data Portal.
   Record table `1072` `olink_data`, which `30900` unlocks, is four columns and
@@ -514,13 +537,13 @@ visible on the live Showcase on 2026-12-18 and all present in one five-field cat
   still declare their slots in schema 1.
 
 So category 1839 is **20 declared slots** — 12 from Data fields, 8 from Records fields, 4 of
-them restricted — of which 15 are populated. **The delivered width is not published, and it
-is not 15 either**: that figure would follow only if unpopulated declared slots were left out
-of an extract, and nothing published says they are. What can be said is the bound and the
-composition: at most 20, 15 populated, 4 restricted. Quote the declared total as declared,
-and say which of the three numbers you mean. The evidence that would settle the delivered
-figure is an extract header, or the dataset dictionary issued with an approved application:
-neither is open, and this skill does not have one.
+them restricted — of which 15 are populated. **The delivered width is not published.** 15 is
+a candidate for it, and so is 20; the catalogue establishes the declared count and the
+populated count and settles neither question about emission. What can be said is the bound
+and the composition: at most 20, 15 populated, 4 restricted. Quote the declared total as
+declared, and say which of the three numbers you mean. The evidence that would settle it is
+an extract header, or the dataset dictionary issued with an approved application: neither is
+open, and this skill does not have one.
 
 Print the unit with the number, never the number alone:
 
@@ -563,10 +586,13 @@ inst   = {i["instance_id"]: " ".join(i["descript"].split())
           for i in load(9, "utf-8", "instance_id")}
 
 # item_type decides what a slot IS. The arithmetic is the same for all four.
-SLOT = {"0":  "columns of measured values in the main dataset",
-        "10": "references to stored biological samples",
-        "20": "bulk files (the dataset carries a presence column, not the files)",
-        "30": "record-inventory columns (the records are in a Data Portal table)"}
+# DECLARED slots, with the unit named. Not "columns": nothing published says an empty
+# declared instance is emitted, so the product is an upper bound on dataset width, never
+# the delivered figure. See *What a column is*.
+SLOT = {"0":  "declared slots of measured values, at most that many dataset columns",
+        "10": "declared references to stored biological samples",
+        "20": "declared bulk file slots (the dataset carries a presence column, not files)",
+        "30": "declared record-inventory slots (the records are in a Data Portal table)"}
 
 def shape(field_id):
     f = fields[field_id]
@@ -596,40 +622,40 @@ for fid in ["23400", "41270", "40000", "30069", "30900", "23651"]:
     shape(fid); print()
 ```
 
-Printed 2026-12-18:
+Printed 2026-12-19:
 
 ```
 23400  Total Cholesterol
-  instanced=1 arrayed=0  -> 2 instance(s) x 1 array slot(s) = 2 columns of measured values in the main dataset
+  instanced=1 arrayed=0  -> 2 instance(s) x 1 array slot(s) = 2 declared slots of measured values, at most that many dataset columns
   slot names: 23400-0.0 ... 23400-1.0
   instance 2 means: All participants attended an initial assessment centre. A proportion were invited several years
   participants 488,513  item_count 507,961  -> 1.04 values per participant with data
 
 41270  Diagnoses - ICD10
-  instanced=0 arrayed=1  -> 1 instance(s) x 259 array slot(s) = 259 columns of measured values in the main dataset
+  instanced=0 arrayed=1  -> 1 instance(s) x 259 array slot(s) = 259 declared slots of measured values, at most that many dataset columns
   slot names: 41270-0.0 ... 41270-0.258
   participants 448,651  item_count 7,276,575  -> 16.22 values per participant with data
 
 40000  Date of death
-  instanced=2 arrayed=0  -> 2 instance(s) x 1 array slot(s) = 2 columns of measured values in the main dataset
+  instanced=2 arrayed=0  -> 2 instance(s) x 1 array slot(s) = 2 declared slots of measured values, at most that many dataset columns
   slot names: 40000-0.0 ... 40000-1.0
   instance 9000001 means: Death registry reports
   participants 56,961  item_count 57,021  -> 1.00 values per participant with data
 
 30069  Cell images
-  instanced=2 arrayed=1  -> 16 instance(s) x 104 array slot(s) = 1664 bulk files (the dataset carries a presence column, not the files)
+  instanced=2 arrayed=1  -> 16 instance(s) x 104 array slot(s) = 1664 declared bulk file slots (the dataset carries a presence column, not files)
   slot names: 30069-0.0 ... 30069-15.103
   instance 693 means: Used to group together items related to the same case report.
   participants 1,124  item_count 19,074  -> 16.97 values per participant with data
 
 30900  Number of proteins measured
-  instanced=1 arrayed=0  -> 4 instance(s) x 1 array slot(s) = 4 record-inventory columns (the records are in a Data Portal table)
+  instanced=1 arrayed=0  -> 4 instance(s) x 1 array slot(s) = 4 declared record-inventory slots (the records are in a Data Portal table)
   slot names: 30900-0.0 ... 30900-3.0
   instance 2 means: All participants attended an initial assessment centre. A proportion were invited several years
   participants 53,039  item_count 55,290  -> 1.04 values per participant with data
 
 23651  Measurement Quality Flagged
-  instanced=1 arrayed=0  -> 1 instance(s) x 1 array slot(s) = 1 columns of measured values in the main dataset
+  instanced=1 arrayed=0  -> 1 instance(s) x 1 array slot(s) = 1 declared slots of measured values, at most that many dataset columns
   slot names: 23651-0.0 ... 23651-0.0
   instance 2 means: All participants attended an initial assessment centre. A proportion were invited several years
   participants 0 (published, and really zero)  item_count 0
@@ -639,17 +665,19 @@ Read those six together and the whole model falls out. `23400` is one measuremen
 repeated at a second visit for a minority — 488,513 people, 507,961 values, so about
 19,400 repeats. `41270` is not visit-indexed at all: a single instance slot holding up to
 259 ICD-10 codes per person, 16 on average. `40000` is a *variable* instance, where the
-index is a registry report. `30069` combines instancing and arraying and becomes 1,664
-slots for 1,124 participants — and because it is `item_type 20` those are 1,664 **files**
-to move, which is the budget that bites; the dataset itself gets a column saying the field
-is available, not the images. `30900` is `item_type 30` and becomes 4 columns of a
-*record-inventory count* that do arrive in the dataset, next to a Data Portal table of
-142,000,000+ rows that does not. `23651` is the reason the zero case is printed separately:
-its count is a published zero, which is a fact about the field, not a missing one.
+index is a registry report. `30069` declares 1,664 slots against 19,074 populated items over
+1,124 participants — and because it is `item_type 20` those slots are **files** to move,
+which is the budget that bites; the dataset itself gets a column saying the field is
+available, not the images. `30900` declares 4 slots of *record-inventory count*, which is
+data that does arrive, next to a Data Portal table of 142,000,000+ rows that does not —
+and three of its four declared instances are populated, which is why the output says
+declared and not delivered. `23651` is the reason the zero case is printed separately: its
+count is a published zero, which is a fact about the field, not a missing one.
 
-The one arithmetic rule: the slot product is a per-field column count wherever the field is
-delivered, so it is addable **within** an `item_type` and never across. Columns, files and
-record tables are three budgets, and summing them produces a number that describes nothing.
+Two arithmetic rules. The slot product is **declared** capacity, so it bounds a budget
+rather than stating one. And it is addable **within** an `item_type` and never across:
+columns, files and record tables are three budgets, and summing them produces a number that
+describes nothing.
 
 `item_count / num_participants` is the cheapest sanity check available: near 1.0 means
 one value per person, well above 1 means the field is genuinely multi-valued. Both columns
@@ -737,6 +765,11 @@ for fid, expect in [("23400", False), ("99999999", True)]:
         "utf-8", "replace")
     if "Data-Field" not in body and "Field is not in database" not in body:
         raise SystemExit(f"field.cgi?id={fid}: not a field page — a failed fetch, not an answer")
+    # And the page for the field we asked for. A complete page for a DIFFERENT field also
+    # has a marker and a closing tag, so without this the probe reports the wrong field's
+    # answer under this field's heading.
+    if "Field is not in database" not in body and f"Data-Field {fid}" not in body:
+        raise SystemExit(f"field.cgi?id={fid}: page does not name Data-Field {fid} — wrong page")
     # And a complete one. A half-delivered page for a real field also lacks the marker, so
     # the probe would report the right answer for the wrong reason.
     if not body.rstrip().endswith("</html>"):
@@ -749,7 +782,7 @@ for fid, expect in [("23400", False), ("99999999", True)]:
                          "documents that answer, so re-read the resolving section")
 ```
 
-Printed 2026-12-18:
+Printed 2026-12-19:
 
 ```
     23400  Total Cholesterol                                https://biobank.ndph.ox.ac.uk/showcase/field.cgi?id=23400
@@ -886,7 +919,8 @@ if ! head -1 olink_assays.tsv.part | grep -q '^coding'; then
 fi
 # A header-only body passes both checks above and then makes every gene look absent from
 # the panel — a download failure answering the question. 2,923 assay rows on 2026-12-18.
-assays=$(( $(grep -c '' olink_assays.tsv.part) - 1 ))
+# Rows that start with a coding id, so newline padding cannot clear the floor.
+assays=$(grep -c '^[0-9]' olink_assays.tsv.part)
 if [ "$assays" -lt 2000 ]; then
   echo "FAIL: coding 143 returned $assays rows, under the 2000 floor — a short answer" >&2
   rm -f olink_assays.tsv.part; exit 1
@@ -901,7 +935,7 @@ grep -E "^[0-9]+\s(GDF15|LEP|IL6|APOE);" olink_assays.tsv \
   || echo "none of those gene symbols appears in coding 143 (the file itself parsed)"
 ```
 
-Printed 2026-12-18 — 2,924 lines, so 2,923 rows, one per protein:
+Printed 2026-12-19 — 2,924 lines, so 2,923 rows, one per protein:
 
 ```
 2924
@@ -973,11 +1007,13 @@ VALUE_TYPE = {"11": "integer", "21": "categorical single", "22": "categorical mu
               "101": "compound", "201": "blob"}
 ITEM_TYPE  = {"0": "data (tabular)", "10": "sample", "20": "bulk (files)",
               "30": "record (portal table)"}
-# What one instance x array slot holds, per item_type. UK Biobank's own definitions.
-SLOT_IS    = {"0":  "column of measured values in the main dataset",
+# What one DECLARED instance x array slot holds, per item_type. UK Biobank's own
+# definitions. "At most" throughout: nothing published says an unpopulated declared slot
+# is emitted, so these bound the delivery rather than describing it.
+SLOT_IS    = {"0":  "at most one column of measured values in the main dataset",
               "10": "reference to a stored biological sample",
-              "20": "bulk file, fetched separately from the dataset",
-              "30": "column holding a record-inventory count; records are in a portal table"}
+              "20": "at most one bulk file, fetched separately from the dataset",
+              "30": "at most one record-inventory column; records are in a portal table"}
 STABILITY  = {"0": "complete", "1": "updateable", "2": "accruing", "3": "variable"}
 INSTANCED  = {"0": "no", "1": "defined", "2": "variable"}
 AVAILABLE  = {"0": "full", "1": "view-only", "4": "retired"}
@@ -1048,7 +1084,10 @@ for f in fields:
         "category": cname,
         "num_participants": "" if n < 0 else n,   # -1 means "not published", not zero
         "n_is_sentinel": n < 0,
-        "item_count": f["item_count"],
+        # item_count carries -1 on exactly the same rows, so blank it the same way. Left
+        # raw, this column shipped a -1 that anything summing the CSV would subtract —
+        # the same defect as reading the sentinel as a count, one step downstream.
+        "item_count": "" if int(f["item_count"]) < 0 else int(f["item_count"]),
         "units": f["units"],
         "value_type": VALUE_TYPE.get(f["value_type"], f["value_type"]),
         "item_type": ITEM_TYPE.get(f["item_type"], f["item_type"]),
@@ -1120,19 +1159,27 @@ for cid, cname in sorted({(r['category_id'], r['category']) for r in rows},
     split = [f"{slots_for(c)} {lbl}" for c, lbl in
              (("0", "data"), ("30", "record inventory"), ("20", "bulk"), ("10", "sample"))
              if slots_for(c)]
-    items = sum(int(r["item_count"]) for r in sub if int(r["item_count"]) > 0)
+    # item_count carries the same -1 sentinel as num_participants. Summing only the
+    # published ones is right, but printing the result as 0 when NONE of them is published
+    # states a count that was never published — the sentinel read as a number, which is
+    # the whole defect this page warns about. Say how many rows had nothing to add.
+    counted_items = [r["item_count"] for r in sub if r["item_count"] != ""]
+    items = (f"{sum(counted_items):,} populated items" if counted_items
+             else "populated items unpublished")
+    if counted_items and len(counted_items) < len(sub):
+        items += f" over {len(counted_items)} of {len(sub)} fields"
     shut = sum(r["declared_slots"] for r in sub if r["restricted"])
     dead = sum(r["availability"] == "retired" for r in sub)
     # "max n 0" would be a lie for a category whose every field carries the sentinel.
     nmax = f"{max(ns):,}" if ns else "unpublished"
     print(f"  cat {cid:>5}  {cname[:34]:34} {len(sub):>4} fields  "
           f"max n {nmax:>11}  {declared:>5} declared slots = " + " + ".join(split)
-          + f"  |  {items:,} populated items"
+          + f"  |  {items}"
           + (f"  |  {shut} slots RESTRICTED" if shut else "")
           + (f"  |  {dead} fields RETIRED — none of these is served" if dead else ""))
 ```
 
-Printed 2026-12-18:
+Printed 2026-12-19:
 
 ```
 downloaded and validated; writing:
@@ -1143,14 +1190,14 @@ downloaded and validated; writing:
 517 fields matched /nmr|olink|protein biomarker/ -> Data/ukb_catalogue/ukb_fields_filtered.csv
 catalogue version: 2025-09-20
   cat   220  NMR metabolomics                    251 fields  max n     488,514    502 declared slots = 502 data  |  127,321,736 populated items
-  cat   221  NMR metabolomics QC indicators      249 fields  max n     412,098    345 declared slots = 345 data  |  2,413,687 populated items
+  cat   221  NMR metabolomics QC indicators      249 fields  max n     412,098    345 declared slots = 345 data  |  2,413,687 populated items over 173 of 249 fields
   cat   222  NMR metabolomics processing          12 fields  max n     488,521     21 declared slots = 21 data  |  3,092,436 populated items
   cat  1839  Protein biomarkers                    5 fields  max n      53,039     20 declared slots = 12 data + 8 record inventory  |  173,452 populated items  |  4 slots RESTRICTED
 ```
 
-Five files on disk: the three raw schema tables, the filtered CSV (517 rows, 214,209
-bytes, 76 of them flagged `n_is_sentinel` and one flagged `restricted`), and
-`manifest.json`. Keep the raw TSVs — the
+Five files on disk: the three raw schema tables, the filtered CSV (517 rows, 220,229
+bytes, 76 of them flagged `n_is_sentinel` with `num_participants` and `item_count` both
+blank, and one flagged `restricted`), and `manifest.json`. Keep the raw TSVs — the
 catalogue is rebuilt continuously and the `version` column moves per field, so a
 checksummed copy is the only way to tell a real change from a mis-parse later.
 
@@ -1180,10 +1227,10 @@ summary rather than the CSV:
 ```
 86 fields matched /hospital inpatient|episodes containing/
   cat  2000  Hospital inpatient                   36 fields  max n     413,163     36 declared slots = 1 data + 35 record inventory  |  13,694,930 populated items  |  36 fields RETIRED — none of these is served
-  cat  2002  Summary Diagnoses                    10 fields  max n     409,809     10 declared slots = 10 record inventory  |  870,191 populated items  |  10 fields RETIRED — none of these is served
+  cat  2002  Summary Diagnoses                    10 fields  max n     409,809     10 declared slots = 10 record inventory  |  870,191 populated items over 8 of 10 fields  |  10 fields RETIRED — none of these is served
   cat  2003  Summary Maternity                    23 fields  max n     195,756     23 declared slots = 23 record inventory  |  522,369 populated items  |  23 fields RETIRED — none of these is served
   cat  2004  Summary Psychiatric                   6 fields  max n     365,945      6 declared slots = 6 record inventory  |  774,492 populated items  |  6 fields RETIRED — none of these is served
-  cat  2005  Summary Operations                   11 fields  max n     409,747     11 declared slots = 2 data + 9 record inventory  |  2,566,000 populated items  |  11 fields RETIRED — none of these is served
+  cat  2005  Summary Operations                   11 fields  max n     409,747     11 declared slots = 2 data + 9 record inventory  |  2,566,000 populated items over 9 of 11 fields  |  11 fields RETIRED — none of these is served
 ```
 
 Eighty-six for eighty-six, at cohort-scale participant counts. Without the `RETIRED` count
@@ -1232,6 +1279,8 @@ Biobank pages say so, and they are the two a reader would land on:
 `www.ukbiobank.ac.uk` answers HTTP 403 to automated clients, so the *Apply for access* and
 *Fees* pages were read through the Internet Archive rather than directly: the snapshot of
 2026-11-19 carries the page's own stamp **18 November 2026** and the wording above verbatim.
+An archive capture lags the live page, so a later revision may exist that this reading does
+not cover — the stamp dates the capture, not today.
 The AMS notice was read live on 2026-12-18 and still refuses new applications. So both
 readings are recent and they agree — and **the date the intention names has now arrived**
 while the AMS notice has not changed. Treat "late 2026" as a published intention whose
@@ -1284,8 +1333,10 @@ tiers** by dataset size, charged for an initial 3-year period and renewable, exc
 VAT, plus a per-additional-institution fee. Sample and re-contact applications are priced
 case by case. **The tier amounts are on the fees page, not in the Access Procedures PDF.** Read through
 the Internet Archive on 2026-12-18 from a snapshot of 2026-12-09, whose page stamp is
-**26 November 2026**; every row below matches that snapshot verbatim, as does the
-"limited period" note under the table:
+**26 November 2026**. **All ten money figures below are verbatim from that snapshot. The
+"covers" column is not** — it is a shortened paraphrase of the source's own wording, and the
+Tier 2 row in particular omits other platform-based assays and other enhancements that the
+page lists. Read the page for what a tier covers; use this table for the prices:
 
 | | first 3 years | per year extension | covers |
 |---|---|---|---|
@@ -1333,7 +1384,7 @@ account, no application. The Showcase publishes `wget` commands for these schema
 its own schema pages, so retrieving them is what the endpoint is for. **They do not carry
 an open-data licence**: the Showcase footer reserves reuse without a written licence from
 UK Biobank, so treat the downloaded catalogue as reference material for your own planning
-and do not republish or redistribute it. Last confirmed reachable 2026-12-18, together
+and do not republish or redistribute it. Last confirmed reachable 2026-12-19, together
 with schema 3 (categories) from the same host.
 
 ```python
@@ -1522,10 +1573,11 @@ for cat in ("149", "150"):
               f"agree here now, so use 150 or another category to show the difference)")
 
 # scdown.cgi is an HTTP-200-with-an-error-body endpoint. The status code proves nothing.
-# urlopen RAISES on a 4xx/5xx, so `assert bad.status == 200` could never fail — it was
-# unreachable for every status but the one it asserted. The claim under test is that this
-# endpoint does NOT use status codes, so a real status code is the news, and it has to be
-# caught and reported rather than left to surface as a bare HTTPError.
+# urlopen RAISES on a 4xx/5xx, so the bare `assert bad.status == 200` was unreachable for
+# exactly the statuses worth catching: a 404 surfaced as an opaque HTTPError instead. It
+# was not unreachable in general — an injected HTTP 203 fires it, and that is why the
+# assertion is kept below. What the try/except adds is the 4xx/5xx case: the claim under
+# test is that this endpoint does NOT use status codes, so a real status code is the news.
 try:
     bad = urllib.request.urlopen(f"{SHOWCASE}/scdown.cgi?fmt=txt&id=9999", timeout=60)
     body, bad_status, bad_ctype = bad.read(), bad.status, bad.headers.get("Content-Type")
@@ -1560,7 +1612,14 @@ ppp = [f for f in fields if cat_name.get(f["main_category"]) == "Protein biomark
 records = [f for f in ppp if f["item_type"] == "30"]
 print(f"Protein biomarkers shape: {len(ppp)} fields, {len(records)} of them record fields "
       f"{sorted(f['field_id'] for f in records)}")
-assert records, "no record field in Protein biomarkers — NPX may have become tabular fields"
+# `30900` by field id, not "some record field remains". The category holds two record
+# fields and they are not interchangeable: Showcase names 30900 as the route to the NPX
+# table 1072 and 30904 as the route to the separate blind-spike controls table. Removing
+# 30900 and leaving 30904 passed a test written as "a record field is present", while the
+# thing this page describes — NPX reachable as a portal table — had gone.
+npx = next((f for f in ppp if f["field_id"] == "30900"), None)
+assert npx is not None, "field 30900 has left Protein biomarkers — it is the route to NPX"
+assert npx["item_type"] == "30", f"30900 is now item_type {npx['item_type']}, not a record field"
 # 100 is two orders of magnitude under the 2,923 proteins coding 143 lists, so ordinary
 # metadata additions never reach it and a per-protein layout could not stay under it.
 assert len(ppp) < 100, f"Protein biomarkers holds {len(ppp)} fields — check for a per-protein layout"
@@ -1589,8 +1648,10 @@ that fires when UK Biobank tidies its own text is a false alarm.
   the key column, **and clearing a row-count floor**. A download that fails on this host can
   return HTTP 200, and without these checks it arrives as a catalogue with nothing in it —
   which reads as the data not being there rather than as a failure to fetch it. The floor is
-  the one check that is not about the body's shape, and *What a column is* explains why it
-  has to be: a well-formed prefix of the table satisfies every other condition.
+  the one check that is not about the body's shape, and *Downloading the catalogue* explains
+  why it has to be, and what it still cannot catch: a well-formed prefix of the table
+  satisfies every other condition. The Python blocks count parsed rows, which skips blank
+  lines; the shell blocks count lines beginning with an id, for the same reason.
 - `num_participants` carries **`-1` specifically, and no other negative value**.
   `any(v < 0)` was not enough: it passed a catalogue in which every `-1` had become `-2`,
   while this page names `-1` as the sentinel in four places, and a second negative code would
@@ -1641,15 +1702,18 @@ that fires when UK Biobank tidies its own text is a false alarm.
 - NMR metabolomics and Protein biomarkers each resolve to exactly one category id, and each
   has at least one field with a published count — the maximum is taken over published counts
   only, so a category gone all-sentinel fails rather than reporting `-1` as its largest n.
-- **Protein biomarkers holds at least one `item_type 30` record field**, which is what puts
-  NPX in a portal table rather than in per-protein columns. The earlier check was `< 10`
-  fields, a snapshot of how many fields the category happened to hold: five ordinary QC
-  metadata fields added to it failed that test while the record fields and the NPX layout
-  were untouched. The count is still bounded, at 100 — two orders of magnitude under the
-  2,923 proteins coding 143 lists — so metadata additions never reach it and a per-protein
-  layout could not hide under it.
+- **Field `30900` is present in Protein biomarkers and is still `item_type 30`**, which is
+  what puts NPX in a portal table rather than in per-protein columns. Named by id, because
+  the two record fields in the category are not interchangeable: Showcase makes `30900` the
+  route to NPX table `1072` and `30904` the route to the separate blind-spike controls
+  table, so "some record field remains" passed with `30900` gone and the thing this page
+  describes unavailable. Before that, the check was `< 10` fields — a snapshot of how many
+  fields the category happened to hold, which five ordinary QC metadata fields broke while
+  the layout was untouched. The count is still bounded, at 100: two orders of magnitude
+  under the 2,923 proteins coding 143 lists, so metadata additions never reach it and a
+  per-protein layout could not hide under it.
 
-Observed 2026-12-18 against catalogue version **2025-09-20** — these move whenever UK
+Observed 2026-12-19 against catalogue version **2025-09-20** — these move whenever UK
 Biobank rebuilds, so a mismatch is drift to investigate, not a failure:
 
 ```
