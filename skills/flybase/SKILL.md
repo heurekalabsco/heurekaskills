@@ -72,15 +72,22 @@ measured on 2026-12-18:
 - Every other release checked on 2026-12-18 — FB2025_01, FB2025_05, FB2026_01, FB2026_02 and
   FB2026_04 — lists `fbal_to_fbgn` in its `md5sum.txt`, and in FB2026_04 the file is present
   with the manifest's md5. FB2026_03 is the only one of the six whose manifest omits it.
-- Whole releases are not pruned. On 2026-12-18 the server listed **128 release directories**,
-  back to FB2006_01.
+- On 2026-12-18 the server listed **128 release directories**, back to FB2006_01. That is
+  availability at one inspection, not a retention policy: no whole release was seen to go, but
+  nothing here establishes that none will.
 
-So the honest rule is narrower than "release files never change", and it is checkable before
-publication rather than after:
+So the honest rule is narrower than "release files never change". It is also narrower than the
+first draft of this section claimed, because an unmanifested file is not reliably a doomed one:
 
-> **A release file that the release's own `md5sum.txt` lists has been stable. A file served
-> from a release directory but absent from that manifest is not part of the release, and one
-> such file has been removed.**
+> **Of the files this skill pins, the ones the release's own `md5sum.txt` lists have been
+> stable, and the one file that went was absent from that manifest. Being absent from the
+> manifest is a warning sign, not a prediction — `FB2026_03/precomputed_files/genes/`
+> `fbgn_annotation_ID.tsv.gz` is also unmanifested, and on 2026-12-18 it was still served
+> (HTTP 200, the FB2026_03 bytes).**
+
+So "listed in `md5sum.txt`" is the pin-worthiness test this page now applies, and the
+justification for it is narrow: it is the one property that separated the file that went from
+the four that stayed. One deletion is one data point.
 
 What this page now guarantees:
 
@@ -101,13 +108,34 @@ What it cannot guarantee:
 - **That the counts below hold in another release.** They are measurements of FB2026_04 and
   several of them moved from FB2026_03. Re-pinning to a new release changes them.
 
-A fixed `current/` URL is not a way out. `https://s3ftp.flybase.org/releases/current/` resolves,
-but the filenames inside still carry the release number — `fbal_to_fbgn_fb_2026_04.tsv.gz`, with
-`fbal_to_fbgn.tsv.gz` returning 404 — so a fixed `current/` URL to a specific *file* cannot
-work. One fixed URL does work:
+**A fixed `current/` URL per file is not a way out, but not because no such URL exists.**
+`https://s3ftp.flybase.org/releases/current/` resolves, and the filenames inside carry the
+release number. Unversioned aliases exist for *some* files and not others, measured
+2026-12-18 under `releases/current/precomputed_files/`:
+
+| Unversioned spelling | Status |
+|---|---|
+| `genes/fbgn_annotation_ID.tsv.gz` | **200** — serves the FB2026_04 bytes, etag `9a185a3a…`, matching this page's pin |
+| `synonyms/fb_synonym.tsv.gz` | 404 |
+| `alleles/fbal_to_fbgn.tsv.gz` | 404 |
+| `alleles/genotype_phenotype_data.tsv.gz` | 404 |
+| `genes/gene_genetic_interactions.tsv.gz` | 404 |
+| `alleles/fbal_to_fbgn_current.tsv.gz`, `genes/fbgn_annotation_ID_current.tsv.gz` | 404 — the `_current` spelling resolves for none of them |
+
+So one of the five pinned files does have a working fixed URL and the other four do not, and
+the one that does is in **no** release's `md5sum.txt` — so routing through it would give up the
+manifest corroboration this page now rests on. An alias set that covers one file in five is not
+something to build on, which is why discovery goes through the manifest instead.
+
+One fixed URL is both reliable and corroborating:
 `https://s3ftp.flybase.org/releases/current/precomputed_files/md5sum.txt`, which on 2026-12-18
 was byte-identical to FB2026_04's manifest and names the release inside its own paths. That is
 how `current_release()` discovers the release without scraping a directory listing.
+
+Note also that `current/` and a release path serve the same bytes under *different*
+`Content-Type` headers — `application/gzip` under `current/`, `text/tab-separated-values` under
+`FB2026_04/`, both observed 2026-12-18. `remote_size()` accepts either and refuses anything
+else, because a FlyBase error page is `text/html` and its length is not a file size.
 
 The release move is **not automatic**, and that is deliberate. Silently switching release would
 change every count on this page without telling the reader which release produced their numbers,
@@ -196,7 +224,12 @@ or disagrees.
 
 `manifest()`, `current_release()` and `remote_size()` read FlyBase's own `md5sum.txt` and
 headers. They are what `## Try it` uses to confirm the pins are still the manifest's, and what
-`## Moving to a new release` uses to build the next release's pins.
+`## Moving to a new release` uses to build the next release's pins. Each refuses rather than
+returning a plausible wrong answer: `manifest()` raises on an unreadable, empty or
+duplicate-path manifest instead of returning a dict that is quietly missing or quietly
+reordered, and `remote_size()` refuses a reply that is not one of the two `Content-Type`
+spellings FlyBase serves these files as, because an error page returned with HTTP 200 would
+otherwise report its own length as the file's size.
 
 ```bash
 cat > flybase.py <<'PYEOF'
@@ -234,6 +267,10 @@ TERM = re.compile(r"(FBcv|FBbt|GO|SO):\d+")          # phenotypic class, anatomy
 QUALIFIER = re.compile(r"(FBcv|FBdv|GO):\d+")          # phenotypic class, developmental stage, GO
 MD5SUM_LINE = re.compile(r"^([0-9a-f]{32})  (\S+)$")
 RELEASE_IN_NAME = re.compile(r"fb_(\d{4}_\d{2})\.tsv\.gz$")
+DIGITS = re.compile(r"[0-9]+")
+# Content-Type seen on the pinned files, 2026-12-18: text/tab-separated-values under a
+# release path, application/gzip under current/. A FlyBase 404 body is text/html.
+FILE_TYPES = frozenset({"text/tab-separated-values", "application/gzip"})
 DEST = "flybase_FB2026_04"
 
 
@@ -278,6 +315,8 @@ def manifest(release=RELEASE):
         m = MD5SUM_LINE.match(line)
         if not m:
             raise FlyBaseError(f"{url}: unparsable line {line!r}")
+        if m.group(2) in out:                         # else the pins silently depend on line order
+            raise FlyBaseError(f"{url}: {m.group(2)} is listed twice")
         out[m.group(2)] = m.group(1)
     if not out:
         raise FlyBaseError(f"{url}: no entries")
@@ -293,14 +332,23 @@ def current_release():
 
 
 def remote_size(rel, release=RELEASE):
-    """Content-Length of a release file, so a new release's pins can be built without downloading."""
+    """Content-Length of a release file, for building a new release's pins without downloading.
+
+    Advisory: the md5 is the binding check. This refuses an error page served with HTTP 200,
+    which would otherwise report its own length as the file's size, and refuses a
+    Content-Length that int() would choke on -- str.isdigit() accepts '\u00b2'."""
     url = f"https://s3ftp.flybase.org/releases/{release}/precomputed_files/{rel}"
     try:
         with urllib.request.urlopen(
                 urllib.request.Request(url, headers=UA, method="HEAD"), timeout=120) as r:
-            n = r.headers.get("Content-Length")
-            if r.status != 200 or not (n or "").isdigit():
+            n, ctype = r.headers.get("Content-Length"), r.headers.get("Content-Type") or ""
+            if r.status != 200 or not DIGITS.fullmatch(n or ""):
                 raise FlyBaseError(f"{url}: HTTP {r.status}, Content-Length {n!r}")
+            if ctype.split(";")[0].strip().lower() not in FILE_TYPES:
+                raise FlyBaseError(
+                    f"{url}: Content-Type {ctype!r}. A release file is served as one of "
+                    f"{sorted(FILE_TYPES)}; anything else is a page, whose length is not a file size. "
+                    f"If FlyBase changed the type, check the URL by hand before widening FILE_TYPES.")
             return int(n)
     except (urllib.error.URLError, http.client.HTTPException, OSError) as e:
         raise FlyBaseError(f"{url}: {e}") from e
@@ -551,21 +599,38 @@ manifest, or when you want the newest curation rather than reproducible counts. 
 ```python
 import flybase as fb
 
-cur = fb.current_release()
-pinned_man = fb.manifest(fb.RELEASE)
-stale = [rel for rel, _, md5, *_ in fb.FILES.values() if pinned_man.get(rel) != md5]
-print(f"pinned {fb.RELEASE}; FlyBase currently serves {cur}")
-print("pinned files the pinned release's own md5sum.txt no longer vouches for:", stale or "none")
-
 tag = lambda r: "fb_" + r[2:]                                # FB2026_04 -> fb_2026_04
+cur = fb.current_release()
+print(f"pinned {fb.RELEASE}; FlyBase currently serves {cur}")
+
+# Advisory, and deliberately not allowed to stop the migration: the release you are moving
+# OFF is the one most likely to have lost a file, and its manifest may be unreadable too.
+try:
+    pinned_man = fb.manifest(fb.RELEASE)
+    stale = [rel for rel, _, md5, *_ in fb.FILES.values() if pinned_man.get(rel) != md5]
+    print("pinned files the pinned release's own md5sum.txt no longer vouches for:", stale or "none")
+except fb.FlyBaseError as e:
+    print(f"the pinned release's own md5sum.txt could not be read — {e}")
+
 man = fb.manifest(cur)
 print(f"\npins for {cur}, md5 from its own md5sum.txt and size from a HEAD request:")
 for name, (rel, *_r) in fb.FILES.items():
     moved = rel.replace(tag(fb.RELEASE), tag(cur))
     if moved not in man:
-        print(f'    "{name}": ABSENT from {cur} — this release does not publish the file')
+        print(f'    "{name}": {moved} is NOT LISTED in {cur} md5sum.txt. That is a fact about the '
+              f'manifest, not about what is served — request the URL before concluding anything.')
         continue
     print(f'    "{name}": ("{moved}", {fb.remote_size(moved, cur)}, "{man[moved]}"),')
+
+# Enumerated from FILES, not from a hand-written list, so none can be left out. Each names the
+# release or a per-release build time; the interactions footer has a timestamp and no release.
+print(f"\nevery other per-release literal — take each from the new files:")
+for label, value in (("RELEASE", fb.RELEASE), ("BASE", fb.BASE), ("DEST", fb.DEST), ("DS", fb.DS)):
+    print(f"    {label} = {value!r}")
+for name, (*_r, stamp, footer) in fb.FILES.items():
+    print(f"    {name} stamp  = {stamp!r}")
+    if footer is not None:
+        print(f"    {name} footer = {footer!r}")
 ```
 
 Output, 2026-12-18 — the pinned release is still the current one, so the printed pins are the
@@ -581,14 +646,32 @@ pins for FB2026_04, md5 from its own md5sum.txt and size from a HEAD request:
     "allele_genes": ("alleles/fbal_to_fbgn_fb_2026_04.tsv.gz", 3842387, "05a66e17f2f2ec064ffba2ec0f6ac02d"),
     "phenotypes": ("alleles/genotype_phenotype_data_fb_2026_04.tsv.gz", 4307265, "f019188399b88739a41b86e9f295ef29"),
     "interactions": ("genes/gene_genetic_interactions_fb_2026_04.tsv.gz", 331306, "f5646c1a37243f78068c3173d82b112f"),
+
+every other per-release literal — take each from the new files:
+    RELEASE = 'FB2026_04'
+    BASE = 'https://s3ftp.flybase.org/releases/FB2026_04/precomputed_files/'
+    DEST = 'flybase_FB2026_04'
+    DS = '## Using datasource: dbi:Pg:dbname=fb_2026_04_reporting;host=flysql25;port=5432'
+    synonyms stamp  = '## Using datasource: dbi:Pg:dbname=fb_2026_04_reporting;host=flysql25;port=5432...'
+    annotation_ids stamp  = '## Using datasource: dbi:Pg:dbname=fb_2026_04_reporting;host=flysql25;port=5432...'
+    allele_genes stamp  = '# Generated from FlyBase release FB2026_04'
+    phenotypes stamp  = '## Using datasource: fb_2026_04_reporting'
+    phenotypes footer = '## Finished FlyBase genotype-phenotype report.'
+    interactions stamp  = '## Using datasource: dbi:Pg:dbname=fb_2026_04_reporting;host=flysql25;port=5432'
+    interactions footer = '## Finished derive_gene_genetic_interaction: Sat Nov 21 01:13:12 2026'
 ```
 
-Re-pinning is not only the three numbers. `RELEASE`, `BASE`, `DEST`, `DS` and the
-`allele_genes` stamp (`# Generated from FlyBase release …`) all name the release, and the
-`interactions` footer carries a build timestamp that changes every release. Take each from the
-new files, and expect **every count on this page to move**: a re-pinned helper is a different
-dataset, not the same one at a new address. Record which release produced any numbers you
-publish.
+Re-pinning is not only the three numbers, which is why the block prints the rest rather than
+leaving you a prose checklist to follow. Note what the list contains: the `phenotypes` stamp is
+`## Using datasource: fb_2026_04_reporting`, a **separate literal that does not come from `DS`**,
+so updating `DS` alone leaves `rows("phenotypes")` raising `FlyBaseError` on the new files. The
+`interactions` footer carries a build timestamp and no release number at all, so no
+search-and-replace on the release string will find it. An earlier draft of this section listed
+these by hand and omitted the `phenotypes` stamp; the block now enumerates them from `FILES`, so
+a file added later cannot be left out of the list.
+
+Expect **every count on this page to move**: a re-pinned helper is a different dataset, not the
+same one at a new address. Record which release produced any numbers you publish.
 
 ## Resolve an FBgn id
 
@@ -821,6 +904,10 @@ TERM = re.compile(r"(FBcv|FBbt|GO|SO):\d+")          # phenotypic class, anatomy
 QUALIFIER = re.compile(r"(FBcv|FBdv|GO):\d+")          # phenotypic class, developmental stage, GO
 MD5SUM_LINE = re.compile(r"^([0-9a-f]{32})  (\S+)$")
 RELEASE_IN_NAME = re.compile(r"fb_(\d{4}_\d{2})\.tsv\.gz$")
+DIGITS = re.compile(r"[0-9]+")
+# Content-Type seen on the pinned files, 2026-12-18: text/tab-separated-values under a
+# release path, application/gzip under current/. A FlyBase 404 body is text/html.
+FILE_TYPES = frozenset({"text/tab-separated-values", "application/gzip"})
 DEST = "flybase_FB2026_04"
 
 
@@ -865,6 +952,8 @@ def manifest(release=RELEASE):
         m = MD5SUM_LINE.match(line)
         if not m:
             raise FlyBaseError(f"{url}: unparsable line {line!r}")
+        if m.group(2) in out:                         # else the pins silently depend on line order
+            raise FlyBaseError(f"{url}: {m.group(2)} is listed twice")
         out[m.group(2)] = m.group(1)
     if not out:
         raise FlyBaseError(f"{url}: no entries")
@@ -880,14 +969,23 @@ def current_release():
 
 
 def remote_size(rel, release=RELEASE):
-    """Content-Length of a release file, so a new release's pins can be built without downloading."""
+    """Content-Length of a release file, for building a new release's pins without downloading.
+
+    Advisory: the md5 is the binding check. This refuses an error page served with HTTP 200,
+    which would otherwise report its own length as the file's size, and refuses a
+    Content-Length that int() would choke on -- str.isdigit() accepts '\u00b2'."""
     url = f"https://s3ftp.flybase.org/releases/{release}/precomputed_files/{rel}"
     try:
         with urllib.request.urlopen(
                 urllib.request.Request(url, headers=UA, method="HEAD"), timeout=120) as r:
-            n = r.headers.get("Content-Length")
-            if r.status != 200 or not (n or "").isdigit():
+            n, ctype = r.headers.get("Content-Length"), r.headers.get("Content-Type") or ""
+            if r.status != 200 or not DIGITS.fullmatch(n or ""):
                 raise FlyBaseError(f"{url}: HTTP {r.status}, Content-Length {n!r}")
+            if ctype.split(";")[0].strip().lower() not in FILE_TYPES:
+                raise FlyBaseError(
+                    f"{url}: Content-Type {ctype!r}. A release file is served as one of "
+                    f"{sorted(FILE_TYPES)}; anything else is a page, whose length is not a file size. "
+                    f"If FlyBase changed the type, check the URL by hand before widening FILE_TYPES.")
             return int(n)
     except (urllib.error.URLError, http.client.HTTPException, OSError) as e:
         raise FlyBaseError(f"{url}: {e}") from e
@@ -1162,15 +1260,18 @@ ok({"role": "interacting", "starting": ["FBgn0015279"], "interacting": ["FBgn002
 dest = tempfile.mkdtemp(dir=".")
 
 class Resp(io.BytesIO):
-    def __init__(self, body, length, status=200):
-        super().__init__(body); self.status = status; self.headers = {"Content-Length": length}
+    def __init__(self, body, length, status=200, ctype="application/gzip"):
+        super().__init__(body); self.status = status
+        self.headers = {"Content-Length": length}
+        if ctype is not None:                     # None omits the header, as a bare reply would
+            self.headers["Content-Type"] = ctype
     def __enter__(self): return self
     def __exit__(self, *a): self.close()
 
 real_urlopen, real_fetch = urllib.request.urlopen, fb.fetch
 good = open(fb.fetch("annotation_ids"), "rb").read()
-def serve(body, length, status=200):
-    urllib.request.urlopen = lambda req, timeout=None: Resp(body, length, status)
+def serve(body, length, status=200, ctype="application/gzip"):
+    urllib.request.urlopen = lambda req, timeout=None: Resp(body, length, status, ctype)
 def serve_raising(exc):
     def boom(req, timeout=None):
         raise exc
@@ -1201,12 +1302,26 @@ serve(line + b"not a checksum line\n", "20")
 raises(fb.FlyBaseError, fb.manifest, "one unparsable md5sum.txt line beside a valid one")
 serve(line, "20", 206)
 raises(fb.FlyBaseError, fb.manifest, "a 206 manifest, even with a parsable body")
-serve(b"", "not-a-number", 200)
+serve(b"", "not-a-number", 200, "application/gzip")
 raises(fb.FlyBaseError, lambda: fb.remote_size("x"), "a HEAD with a non-numeric Content-Length")
-serve(b"", "123", 206)
+# str.isdigit() is True for '²' and int() then raises ValueError, which is not a
+# FlyBaseError and would escape every caller's except clause
+serve(b"", "²", 200, "application/gzip")
+raises(fb.FlyBaseError, lambda: fb.remote_size("x"), "a Content-Length of '²', not a leaked ValueError")
+serve(b"", "123", 206, "application/gzip")
 raises(fb.FlyBaseError, lambda: fb.remote_size("x"), "a 206 HEAD, even with a numeric length")
+# an error page served with HTTP 200 would otherwise report its own length as the file size
+serve(b"<html>404</html>", "44", 200, "text/html; charset=utf-8")
+raises(fb.FlyBaseError, lambda: fb.remote_size("x"), "a 200 text/html page, whose length is not a size")
+serve(b"", "44", 200, None)
+raises(fb.FlyBaseError, lambda: fb.remote_size("x"), "a HEAD with no Content-Type at all")
+for ctype in ("text/tab-separated-values", "application/gzip", "Application/GZIP", "application/gzip; charset=binary"):
+    serve(b"", "999", 200, ctype)                 # both real spellings must still be accepted
+    ok(fb.remote_size("x") == 999, f"a release file served as {ctype} is accepted")
 serve(line + b"1" * 32 + b"  a/y_fb_2026_05.tsv.gz\n", "0")
 raises(fb.FlyBaseError, fb.current_release, "a current manifest naming two releases")
+serve(line + b"1" * 32 + b"  a/x_fb_2026_04.tsv.gz\n", "0")
+raises(fb.FlyBaseError, fb.manifest, "one path listed twice, so pins cannot depend on line order")
 serve(b"", "0")
 raises(fb.FlyBaseError, fb.manifest, "an empty manifest")
 serve(good, str(len(good)))
@@ -1295,19 +1410,34 @@ raises(fb.FlyBaseError, lambda: with_rows("annotation_ids", ["a", "Dmel", "FBgn0
 fb._tables.clear()
 print("all checks passed")
 PYEOF
-python3 tryit.py
+python3 -I tryit.py
 ```
 
-Expect 56 `ok` lines ending in `all checks passed`. On 2026-12-18 four cold runs took 18, 47,
-48 and 61 seconds, nearly all of it downloading.
+Expect 64 `ok` lines ending in `all checks passed`. On 2026-12-18 five cold runs took 18 to 73
+seconds, nearly all of it downloading.
 
-Every guard above was mutation-tested on 2026-12-18: each of 22 single-check mutations of the
-helper — dropping a raise, widening a predicate, returning an empty result instead of raising —
-makes this block fail. Three of the new checks did **not** discriminate on the first attempt. A
-stubbed unparsable manifest line was caught by the no-entries guard rather than the line guard,
-and the non-200 guards in `manifest()` and `remote_size()` were never reached, because the
-stubbed 404 raises before any status is read. All three passed while the guard they named was
-dead. The stubs now serve a bad line beside a valid one, and a 206 alongside the 404.
+Every guard above was mutation-tested on 2026-12-18: each of **27** single-check mutations of
+the helper — dropping a raise, widening a predicate, returning an empty result instead of
+raising — makes this block fail, and `remote_size()`'s three-part predicate was mutated one
+part at a time so no part rides on another.
+
+Five of the new checks did **not** discriminate on the first attempt, and all five passed while
+the guard they named was dead. Worth recording, because each failed for a different reason:
+
+- a stubbed unparsable manifest line was caught by the *no-entries* guard, not the line guard;
+- the non-200 guards in `manifest()` and `remote_size()` were never reached, because a stubbed
+  404 raises inside `urlopen` before any status is read — a non-raising non-200 such as a 206
+  is what reaches them;
+- `remote_size()` accepted an error page served with HTTP 200, reporting the page's own length
+  as the file's size, and accepted a `Content-Length` of `²`, which `str.isdigit()` calls a
+  digit and `int()` then rejects with a `ValueError` that is not a `FlyBaseError` and so
+  escapes every caller's `except`;
+- `manifest()` silently kept the last of two checksums for one path, making the pins depend on
+  manifest line order.
+
+The first two were fixed in the tests; the last three were real defects in the guards. Both
+`Content-Type` spellings FlyBase actually serves are now positive controls, so the fix cannot
+pass by refusing everything.
 
 Two checks are deliberately not asserted, because asserting them would make the page fail for
 the wrong reason:
