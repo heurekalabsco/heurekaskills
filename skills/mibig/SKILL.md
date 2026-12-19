@@ -71,7 +71,7 @@ counted in 5.0:
 |---|---|---|
 | INSDC nucleotide accessions in `loci[].accession` | 2,939 distinct across 3,258 loci | the JSON holds the accession only, no sequence |
 | sequence and annotation in the GBK bundle | 2,780 records, 377,798,217 bytes unpacked | GenBank, reprocessed through antiSMASH |
-| chemical database pointers in `compounds[].databaseIds` | 4,555 ids: npatlas 2,384, pubchem 1,743, chemspider 195, chebi 96, cyanometdb 68, chembl 58, lotus 11 | pointers, not records |
+| chemical database pointers in `compounds[].databaseIds` | 4,555 identifier strings: npatlas 2,384, pubchem 1,743, chemspider 195, chebi 96, cyanometdb 68, chembl 58, lotus 11 | pointers, not records |
 
 The GBK side has an explicit upstream grant that reaches downstream users. NCBI's GenBank
 page states: *"NCBI places no restrictions on the use or distribution of the GenBank data.
@@ -80,17 +80,32 @@ in all or a portion of the data they have submitted."* That caveat is NCBI's, no
 NCBI says plainly it cannot resolve it.
 
 The compound side needs more care, and this is the part to read before building a commercial
-pipeline on MIBiG's chemistry fields. 2,384 of those `databaseIds` point into the Natural
-Products Atlas, which its own download page states is **CC BY-NC 4.0** — a non-commercial
-licence, read there on 2026-12-19 — and 1,000 of the 3,234 entries carry a changelog line
-reading `Updated compound(s) information (NPAtlas curation)`. An identifier is a pointer, and
-a pointer is a fact; following one lands you under the destination's terms, which is a
-decision you make and not one MIBiG makes for you. What MIBiG does not publish is per-field
-provenance, so you cannot tell from the record which values that curation round moved: of the
-5,083 compound records carrying a SMILES, 2,345 also carry one of those identifiers and 1,622
-carry no chemical-database identifier at all. MIBiG's CC BY 4.0 is the whole of the grant you
-have over those fields. Where clean provenance on a structure matters, take the structure from
-a source that grants it directly and use MIBiG for the genomics — see *Joining to other
+pipeline on MIBiG's chemistry fields. Those `npatlas:` pointers go to the Natural Products
+Atlas, whose download page reads *"Creative Commons Attribution-Noncommercial 4.0
+International License"* and which links `licenses/by-nc/4.0` from its home and about pages
+too — a non-commercial licence, read on all three on 2026-12-19. Count the pointers in
+whichever unit you are going to quote, because three are easy to confuse: **2,384 identifier
+strings**, sitting on **2,354 compound records**, across **1,345 entries**. An identifier is a
+pointer, and a pointer is a fact; following one lands you under the destination's terms, which
+is a decision you make and not one MIBiG makes for you.
+
+For anything stronger than a pointer, read the changelog, and match the exact string rather
+than the word. **742** of the 3,234 entries carry the line `Updated compound(s) information
+(NPAtlas curation)` — compound *information*, and the figure the exposure rests on. A further
+**258** entries mention NPAtlas without ever carrying that line, and the NPAtlas clause in
+every one of those mentions is a link being added or corrected: across the 264 entries with a
+non-curation NPAtlas line there are 267 such lines — `Added NPAtlas links to compounds: …`
+(240), `Linked new NPAtlas id for …` (21), `Updated NPAtlas ID for compounds: …` (4) and two
+one-offs. Adding a link is adding a pointer, not importing a value, so those are not exposure.
+Matching `npatlas` case-insensitively anywhere in a record reaches 1,463 entries, but that
+sweeps in the identifiers themselves and is not a provenance count at all.
+
+So the exposure is those 742 entries, and MIBiG publishes no per-field provenance to narrow it
+further: of the 5,083 compound records carrying a SMILES, 2,345 also carry an NPAtlas
+identifier and 1,622 carry no chemical-database identifier of any kind, so no record tells you
+which of its own values that curation round moved. MIBiG's CC BY 4.0 is the whole of the grant
+you have over those fields. Where clean provenance on a structure matters, take the structure
+from a source that grants it directly and use MIBiG for the genomics — see *Joining to other
 skills*.
 
 ## Finding the release, and which one you are reading
