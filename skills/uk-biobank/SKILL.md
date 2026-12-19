@@ -514,10 +514,13 @@ visible on the live Showcase on 2026-12-18 and all present in one five-field cat
   still declare their slots in schema 1.
 
 So category 1839 is **20 declared slots** — 12 from Data fields, 8 from Records fields, 4 of
-them restricted — and the delivered width is some number at or below 15 that the catalogue
-does not publish. Quote the declared total as declared. The evidence that would settle the
-delivered figure is an extract header, or the dataset dictionary issued with an approved
-application: neither is open, and this skill does not have one.
+them restricted — of which 15 are populated. **The delivered width is not published, and it
+is not 15 either**: that figure would follow only if unpopulated declared slots were left out
+of an extract, and nothing published says they are. What can be said is the bound and the
+composition: at most 20, 15 populated, 4 restricted. Quote the declared total as declared,
+and say which of the three numbers you mean. The evidence that would settle the delivered
+figure is an extract header, or the dataset dictionary issued with an approved application:
+neither is open, and this skill does not have one.
 
 Print the unit with the number, never the number alone:
 
@@ -1158,8 +1161,8 @@ sit Data Portal tables — `1072` `olink_data` is 142,000,000+ rows — that no 
 accounts for. And 20 is the **declared** total, not the width you would be served: every one
 of the five populates three of its four instances, and `30904`'s four slots are restricted.
 The populated-items column is the other half of the picture, and the two never substitute
-for each other — 173,452 items is what exists, 20 is what is declared, and the delivered
-width is between them and unpublished.
+for each other: they are not even the same unit. 20 is a count of columns, 173,452 is a
+count of values, and the delivered width is a third number that nothing open states.
 
 The error path is worth exercising too. `QUERY = r"metabolomic aging clock"` exits 1 with
 `no field matched …`, because titles name **measurements, not constructs** — a clock, a
