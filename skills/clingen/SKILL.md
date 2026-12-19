@@ -342,10 +342,22 @@ cached:
 - a dosage report URL that names its own row's gene;
 - unique report URLs;
 - a `FILE CREATED` date that isn't in the future;
-- a row-count floor.
+- a row-count floor;
+- the file's own statement of which build and which file it is, checked against the one asked
+  for — exactly one build line in a curation list, the file's own track name in a dosage BED,
+  and every build token on a recurrent-CNV track line;
+- a `Content-Length` that matches, and, on the URLs that always serve one, that is there at all;
+- the URL that answered, which must be the host asked, not wherever a redirect landed.
 
-Files are written to a temporary name and moved into place, with a sidecar recording size,
-sha256 and source URL. A cached copy that fails any check is downloaded again.
+Files are written to a temporary name and moved into place, with a sidecar recording the URL
+asked, the URL that answered, the time of access, the `Content-Length` served, and the size and
+sha256 of the bytes on disk. A cached copy that fails any check is downloaded again.
+
+Two of those need a caveat. The sha256 is computed here, from the bytes that arrived, so it
+records what was received rather than proving it is what ClinGen meant to send — ClinGen
+publishes no digest to compare it with. And the actionability cache holds the feed with OMIM's
+fields removed, so it is smaller than the feed as served (517,953 against 646,020 bytes for Adult
+on 2026-12-19) and its sha256 is the stripped copy's; the sidecar's `stored` field says so.
 
 ```bash
 (set -o noclobber; cat > clingen.py <<'PYHELPER_EOF'
