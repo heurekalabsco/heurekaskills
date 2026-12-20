@@ -1,6 +1,6 @@
 ---
 name: pdbe-sifts
-description: Map PDB structures to UniProt residue by residue with SIFTS from PDBe, keeping label and author chains, label_seq_id, author numbers with insertion codes, and UniProt positions apart. Reads entry summaries and the weekly chain table. PDB data CC0; SIFTS cites an unnamed licence agreement, so redistribution terms are unconfirmed.
+description: Map PDB structures to UniProt residue by residue with SIFTS from PDBe, keeping label and author chains, label_seq_id, author numbers with insertion codes, and UniProt positions apart. Reads entry summaries and the weekly chain table. PDB data CC0; PDBe confirmed SIFTS carries no restrictions, naming no licence.
 category: data
 license: CC-BY-4.0
 author: Heureka Labs
@@ -9,7 +9,7 @@ tags: [public-data, protein-structure, uniprot, crystal-structure]
 covers: [sifts, pdbe, pdbe api, pdb to uniprot, uniprot to pdb, residue mapping, residue numbering, label_seq_id, auth_seq_id, auth_asym_id, struct_asym_id, label_asym_id, author chain, insertion code, pdb chain, structure-sequence alignment, mutation mapping, variant to structure, pdb_chain_uniprot, unobserved residues, protein data bank, crystal structure, cryo-em, antibody numbering]
 papers: [PMID:30445541, PMID:23203869]
 access: [open]
-datasets: ["https://www.ebi.ac.uk/pdbe/api/mappings/uniprot_segments/1cbs", "https://www.ebi.ac.uk/pdbe/api/mappings/uniprot_segments/1tup", "https://www.ebi.ac.uk/pdbe/api/mappings/uniprot_segments/1igt", "https://www.ebi.ac.uk/pdbe/api/mappings/uniprot_segments/4daj", "https://www.ebi.ac.uk/pdbe/api/mappings/uniprot_segments/4daj", "https://www.ebi.ac.uk/pdbe/api/mappings/uniprot_segments/4daj", "https://www.ebi.ac.uk/pdbe/api/mappings/uniprot_segments/4daj", "https://www.ebi.ac.uk/pdbe/api/pdb/entry/summary/1cbs", "https://www.ebi.ac.uk/pdbe/api/pdb/entry/summary/1bna", "https://ftp.ebi.ac.uk/pub/databases/msd/sifts/xml/1cbs.xml.gz", "https://ftp.ebi.ac.uk/pub/databases/msd/sifts/xml/1igt.xml.gz", "https://ftp.ebi.ac.uk/pub/databases/msd/sifts/xml/1tup.xml.gz", "https://ftp.ebi.ac.uk/pub/databases/msd/sifts/xml/4daj.xml.gz", "https://ftp.ebi.ac.uk/pub/databases/msd/sifts/xml/1bna.xml.gz", "https://ftp.ebi.ac.uk/pub/databases/msd/sifts/xml/4daj.xml.gz", "https://ftp.ebi.ac.uk/pub/databases/msd/sifts/xml/1bna.xml.gz", "https://ftp.ebi.ac.uk/pub/databases/msd/sifts/xml/4daj.xml.gz", "https://ftp.ebi.ac.uk/pub/databases/msd/sifts/xml/1bna.xml.gz", "https://ftp.ebi.ac.uk/pub/databases/msd/sifts/xml/4daj.xml.gz", "https://ftp.ebi.ac.uk/pub/databases/msd/sifts/xml/1bna.xml.gz", "https://ftp.ebi.ac.uk/pub/databases/msd/sifts/flatfiles/tsv/pdb_chain_uniprot.tsv.gz"]
+datasets: ["https://www.ebi.ac.uk/pdbe/api/mappings/uniprot_segments/1cbs", "https://www.ebi.ac.uk/pdbe/api/mappings/uniprot_segments/1tup", "https://www.ebi.ac.uk/pdbe/api/mappings/uniprot_segments/1igt", "https://www.ebi.ac.uk/pdbe/api/mappings/uniprot_segments/4daj", "https://www.ebi.ac.uk/pdbe/api/pdb/entry/summary/1cbs", "https://www.ebi.ac.uk/pdbe/api/pdb/entry/summary/1bna", "https://ftp.ebi.ac.uk/pub/databases/msd/sifts/xml/1cbs.xml.gz", "https://ftp.ebi.ac.uk/pub/databases/msd/sifts/xml/1igt.xml.gz", "https://ftp.ebi.ac.uk/pub/databases/msd/sifts/xml/1tup.xml.gz", "https://ftp.ebi.ac.uk/pub/databases/msd/sifts/xml/4daj.xml.gz", "https://ftp.ebi.ac.uk/pub/databases/msd/sifts/xml/1bna.xml.gz", "https://ftp.ebi.ac.uk/pub/databases/msd/sifts/flatfiles/tsv/pdb_chain_uniprot.tsv.gz"]
 allowed-tools: Read, Write, Edit, Bash
 verified:
   date: 2026-12-19
@@ -26,24 +26,24 @@ wherever a chain matches a UniProt entry. Not every residue maps: tags, linkers 
 no matching entry have no UniProt position. RCSB, PDBj, InterPro and Pfam all use SIFTS. This
 skill reads its mappings from the PDBe REST API and from the SIFTS files, keeps the four
 numbering schemes in a structure apart, and reads PDBe entry summaries. It reads the data for
-analysis; it does not redistribute it. **Terms:** files in the PDB archive are CC0 1.0. SIFTS
-files say they are supplied under "the licence agreement" without naming one, so the terms for
-redistributing SIFTS mappings are not confirmed; EMBL-EBI's terms of use apply to the service
-and ask for attribution (cite Dana et al. 2019). UniProt is CC BY 4.0. No key or account is
-needed.
+analysis; it does not redistribute it. **Terms:** files in the PDB archive are CC0 1.0. The
+SIFTS files cite an unnamed "licence agreement", and PDBe confirmed by email on 2026-12-20 that
+no restrictions apply to them, without naming a licence; EMBL-EBI's terms of use apply to the
+service and ask for attribution (cite Dana et al. 2019). UniProt is CC BY 4.0. No key or account
+is needed.
 
 ## Terms of use
 
 - **PDB archive data** (coordinates, entry metadata): CC0 1.0, per the
   [wwPDB usage policy](https://www.wwpdb.org/about/usage-policies), checked 2026-12-14.
-- **SIFTS mappings:** each XML file says it is "supplied as-is, under the terms and conditions
-  of the licence agreement" and names no agreement, and the
-  [SIFTS pages](https://www.ebi.ac.uk/pdbe/docs/sifts/) state none either (checked
-  2026-12-14). The [EMBL-EBI terms of use](https://www.ebi.ac.uk/about/terms-of-use/) (revised
-  14 October 2026) add no restriction of EMBL-EBI's own, leave the data owner's conditions in
-  force, and expect attribution. So the terms for **redistributing** SIFTS mappings are not
-  confirmed. This skill reads them for analysis. Before you publish or share a derived mapping
-  table, ask PDBe (pdbehelp@ebi.ac.uk) what the agreement is. Cite Dana, Gutmanas et al.,
+- **SIFTS mappings:** no restrictions. PDBe confirmed this by email (pdbehelp@ebi.ac.uk,
+  answered 2026-12-20, in reply to a question about these files). **They named no licence** —
+  the confirmation is that no restriction applies, not a CC0 or CC BY grant, so do not cite one.
+  The files' own header is what prompted the question: each XML file says it is "supplied as-is,
+  under the terms and conditions of the licence agreement" while naming no agreement, and the
+  [SIFTS pages](https://www.ebi.ac.uk/pdbe/docs/sifts/) name none either (checked 2026-12-14).
+  The [EMBL-EBI terms of use](https://www.ebi.ac.uk/about/terms-of-use/) (revised 14 October
+  2026) add no restriction of EMBL-EBI's own and expect attribution. Cite Dana, Gutmanas et al.,
   *Nucleic Acids Research* 47, D482 (2019), as the SIFTS page asks.
 - **UniProt:** CC BY 4.0. Attribute UniProt when you publish UniProt positions or sequences.
 - The terms of use also ask that you use EMBL-EBI only through its service interfaces. For
