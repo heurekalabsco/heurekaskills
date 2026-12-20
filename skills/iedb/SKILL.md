@@ -4,7 +4,7 @@ description: Query the Immune Epitope Database for experimentally measured T cel
 category: data
 license: CC-BY-4.0
 author: Heureka Labs
-version: 1.1.0
+version: 1.2.0
 tags: [public-data, epitopes, mhc, antibody, tcr]
 covers: [epitope, T cell epitope, B cell epitope, MHC, HLA, HLA-A*02:01, MHC class I, MHC class II, MHC binding, MHC ligand elution, peptide, antigen, antibody, immunogenicity, vaccine design, neoantigen, anti-drug antibody, TCR, BCR, ELISPOT, tetramer, negative assay, non-reactive, SARS-CoV-2, influenza, tuberculosis, allergen, autoimmunity, human, mouse]
 papers: [PMID:43006132, PMID:39558162]
@@ -16,7 +16,7 @@ verified:
   against: IEDB query API search tables built 2026-12-14T17.28.59 / tcell_full.zip dated 2026-12-15 / Python 3.14.6, standard library only
   executed: 10
   unverified: 0
-  uncounted_reason: Seven of the 17 fenced code blocks are fragments rather than standalone programs - four make up iedb_api.py (the request helper, then iedb_rows, then outcome_counts and describe, then the allele helpers), one continues the SIINFEKL example from the block above it, one is the two-line call of fetch_export defined in the block above it, and one is the BULK_EXPORT_CAVEAT string. All seven ran as part of the program they belong to. Of the 10 counted programs, six import iedb_api.py (built from the four fragments, and the Try it block writes a copy that is AST-identical to them) and four stand alone - the CSV pull with its own checker, the export manifest, fetch_export with its call, and the bulk CSV parse.
+  uncounted_reason: Seven of the 17 fenced code blocks are fragments rather than standalone programs - four make up iedb_api.py (the request helper, then iedb_rows, then outcome_counts, describe and describe_by, then the allele helpers), one continues the SIINFEKL example from the block above it, one is the two-line call of fetch_export defined in the block above it, and one is the BULK_EXPORT_CAVEAT string. All seven ran as part of the program they belong to. Of the 10 counted programs, seven import iedb_api.py (built from the four fragments, and the Try it block writes a copy that is byte-identical to them) and three stand alone - the CSV pull with its own checker, the export manifest, and fetch_export with its call.
 ---
 # IEDB — Immune Epitope Database
 
@@ -37,11 +37,15 @@ that was tested and did not elicit a response is a finding. The consequence is b
 
 Measured against the live API on 2026-12-20, counting every row in each table:
 
-| table | rows | of which `Negative` | share |
-|---|---|---|---|
-| `tcell_search` | 581,363 | 365,288 | 62.8% |
-| `bcell_search` | 1,701,188 | 1,243,887 | 73.1% |
-| `mhc_search` | 6,466,509 | 603,968 | 9.3% |
+| table | rows | recorded positive | recorded `Negative` | share negative |
+|---|---|---|---|---|
+| `tcell_search` | 581,363 | 216,075 | 365,288 | 62.8% |
+| `bcell_search` | 1,701,188 | 457,301 | 1,243,887 | 73.1% |
+| `mhc_search` | 6,466,509 | 5,862,541 | 603,968 | 9.3% |
+
+In each row the five outcome values were counted separately and sum to the row count
+exactly, so the positive column is the four positive grades added up and nothing is
+unaccounted for.
 
 Negative is the **largest single outcome class** in both the T cell and the B cell
 assay tables. At the epitope level, **829,427 of 2,935,354 epitope records (28.3%)
@@ -56,10 +60,14 @@ that way is more likely to be describing a failed experiment than a successful o
 **Every function below returns the outcome with the record, and refuses to summarise a
 result set without it.** Do not write a wrapper that drops it.
 
-The outcome vocabulary is exactly five values and it is never null — verified by
-counting nulls in all four outcome-bearing tables (0 in each, and 0 empty arrays in
-`epitope_search`, whose column is an array) and by summing the five values back to
-`tcell_search`'s total:
+The outcome vocabulary is exactly five values and it is never null — verified on
+2026-12-20 in all four outcome-bearing tables, each in both directions. Nulls: 0 in
+each, plus 0 empty arrays in `epitope_search`, whose column is an array. Closure: the
+five values counted separately sum to the row count exactly in `tcell_search`,
+`bcell_search` and `mhc_search`, and in `epitope_search`
+`qualitative_measures=not.cd.{the five}` — every array holding anything outside the
+set — returns **0** of 2,935,354 records. (That last filter is doing work rather than
+always answering zero: against `{Negative}` alone it returns 2,105,927.)
 
 ```
 Positive  Positive-High  Positive-Intermediate  Positive-Low  Negative
@@ -76,7 +84,16 @@ That qualifier is load-bearing. The three assay tables measure different things:
 - `mhc_search` records **MHC binding or ligand elution**. A positive row there says the
   peptide bound the molecule, or was recovered from it. It records nothing about a T
   cell or an antibody response; whether one followed is a separate question, and these
-  rows cannot answer it.
+  rows cannot answer it. Which of the two a row is sits in `assay_names`, not in the
+  outcome, and the table is **mostly presentation**: `assay_names` starting
+  `ligand presentation` matches **5,640,071 of 6,466,509 rows (87.2%)** and
+  `qualitative binding` only 98,236 (1.5%), counted on 2026-12-20, with no row carrying
+  a null `assay_names`. 5,614,839 of those presentation rows are `Positive` — that is
+  95.8% of the whole table's 5,862,541 positives. So an unqualified "positive in
+  `mhc_search`" is, 24 times in 25, *this peptide was recovered from this molecule*,
+  not *this peptide was measured binding it*, and neither is *a T cell responded*.
+  Carry that field with any `mhc_search` count — `describe_by` below prints one outcome
+  split per assay type for exactly this reason.
 
 So "any response" pooled across all three tables is not one claim. Report binding and
 presentation separately from recognition, and say which table a positive came from.
@@ -177,8 +194,9 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
+API_SCHEME = "https"
 API_HOST = "query-api.iedb.org"
-API = f"https://{API_HOST}"
+API = f"{API_SCHEME}://{API_HOST}"
 
 # The gateway caps one page at 10,000 rows whatever `limit` asks for: a request
 # for 15,000 comes back `Content-Range: 0-9999/581363`. A capped page is a
@@ -301,7 +319,10 @@ def iedb_page(table, filters=None, select=None, limit=100, offset=0,
     # and comes back to a *different* IEDB query ends on the right host with the
     # wrong answer, and `[]` from someone else's query is not your empty result.
     _assert_arrived_at(table, url, arrived)
-    if not content_type.startswith("application/json"):
+    # The media type itself, parameters stripped: the live header is
+    # `application/json; charset=utf-8`, and `startswith` would also accept
+    # `application/jsonx`, which is a different type.
+    if content_type.split(";")[0].strip().lower() != "application/json":
         raise IedbError(
             f"{table}: served {content_type!r}, not JSON — an error page is not "
             f"an empty result. First bytes: {body[:120]!r}")
@@ -329,16 +350,31 @@ def iedb_page(table, filters=None, select=None, limit=100, offset=0,
             "indistinguishable from the whole set.")
 
     # What the server says it served, from the positions — not from len(rows),
-    # which is what a truncated body would have us believe.
-    served = 0 if first is None else last - first + 1
-    if first is not None and first != offset:
+    # which is what a truncated body would have us believe. The positions are
+    # checked against each other and against the total first: `2-1/2` ends
+    # before it starts and otherwise computes a served count of 0, and `0-1/1`
+    # claims two rows of a one-row result.
+    if first is not None:
+        if last < first:
+            raise IedbError(f"{table}: Content-Range {content_range!r} ends "
+                            "before it starts")
+        if last >= total:
+            raise IedbError(
+                f"{table}: Content-Range {content_range!r} puts the last row at "
+                f"position {last} in a result of {total} rows. The positions and "
+                "the total contradict each other, so neither can be trusted.")
+        if first != offset:
+            raise IedbError(
+                f"{table}: asked for rows from offset {offset} and the server "
+                f"answered {content_range!r}. The window moved, so paging on "
+                "from here would duplicate or skip rows.")
+    elif total > offset:
         raise IedbError(
-            f"{table}: asked for rows from offset {offset} and the server "
-            f"answered {content_range!r}. The window moved, so paging on from "
-            "here would duplicate or skip rows.")
-    if served < 0:
-        raise IedbError(f"{table}: Content-Range {content_range!r} ends before "
-                        "it starts")
+            f"{table}: Content-Range {content_range!r} withholds the positions "
+            f"while declaring {total} matching rows, so none arrived and "
+            f"{total - offset} are outstanding at offset {offset}. That is the "
+            "limit=0 answer, not an empty result.")
+    served = 0 if first is None else last - first + 1
     if len(rows) != served:
         raise IedbError(
             f"{table}: {len(rows)} rows in the body against {served} declared "
@@ -351,13 +387,11 @@ def iedb_page(table, filters=None, select=None, limit=100, offset=0,
             f"{table}: served {served} rows for limit={limit} at offset="
             f"{offset} with a declared total of {total} — more than was asked "
             "for, so the bound was not applied.")
-    if served < asked and served == 0:
-        raise IedbError(
-            f"{table}: served no rows while the declared total of {total} "
-            f"leaves {asked} to come at offset {offset}. An empty page beside "
-            "outstanding rows is a failure, not an empty result.")
-    # served < asked with served > 0 is the page cap: a valid short page. The
-    # caller pages on from offset + served.
+    # An empty page beside outstanding rows is a failure, not an empty result,
+    # and it is refused above: served can only be 0 when the positions are
+    # withheld, which the `elif` already rejects whenever rows are outstanding.
+    # A `served < asked` page with rows in it is the page cap — a valid short
+    # answer, and the caller pages on from offset + served.
     return rows, total
 
 
@@ -365,13 +399,19 @@ def _assert_arrived_at(table, sent, arrived):
     """Refuse a response that answers a different question from the one asked."""
     want = urllib.parse.urlsplit(sent)
     got = urllib.parse.urlsplit(arrived)
-    if got.netloc != API_HOST:
-        raise IedbError(f"{table}: redirected off the API, arrived at {arrived}")
+    # The scheme as well as the host. A same-host hop from https to http is
+    # still a different channel, and the answer arrives unprotected.
+    if (got.scheme, got.netloc) != (API_SCHEME, API_HOST):
+        raise IedbError(f"{table}: redirected off {API_SCHEME}://{API_HOST}, "
+                        f"arrived at {arrived}")
     if got.path != want.path:
         raise IedbError(
             f"{table}: asked {want.path} and arrived at {got.path} — the "
             "server answered a different table.")
-    if urllib.parse.parse_qs(got.query) != urllib.parse.parse_qs(want.query):
+    # keep_blank_values, or an added `&qualitative_measure=` drops out of both
+    # sides of the comparison and an extra filter arrives unnoticed.
+    if (urllib.parse.parse_qs(got.query, keep_blank_values=True)
+            != urllib.parse.parse_qs(want.query, keep_blank_values=True)):
         raise IedbError(
             f"{table}: the query changed in transit. Sent {want.query!r}, "
             f"arrived at {got.query!r} — these rows answer a different filter.")
@@ -385,27 +425,37 @@ class _RefuseOffHostRedirects(urllib.request.HTTPRedirectHandler):
     """
 
     def redirect_request(self, req, fp, code, msg, headers, newurl):
-        if urllib.parse.urlsplit(newurl).netloc != API_HOST:
+        hop = urllib.parse.urlsplit(newurl)
+        if (hop.scheme, hop.netloc) != (API_SCHEME, API_HOST):
             raise IedbError(
-                f"redirect hop left the API: {req.full_url} -> {newurl}. "
-                "Answer unknown, not empty.")
+                f"redirect hop left {API_SCHEME}://{API_HOST}: "
+                f"{req.full_url} -> {newurl}. Answer unknown, not empty.")
         return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 
 OPENER = urllib.request.build_opener(_RefuseOffHostRedirects)
 ```
 
-Every branch reports *unknown*, never *none*. Three of them are worth naming:
+Every branch reports *unknown*, never *none*. Four of them are worth naming:
 
 - **The truncation floor** is the body checked against the positions the server
   returned, not against `limit`. A response cut short mid-stream usually still parses
   and still ends on a complete row; only `len(rows)` against `last - first + 1` catches
   it, and the same comparison lets a 10,000-row cap through as the valid short page it
   is.
-- **The arrival check is on the path and the query, not just the host.** A chain that
+- **The positions are read against each other and against the total** before anything
+  is counted. `2-1/2` ends before it starts and otherwise computes a served count of
+  zero; `0-1/1` declares two rows of a one-row result; and `*` positions beside a
+  nonzero total mean no rows arrived while rows are outstanding, which is the `limit=0`
+  answer rather than an empty one.
+- **The arrival check is on the scheme, the host, the path and the query.** A chain that
   leaves IEDB and comes back to a *different* IEDB query ends on the right host with
-  the wrong answer, and someone else's `[]` is not your empty result. Every hop is
-  checked as it happens, because urllib reports only where the chain stopped.
+  the wrong answer, and someone else's `[]` is not your empty result. A same-host hop
+  from `https` to `http` ends on the right host too, over a channel nobody asked for.
+  The query is compared with blank values kept, or an added `&qualitative_measure=`
+  drops out of both sides of the comparison and an extra filter arrives unnoticed.
+  Every hop is checked as it happens, because urllib reports only where the chain
+  stopped.
 - **A truncated transfer raises `IedbError`, not a bare `IncompleteRead`.** A body that
   ends early after valid `[]` bytes, and a `503` whose own error body is cut off, are
   both real failures; if they escape as `http.client` exceptions, a caller's
@@ -414,8 +464,9 @@ Every branch reports *unknown*, never *none*. Three of them are worth naming:
 
 The `HTTPError` branch was exercised against a live `404` (an unknown table) and a live
 `400` (a malformed filter). **Throttling was never encountered**: across several
-hundred requests on 2026-12-20 — the `Try it` block alone makes about eighty, and it
-was run three times — none was refused for rate. That is a statement about
+hundred requests on 2026-12-20 — the `Try it` block makes 107 of them, counted, and was
+run twice, beside the worked examples and two full export downloads — none was refused
+for rate. That is a statement about
 the requests made here, not about IEDB's policy — no published rate limit was found and
 none is claimed either way, so whether a throttled request arrives as `429` with a
 `Retry-After`, as a `503`, or as a dropped connection is **untested**. All three land in
@@ -435,6 +486,16 @@ def iedb_rows(table, filters=None, select=None, order=None, page=1000,
     twice: the number of rows, and the number of *distinct* ordering-key values.
     A non-unique order can hand back one row twice in place of one it dropped,
     and the row count alone cannot see that.
+
+    What those two checks establish: the rows collected are as many as the
+    server declared and no key among them repeats. What they do NOT establish
+    is a snapshot. If the table is rebuilt between pages so that the total
+    stays put — one row added and one removed — paging across the two versions
+    returns distinct keys adding up to the declared total, and this function
+    accepts it. Treat the result as "every row the server showed while this
+    was running", not "the table as it stood at one instant". When the
+    distinction matters, read api_metrics.creation_date before and after and
+    refuse the result if it moved.
     """
     key = ROW_KEY.get(table) if order is None else order.split(".", 1)[0].strip()
     if key is None:
@@ -493,6 +554,16 @@ Three things make this safe to loop:
   shows up as fewer distinct key values than rows, which is the only signal that
   survives a swap-for-a-swap.
 
+**What the two checks do not establish is a snapshot**, and the function's own
+docstring says so. A rebuild between pages that leaves the total where it was — one
+row in, one row out — produces pages whose keys are all distinct and whose count
+matches, and this code accepts them: paging `[1,3]` and then `[2,4]` returns `[1,4]`
+and calls it complete. The result is *every row the server showed while the loop ran*,
+which is the honest description of any multi-request read of a live table. The
+available stronger test is `api_metrics.creation_date`: read it before and after the
+loop and refuse the result if it moved. Nor do the sampled `ROW_KEY` checks establish
+whole-table uniqueness — that is what the per-call distinct-key count is for.
+
 ## Reading the assay outcome
 
 ```python
@@ -511,12 +582,39 @@ def outcome_counts(rows, field="qualitative_measure"):
 
 
 def describe(counts, what="assays"):
-    """One line that cannot be read as 'these are all epitopes'."""
+    """One line that cannot be read as 'these are all epitopes'.
+
+    The counts are *recorded assay outcomes*, which is the only thing any of
+    these tables holds. "N positive" on a set of mhc_search rows is not N
+    epitopes and not N immune responses; it is N assays whose recorded result
+    was positive, and describe_by names which assays they were.
+    """
     positive = sum(counts[k] for k in POSITIVE)
     total = positive + counts["Negative"]
     grades = ", ".join(f"{k}={counts[k]}" for k in POSITIVE if counts[k]) or "none"
-    return (f"{total} {what}: {positive} positive ({grades}), "
-            f"{counts['Negative']} negative")
+    return (f"{total} {what}: {positive} recorded positive ({grades}), "
+            f"{counts['Negative']} recorded negative")
+
+
+def describe_by(rows, field, what="assays", split_on=None):
+    """One describe() line per distinct value of `field`, for the assay type.
+
+    `mhc_search` mixes MHC binding with ligand elution and presentation, and
+    the outcome column cannot tell them apart: a positive is either "it bound"
+    or "it was recovered from the molecule", which are different claims. The
+    assay type is in `assay_names`, so carrying that field into the output is
+    what makes a positive readable. `split_on="|"` keeps only IEDB's first
+    segment, the measurement type, where the full string is too fine-grained.
+    """
+    groups = {}
+    for row in rows:
+        value = row[field]
+        if split_on and isinstance(value, str):
+            value = value.split(split_on, 1)[0]
+        groups.setdefault(value, []).append(row)
+    return [f"{value}: {describe(outcome_counts(group), what)}"
+            for value, group in sorted(groups.items(),
+                                       key=lambda item: str(item[0]))]
 ```
 
 `row[field]` rather than `row.get(field)` is deliberate. A renamed column would make
@@ -611,8 +709,12 @@ Two more properties of the allele fields:
 - **`mhc_allele_name` and `mhc_restriction` are different vocabularies.** In
   `tcell_search`, `mhc_restriction=eq.HLA class I` matches 26,585 rows and
   `HLA class II` matches 134,634, while `mhc_allele_name=eq.human` matches exactly
-  161,219 — the same rows, under the ontology label rather than the display string.
-  `mhc_allele_name=eq.HLA class I` matches nothing.
+  161,219 — and they are the same rows, not merely the same number of them. Equal
+  cardinalities would not show that, so both symmetric differences were counted on
+  2026-12-20: `mhc_allele_name=eq.human` with the restriction outside those two labels
+  is **0** rows, and `HLA class I`-or-`II` with an allele name that is not `human`
+  (null included, which `neq` would silently skip) is **0** rows, against an
+  intersection of 161,219. `mhc_allele_name=eq.HLA class I` matches nothing.
 - **Class II DQ and DP restrictions are stored as the paired molecule.**
   `HLA-DQA1*03:01/DQB1*03:02` matches 1,113 T cell assays; either chain alone matches
   nothing. `HLA-DRB1*15:01` is single-chain and matches 4,204.
@@ -623,16 +725,19 @@ This is the one easiest to get wrong, and the honest figure is larger than it lo
 Counted on `tcell_search` on 2026-12-20, three disjoint categories carry **no
 allele-level restriction**:
 
-| `mhc_allele_name` | rows | what it means |
-|---|---|---|
-| null | 138,207 | the restriction was not recorded at all |
-| `human` | 161,219 | the restricting molecule is human and nothing narrower is recorded — the ontology label behind `mhc_restriction` = `HLA class I` or `HLA class II` |
-| matches `*class*`, e.g. `H2-d class II`, `ELA-A1 class I` | 46,654 | resolved to a haplotype and a class, not to an allele |
+| `mhc_allele_name` | rows | of which negative | what it means |
+|---|---|---|---|
+| null | 138,207 | 111,701 | the restriction was not recorded at all |
+| `human` | 161,219 | 119,163 | the restricting molecule is human and nothing narrower is recorded — the ontology label behind `mhc_restriction` = `HLA class I` or `HLA class II` |
+| matches `*class*`, e.g. `H2-d class II`, `ELA-A1 class I` | 46,654 | 29,431 | resolved to a haplotype and a class, not to an allele |
 
 Their union, counted in one query as
 `or=(mhc_allele_name.is.null,mhc_allele_name.eq.human,mhc_allele_name.like.*class*)`,
-is **346,080 of 581,363 — 59.5%**. The three counts sum to the union exactly, so they
-do not overlap.
+is **346,080 of 581,363 — 59.5%**, of which **260,295 are `Negative`** and 85,785
+positive (`Positive` 72,869, `Positive-High` 2,008, `Positive-Intermediate` 3,758,
+`Positive-Low` 7,150). The three counts sum to the union exactly, so they do not
+overlap, and each category's own five outcome counts sum to its row count — which is
+how the splits above were obtained rather than a row count on its own.
 
 **No specific allele is the majority of the table.** Filtering on a named allele
 therefore discards more rows than it keeps, and an allele-filtered count is a floor,
@@ -643,14 +748,17 @@ is not the share without an allele name.)
 ## Worked example — deriving the epitope-level figure
 
 `epitope_search` carries `qualitative_measures` as an **array** — every outcome ever
-recorded against that structure, in any context. A structure tested positive under one
-allele and negative under another appears in *both* membership counts, so the counts
-below overlap and must not be added up:
+recorded against that structure, in any context and **pooled across all three assay
+tables**, so a `Positive` in it can be a binding measurement with no recognition assay
+behind it (see structure 40066 below). A structure tested positive under one allele and
+negative under another appears in *both* membership counts, so the counts below overlap
+and must not be added up:
 
 ```python
-from iedb_api import iedb_page, POSITIVE
+from iedb_api import OUTCOMES, POSITIVE, iedb_page
 
 ANY_POSITIVE = "{" + ",".join(POSITIVE) + "}"
+ALL_OUTCOMES = "{" + ",".join(OUTCOMES) + "}"
 
 
 def count(filters):
@@ -662,6 +770,24 @@ def count(filters):
 records = count({})
 no_array = count({"qualitative_measures": "is.null"})
 empty_array = count({"qualitative_measures": "eq.{}"})
+outside = count({"qualitative_measures": f"not.cd.{ALL_OUTCOMES}"})
+
+# The premise first, then the arithmetic that rests on it. Printing the
+# intersection before this check prints a number derived from an assumption
+# that has not been tested yet — with a null array among the records it printed
+# `-2 are in both counts (mixed)` and only then refused.
+if no_array or empty_array:
+    raise SystemExit(
+        f"{no_array + empty_array} records carry no recorded outcome, so "
+        "'no positive assay' is not the same set as 'a negative assay and no "
+        "positive one', and the two membership counts no longer cover the "
+        "table. Count them apart before calling anything negative-only.")
+if outside:
+    raise SystemExit(
+        f"{outside} records carry an outcome value outside IEDB's five, so the "
+        "positive/negative split is not a partition of this table and neither "
+        "count below means what it reads.")
+
 with_negative = count({"qualitative_measures": "cs.{Negative}"})
 with_positive = count({"qualitative_measures": f"ov.{ANY_POSITIVE}"})
 negative_only = count({
@@ -669,23 +795,19 @@ negative_only = count({
            f"qualitative_measures.not.ov.{ANY_POSITIVE})"})
 no_positive = count({"qualitative_measures": f"not.ov.{ANY_POSITIVE}"})
 
-print(f"{records} epitope records")
+print(f"{records} epitope records, every one of them carrying a nonempty "
+      f"outcome array drawn only from IEDB's five values")
 print(f"  {with_negative} have at least one Negative assay")
 print(f"  {with_positive} have at least one positive assay")
 print(f"  {with_negative + with_positive - records} are in both counts (mixed)")
-print(f"  {negative_only} have a Negative assay and no positive assay")
-print(f"  {no_array} carry no outcome array, {empty_array} carry an empty one")
 
-# "No positive assay" is only the same set as "negative-only" because nothing
-# has an absent or empty outcome array. Assert that; do not assume it.
-if no_array or empty_array:
-    raise SystemExit(
-        f"{no_array + empty_array} records carry no recorded outcome, so "
-        "'no positive assay' is not the same set as 'a negative assay and no "
-        "positive one'. Count them apart before calling anything negative-only.")
+# The negative-only figure is the one this page quotes, and it rests on a
+# second premise: that the two ways of asking for it agree. Checked before it
+# is printed, for the same reason as the coverage check above.
 if negative_only != no_positive:
     raise SystemExit(f"negative-only {negative_only} against no-positive "
                      f"{no_positive}; the array filters disagree")
+print(f"  {negative_only} have a Negative assay and no positive assay")
 print(f"{negative_only} of {records} ({negative_only / records:.1%}) have been "
       "tested and never recorded a positive assay")
 ```
@@ -695,21 +817,30 @@ positive one, **184,950 in both**, and **829,427 with a negative assay and no po
 assay**. `cs.` is array containment and `ov.` is array overlap; `not.ov.{the four
 positive values}` is the only way to ask "nothing positive was ever recorded here",
 and it is equal to the negative-only count only because no record has an absent or
-empty array. Both of those are zero today and the block refuses to proceed if either
-moves.
+empty array.
+
+The 184,950 is `with_negative + with_positive − records`, which is the size of the
+intersection **only if the two memberships cover the table between them**. Three
+things have to hold for that, and all three are checked before anything is printed:
+no record has a null array (0), none has an empty array (0), and none carries a value
+outside the five (`not.cd.{the five}` returns 0, while the same filter against
+`{Negative}` alone returns 2,105,927, so it is a live test and not a constant). A
+sixth outcome value would break the coverage, and nonempty arrays alone would not
+have caught it.
 
 ## Worked example — every T cell assay for one peptide
 
 `SIINFEKL` is the canonical model epitope. Asking for it exposes two traps at once.
 
 ```python
-from iedb_api import iedb_page, iedb_rows, outcome_counts, describe
+from iedb_api import describe, describe_by, iedb_rows, outcome_counts
 
 structures = iedb_rows(
     "epitope_search", {"linear_sequence": "eq.SIINFEKL"},
     select="structure_id,structure_descriptions,e_modification,qualitative_measures",
     order="structure_id")
-print(f"{len(structures)} epitope structures carry the sequence SIINFEKL")
+print(f"{len(structures)} epitope structures carry the sequence SIINFEKL, each "
+      "printed with every outcome ever recorded against it")
 for row in structures:
     print(row["structure_id"], row["structure_descriptions"],
           "mod:", row["e_modification"], row["qualitative_measures"])
@@ -740,10 +871,17 @@ for row in assays:
         print("NEGATIVE", row["tcell_id"], row["mhc_allele_name"],
               row["assay_names"], row["host_organism_name"], "PMID", row["pubmed_id"])
 
+# The other two tables, pulled as rows rather than counted: a bare "112
+# mhc_search rows" is the summary this page exists to prevent, and in
+# mhc_search even the split needs the assay type beside it, because a positive
+# there is either binding or presentation and the outcome cannot say which.
 for table, row_key in (("bcell_search", "bcell_id"), ("mhc_search", "elution_id")):
-    _rows, n = iedb_page(table, {"structure_id": f"eq.{structure_id}"},
-                         select=row_key, limit=1)
-    print(f"{n} {table} rows for this structure are outside that count")
+    other = iedb_rows(table, {"structure_id": f"eq.{structure_id}"},
+                      select=f"{row_key},qualitative_measure,assay_names",
+                      order=row_key)
+    print(f"outside that count, {describe(outcome_counts(other), table + ' rows')}")
+    for line in describe_by(other, "assay_names", "rows", split_on="|"):
+        print("   ", line)
 ```
 
 On 2026-12-20 that printed 497 T cell assays — 449 `Positive`, 8 `Positive-High`,
@@ -752,10 +890,23 @@ On 2026-12-20 that printed 497 T cell assays — 449 `Positive`, 8 `Positive-Hig
 `cytotoxicity|51 chromium` in C57BL/6 (PMID 7483809). The best-characterised epitope in
 immunology has fifteen published non-responses, and the context is what separates them.
 
-The last loop is the scope, printed rather than assumed: the same structure also carries
-**24 `bcell_search` rows and 112 `mhc_search` rows**, and none of them is in the 497.
-"Every assay for SIINFEKL" is three queries, not one, and the three are not the same
-kind of claim — see the binding-against-recognition split above.
+The last loop is the scope, printed with its outcomes rather than as a bare count: the
+same structure also carries **24 `bcell_search` rows, all 24 `Positive`**, and **112
+`mhc_search` rows, 97 positive (80 `Positive`, 11 `Positive-High`, 4
+`Positive-Intermediate`, 2 `Positive-Low`) and 15 `Negative`** — none of them in the
+497. The `mhc_search` rows split further by assay type, which is why they are printed
+that way: 11 measurement types, of which ten and 107 of the rows are binding or
+structure (`qualitative binding` 60, `dissociation constant KD (~IC50)` 15, `3D
+structure` 13, `50% dissociation temperature` 7, `half life` 3, `half maximal
+inhibitory concentration (IC50)` 3, `dissociation constant KD` 2, `half maximal
+effective concentration (EC50)` 2, `on rate` 1, `off rate` 1) and **5 rows are
+presentation** — 3 `ligand presentation|T cell recognition` and 2 `ligand
+presentation|cellular MHC/mass spectrometry`. All 15 of the negatives in that table are
+binding measurements: 9 `qualitative binding` and 6 `dissociation constant KD (~IC50)`.
+That mix runs the opposite way to the table as a whole, which is 87% presentation — one
+more reason to print the assay type rather than infer it from the table name. "Every
+assay for SIINFEKL" is three queries, not one, and the three are not the same kind of
+claim — see the binding-against-recognition split above.
 
 Six of the 497 T cell rows carry `mhc_allele_name: None`. That is *restriction not
 recorded*, not *unrestricted*.
@@ -777,8 +928,9 @@ for row in assays:
 
 `SKRDAKNNAAKLAVDKLLGY`, from vaccinia virus strain WR, has two IEDB T cell assays —
 both `Negative`, both `IFNg release|ELISPOT` in human subjects, both PMID 32747299 —
-and zero antibody and zero MHC assays. It is in the database and the database says it
-did not work. Any answer that lists it as "an IEDB epitope" has inverted the evidence.
+and zero antibody and zero MHC assays. It is in the database, and what the database
+records for it is two non-responses. Any answer that lists it as "an IEDB epitope" has
+inverted the evidence it is standing on.
 
 **What that supports, exactly.** The recorded assays for this structure were negative:
 two ELISPOT assays, in human subjects, from one study. It does **not** establish that
@@ -812,14 +964,18 @@ for outcome in OUTCOMES:
     _rows, counts[outcome] = iedb_page(
         "tcell_search", {**filters, "qualitative_measure": f"eq.{outcome}"},
         select="tcell_id", limit=1)
-    print(f"{outcome:24s} {counts[outcome]}")
 
+# Checked before printed. A breakdown the next statement refuses is still a
+# breakdown the reader has read, and these counts are only a breakdown *of*
+# something once they add up to it.
 if sum(counts.values()) != declared:
     raise SystemExit(
         f"the five outcomes sum to {sum(counts.values())} while the same "
         f"filters with no outcome condition declare {declared}. Either a sixth "
         "outcome value exists or one of these filters does not mean what it "
         "reads — do not report the breakdown.")
+for outcome in OUTCOMES:
+    print(f"{outcome:24s} {counts[outcome]}")
 print(describe(counts, "assays under both filters"))
 ```
 
@@ -841,15 +997,27 @@ and the positive outcome, and an answer that reads the two arrays together has i
 a result:
 
 ```python
-from iedb_api import POSITIVE, describe, iedb_page, iedb_rows, outcome_counts
+from iedb_api import (POSITIVE, describe, describe_by, iedb_page, iedb_rows,
+                      outcome_counts)
 
 ALLELE = "HLA-A*02:01"
 STRUCTURE = 394                      # AAQRRGRIGRNPSQV, West Nile virus
+SEQUENCE = "AAQRRGRIGRNPSQV"
 
-aggregate, _n = iedb_page("epitope_search", {"structure_id": f"eq.{STRUCTURE}"},
-                          select="structure_id,linear_sequence,mhc_allele_names,"
-                                 "qualitative_measures", limit=1)
+aggregate, declared = iedb_page("epitope_search",
+                                {"structure_id": f"eq.{STRUCTURE}"},
+                                select="structure_id,linear_sequence,"
+                                       "mhc_allele_names,qualitative_measures",
+                                limit=1)
+# The declared total, not just the row: one row of two declared is a page, and
+# `row, =` would unpack it happily and describe half an epitope record.
+if (declared, len(aggregate)) != (1, 1):
+    raise SystemExit(f"expected exactly one epitope_search row for structure "
+                     f"{STRUCTURE}, got {len(aggregate)} of {declared} declared")
 row, = aggregate
+if row["linear_sequence"] != SEQUENCE:
+    raise SystemExit(f"structure {STRUCTURE} is {row['linear_sequence']!r}, not "
+                     f"{SEQUENCE!r} — this is not the record the example is about")
 print(row["linear_sequence"])
 print("  alleles listed:", row["mhc_allele_names"])
 print("  outcomes listed:", row["qualitative_measures"])
@@ -857,25 +1025,87 @@ print(f"  {ALLELE} is among them: {ALLELE in row['mhc_allele_names']}")
 print(f"  a positive outcome is among them: "
       f"{any(o in row['qualitative_measures'] for o in POSITIVE)}")
 
+# The whole assay list, unfiltered. This is the half that makes it a
+# counter-example rather than an assertion: the aggregate's two arrays cannot
+# say which allele carried which outcome, and only these rows can.
+assays = iedb_rows("tcell_search", {"structure_id": f"eq.{STRUCTURE}"},
+                   select="tcell_id,qualitative_measure,mhc_allele_name,"
+                          "mhc_class", order="tcell_id")
+print("  every T cell assay: " + describe(outcome_counts(assays), "assays"))
+for line in describe_by(assays, "mhc_allele_name", "assays"):
+    print("   ", line)
+
+under = [r for r in assays if r["mhc_allele_name"] == ALLELE]
+positives = [r for r in assays if r["qualitative_measure"] in POSITIVE]
+if not under or outcome_counts(under)["Negative"] != len(under):
+    raise SystemExit(
+        f"{len(under)} assays under {ALLELE}: "
+        f"{sorted((r['tcell_id'], r['qualitative_measure']) for r in under)}. "
+        "The point rests on the queried allele carrying no positive assay, and "
+        "these rows do not show that — do not report it as a counter-example.")
+if not positives or {r["mhc_class"] for r in positives} != {"II"}:
+    shown = sorted((r["mhc_allele_name"], r["mhc_class"]) for r in positives)
+    raise SystemExit(
+        f"the positive assays are {shown} — not all class II, so the positives "
+        f"are not coming from a different restriction from {ALLELE} and the "
+        "example does not hold.")
+print(f"  so: {len(under)} assay(s) under {ALLELE}, every one Negative, while "
+      f"all {len(positives)} positive assays are class II under "
+      f"{sorted({r['mhc_allele_name'] for r in positives})}")
+
 for table, row_key in (("tcell_search", "tcell_id"), ("mhc_search", "elution_id")):
-    assays = iedb_rows(table, {"structure_id": f"eq.{STRUCTURE}",
-                               "mhc_allele_name": f"eq.{ALLELE}"},
-                       select=f"{row_key},qualitative_measure", order=row_key)
+    filtered = iedb_rows(table, {"structure_id": f"eq.{STRUCTURE}",
+                                 "mhc_allele_name": f"eq.{ALLELE}"},
+                         select=f"{row_key},qualitative_measure,assay_names",
+                         order=row_key)
     print(f"  {table} under {ALLELE}: "
-          + (describe(outcome_counts(assays), "assays") if assays
+          + (describe(outcome_counts(filtered), "assays") if filtered
              else "no assays at all"))
+    for line in describe_by(filtered, "assay_names", "assays"):
+        print("   ", line)
 ```
 
-Structure 394, `AAQRRGRIGRNPSQV` from West Nile virus, is that case. Its
-`epitope_search` row lists `HLA-A*02:01` among seven alleles and `Positive` and
-`Positive-High` among its outcomes. Its one `tcell_search` assay under `HLA-A*02:01` is
-**Negative**, and it has no `mhc_search` row under that allele at all. Reading the whole
-assay list makes it plainer: of its eight T cell assays, the three positives are all
-under `HLA-DRB1*15:01` (one of them as the paired `HLA-DRA*01:01/DRB1*15:01`), and the
-other five — `HLA-A*02:01`, `HLA-A24`, `HLA-B*07:02`, `HLA-DRB1*03:01` and
-`HLA-DRB1*04:01` — are all negative. 91,628 `epitope_search` records list `HLA-A*02:01`
-beside a positive outcome; how many of them were ever positive *under* that allele is a
-question only the assay tables can answer.
+Structure 394, `AAQRRGRIGRNPSQV` from West Nile virus, is that case, and the block
+*demonstrates* it rather than stating it. Its `epitope_search` row lists `HLA-A*02:01`
+among seven alleles — `HLA-A*02:01`, `HLA-A24`, `HLA-B*07:02`,
+`HLA-DRA*01:01/DRB1*15:01`, `HLA-DRB1*03:01`, `HLA-DRB1*04:01`, `HLA-DRB1*15:01` — and
+`Negative`, `Positive` and `Positive-High` among its outcomes. Read whole on
+2026-12-20, its eight T cell assays are:
+
+| `tcell_id` | allele | class | outcome |
+|---|---|---|---|
+| 1556522 | `HLA-DRB1*15:01` | II | `Positive` |
+| 1964046 | `HLA-A*02:01` | I | `Negative` |
+| 1965417 | `HLA-DRB1*15:01` | II | `Positive-High` |
+| 1965946 | `HLA-A24` | I | `Negative` |
+| 1965947 | `HLA-B*07:02` | I | `Negative` |
+| 1965948 | `HLA-DRA*01:01/DRB1*15:01` | II | `Positive` |
+| 1965949 | `HLA-DRB1*03:01` | II | `Negative` |
+| 1965950 | `HLA-DRB1*04:01` | II | `Negative` |
+
+The **only** `HLA-A*02:01` assay is `Negative`, and **all three positives are class
+II** — two under `HLA-DRB1*15:01` and one under the paired `HLA-DRA*01:01/DRB1*15:01`.
+The block asserts both of those on the rows: a fixture that puts a positive under
+`HLA-A*02:01`, or a positive from a class I restriction, exits non-zero. It also has
+no `mhc_search` row under that allele, and in fact none in `mhc_search` at all.
+**100,161** `epitope_search` records list `HLA-A*02:01` in `mhc_allele_names` beside at
+least one of the four positive values in `qualitative_measures`; how many of them were
+ever positive *under* that allele is a question only the assay tables can answer. Which
+positive you ask for changes that number and it is worth saying which: 107,529 records
+list the allele at all, 100,161 of them carry any positive grade
+(`qualitative_measures.ov.{the four}`), and 91,628 carry the bare `Positive`
+(`cs.{Positive}`) — so "beside a positive outcome" is 100,161 and not the `cs.` figure
+that the phrase invites.
+
+**The array pools all three assay tables, so a positive in it may be binding and
+nothing else.** Structure 40066, `LTNQNINIDQEFNLMKHGFH`, carries
+`['Negative', 'Positive']` in `qualitative_measures` and has **no `tcell_search` row
+and no `bcell_search` row at all** — the whole array comes from its four `mhc_search`
+assays, three `Positive` and one `Negative`, every one of them
+`qualitative binding|purified MHC/competitive/fluorescence` (measured 2026-12-20). An
+epitope-level positive is therefore not evidence that a T cell or an antibody responded;
+it can be evidence that a peptide bound a molecule. If that distinction matters to the
+answer, the assay tables are the only place it exists.
 
 So if the allele is part of your question, count assay rows under the allele filter.
 Use `epitope_search` for questions about the structure itself, and say which one you
@@ -923,49 +1153,84 @@ mkdir -p iedb_data
 cat > iedb_csv_check.py <<'PY'
 """Check a CSV pull from the IEDB query API, then report it with its outcomes.
 
-Usage: python3 iedb_csv_check.py HEADERS CSV CURL_EXIT_STATUS
+Usage: python3 iedb_csv_check.py HEADERS PARTIAL FINAL CURL_EXIT_STATUS LIMIT
 
-Nothing is counted until the transfer is established as a success, and no row
-count is ever printed without the outcome split beside it.
+curl writes to PARTIAL, which is unique to this run; the file is moved to FINAL
+only once the transfer has been established as a success. A refresh that fails
+therefore leaves yesterday's good CSV where it was, which is the same reason
+fetch_export below downloads to a scratch path. Nothing is counted before that,
+and no row count is printed without the outcome split beside it.
 """
 import collections
 import csv
+import io
 import os
 import re
 import sys
 
 OUTCOMES = ("Positive", "Positive-High", "Positive-Intermediate",
             "Positive-Low", "Negative")
-headers_path, csv_path, curl_status = sys.argv[1], sys.argv[2], int(sys.argv[3])
+headers_path, partial_path, final_path = sys.argv[1], sys.argv[2], sys.argv[3]
+curl_status, asked_limit = int(sys.argv[4]), int(sys.argv[5])
 
 
 def fail(message):
-    raise SystemExit(f"FAILED {message}.\n"
-                     "The answer is unknown, not empty. Nothing was counted.")
+    try:
+        os.unlink(partial_path)          # the scratch copy only, never FINAL
+    except FileNotFoundError:
+        pass
+    raise SystemExit(f"FAILED {message}.\nThe answer is unknown, not empty. "
+                     f"Nothing was counted and {final_path} was left as it was.")
+
+
+def report(data_rows, counts, total):
+    """The only path that prints a number, and it prints the split with it."""
+    positive = sum(counts[name] for name in OUTCOMES[:4])
+    print(f"{data_rows} data rows: {positive} recorded positive, "
+          f"{counts['Negative']} recorded negative")
+    print("  " + ", ".join(f"{name}={counts[name]}" for name in OUTCOMES))
+    outstanding = total - data_rows
+    if outstanding:
+        print(f"  this file is the first {data_rows} rows of {total} matching; "
+              f"the {outstanding} not downloaded have no outcome count here, so "
+              f"{total} is not reportable as a result")
+    else:
+        print(f"  that is the whole result: {total} matched, {data_rows} arrived")
+    os.replace(partial_path, final_path)        # atomic, and only now
+    raise SystemExit(0)
 
 
 if curl_status != 0:
     fail(f"- curl exited {curl_status}; with --fail-with-body the saved body is "
          "an error message, not data")
 
-raw = open(headers_path, encoding="utf-8", errors="replace").read()
-statuses = re.findall(r"^HTTP/[\d.]+ (\d{3})", raw, re.M)
+raw_headers = open(headers_path, encoding="utf-8", errors="replace").read()
+statuses = re.findall(r"^HTTP/[\d.]+ (\d{3})", raw_headers, re.M)
 if not statuses:
     fail("- no HTTP status line was saved, so nothing about the transfer is known")
-if any(s[0] not in "23" for s in statuses):
-    fail(f"- the response chain carried a non-2xx status: {statuses}")
-if statuses[-1] not in ("200", "206"):
-    fail(f"- the final status was {statuses[-1]}; only 200 and 206 carry rows")
+# 1xx is interim and not an answer: a `103 Early Hints` ahead of a `200` is a
+# valid chain, and reading it as a non-2xx rejects a good transfer.
+answered = [s for s in statuses if s[0] != "1"]
+if not answered:
+    fail(f"- the only statuses saved were interim: {statuses}; no response arrived")
+if any(s[0] != "2" for s in answered):
+    fail(f"- the response chain carried a status outside 2xx: {statuses}; the "
+         "saved body is not an answer to the request that was sent. A 3xx "
+         "counts: a followed redirect answers a different request")
+if answered[-1] not in ("200", "206"):
+    fail(f"- the final status was {answered[-1]}; only 200 and 206 carry rows")
 
-final = [block for block in re.split(r"\r?\n\r?\n", raw) if block.strip()][-1]
+final = [block for block in re.split(r"\r?\n\r?\n", raw_headers) if block.strip()][-1]
 header = {}
 for line in final.splitlines()[1:]:
     if ":" in line:
         name, value = line.split(":", 1)
         header[name.strip().lower()] = value.strip()
 
+# The media type itself: the live header is `text/csv; charset=utf-8`, and a
+# prefix test would also accept `text/csvx`, which is a different type.
 content_type = header.get("content-type", "")
-if not content_type.startswith("text/csv"):
+if content_type.split(";")[0].strip().lower() != "text/csv":
     fail(f"- the server served {content_type!r}, not text/csv; an HTML error "
          "page with a 200 is a failure, not an empty result")
 
@@ -980,24 +1245,79 @@ if total == "*":
          "complete one")
 total = int(total)
 if first is None:
+    # `*` positions mean no rows arrived. That is the genuine no-match only
+    # when nothing matched: with rows outstanding it is the limit=0 answer,
+    # `*/581363` beside an empty body, and reading it as a zero is the whole
+    # defect this script exists to stop.
+    if total:
+        fail(f"- Content-Range {content_range} withholds the positions while "
+             f"declaring {total} matching rows, so none of the {total} arrived; "
+             "an empty page beside outstanding rows is a failure, not a zero")
     declared = 0
 else:
-    if int(first) != 0:
+    first, last = int(first), int(last)
+    # Ordered so that each shape gets its own diagnosis: `5-4/100` ends before
+    # it starts AND does not begin at row 0, and the first of those is the more
+    # specific finding. Checking `first != 0` first would make this branch dead.
+    if last < first:
+        fail(f"- Content-Range {content_range} ends before it starts")
+    if first != 0:
         fail(f"- the page starts at row {first}, not 0, so this file is not the "
              "beginning of the result")
-    declared = int(last) - int(first) + 1
+    if last >= total:
+        fail(f"- Content-Range {content_range} puts the last row at position "
+             f"{last} in a result of {total}; the positions and the total "
+             "contradict each other, so neither can be trusted")
+    declared = last - first + 1
+if declared > asked_limit:
+    fail(f"- Content-Range {content_range} declares {declared} rows for a "
+         f"request that asked for at most {asked_limit}; the bound was not "
+         "applied, so this is not the page that was requested")
 
-size = os.path.getsize(csv_path)
-with open(csv_path, newline="", encoding="utf-8", errors="replace") as handle:
-    rows = list(csv.reader(handle))
-if not rows:
-    fail(f"- the file is {size} bytes with no header row; a 200 with an empty "
-         "body is a failure")
+size = os.path.getsize(partial_path)
+declared_bytes = header.get("content-length", "")
+if declared_bytes.isdigit() and int(declared_bytes) != size:
+    fail(f"- the file is {size} bytes against a declared Content-Length of "
+         f"{declared_bytes}; the transfer ended early, and a CSV cut short "
+         "still ends on a complete row")
+
+raw = open(partial_path, newline="", encoding="utf-8", errors="replace").read()
+# A body that ends inside a quoted field is the truncation shape-inspection
+# cannot see: the default csv reader closes the field at EOF, so
+# `2,Negative,"x y` and `2,Negative,"x y"` both parse to ['2','Negative','x y'],
+# with the right column count and the right outcome. Two things catch it, and
+# both are kept: every quote in RFC 4180 CSV is one of a pair, so an odd count
+# locates it in one line, and `strict=True` below refuses to parse it at all.
+if raw.count('"') % 2:
+    fail(f"- the body holds an odd number of double quotes, so it ends inside a "
+         f"quoted field; the last of {size} bytes is a truncated value that "
+         "still parses")
+if not raw.strip():
+    # PostgREST derives the CSV header from the first result row, so a zero-row
+    # answer carries no header either. Measured against the live API on
+    # 2026-12-20 with a filter that genuinely matches nothing: `200`,
+    # `Content-Range: */0`, and a body of exactly one byte, a newline.
+    if total or declared:
+        fail(f"- the file is {size} bytes with no rows at all while "
+             f"Content-Range {content_range} declares {total} matching")
+    print("no header row: PostgREST builds the CSV header from the first result "
+          "row, so a genuine zero carries no columns")
+    report(0, dict.fromkeys(OUTCOMES, 0), 0)
+
+try:
+    rows = list(csv.reader(io.StringIO(raw, newline=""), strict=True))
+except csv.Error as err:
+    fail(f"- the body does not parse as CSV ({err}); {size} bytes received")
 fields, data = rows[0], rows[1:]
 if len(data) != declared:
     fail(f"- {len(data)} data rows in {size} bytes against {declared} declared "
          f"by Content-Range {content_range}; a body that ends on a complete row "
          "is still truncated")
+ragged = [n for n, row in enumerate(data, 1) if len(row) != len(fields)]
+if ragged:
+    fail(f"- {len(ragged)} data row(s) do not carry the {len(fields)} columns "
+         f"the header names, the first at data row {ragged[0]}; a row cut short "
+         "mid-field still parses as a row")
 if "qualitative_measure" not in fields:
     fail(f"- the outcome column is missing from {fields}; a count without the "
          "outcome is the one summary this resource must never produce")
@@ -1008,30 +1328,39 @@ unknown = sorted(set(counts) - set(OUTCOMES))
 if unknown:
     fail(f"- outcome values {unknown} are outside IEDB's five-value vocabulary")
 
-positive = sum(counts[name] for name in OUTCOMES[:4])
-print(f"{len(data)} data rows of {total} matching: "
-      f"{positive} positive, {counts['Negative']} negative")
-print("  " + ", ".join(f"{name}={counts[name]}" for name in OUTCOMES))
+report(len(data), {name: counts[name] for name in OUTCOMES}, total)
 PY
+LIMIT=1000
+PARTIAL=$(mktemp iedb_data/siinfekl_tcell.csv.XXXXXX)
 curl -sS --fail-with-body \
   -H "Accept: text/csv" -H "Prefer: count=exact" -D iedb_data/siinfekl.headers \
-  -o iedb_data/siinfekl_tcell.csv \
-  "https://query-api.iedb.org/tcell_search?structure_id=eq.58560&limit=1000&select=tcell_id,qualitative_measure,mhc_allele_name,mhc_class,assay_names,host_organism_name,pubmed_id"
+  -o "$PARTIAL" \
+  "https://query-api.iedb.org/tcell_search?structure_id=eq.58560&limit=$LIMIT&select=tcell_id,qualitative_measure,mhc_allele_name,mhc_class,assay_names,host_organism_name,pubmed_id"
 curl_status=$?
-python3 iedb_csv_check.py iedb_data/siinfekl.headers iedb_data/siinfekl_tcell.csv "$curl_status"
+python3 iedb_csv_check.py iedb_data/siinfekl.headers "$PARTIAL" \
+  iedb_data/siinfekl_tcell.csv "$curl_status" "$LIMIT"
 ```
 
-On 2026-12-20 that printed `497 data rows of 497 matching: 482 positive, 15 negative`
-and the five-value split beneath it, against `Content-Range: 0-496/497`. The row count
-never appears without the outcomes: a bare `1 data rows` for a single negative assay is
-exactly the summary this resource exists to prevent.
+On 2026-12-20 that printed `497 data rows: 482 recorded positive, 15 recorded
+negative`, the five-value split beneath it, and `that is the whole result: 497 matched,
+497 arrived`, against `Content-Range: 0-496/497` and `Content-Length: 45192` for a
+45,192-byte file. The row count never appears without the outcomes: a bare
+`1 data rows` for a single negative assay is exactly the summary this resource exists
+to prevent. When the file is only part of the result the matching total is printed with
+that said plainly — the rows that were not downloaded have no outcome count here, so
+the total is not reportable as a result.
 
 Replayed against the failures the naive version answered `0 data rows` for, every one
-now exits non-zero: a `503` with a JSON error body, a `200` with an HTML error body, a
-zero-byte `200`, a truncated transfer that ends on a complete row, a `500` anywhere in
-the redirect chain, a withheld total, a select with no outcome column, and a stale
-header-plus-CSV pair left behind by a request that never reached the server. A genuine
-no-match still passes, and still prints the outcome split — all zeros.
+now exits non-zero, leaves any previously good CSV at `FINAL` untouched, and deletes
+the scratch file: a `503` with a JSON error body, a `200` with an HTML error body, a
+zero-byte `200` with rows declared, a truncated transfer that ends on a complete row,
+a transfer shorter than its own `Content-Length`, a body that ends inside a quoted
+field, a row short of its columns, a `500` or a `302` anywhere in the chain, a withheld
+total, `Content-Range: */7` beside a header-only file, `0-1/1`, a page of 1,001 rows
+for `limit=1000`, `text/csvx`, and a stale header-plus-CSV pair left behind by a
+request that never reached the server. Two things still pass: a `103 Early Hints`
+ahead of the `200`, and a genuine no-match — which on this service is a one-byte body
+with no header at all, and still prints the outcome split, all five zeros.
 
 Count with a CSV reader, not `wc -l`. The response body has **no trailing newline**, so
 `wc -l` reports 497 for a file holding a header and 497 rows — it undercounts by one,
@@ -1044,11 +1373,44 @@ guessing filenames, because guessing fails *silently*:
 
 ```python
 import json
+import urllib.error
+import urllib.parse
 import urllib.request
 
-with urllib.request.urlopen(
-        "https://www.iedb.org/export_data_v3.php", timeout=60) as response:
-    manifest = json.load(response)
+MANIFEST = "https://www.iedb.org/export_data_v3.php"
+SENTINEL = "downloader.php?file_name=doc/tcell_full.zip"
+
+try:
+    with urllib.request.urlopen(MANIFEST, timeout=60) as response:
+        arrived = response.url
+        media_type = response.headers.get("Content-Type", "").split(";")[0]
+        body = response.read()
+except urllib.error.HTTPError as err:
+    raise SystemExit(f"manifest: HTTP {err.code} — the file list is unknown, "
+                     "not empty")
+except (urllib.error.URLError, OSError) as err:
+    raise SystemExit(f"manifest: {MANIFEST} did not answer ({err}) — the file "
+                     "list is unknown, not empty")
+
+if urllib.parse.urlsplit(arrived)[:3] != ("https", "www.iedb.org",
+                                          "/export_data_v3.php"):
+    raise SystemExit(f"manifest: arrived at {arrived}, not {MANIFEST} — a "
+                     "redirect's JSON is someone else's file list")
+# Measured 2026-12-20: IEDB serves this JSON as `text/plain;charset=UTF-8`, so
+# the check is against what it actually sends, not against application/json.
+if media_type.strip().lower() not in ("text/plain", "application/json"):
+    raise SystemExit(f"manifest: served {media_type!r} — an error page is not "
+                     "an empty file list")
+try:
+    manifest = json.loads(body)
+except json.JSONDecodeError as err:
+    raise SystemExit(f"manifest: the body is not JSON ({err}); {len(body)} "
+                     "bytes received")
+data = manifest.get("data") if isinstance(manifest, dict) else None
+if not isinstance(data, dict) or not data:
+    raise SystemExit(f"manifest: no non-empty 'data' object — got "
+                     f"{str(manifest)[:200]}. An empty manifest means the page "
+                     "changed or failed, not that IEDB publishes no exports.")
 
 def entries(node, path=""):
     if isinstance(node, dict):
@@ -1061,15 +1423,38 @@ def entries(node, path=""):
         for value in node:
             yield from entries(value, path)
 
-for path, url, title, size in entries(manifest["data"]):
-    print(f"{path:38s} {title:34s} {size}")
+listed = list(entries(data))
+if not listed:
+    raise SystemExit("manifest: 'data' carries no entry with a url, so there is "
+                     "nothing to download and no filename to resolve")
+off_site = sorted({url for _p, url, _t, _s in listed
+                   if urllib.parse.urlsplit(url).netloc not in ("", "www.iedb.org")})
+if off_site:
+    raise SystemExit(f"manifest: {len(off_site)} entries point off IEDB, e.g. "
+                     f"{off_site[:3]} — do not fetch exports from them")
+if SENTINEL not in {url for _p, url, _t, _s in listed}:
+    raise SystemExit(f"manifest: {len(listed)} entries and none of them is "
+                     f"{SENTINEL!r}; the manifest has changed shape, so do not "
+                     "guess a filename from it")
+
+for path, url, title, size in listed:
+    print(f"{path:38s} {str(title):34s} {size}")
+print(f"{len(listed)} export files listed")
 ```
 
-On 2026-12-20 that listed CSV, TSV, XLSX and JSON exports per table. The sizes below
-are IEDB's own, as printed in the manifest, not measured here: `tcell_full.zip` 43 MB,
-`bcell_full_single_file.zip` 87 MB, `epitope_full.zip` 108 MB,
-`mhc_ligand_full_single_file.zip` with its 1 GB XLSX sibling, and `iedb_public.sql.gz`
-at 622 MB for the whole MySQL database.
+On 2026-12-20 that listed **44 export files** — CSV, TSV, XLSX and JSON per table,
+plus the receptor, AIRR and stable-ID exports and the two whole-database dumps. The
+sizes are IEDB's own, as printed in the manifest, not measured here: `tcell_full.zip`
+43 MB, `bcell_full_single_file.zip` (**size `null`**, as for three other entries),
+`epitope_full.zip` 108 MB, `mhc_ligand_full_single_file.zip` with its 1 GB XLSX
+sibling, and `iedb_public.sql.gz` at 622 MB for the whole MySQL database.
+
+The guards around it are the point. The manifest is the only thing standing between
+you and a guessed filename, so a redirected or truncated manifest must not read as a
+short file list: an off-host arrival, a non-JSON body, a `data` object that is missing
+or empty, zero entries, an entry pointing off `www.iedb.org`, or a list that no longer
+contains `tcell_full.zip` all exit non-zero. Without those, `{"data": {}}` from a
+redirect prints nothing and exits 0.
 
 The `url` values in the manifest are **relative** — `downloader.php?file_name=doc/…`,
 not absolute — so resolve them against `https://www.iedb.org/` before fetching.
@@ -1090,27 +1475,57 @@ filename=…` and `Content-Type: application/x-unknown`, with no `Content-Length
 because the body is chunked.
 
 ```python
+import gzip
+import http.client
 import os
+import re
+import tempfile
 import urllib.error
 import urllib.parse
 import urllib.request
 import zipfile
+import zlib
 from pathlib import Path
 
 DOWNLOADER = "https://www.iedb.org/downloader.php"
+DOWNLOAD_HOST = "www.iedb.org"
+FILENAME_RE = re.compile(r'filename\*?=\s*"?([^";]+)', re.I)
 
 
-def fetch_export(file_name, dest_dir="iedb_data", timeout=900, min_bytes=4096):
+def expected_member(file_name):
+    """The member IEDB puts inside <name>.zip, from four archives read today.
+
+    `bcr_full.zip` holds `bcr_full.csv`, `bcr_full_tsv.zip` holds
+    `bcr_full.tsv`, `bcr_full_json.zip` holds `bcr_full.json`, and
+    `tcell_full.zip` holds `tcell_full.csv`. That is a convention measured on
+    four files, not a guarantee: pass expect_member yourself for anything else,
+    and the refusal below names what the archive actually holds.
+    """
+    stem = file_name[:-len(".zip")]
+    for suffix in ("_tsv", "_json"):
+        if stem.endswith(suffix):
+            return f"{stem[:-len(suffix)]}.{suffix[1:]}"
+    return f"{stem}.csv"
+
+
+def fetch_export(file_name, dest_dir="iedb_data", timeout=900, min_bytes=4096,
+                 expect_member=None):
     """Download one IEDB bulk export, refusing the silent empty answer.
 
-    The download lands on a scratch path and is moved into place only once it
-    has verified, so a failed refresh leaves a previously good archive where it
-    was. Deleting the target on failure would make an outage destroy the cache.
+    The download lands on a scratch path unique to this call and is moved into
+    place only once it has verified, so a failed refresh leaves a previously
+    good archive where it was, and two refreshes running at once cannot promote
+    each other's half-written file. Deleting the target on failure would make an
+    outage destroy the cache; sharing one `.part` name would make a concurrent
+    refresh do the same thing more quietly.
     """
     dest = Path(dest_dir)
     dest.mkdir(parents=True, exist_ok=True)
     target = dest / file_name
-    partial = dest / (file_name + ".part")
+    scratch_fd, scratch_name = tempfile.mkstemp(dir=dest, suffix=".part",
+                                                prefix=file_name + ".")
+    os.close(scratch_fd)
+    partial = Path(scratch_name)
     url = f"{DOWNLOADER}?" + urllib.parse.urlencode({"file_name": f"doc/{file_name}"})
     try:
         try:
@@ -1119,6 +1534,7 @@ def fetch_export(file_name, dest_dir="iedb_data", timeout=900, min_bytes=4096):
                 arrived = response.url
                 disposition = response.headers.get("Content-Disposition")
                 content_type = response.headers.get("Content-Type", "")
+                declared_bytes = response.headers.get("Content-Length", "")
                 with open(partial, "wb") as handle:
                     while chunk := response.read(1 << 20):
                         handle.write(chunk)
@@ -1127,20 +1543,44 @@ def fetch_export(file_name, dest_dir="iedb_data", timeout=900, min_bytes=4096):
         except urllib.error.URLError as err:
             raise RuntimeError(f"{file_name}: could not reach the downloader "
                                f"({err.reason}) — not downloaded") from err
+        except http.client.IncompleteRead as err:
+            # The export body is chunked, and a chunked stream that stops early
+            # raises here. Escaping as an http.client exception would miss a
+            # caller's `except RuntimeError` and surface as a short file.
+            raise RuntimeError(
+                f"{file_name}: the connection ended after {len(err.partial)} "
+                f"bytes with {err.expected} still expected — truncated, not "
+                "empty") from err
+        except (http.client.HTTPException, OSError) as err:
+            raise RuntimeError(
+                f"{file_name}: the transfer failed ({type(err).__name__}: "
+                f"{err}) — not downloaded") from err
 
         size = partial.stat().st_size
         if status != 200:
             raise RuntimeError(f"{file_name}: HTTP {status} from {arrived}")
-        if urllib.parse.urlsplit(arrived).netloc != "www.iedb.org":
-            raise RuntimeError(f"{file_name}: redirected off IEDB to {arrived}")
-        # The name, not merely the presence: a header naming another file means
-        # the server answered a different question from the one you asked.
-        if disposition is None or file_name not in disposition:
+        got = urllib.parse.urlsplit(arrived)
+        if (got.scheme, got.netloc, got.path) != ("https", DOWNLOAD_HOST,
+                                                  "/downloader.php"):
+            raise RuntimeError(f"{file_name}: arrived at {arrived}, which is not "
+                               "the IEDB downloader")
+        if (urllib.parse.parse_qs(got.query, keep_blank_values=True)
+                != {"file_name": [f"doc/{file_name}"]}):
+            raise RuntimeError(f"{file_name}: arrived at {arrived} — a same-host "
+                               "hop to another file is still another file")
+        # The name matched whole, not searched for: `filename=not_tcell_full.
+        # zip.backup` contains `tcell_full.zip` and names a different file.
+        served = FILENAME_RE.search(disposition or "")
+        if served is None or os.path.basename(served.group(1).strip()) != file_name:
             raise RuntimeError(
                 f"{file_name}: Content-Disposition does not name it ({disposition!r}, "
                 f"type {content_type!r}, {size} bytes). IEDB answers 200 with an "
                 "empty body for a file it does not have — this is that, not an "
                 "empty dataset.")
+        if declared_bytes.isdigit() and int(declared_bytes) != size:
+            raise RuntimeError(
+                f"{file_name}: {size} bytes arrived against a declared "
+                f"Content-Length of {declared_bytes} — the transfer ended early")
         if size < min_bytes:     # `size < min_bytes`, never `size and size < …`
             raise RuntimeError(
                 f"{file_name}: {size} bytes is below the {min_bytes}-byte floor; "
@@ -1166,35 +1606,80 @@ def fetch_export(file_name, dest_dir="iedb_data", timeout=900, min_bytes=4096):
                     "and reading it would raise part-way through a parse")
             if not members:
                 raise RuntimeError(f"{file_name}: archive opened but holds no members")
+            # A CRC-valid archive of the wrong thing is still the wrong thing.
+            want = expect_member or expected_member(file_name)
+            if want not in members:
+                raise RuntimeError(
+                    f"{file_name}: the archive opens and every member passes its "
+                    f"CRC, but it holds {members} and not {want!r}. A valid "
+                    "archive of something else is not this export — pass "
+                    "expect_member= if IEDB has renamed the file inside.")
+        elif file_name.endswith(".gz"):
+            # A gzip member ends with a CRC32 and a length, so reading the
+            # stream to the end is the only check that sees a .gz cut short
+            # above the byte floor: the first megabytes decompress perfectly.
+            try:
+                with gzip.open(partial, "rb") as stream:
+                    while stream.read(1 << 22):
+                        pass
+            except (EOFError, zlib.error, OSError) as err:
+                raise RuntimeError(
+                    f"{file_name}: {size} bytes downloaded and the gzip stream "
+                    f"does not finish ({type(err).__name__}: {err}) — "
+                    "truncated, not empty") from err
         os.replace(partial, target)      # atomic, and only after it verified
         return target, members
-    except Exception:
+    except BaseException:
         partial.unlink(missing_ok=True)  # the scratch copy only; never `target`
         raise
 ```
 
-Two things about this function are deliberate, and both are mistakes it used to make:
+Five things about this function are deliberate, and each is a mistake it used to make:
 
-- **The download lands on `<name>.part` and is moved into place only after it
+- **The download lands on a scratch path and is moved into place only after it
   verifies.** A failed refresh must not destroy a good cache. Validating in place and
   unlinking the target on failure means one `503` deletes an archive that took minutes
   to fetch, and the next step then reads *nothing* where it should have read yesterday's
   copy. Only the scratch file is removed on failure; `target` is never touched until
   `os.replace` succeeds.
-- **`testzip()`, not `namelist()`.** The central directory survives a corrupted member
-  intact, so `namelist()` returns a plausible file list for an archive whose contents
-  cannot be read. `testzip()` checks each member's CRC against its stored value, which
-  is the only thing that catches a readable archive holding unreadable data — otherwise
-  the failure surfaces part-way through a parse, hours later.
+- **The scratch path is unique to the call**, from `mkstemp`, not a shared
+  `<name>.part`. Two refreshes running at once on one directory both write that one
+  name, and the second writer's bytes can land between the first writer's `testzip()`
+  and its `os.replace()` — the file that gets promoted is then one that nothing
+  checked.
+- **`testzip()`, not `namelist()`, and then the member name.** The central directory
+  survives a corrupted member intact, so `namelist()` returns a plausible file list for
+  an archive whose contents cannot be read; `testzip()` checks each member's CRC, which
+  is what catches a readable archive holding unreadable data. But a CRC-valid archive
+  containing only `readme.txt` passes every byte-level check there is, so the member
+  you came for has to be named and found.
+- **The arrival is checked as scheme, host, path *and* query, and the filename is
+  matched whole.** `www.iedb.org/downloader.php?file_name=doc/something_else` is the
+  same host serving a different file, and a substring test on `Content-Disposition`
+  accepts `filename=not_tcell_full.zip.backup` for `tcell_full.zip`.
+- **Byte completeness comes from the transfer, not the floor.** A `.gz` cut short still
+  passes a size floor and still decompresses for most of its length, so the gzip stream
+  is read to its trailer; `Content-Length`, when the server sends one, is compared
+  against what actually landed; and a chunked stream that stops early arrives as
+  `IncompleteRead`, which is converted rather than leaked. Reading a `.gz` to its
+  trailer costs a full decompression pass — minutes and several gigabytes of I/O for
+  `iedb_public.sql.gz`, and more for the 2 GB `iedb_public.tar.gz`. **Neither of those
+  two was downloaded here**: the gzip branch was exercised on archives built for the
+  test, one of them 200 kB with only its eight trailer bytes removed. The `.zip` path
+  was run against IEDB's own files.
 
 ```python
 path, members = fetch_export("tcell_full.zip")
 print(path, path.stat().st_size, members)
 ```
 
-Measured: `tcell_full.zip` arrives as 45,402,260 bytes containing one member,
-`tcell_full.csv`, dated 2026-12-15 and 1,358,073,423 bytes uncompressed, and it passes
-`testzip()` — so the CRC check is not refusing good archives.
+Measured on 2026-12-20: `tcell_full.zip` arrives as 45,402,260 bytes over a chunked
+transfer with `Content-Disposition: attachment; filename=tcell_full.zip`, containing
+one member, `tcell_full.csv`, dated 2026-12-15 and 1,358,073,423 bytes uncompressed,
+and it passes `testzip()` — so neither the CRC check nor the member check is refusing
+good archives. The member-naming convention was read off four of IEDB's own archives
+the same day: `bcr_full.zip` → `bcr_full.csv`, `bcr_full_tsv.zip` → `bcr_full.tsv`,
+`bcr_full_json.zip` → `bcr_full.json`, `tcell_full.zip` → `tcell_full.csv`.
 
 ### The bulk CSVs have a two-row header
 
@@ -1209,6 +1694,8 @@ import csv
 import io
 import zipfile
 
+from iedb_api import OUTCOMES, describe, iedb_page
+
 csv.field_size_limit(10 ** 9)
 
 with zipfile.ZipFile("iedb_data/tcell_full.zip") as archive:
@@ -1222,19 +1709,55 @@ with zipfile.ZipFile("iedb_data/tcell_full.zip") as archive:
                    if f == "Qualitative Measurement" and g == "Assay"]
         counts = collections.Counter()
         rows = 0
+        narrow = 0
         for row in reader:
             rows += 1
+            narrow += len(row) != len(fields)
             counts[row[column]] += 1
 
-print(rows, dict(counts))
+# Checked before printed, because `0 {}` and `2 {'Inconclusive': 1, '': 1}` are
+# both things this loop will happily produce from a CRC-valid archive.
+if not rows:
+    raise SystemExit(f"{name} holds its two header rows and no data; an archive "
+                     "that unzips to a header is a failure, not an empty table")
+if narrow:
+    raise SystemExit(f"{narrow} of {rows} rows do not carry the {len(fields)} "
+                     "columns the header names — the CSV is damaged, do not "
+                     "summarise it")
+unknown = sorted(set(counts) - set(OUTCOMES))
+if unknown:
+    raise SystemExit(f"outcome values {unknown} are outside IEDB's five-value "
+                     f"vocabulary (a blank reads as ''), so this is not a "
+                     "positive/negative split — do not report one")
+
+# The claim this block exists to make is that two independent surfaces agree,
+# so the comparison is executed here rather than asserted in prose.
+api = {}
+for outcome in OUTCOMES:
+    _rows, api[outcome] = iedb_page(
+        "tcell_search", {"qualitative_measure": f"eq.{outcome}"},
+        select="tcell_id", limit=1)
+export = {o: counts[o] for o in OUTCOMES}   # not dict(counts): a value that
+                                           # never appears must read as 0, and
+                                           # a Counter would leave the key out
+print(f"{rows} rows in {name}: " + describe(export, "assays"))
+print("  export:", export)
+print("  API:   ", api)
+if api != export:
+    raise SystemExit("the export and the query API disagree on the outcome "
+                     "counts, so at least one of them is incomplete — a row "
+                     "count alone would not have shown it")
+print(f"  the two surfaces agree value for value on all {sum(api.values())} rows")
 ```
 
 That full parse returned **581,363 rows** and
 `{'Positive': 186558, 'Positive-High': 5868, 'Positive-Intermediate': 5291,
 'Positive-Low': 18358, 'Negative': 365288}` — identical, value for value, to the five
-`Prefer: count=exact` queries against `tcell_search`. Two independent surfaces agreeing
-to the row is the completeness check; a row count alone is not, because a truncated
-CSV still ends on a complete row.
+`Prefer: count=exact` queries against `tcell_search`, which the block now fetches and
+compares instead of leaving the comparison to this paragraph. Two independent surfaces
+agreeing to the row is the completeness check; a row count alone is not, because a
+truncated CSV still ends on a complete row. All 581,363 data rows carry the same 161
+columns as the header, and the outcome sits at index 122.
 
 Cache the archives. They are rebuilt on IEDB's schedule, and `api_metrics.creation_date`
 tells you when the API's copy last moved.
@@ -1244,6 +1767,15 @@ tells you when the API's copy last moved.
 Permissive for commercial use, and **conditional**. Three instruments say so, in three
 places, and they are not identical. Read all three; the second is the one on the
 download surface and the third is the most explicit about what the conditions are.
+
+Two of the three are rendered by JavaScript, so `curl` on the page URL returns a 12 kB
+shell with none of this text in it. The wording below was read on 2026-12-20 from the
+content IEDB itself serves to those pages,
+`https://www.iedb.org/scripts/core/definitions_full.js` — the terms text under the
+`Copyright Information` section of `TERMSOFUSE_CONTENT`, and the export statement in
+`CREATIVE_COMMONS_HTML`, which is where the `creativecommons.org/licenses/by/4.0/` link
+lives. If you check this yourself, check it there or in a browser; an empty `curl` is
+not an absent licence.
 
 **1. `https://www.iedb.org/terms_of_use_v3.php`**, under *Copyright Information*, read
 2026-12-20:
@@ -1280,11 +1812,21 @@ and, quoting the licence it applies:
 > anything the license permits.
 
 **Reconciling them.** Commercial use is granted — instrument 3 says it in as many
-words, and nothing in 1 or 2 withdraws it. But "NIAID places no restrictions" is not
-*unrestricted*: it is NIAID declining to add restrictions of its own on top of a
-CC BY 4.0 grant whose conditions still apply, and the same paragraph in instrument 1
-goes on to qualify it (below). Do not describe the aggregate database as unrestricted.
-Describe it as **CC BY 4.0, commercial use permitted, attribution conditional**.
+words, and nothing in 1 or 2 withdraws it. The harder question is how "NIAID places no
+restrictions on the use or distribution of the data" sits beside a CC BY 4.0 grant
+whose conditions plainly do restrict. They are not in conflict, but the reason is not
+that NIAID declined to add conditions on top of CC BY — nothing read here says that,
+and reading it that way puts words in NIAID's mouth. The reason is that the two
+instruments bite in different places. Instrument 1 is about material in the public
+domain, which carries no copyright to license and so needs no permission at all; the
+CC BY grant covers only the rights the licensor actually has to give, and its
+conditions apply when what you are doing needs those rights. Use of public-domain
+material, or use that falls under an exception such as fair use, does not rely on the
+licence and is not conditioned by it. What follows for a reader is practical: you
+cannot tell from the data which rows are which, so do not describe the aggregate
+database as unrestricted. Describe it as **CC BY 4.0, commercial use permitted,
+attribution conditional**, and comply with the conditions rather than reasoning about
+which rows might not need them.
 
 So attribute at two levels, and carry the licence with it:
 
@@ -1310,10 +1852,13 @@ So attribute at two levels, and carry the licence with it:
   page links `http://creativecommons.org/licenses/by/4.0/`, and
   `https://creativecommons.org/licenses/by/4.0/` is the same licence over TLS — and a
   plain statement of what you did to the rows: filtered, re-encoded, joined,
-  recomputed, left as received. A redistribution that carries only the two citations is
-  short of the conditions the grant is made under. (§3(a)(2) lets you meet them "in any
-  reasonable manner based on the medium, means, and context", for instance by linking a
-  page that carries the information — but something has to carry it.)
+  recomputed, left as received. §3(a)(1)(B) is two obligations, not one: indicating
+  *your* change and **retaining whatever indication of earlier changes came with the
+  copy you received**. If you are redistributing someone else's derivative of IEDB, the
+  note of what they did travels with it. A redistribution that carries only the two
+  citations is short of the conditions the grant is made under. (§3(a)(2) lets you meet
+  them "in any reasonable manner based on the medium, means, and context", for instance
+  by linking a page that carries the information — but something has to carry it.)
 
 ### The caveat NIAID declines to resolve, and neither should you
 
@@ -1354,8 +1899,9 @@ BULK_EXPORT_CAVEAT = (
     "IEDB's export page licenses the data CC BY 4.0 and its CoreTrustSeal "
     "statement grants commercial use, so redistribution must carry the "
     "attribution, a link to https://creativecommons.org/licenses/by/4.0/ "
-    "(CC BY 4.0 section 3(a)(1)(C)) and an indication of any changes made "
-    "(section 3(a)(1)(B)). The terms "
+    "(CC BY 4.0 section 3(a)(1)(C)), an indication of any changes you made and "
+    "any previous modifications indicated by whoever you got it from "
+    "(section 3(a)(1)(B) requires both). The terms "
     "page also records that submitters may claim rights in data they "
     "submitted, that NIAID will not assess those claims and cannot give "
     "unrestricted permission, and that redistributors are expected to honour "
@@ -1402,10 +1948,11 @@ exactly, and two named epitope records — structure 1116911
 statements quoted above; last confirmed reachable 2026-12-20.
 
 **Run.** Standard library only, and it provisions its own copy of `iedb_api.py` — the
-same module as above, identical but for the blank lines between the four fragments, so
-running this also leaves you a working one. It takes about five minutes: two of the
-checks pull a full 10,000-row page and several count array columns across 2.9 million
-epitope records.
+same module as above, concatenated from the four fragments, so running this also leaves
+you a working one. It takes about eight minutes and makes 107 requests — 105 through
+the module and two raw probes, counted on the run of 2026-12-20. Most of them are the
+outcome splits: every row count it prints is printed with its split, which is five more
+counts each, and the `mhc_search` splits are counted across 6.5 million rows.
 
 ```bash
 COLD=$(mktemp -d) && cd "$COLD"
@@ -1418,8 +1965,9 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
+API_SCHEME = "https"
 API_HOST = "query-api.iedb.org"
-API = f"https://{API_HOST}"
+API = f"{API_SCHEME}://{API_HOST}"
 
 # The gateway caps one page at 10,000 rows whatever `limit` asks for: a request
 # for 15,000 comes back `Content-Range: 0-9999/581363`. A capped page is a
@@ -1542,7 +2090,10 @@ def iedb_page(table, filters=None, select=None, limit=100, offset=0,
     # and comes back to a *different* IEDB query ends on the right host with the
     # wrong answer, and `[]` from someone else's query is not your empty result.
     _assert_arrived_at(table, url, arrived)
-    if not content_type.startswith("application/json"):
+    # The media type itself, parameters stripped: the live header is
+    # `application/json; charset=utf-8`, and `startswith` would also accept
+    # `application/jsonx`, which is a different type.
+    if content_type.split(";")[0].strip().lower() != "application/json":
         raise IedbError(
             f"{table}: served {content_type!r}, not JSON — an error page is not "
             f"an empty result. First bytes: {body[:120]!r}")
@@ -1570,16 +2121,31 @@ def iedb_page(table, filters=None, select=None, limit=100, offset=0,
             "indistinguishable from the whole set.")
 
     # What the server says it served, from the positions — not from len(rows),
-    # which is what a truncated body would have us believe.
-    served = 0 if first is None else last - first + 1
-    if first is not None and first != offset:
+    # which is what a truncated body would have us believe. The positions are
+    # checked against each other and against the total first: `2-1/2` ends
+    # before it starts and otherwise computes a served count of 0, and `0-1/1`
+    # claims two rows of a one-row result.
+    if first is not None:
+        if last < first:
+            raise IedbError(f"{table}: Content-Range {content_range!r} ends "
+                            "before it starts")
+        if last >= total:
+            raise IedbError(
+                f"{table}: Content-Range {content_range!r} puts the last row at "
+                f"position {last} in a result of {total} rows. The positions and "
+                "the total contradict each other, so neither can be trusted.")
+        if first != offset:
+            raise IedbError(
+                f"{table}: asked for rows from offset {offset} and the server "
+                f"answered {content_range!r}. The window moved, so paging on "
+                "from here would duplicate or skip rows.")
+    elif total > offset:
         raise IedbError(
-            f"{table}: asked for rows from offset {offset} and the server "
-            f"answered {content_range!r}. The window moved, so paging on from "
-            "here would duplicate or skip rows.")
-    if served < 0:
-        raise IedbError(f"{table}: Content-Range {content_range!r} ends before "
-                        "it starts")
+            f"{table}: Content-Range {content_range!r} withholds the positions "
+            f"while declaring {total} matching rows, so none arrived and "
+            f"{total - offset} are outstanding at offset {offset}. That is the "
+            "limit=0 answer, not an empty result.")
+    served = 0 if first is None else last - first + 1
     if len(rows) != served:
         raise IedbError(
             f"{table}: {len(rows)} rows in the body against {served} declared "
@@ -1592,13 +2158,11 @@ def iedb_page(table, filters=None, select=None, limit=100, offset=0,
             f"{table}: served {served} rows for limit={limit} at offset="
             f"{offset} with a declared total of {total} — more than was asked "
             "for, so the bound was not applied.")
-    if served < asked and served == 0:
-        raise IedbError(
-            f"{table}: served no rows while the declared total of {total} "
-            f"leaves {asked} to come at offset {offset}. An empty page beside "
-            "outstanding rows is a failure, not an empty result.")
-    # served < asked with served > 0 is the page cap: a valid short page. The
-    # caller pages on from offset + served.
+    # An empty page beside outstanding rows is a failure, not an empty result,
+    # and it is refused above: served can only be 0 when the positions are
+    # withheld, which the `elif` already rejects whenever rows are outstanding.
+    # A `served < asked` page with rows in it is the page cap — a valid short
+    # answer, and the caller pages on from offset + served.
     return rows, total
 
 
@@ -1606,13 +2170,19 @@ def _assert_arrived_at(table, sent, arrived):
     """Refuse a response that answers a different question from the one asked."""
     want = urllib.parse.urlsplit(sent)
     got = urllib.parse.urlsplit(arrived)
-    if got.netloc != API_HOST:
-        raise IedbError(f"{table}: redirected off the API, arrived at {arrived}")
+    # The scheme as well as the host. A same-host hop from https to http is
+    # still a different channel, and the answer arrives unprotected.
+    if (got.scheme, got.netloc) != (API_SCHEME, API_HOST):
+        raise IedbError(f"{table}: redirected off {API_SCHEME}://{API_HOST}, "
+                        f"arrived at {arrived}")
     if got.path != want.path:
         raise IedbError(
             f"{table}: asked {want.path} and arrived at {got.path} — the "
             "server answered a different table.")
-    if urllib.parse.parse_qs(got.query) != urllib.parse.parse_qs(want.query):
+    # keep_blank_values, or an added `&qualitative_measure=` drops out of both
+    # sides of the comparison and an extra filter arrives unnoticed.
+    if (urllib.parse.parse_qs(got.query, keep_blank_values=True)
+            != urllib.parse.parse_qs(want.query, keep_blank_values=True)):
         raise IedbError(
             f"{table}: the query changed in transit. Sent {want.query!r}, "
             f"arrived at {got.query!r} — these rows answer a different filter.")
@@ -1626,10 +2196,11 @@ class _RefuseOffHostRedirects(urllib.request.HTTPRedirectHandler):
     """
 
     def redirect_request(self, req, fp, code, msg, headers, newurl):
-        if urllib.parse.urlsplit(newurl).netloc != API_HOST:
+        hop = urllib.parse.urlsplit(newurl)
+        if (hop.scheme, hop.netloc) != (API_SCHEME, API_HOST):
             raise IedbError(
-                f"redirect hop left the API: {req.full_url} -> {newurl}. "
-                "Answer unknown, not empty.")
+                f"redirect hop left {API_SCHEME}://{API_HOST}: "
+                f"{req.full_url} -> {newurl}. Answer unknown, not empty.")
         return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 
@@ -1644,6 +2215,16 @@ def iedb_rows(table, filters=None, select=None, order=None, page=1000,
     twice: the number of rows, and the number of *distinct* ordering-key values.
     A non-unique order can hand back one row twice in place of one it dropped,
     and the row count alone cannot see that.
+
+    What those two checks establish: the rows collected are as many as the
+    server declared and no key among them repeats. What they do NOT establish
+    is a snapshot. If the table is rebuilt between pages so that the total
+    stays put — one row added and one removed — paging across the two versions
+    returns distinct keys adding up to the declared total, and this function
+    accepts it. Treat the result as "every row the server showed while this
+    was running", not "the table as it stood at one instant". When the
+    distinction matters, read api_metrics.creation_date before and after and
+    refuse the result if it moved.
     """
     key = ROW_KEY.get(table) if order is None else order.split(".", 1)[0].strip()
     if key is None:
@@ -1701,12 +2282,39 @@ def outcome_counts(rows, field="qualitative_measure"):
 
 
 def describe(counts, what="assays"):
-    """One line that cannot be read as 'these are all epitopes'."""
+    """One line that cannot be read as 'these are all epitopes'.
+
+    The counts are *recorded assay outcomes*, which is the only thing any of
+    these tables holds. "N positive" on a set of mhc_search rows is not N
+    epitopes and not N immune responses; it is N assays whose recorded result
+    was positive, and describe_by names which assays they were.
+    """
     positive = sum(counts[k] for k in POSITIVE)
     total = positive + counts["Negative"]
     grades = ", ".join(f"{k}={counts[k]}" for k in POSITIVE if counts[k]) or "none"
-    return (f"{total} {what}: {positive} positive ({grades}), "
-            f"{counts['Negative']} negative")
+    return (f"{total} {what}: {positive} recorded positive ({grades}), "
+            f"{counts['Negative']} recorded negative")
+
+
+def describe_by(rows, field, what="assays", split_on=None):
+    """One describe() line per distinct value of `field`, for the assay type.
+
+    `mhc_search` mixes MHC binding with ligand elution and presentation, and
+    the outcome column cannot tell them apart: a positive is either "it bound"
+    or "it was recovered from the molecule", which are different claims. The
+    assay type is in `assay_names`, so carrying that field into the output is
+    what makes a positive readable. `split_on="|"` keeps only IEDB's first
+    segment, the measurement type, where the full string is too fine-grained.
+    """
+    groups = {}
+    for row in rows:
+        value = row[field]
+        if split_on and isinstance(value, str):
+            value = value.split(split_on, 1)[0]
+        groups.setdefault(value, []).append(row)
+    return [f"{value}: {describe(outcome_counts(group), what)}"
+            for value, group in sorted(groups.items(),
+                                       key=lambda item: str(item[0]))]
 
 
 ALLELE_NAME_RE = re.compile(
@@ -1755,11 +2363,13 @@ def check_allele(name, table="tcell_search", timeout=90):
            "allele vocabulary before reporting an absence."))
 MODULE
 cat > try_iedb.py <<'PY'
+import json
 import sys
 import urllib.request
 
 from iedb_api import (IedbError, OUTCOMES, PAGE_CAP, POSITIVE, check_allele,
-                      iedb_page, iedb_rows, outcome_counts)
+                      describe, describe_by, iedb_page, iedb_rows,
+                      outcome_counts)
 
 failures = []
 
@@ -1775,7 +2385,42 @@ def total(table, filters=None, key="structure_id"):
     return n
 
 
-# 1. The service's own declared totals, and an independent exact count of each table.
+def split(table, filters=None, key="structure_id"):
+    """(five outcome counts, independently counted row total) for a filter.
+
+    Nothing in this program prints a row count for an assay table without the
+    outcome split beside it, and the two halves are counted separately so the
+    sum is a check rather than a restatement. A filter that matches nothing
+    needs no five further requests: every refinement of an empty set is empty.
+    """
+    rows = total(table, filters, key)
+    if rows == 0:
+        return dict.fromkeys(OUTCOMES, 0), 0
+    counts = {o: total(table, {**(filters or {}), "qualitative_measure": f"eq.{o}"},
+                       key) for o in OUTCOMES}
+    return counts, rows
+
+
+def raw_probe(url, timeout=90):
+    """A probe that records the whole answer, not one header of it.
+
+    The page cap and the limit=0 behaviour are claims about a particular
+    response, so a check on `Content-Range` alone passes on a zero-byte body
+    served as HTML from a different URL. This returns where it arrived, what it
+    was served as, and what was in it.
+    """
+    request = urllib.request.Request(
+        url, headers={"Accept": "application/json", "Prefer": "count=exact"})
+    with urllib.request.urlopen(request, timeout=timeout) as response:
+        return {"url": response.url, "status": response.status,
+                "type": response.headers.get("Content-Type", "").split(";")[0].strip(),
+                "range": response.headers.get("Content-Range"),
+                "body": response.read()}
+
+
+# 1. The service's own declared totals, and an independent exact count of each
+#    table — with the outcome split of every table that records an outcome,
+#    because a bare row count is the summary this page exists to prevent.
 metrics, n_tables = iedb_page(
     "api_metrics", select="search_table_name,record_count,creation_date", limit=50)
 declared = {r["search_table_name"]: r["record_count"] for r in metrics}
@@ -1790,23 +2435,63 @@ key = {"tcell_search": "tcell_id", "bcell_search": "bcell_id",
        "tcr_search": "receptor_group_id", "bcr_search": "receptor_group_id",
        "antigen_search": "parent_source_antigen_id",
        "reference_search": "reference_id"}
-counted_rows = {}
+ASSAY_TABLES = ("tcell_search", "bcell_search", "mhc_search")
+NO_OUTCOME = ("tcr_search", "bcr_search", "antigen_search", "reference_search")
+
+# epitope_search records outcomes as an ARRAY, so its split is a set of
+# membership counts rather than five disjoint ones. Counted before the loop
+# below, which is what lets that table's record count be printed with its
+# split instead of on its own.
+ANY_POSITIVE = "{" + ",".join(POSITIVE) + "}"
+ALL_OUTCOMES = "{" + ",".join(OUTCOMES) + "}"
+with_negative = total("epitope_search", {"qualitative_measures": "cs.{Negative}"})
+with_positive = total("epitope_search", {"qualitative_measures": f"ov.{ANY_POSITIVE}"})
+negative_only = total("epitope_search", {
+    "and": f"(qualitative_measures.cs.{{Negative}},"
+           f"qualitative_measures.not.ov.{ANY_POSITIVE})"})
+no_positive = total("epitope_search",
+                    {"qualitative_measures": f"not.ov.{ANY_POSITIVE}"})
+epitope_split = (f"{with_negative} carry a Negative, {with_positive} carry a "
+                 f"positive, {negative_only} a Negative and no positive")
+
+counted_rows, splits = {}, {}
 for table, record_count in sorted(declared.items()):
-    counted_rows[table] = total(table, key=key[table])
-    check(f"counted {table} equals the figure IEDB declares for it",
-          counted_rows[table] == record_count,
-          f"counted {counted_rows[table]}, declared {record_count}")
+    if table in ASSAY_TABLES:
+        splits[table], counted_rows[table] = split(table, key=key[table])
+        check(f"counted {table} equals the figure IEDB declares for it, and its "
+              "five outcome values sum to the same number",
+              counted_rows[table] == record_count
+              and sum(splits[table].values()) == record_count,
+              describe(splits[table], f"{table} rows") + f"; declared {record_count}")
+    elif table == "epitope_search":
+        counted_rows[table] = total(table, key=key[table])
+        check(f"counted {table} equals the figure IEDB declares for it",
+              counted_rows[table] == record_count,
+              f"counted {counted_rows[table]}, declared {record_count}; of those "
+              + epitope_split)
+    else:
+        counted_rows[table] = total(table, key=key[table])
+        check(f"counted {table} equals the figure IEDB declares for it",
+              counted_rows[table] == record_count,
+              f"counted {counted_rows[table]}, declared {record_count} — not an "
+              "assay table, it carries no outcome column to split")
 measured = counted_rows["tcell_search"]
+per_outcome = splits["tcell_search"]
+check("three of the eight tables carry a scalar assay outcome, epitope_search "
+      "carries an array of them, and the other four carry none",
+      set(splits) == set(ASSAY_TABLES)
+      and set(NO_OUTCOME) | {"epitope_search"} | set(ASSAY_TABLES) == set(declared)
+      and len(set(NO_OUTCOME)) == 4,
+      f"scalar outcome: {sorted(splits)}; array: epitope_search; none: "
+      f"{sorted(NO_OUTCOME)}")
 
-# 2. Outcome vocabulary is closed and complete: the five values sum to the total.
-per_outcome = {o: total("tcell_search", {"qualitative_measure": f"eq.{o}"},
-                        "tcell_id") for o in OUTCOMES}
-check("the five outcomes partition tcell_search exactly",
-      sum(per_outcome.values()) == measured,
-      f"{per_outcome} sums to {sum(per_outcome.values())} against {measured}")
-
-# The claim is about all four outcome-bearing tables, so check all four. The
-# epitope table carries an ARRAY, which can be absent or empty as well as null.
+# 2. Outcome vocabulary is closed and complete, in all four outcome-bearing
+#    tables and in both directions: no nulls, and nothing outside the five.
+for table in ASSAY_TABLES:
+    check(f"the five outcomes partition {table} exactly",
+          sum(splits[table].values()) == counted_rows[table],
+          f"{splits[table]} sums to {sum(splits[table].values())} against "
+          f"{counted_rows[table]}")
 for table, column in (("tcell_search", "qualitative_measure"),
                       ("bcell_search", "qualitative_measure"),
                       ("mhc_search", "qualitative_measure"),
@@ -1815,6 +2500,18 @@ for table, column in (("tcell_search", "qualitative_measure"),
     check(f"no {table} row has a null outcome", nulls == 0, f"{nulls} nulls")
 empty = total("epitope_search", {"qualitative_measures": "eq.{}"}, "structure_id")
 check("no epitope record carries an empty outcome array", empty == 0, f"{empty}")
+# The array column cannot be checked by summing five disjoint counts, so ask
+# the inverse: how many arrays hold a value the five do not cover. A sixth
+# outcome would appear here and nowhere else.
+outside = total("epitope_search",
+                {"qualitative_measures": f"not.cd.{ALL_OUTCOMES}"}, "structure_id")
+control = total("epitope_search",
+                {"qualitative_measures": "not.cd.{Negative}"}, "structure_id")
+check("no epitope outcome array holds a value outside IEDB's five, and that "
+      "filter is doing work rather than always answering zero",
+      outside == 0 and control == with_positive,
+      f"outside the five: {outside}; outside {{Negative}} alone: {control}, "
+      f"against {with_positive} records carrying a positive")
 
 check("Negative is the largest single outcome class in tcell_search",
       per_outcome["Negative"] > max(per_outcome[k] for k in POSITIVE),
@@ -1822,15 +2519,7 @@ check("Negative is the largest single outcome class in tcell_search",
       f"largest positive grade={max(per_outcome[k] for k in POSITIVE)}")
 
 # 3. The epitope-level figure, derived here with the array semantics handled.
-ANY_POSITIVE = "{" + ",".join(POSITIVE) + "}"
 records = counted_rows["epitope_search"]
-with_negative = total("epitope_search", {"qualitative_measures": "cs.{Negative}"})
-with_positive = total("epitope_search", {"qualitative_measures": f"ov.{ANY_POSITIVE}"})
-negative_only = total("epitope_search", {
-    "and": f"(qualitative_measures.cs.{{Negative}},"
-           f"qualitative_measures.not.ov.{ANY_POSITIVE})"})
-no_positive = total("epitope_search",
-                    {"qualitative_measures": f"not.ov.{ANY_POSITIVE}"})
 check("the outcome arrays overlap, so the membership counts cannot be summed",
       with_negative + with_positive > records,
       f"{with_negative} with a negative + {with_positive} with a positive "
@@ -1868,8 +2557,9 @@ check("its assay ids, assay type, host and reference are the measured ones",
                   r["host_organism_name"]) for r in assays)))
 
 for table in ("bcell_search", "mhc_search"):
-    n = total(table, {"structure_id": "eq.1116911"})
-    check(f"{table} genuinely holds nothing for it (empty, not failed)", n == 0, str(n))
+    zero, n = split(table, {"structure_id": "eq.1116911"}, key[table])
+    check(f"{table} genuinely holds nothing for it (empty, not failed)", n == 0,
+          describe(zero, f"{table} rows"))
 
 # 5. SIINFEKL: three structures for one sequence, and the unmodified one has negatives.
 structures = iedb_rows(
@@ -1896,25 +2586,49 @@ check("its aggregated outcomes include Negative",
 negatives = iedb_rows(
     "tcell_search", {"structure_id": "eq.58560", "qualitative_measure": "eq.Negative"},
     select="tcell_id,structure_id,qualitative_measure", order="tcell_id")
+siinfekl, siinfekl_rows = split("tcell_search", {"structure_id": "eq.58560"},
+                                "tcell_id")
 check("every row of the SIINFEKL negative query really is a negative assay "
-      "against structure 58560",
+      "against structure 58560, and they are that many of its whole assay set",
       bool(negatives)
       and {r["structure_id"] for r in negatives} == {58560}
-      and {r["qualitative_measure"] for r in negatives} == {"Negative"},
+      and {r["qualitative_measure"] for r in negatives} == {"Negative"}
+      and len(negatives) == siinfekl["Negative"]
+      and sum(siinfekl.values()) == siinfekl_rows,
       f"{len(negatives)} rows, structures "
-      f"{sorted({r['structure_id'] for r in negatives})}, outcomes "
-      f"{sorted({r['qualitative_measure'] for r in negatives})}")
+      f"{sorted({r['structure_id'] for r in negatives})}, within "
+      + describe(siinfekl, "T cell assays for structure 58560"))
+
+# The other two tables for the same structure, with the assay type: a positive
+# in mhc_search is binding or presentation, and the outcome cannot say which.
+for table, row_key in (("bcell_search", "bcell_id"), ("mhc_search", "elution_id")):
+    other = iedb_rows(table, {"structure_id": "eq.58560"},
+                      select=f"{row_key},qualitative_measure,assay_names",
+                      order=row_key)
+    kinds = describe_by(other, "assay_names", "rows", split_on="|")
+    check(f"{table} holds rows for structure 58560 that are outside the T cell "
+          "count, and every one of them carries an outcome and an assay type",
+          bool(other) and sum(outcome_counts(other).values()) == len(other)
+          and all(r["assay_names"] for r in other),
+          describe(outcome_counts(other), f"{table} rows") + f"; {len(kinds)} "
+          f"assay types: {kinds}")
 
 # 6. HLA punctuation: the wrong spelling returns a real, successful, useless zero.
 right_rows, right = iedb_page("mhc_search", {"mhc_allele_name": "eq.HLA-A*02:01"},
                               select="structure_id,mhc_allele_name", limit=5)
+allele_split, allele_rows = split("mhc_search",
+                                  {"mhc_allele_name": "eq.HLA-A*02:01"},
+                                  "elution_id")
 check("HLA-A*02:01 matches mhc_search rows that carry exactly that allele name",
-      right > 0 and bool(right_rows)
+      right > 0 and bool(right_rows) and allele_rows == right
+      and sum(allele_split.values()) == right
       and {r["mhc_allele_name"] for r in right_rows} == {"HLA-A*02:01"},
-      f"{right} rows, names {sorted({r['mhc_allele_name'] for r in right_rows})}")
+      describe(allele_split, "mhc_search rows under HLA-A*02:01")
+      + f"; names {sorted({r['mhc_allele_name'] for r in right_rows})}")
 for wrong in ("HLA-A*0201", "HLA-A02:01", "hla-a*02:01", "HLA-A*02:01:01"):
-    n = total("mhc_search", {"mhc_allele_name": f"eq.{wrong}"})
-    check(f"{wrong} returns a successful zero, not an error", n == 0, str(n))
+    zero, n = split("mhc_search", {"mhc_allele_name": f"eq.{wrong}"}, "elution_id")
+    check(f"{wrong} returns a successful zero, not an error", n == 0,
+          describe(zero, "rows"))
 
 check("check_allele accepts the correctly punctuated allele",
       check_allele("HLA-A*02:01") == total(
@@ -1930,52 +2644,154 @@ for wrong in ("HLA-A*0201", "HLA-A02:01", "hla-a*02:01", "HLA-A*02:01:01"):
         check(f"check_allele refuses {wrong} and names the two-field spelling",
               False, "returned a count instead of raising")
 
-# 7. How much of tcell_search carries no allele-level restriction at all.
-unresolved = total("tcell_search", {
+# 7. How much of tcell_search carries no allele-level restriction at all, and
+#    what those assays recorded — a restriction count is still an assay count.
+categories = {
+    "null": {"mhc_allele_name": "is.null"},
+    "human": {"mhc_allele_name": "eq.human"},
+    "class only": {"mhc_allele_name": "like.*class*"},
+}
+parts, part_splits = {}, {}
+for name, filters in categories.items():
+    part_splits[name], parts[name] = split("tcell_search", filters, "tcell_id")
+    check(f"the {name} restriction category's five outcomes sum to its row count",
+          sum(part_splits[name].values()) == parts[name],
+          describe(part_splits[name], f"{name} assays"))
+union_split, unresolved = split("tcell_search", {
     "or": "(mhc_allele_name.is.null,mhc_allele_name.eq.human,"
           "mhc_allele_name.like.*class*)"}, "tcell_id")
-parts = {
-    "null": total("tcell_search", {"mhc_allele_name": "is.null"}, "tcell_id"),
-    "human": total("tcell_search", {"mhc_allele_name": "eq.human"}, "tcell_id"),
-    "class only": total("tcell_search",
-                        {"mhc_allele_name": "like.*class*"}, "tcell_id")}
 check("the three unresolved-restriction categories are disjoint and are the "
       "majority of tcell_search",
-      sum(parts.values()) == unresolved and unresolved > measured / 2,
-      f"{parts} sums to {sum(parts.values())}, union {unresolved}, "
-      f"{unresolved / measured:.1%} of {measured}")
+      sum(parts.values()) == unresolved and unresolved > measured / 2
+      and sum(union_split.values()) == unresolved
+      and all(sum(part_splits[n][o] for n in categories) == union_split[o]
+              for o in OUTCOMES),
+      describe(union_split, "assays with no allele-level restriction")
+      + f", {unresolved / measured:.1%} of {measured}; the three categories sum "
+      f"to {sum(parts.values())} and agree with the union outcome by outcome")
+
+# The same rows, not merely the same number of them: `mhc_allele_name=eq.human`
+# and the two HLA class restrictions select one set, and equal cardinalities
+# would not show that. Both symmetric differences have to be empty, and the
+# null side is counted explicitly because `neq.human` skips nulls in SQL.
+both = total("tcell_search", {"and": '(mhc_allele_name.eq.human,or(mhc_restriction'
+             '.eq."HLA class I",mhc_restriction.eq."HLA class II"))'}, "tcell_id")
+human_not_class = total("tcell_search", {
+    "and": '(mhc_allele_name.eq.human,mhc_restriction.not.in.'
+           '("HLA class I","HLA class II"))'}, "tcell_id")
+class_not_human = total("tcell_search", {
+    "and": '(mhc_allele_name.neq.human,mhc_restriction.in.'
+           '("HLA class I","HLA class II"))'}, "tcell_id")
+class_null_allele = total("tcell_search", {
+    "and": '(mhc_allele_name.is.null,mhc_restriction.in.'
+           '("HLA class I","HLA class II"))'}, "tcell_id")
+check("mhc_allele_name=human and the two HLA class restrictions are the same "
+      "rows, by symmetric difference and not by equal counts",
+      both == parts["human"] and human_not_class == 0
+      and class_not_human == 0 and class_null_allele == 0,
+      f"intersection {both} against {parts['human']} human rows; human without "
+      f"the class labels {human_not_class}, class labels without human "
+      f"{class_not_human} (plus {class_null_allele} with a null allele name)")
 
 # 8. The raw API really does answer limit=0 with [] beside a nonzero total, which is
-#    what the client-side limit guard exists to stop. Asserted, not assumed.
-raw = urllib.request.Request(
-    "https://query-api.iedb.org/tcell_search?select=tcell_id&limit=0",
-    headers={"Accept": "application/json", "Prefer": "count=exact"})
-with urllib.request.urlopen(raw, timeout=90) as response:
-    raw_body = response.read()
-    raw_range = response.headers.get("Content-Range")
+#    what the client-side limit guard exists to stop. Asserted, not assumed —
+#    and asserted on the response's own identity, because a zero-byte body
+#    served as HTML from somewhere else also carries no rows.
+ZERO_URL = "https://query-api.iedb.org/tcell_search?select=tcell_id&limit=0"
+zero_probe = raw_probe(ZERO_URL)
 check("limit=0 really returns an empty body beside a nonzero declared total",
-      raw_body.strip() == b"[]" and raw_range == f"*/{measured}",
-      f"body {raw_body[:20]!r}, Content-Range {raw_range!r}")
+      zero_probe["url"] == ZERO_URL and zero_probe["status"] == 206
+      and zero_probe["type"] == "application/json"
+      and zero_probe["body"].strip() == b"[]"
+      and zero_probe["range"] == f"*/{measured}",
+      f"arrived {zero_probe['url']} as {zero_probe['status']} "
+      f"{zero_probe['type']!r}, Content-Range {zero_probe['range']!r}, body "
+      f"{zero_probe['body'][:20]!r}")
 
 # 9. The page cap is real, and a capped page is a short page, not a truncated one.
-raw = urllib.request.Request(
-    f"https://query-api.iedb.org/tcell_search?select=structure_id&limit={PAGE_CAP + 5000}",
-    headers={"Accept": "application/json", "Prefer": "count=exact"})
-with urllib.request.urlopen(raw, timeout=180) as response:
-    capped_range = response.headers.get("Content-Range")
-check(f"a limit above {PAGE_CAP} is capped by the server, which says so in the range",
-      capped_range == f"0-{PAGE_CAP - 1}/{measured}",
-      f"asked for {PAGE_CAP + 5000}, Content-Range {capped_range!r}")
-page, page_total = iedb_page("tcell_search", select="structure_id", limit=PAGE_CAP)
+#    The body is counted, not just the header: a cap check that reads
+#    Content-Range alone passes on an empty body with the expected range.
+CAP_URL = (f"https://query-api.iedb.org/tcell_search?select=tcell_id"
+           f"&limit={PAGE_CAP + 5000}")
+cap_probe = raw_probe(CAP_URL, timeout=180)
+capped = json.loads(cap_probe["body"]) if cap_probe["type"] == "application/json" else []
+check(f"a limit above {PAGE_CAP} is capped by the server, which says so in the "
+      f"range and delivers exactly {PAGE_CAP} rows",
+      cap_probe["url"] == CAP_URL and cap_probe["status"] == 206
+      and cap_probe["type"] == "application/json"
+      and cap_probe["range"] == f"0-{PAGE_CAP - 1}/{measured}"
+      and len(capped) == PAGE_CAP,
+      f"asked for {PAGE_CAP + 5000}, arrived {cap_probe['url']} as "
+      f"{cap_probe['status']} {cap_probe['type']!r}, Content-Range "
+      f"{cap_probe['range']!r}, {len(cap_probe['body'])} bytes holding "
+      f"{len(capped)} rows")
+page, page_total = iedb_page("tcell_search", select="tcell_id", limit=PAGE_CAP,
+                             order="tcell_id")
 check("a full-cap page comes back whole and declares the total behind it",
-      len(page) == PAGE_CAP and page_total == measured,
-      f"{len(page)} rows of {page_total}")
+      len(page) == PAGE_CAP and page_total == measured
+      and len({r["tcell_id"] for r in page}) == PAGE_CAP,
+      f"{len(page)} rows of {page_total}, "
+      f"{len({r['tcell_id'] for r in page})} distinct ids")
 after, _n = iedb_page("tcell_search", select="tcell_id", limit=5,
                       offset=PAGE_CAP, order="tcell_id")
-check("paging on from the cap returns the next rows rather than refusing",
-      len(after) == 5, str(len(after)))
+first_ids = {r["tcell_id"] for r in page}
+after_ids = {r["tcell_id"] for r in after}
+check("paging on from the cap returns the NEXT rows, not the same ones again",
+      len(after) == 5 and len(after_ids) == 5 and not (after_ids & first_ids)
+      and min(after_ids) > max(first_ids),
+      f"{len(after)} rows {sorted(after_ids)} against a first page ending at "
+      f"{max(first_ids)}")
 
-# 10. Guards refuse what would otherwise read as 'no epitopes found'.
+# 10. The cross-context trap, demonstrated rather than asserted: structure 394
+#     lists HLA-A*02:01 and a positive outcome in its epitope row, and its only
+#     HLA-A*02:01 assay is Negative.
+aggregate, n_394 = iedb_page("epitope_search", {"structure_id": "eq.394"},
+                             select="structure_id,linear_sequence,"
+                                    "mhc_allele_names,qualitative_measures",
+                             limit=1)
+check("structure 394 is AAQRRGRIGRNPSQV and its epitope row lists HLA-A*02:01 "
+      "beside positive outcomes",
+      (n_394, len(aggregate)) == (1, 1)
+      and aggregate[0]["linear_sequence"] == "AAQRRGRIGRNPSQV"
+      and sorted(aggregate[0]["mhc_allele_names"]) == [
+          "HLA-A*02:01", "HLA-A24", "HLA-B*07:02", "HLA-DRA*01:01/DRB1*15:01",
+          "HLA-DRB1*03:01", "HLA-DRB1*04:01", "HLA-DRB1*15:01"]
+      and sorted(aggregate[0]["qualitative_measures"]) == [
+          "Negative", "Positive", "Positive-High"],
+      str(aggregate))
+assays_394 = iedb_rows("tcell_search", {"structure_id": "eq.394"},
+                       select="tcell_id,qualitative_measure,mhc_allele_name,"
+                              "mhc_class", order="tcell_id")
+pairs_394 = sorted((r["mhc_allele_name"], r["qualitative_measure"])
+                   for r in assays_394)
+check("its eight T cell assays are the measured ones, allele by outcome",
+      pairs_394 == sorted([
+          ("HLA-A*02:01", "Negative"), ("HLA-A24", "Negative"),
+          ("HLA-B*07:02", "Negative"), ("HLA-DRA*01:01/DRB1*15:01", "Positive"),
+          ("HLA-DRB1*03:01", "Negative"), ("HLA-DRB1*04:01", "Negative"),
+          ("HLA-DRB1*15:01", "Positive"), ("HLA-DRB1*15:01", "Positive-High")]),
+      describe(outcome_counts(assays_394), "T cell assays") + f"; {pairs_394}")
+under_394 = [r for r in assays_394 if r["mhc_allele_name"] == "HLA-A*02:01"]
+positive_394 = [r for r in assays_394 if r["qualitative_measure"] in POSITIVE]
+check("the only HLA-A*02:01 assay against it is Negative, and all three "
+      "positives are class II — the aggregate's two arrays pair neither way",
+      len(under_394) == 1
+      and outcome_counts(under_394)["Negative"] == 1
+      and len(positive_394) == 3
+      and {r["mhc_class"] for r in positive_394} == {"II"}
+      and {r["mhc_class"] for r in under_394} == {"I"},
+      f"under HLA-A*02:01: "
+      + str([(r["tcell_id"], r["mhc_class"], r["qualitative_measure"])
+             for r in under_394])
+      + "; positives: "
+      + str(sorted((r["mhc_allele_name"], r["mhc_class"])
+                   for r in positive_394)))
+mhc_394, n_mhc_394 = split("mhc_search", {"structure_id": "eq.394"}, "elution_id")
+check("and it has no mhc_search row at all, so no binding or presentation "
+      "evidence is standing behind those positives either",
+      n_mhc_394 == 0, describe(mhc_394, "mhc_search rows"))
+
+# 11. Guards refuse what would otherwise read as 'no epitopes found'.
 for label, kwargs in (
         ("limit=0 is refused before it can return [] beside a nonzero total",
          {"limit": 0}),
@@ -2059,18 +2875,25 @@ PY
 python3 try_iedb.py
 ```
 
-**Expect.** Every line `PASS` and exit status 0.
+**Expect.** All 66 lines `PASS` and exit status 0.
 
 *Invariants* — a failure means this page is wrong, not that IEDB moved:
 
+- **No row count is printed without its outcome split.** Every assay-table figure in
+  the output arrives as five counts and their sum, and the sum is checked against an
+  independently counted row total; the four tables with no outcome column say so in
+  place of a split. A bare row count anywhere in this output is a defect in the block.
 - `api_metrics` has exactly eight rows naming the eight search tables, and an
   independent `Prefer: count=exact` on each equals the `record_count` it declares.
-- The five outcome values partition `tcell_search` exactly, and **no row in any of the
-  four outcome-bearing tables has a null outcome** — including `epitope_search`, whose
-  column is an array, which is also never empty. That is what makes "no positive assay"
-  the same set as "a negative assay and no positive one"; the block derives the
-  829,427 figure from the array filters rather than quoting it, and checks both halves
-  of that equality.
+- The five outcome values partition `tcell_search`, `bcell_search` and `mhc_search`
+  exactly; **no row in any of the four outcome-bearing tables has a null outcome** —
+  including `epitope_search`, whose column is an array, which is also never empty; and
+  no epitope outcome array holds a value outside the five, asked as
+  `not.cd.{the five}` and checked against the same filter over `{Negative}` alone so
+  that it is a live test rather than a constant zero. Those four facts together are
+  what make "no positive assay" the same set as "a negative assay and no positive one";
+  the block derives the 829,427 figure from the array filters rather than quoting it,
+  and checks both halves of that equality.
 - The outcome arrays overlap: 1,014,377 records carry a negative and 2,105,927 carry a
   positive against 2,935,354 records, so 184,950 are in both counts and the membership
   counts cannot be added up.
@@ -2085,15 +2908,28 @@ python3 try_iedb.py
   returns rows that are all `Negative` and all against 58560 — the outcome and the
   structure are asserted on the rows themselves, not inferred from a count above zero.
 - `HLA-A*02:01` matches rows **that carry exactly that allele name**, which is what a
-  count alone cannot tell you. Mis-punctuated allele strings return `HTTP 200` with
-  zero rows rather than an error, which is why a zero is not an answer on its own, and
-  `check_allele` refuses each of the four while naming `HLA-A*02:01` as what IEDB holds
-  at two-field resolution.
-- Null, `human` and class-only restrictions are disjoint, sum to their union, and are
-  the majority of `tcell_search`.
+  count alone cannot tell you — 258,439 `mhc_search` rows, 247,632 of them positive and
+  10,807 negative. Mis-punctuated allele strings return `HTTP 200` with zero rows rather
+  than an error, which is why a zero is not an answer on its own, and `check_allele`
+  refuses each of the four while naming `HLA-A*02:01` as what IEDB holds at two-field
+  resolution.
+- Null, `human` and class-only restrictions are disjoint, sum to their union outcome by
+  outcome as well as in total, and are the majority of `tcell_search`. `eq.human` and
+  the two `mhc_restriction` class labels select **the same rows**, which is checked as a
+  symmetric difference in both directions — the null-allele side counted separately,
+  because `neq.human` does not match nulls — and not as two equal counts.
 - The 10,000-row page cap is real and is read as a cap: `limit=15000` returns
-  `Content-Range: 0-9999/581363`, a full-cap page comes back whole beside the much
-  larger total, and paging on from `offset=10000` returns the next rows.
+  `Content-Range: 0-9999/581363` **and a body holding exactly 10,000 rows**, from the
+  URL that was asked for and served as JSON — the probe checks the arrival and the
+  delivery, because a zero-byte HTML body can carry the right range. A full-cap page
+  comes back whole beside the much larger total with 10,000 distinct ids, and paging on
+  from `offset=10000` returns ids **disjoint from** that page rather than the same rows
+  again.
+- Structure 394 carries `HLA-A*02:01` and two positive values in its `epitope_search`
+  arrays while its only `HLA-A*02:01` assay is `Negative`; the block asserts the eight
+  (allele, outcome) pairs, that the one `HLA-A*02:01` assay is negative and class I,
+  that all three positives are class II, and that `mhc_search` holds nothing for it at
+  all. A positive under the queried allele, or a class I positive, fails it.
 - Every guard raises rather than returning an empty list: a non-positive or
   non-integer `limit`, a `limit` above the page cap, `offset` without `order`, a 404
   table, a malformed filter, a filter above `iedb_rows`'s cap, a `select` that omits
@@ -2103,46 +2939,93 @@ python3 try_iedb.py
   `mhc_search` report zero rows for structure 1116911 without raising, which is what
   keeps the guards from being over-eager.
 
-Three guards this block cannot reach, because they need a server that misbehaves:
+The guards this block cannot reach need a server that misbehaves, a transfer that
+breaks, or an archive that lies. They were tested against in-process fakes instead,
+each case built with the thing **present and wrong** rather than missing:
 
 - `iedb_rows` raises when the declared total changes between pages, and nothing here
   can make IEDB rebuild its search tables mid-query.
 - `iedb_page` raises when the returned `Content-Range` positions do not start at the
   offset asked for — the guard that stops a server answering `0-0/2` for both page
-  requests and handing back the same row twice as a complete set.
+  requests and handing back the same row twice as a complete set. It also refuses
+  `2-1/2`, which ends before it starts and otherwise computes a served count of zero,
+  and `*/581363` beside an empty body, which is the `limit=0` answer.
 - `iedb_page` raises when the body carries fewer rows than the positions declare, and
   accepts a short page the positions *do* account for. That distinction is what makes a
   10,000-row cap a valid answer and a cut-off stream a failure.
+- The arrival check refuses a **same-host hop from `https` to `http`** and a query that
+  arrives with an added blank filter, neither of which changes the host. An
+  `IncompleteRead` part-way through a body becomes `IedbError`, and
+  `application/jsonx` is not JSON.
+- `fetch_export` refuses a `Content-Disposition` naming `not_tcell_full.zip.backup`, an
+  arrival at another `file_name` on the same host, a CRC-valid archive holding only
+  `readme.txt`, a `.gz` 200 kB long whose last eight bytes — its CRC and length
+  trailer — are missing, a body shorter than its own `Content-Length`, and an
+  `IncompleteRead` mid-download. On every refusal an existing archive is left
+  byte-identical and only the scratch file is removed, and the scratch name is unique
+  per call, so a second writer taking the predictable `<name>.part` path cannot get its
+  bytes promoted.
+- The CSV checker refuses `*/7` beside a header-only file, `0-1/1`, 1,001 rows for
+  `limit=1000`, `text/csvx`, a body that ends inside a quoted field, a row short of its
+  columns, a size that disagrees with `Content-Length`, and a `302` in the chain; it
+  accepts a `103` ahead of the `200` and a genuine zero. A refusal leaves the
+  destination file as it was.
 
-All three were verified against an in-process fake transport, each guard removed in
-turn and the case re-run. With the guard in, each case raises. With it out: the first
-returns two rows for a result whose declared total moved to three, and calls that
-complete; the second hands back the row at position 0 as though it were the row asked
-for at offset 1, which is how one assay comes to stand in for two; the third reports
-5,000 rows of a promised 10,000 as the whole page. The cap case was also confirmed
-live — a request for 15,000 rows came back as 10,000 with `0-9999/581363`, was
-accepted, and was paged on from. If you change those functions, re-check them the same
+Each guard was then **removed and the case re-run**, because a mutation that misses
+looks exactly like a guard that does not fire. With the guard in, each case refuses;
+with it out, each case is accepted — a total that moved to three reads as complete, the
+row at position 0 stands in for the row asked for at offset 1, 5,000 rows of a promised
+10,000 read as a whole page, an `http` arrival and an added blank filter pass, a
+truncated quoted field parses to a row indistinguishable from a complete one, and the
+header-only CSV prints `0 data rows of 7 matching: 0 positive, 0 negative`. Two of the
+added range checks are the exception and are reported as such: with `last >= total` or
+the withheld-positions branch removed, `iedb_page` still refuses those shapes through
+the `served > asked` and empty-page checks, so in the JSON helper they are a clearer
+diagnosis rather than an extra refusal — in the CSV checker, which has no such
+fallback, both are load-bearing. The cap case was also confirmed live: a request for
+15,000 rows came back as 10,000 with `0-9999/581363` and 10,000 rows in the body, was
+accepted, and was paged on from. If you change these functions, re-check them the same
 way.
+
+**Coverage, counted rather than sampled.** The programs on this page hold 144 assertion
+and refusal sites between them — 72 `raise`, 21 `fail()` and 51 `check()`, counted from
+their syntax trees rather than from a list anyone kept by hand. **143 were exercised**,
+by the live run above and by the fixtures described here. The one that was not is
+`iedb_rows`'s post-loop `collected != total`: a page carrying more rows than were asked
+for is refused inside `iedb_page` first, which was shown rather than assumed, so that
+line cannot fire while the inner guard stands. It is kept as a loop post-condition and
+not counted as protection.
 
 *Observed values, 2026-12-20, search tables built 2026-12-14* — a mismatch here is
 drift to investigate:
 
-- `tcell_search` 581,363 rows, of which 365,288 (62.8%) `Negative`;
-  `bcell_search` 1,701,188 / 1,243,887 (73.1%); `mhc_search` 6,466,509 / 603,968 (9.3%);
-  `epitope_search` 2,935,354 rows, 829,427 of them with a negative assay and no positive
-  assay. The other four tables: `tcr_search` 202,630, `antigen_search` 107,767,
-  `reference_search` 27,273, `bcr_search` 5,940.
-- `SIINFEKL` (58560): 497 T cell assays, 15 of them `Negative`; plus 24 `bcell_search`
-  and 112 `mhc_search` rows that are not in that count.
-- `HLA-A*02:01`: 258,439 `mhc_search` rows, 39,957 `tcell_search` rows.
-- SARS-CoV-2 × `HLA-A*02:01` in `tcell_search`: 4,929 assays, 2,024 `Negative`.
+- `tcell_search` 581,363 rows — 216,075 positive, 365,288 (62.8%) `Negative`;
+  `bcell_search` 1,701,188 — 457,301 / 1,243,887 (73.1%); `mhc_search` 6,466,509 —
+  5,862,541 / 603,968 (9.3%); `epitope_search` 2,935,354 records, 829,427 of them with a
+  negative assay and no positive assay. The other four tables carry no assay outcome:
+  `tcr_search` 202,630, `antigen_search` 107,767, `reference_search` 27,273,
+  `bcr_search` 5,940.
+- `SIINFEKL` (58560): 497 T cell assays, 482 positive and 15 `Negative`; plus 24
+  `bcell_search` rows, all `Positive`, and 112 `mhc_search` rows, 97 positive and 15
+  `Negative`, none of them in that count.
+- `HLA-A*02:01`: 258,439 `mhc_search` rows — 247,632 positive, 10,807 `Negative`;
+  39,957 `tcell_search` rows.
+- SARS-CoV-2 × `HLA-A*02:01` in `tcell_search`: 4,929 assays, 2,905 positive and 2,024
+  `Negative`.
 - No allele-level restriction in `tcell_search`: 138,207 null + 161,219 `human` +
-  46,654 class-only = 346,080, which is 59.5%.
-- A raw `limit=0` answers `[]` beside `Content-Range: */581363`. The block asserts this
-  against the live service rather than taking it on trust, because it is the behaviour
-  the client-side limit guard exists to stop. If IEDB starts rejecting `limit=0` this
-  check fails and the guard becomes belt-and-braces rather than load-bearing — drift,
-  not a defect.
-- `limit=15000` answers `0-9999/581363`. If IEDB raises or lowers that cap, the two
-  cap checks fail; the paging code keeps working either way, because it reads the
-  positions the server returns rather than assuming the number.
+  46,654 class-only = 346,080, which is 59.5%, and 260,295 of those 346,080 are
+  `Negative`.
+- Structure 394: 8 T cell assays, 3 positive and 5 `Negative`, 0 `mhc_search` rows.
+- A raw `limit=0` answers `206` with `[]` and `Content-Range: */581363`. The block
+  asserts this against the live service rather than taking it on trust, because it is
+  the behaviour the client-side limit guard exists to stop. If IEDB starts rejecting
+  `limit=0` this check fails and the guard becomes belt-and-braces rather than
+  load-bearing — drift, not a defect.
+- `limit=15000` answers `0-9999/581363` with 224,727 bytes holding 10,000 rows. If IEDB
+  raises or lowers that cap, the two cap checks fail; the paging code keeps working
+  either way, because it reads the positions the server returns rather than assuming the
+  number.
+- A CSV pull that genuinely matches nothing answers `200`, `text/csv; charset=utf-8`,
+  `Content-Range: */0` and `Content-Length: 1` — a body of one newline and no header
+  row at all. If IEDB starts emitting a header for zero rows, the checker accepts that
+  too; both shapes are a pass.
