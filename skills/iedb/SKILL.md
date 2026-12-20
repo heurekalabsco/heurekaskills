@@ -841,7 +841,7 @@ and the positive outcome, and an answer that reads the two arrays together has i
 a result:
 
 ```python
-from iedb_api import OUTCOMES, POSITIVE, describe, iedb_page, iedb_rows, outcome_counts
+from iedb_api import POSITIVE, describe, iedb_page, iedb_rows, outcome_counts
 
 ALLELE = "HLA-A*02:01"
 STRUCTURE = 394                      # AAQRRGRIGRNPSQV, West Nile virus
@@ -869,10 +869,13 @@ for table, row_key in (("tcell_search", "tcell_id"), ("mhc_search", "elution_id"
 Structure 394, `AAQRRGRIGRNPSQV` from West Nile virus, is that case. Its
 `epitope_search` row lists `HLA-A*02:01` among seven alleles and `Positive` and
 `Positive-High` among its outcomes. Its one `tcell_search` assay under `HLA-A*02:01` is
-**Negative**, and it has no `mhc_search` row under that allele at all — the positives
-belong to the other six restrictions, across its eight T cell assays. 91,628
-`epitope_search` records list `HLA-A*02:01` beside a positive outcome; how many of them
-were ever positive *under* that allele is a question only the assay tables can answer.
+**Negative**, and it has no `mhc_search` row under that allele at all. Reading the whole
+assay list makes it plainer: of its eight T cell assays, the three positives are all
+under `HLA-DRB1*15:01` (one of them as the paired `HLA-DRA*01:01/DRB1*15:01`), and the
+other five — `HLA-A*02:01`, `HLA-A24`, `HLA-B*07:02`, `HLA-DRB1*03:01` and
+`HLA-DRB1*04:01` — are all negative. 91,628 `epitope_search` records list `HLA-A*02:01`
+beside a positive outcome; how many of them were ever positive *under* that allele is a
+question only the assay tables can answer.
 
 So if the allele is part of your question, count assay rows under the allele filter.
 Use `epitope_search` for questions about the structure itself, and say which one you
