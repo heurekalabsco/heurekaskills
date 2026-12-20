@@ -27,8 +27,9 @@ been recorded in. Dfam also publishes **precomputed repeat annotation** for refe
 which is the part most pipelines actually need. Repeats are not a small correction: the merged
 footprint of Dfam's curated, non-redundant family hits over one megabase of human chromosome 1
 is **36.3%** of the window by alignment coordinates and 37.7% by the wider alignment envelope,
-both measured below with each hit clipped to the window, and unmasked TEs produce spurious
-alignments, false copy-number calls and regulatory hits that are really Alu.
+both computed below with each hit clipped to the window and recomputed by the `Try it` block on
+every run, and unmasked TEs produce spurious alignments, false copy-number calls and regulatory
+hits that are really Alu.
 
 Release **4.0**, dated May 2026 by the API's own `/version` endpoint. Everything is **CC0**, with
 no key and no account.
@@ -180,7 +181,7 @@ Curation is read from the accession prefix: DF is curated, DR is uncurated
 (families/README.txt: "DF [curated], and DR [uncurated]"). Every record and every
 annotation row this module returns carries that label.
 """
-import gzip, hashlib, http.client, io, json, math, os, re, tempfile, time
+import gzip, hashlib, http.client, io, json, math, os, re, tempfile, time, zlib
 import urllib.error, urllib.parse, urllib.request
 
 API_HOST = "dfam.org"            # serves /api
@@ -194,7 +195,8 @@ RETRY = (429, 500, 502, 503, 504)
 # MAX_BYTES bounds what this module holds IN MEMORY - API replies, directory listings,
 # checksum sidecars. It is not a limit on a file: download() streams to disk and caps
 # nothing, because the smallest HMM shard measured 3,091,266,848 bytes on 2026-12-20.
-# The largest in-memory reply measured was the 31,850-byte FamDB listing.
+# The largest reply read into memory here measured 31,850 bytes - the FamDB listing,
+# read 2026-12-20. Nothing on this page re-checks that figure on every run.
 MAX_BYTES = 64 * 1024 * 1024
 MAX_RANGE = 1_000_000            # /annotations: 1_000_001 answers 400 "Requested range is too long."
 PAGE = 500                       # /families rows per request when paging
@@ -256,12 +258,32 @@ def _open_stream(url, accept, extra=None):
                 getattr(e, "url", url) or url, io.BytesIO(body))
 
 
-def _short_read(headers, got):
-    """Bytes still owed against the reply's own Content-Length, or 0."""
+def _declared_length(url, headers):
+    """The reply's own Content-Length as an int, or None when it declared none.
+
+    A header that is present but is not a plain byte count is refused rather than
+    waived. `+400` fails str.isdigit() while http.client reads it as 400, so a waiver
+    on non-digit values skips the length comparison on exactly the reply that
+    misdeclared its length - the short-read case this check exists for. One function
+    serves both doors: the in-memory read below and the streamed read in _stream.
+    """
     n = headers.get("Content-Length")
-    if n is None or not n.isdigit() or got > MAX_BYTES:
+    if n is None:
+        return None
+    try:
+        declared = int(str(n).strip())
+    except (TypeError, ValueError):
+        declared = -1
+    _need(declared >= 0, url, f"Content-Length is not a byte count: {n!r}")
+    return declared
+
+
+def _short_read(url, headers, got):
+    """Bytes still owed against the reply's own Content-Length, or 0."""
+    declared = _declared_length(url, headers)
+    if declared is None or got > MAX_BYTES:
         return 0
-    return int(n) - got
+    return declared - got
 
 
 def _fetch(url, accept, extra=None):
@@ -274,10 +296,13 @@ def _fetch(url, accept, extra=None):
     """
     status, headers, final, reader = _open_stream(url, accept, extra)
     try:
+        # read at most MAX_BYTES + 1: the cap has to bound what is HELD, not only what is
+        # accepted. An unbounded read() would hand the same refusal back to the caller
+        # after pulling the whole oversized body into memory first.
         body = reader.read(MAX_BYTES + 1)
     finally:
         reader.close()
-    owed = _short_read(headers, len(body))
+    owed = _short_read(url, headers, len(body))
     if owed:
         raise http.client.IncompleteRead(body, owed)          # retried by _get
     return status, headers.get("Content-Type", "") or "", body, final
@@ -345,9 +370,9 @@ def _stream(url, accept, out, chunk=1 << 20, tries=None):
                 out.write(buf)
                 h.update(buf)
                 n += len(buf)
-            owed = headers.get("Content-Length")
-            _need(owed is None or not owed.isdigit() or n == int(owed), url,
-                  f"{n} bytes arrived against a declared Content-Length of {owed}")
+            declared = _declared_length(url, headers)
+            _need(declared is None or n == declared, url,
+                  f"{n} bytes arrived against a declared Content-Length of {declared}")
             return n, h.hexdigest()
         except (urllib.error.URLError, http.client.HTTPException, OSError) as e:
             if i + 1 < tries:
@@ -359,29 +384,39 @@ def _stream(url, accept, out, chunk=1 << 20, tries=None):
                 reader.close()
 
 
-def _json(url, status, body):
+def _json(url, status, body, code_required=False):
     """Parse an API body, refusing an error delivered inside it. /annotations and /taxa
     both carry their own `code` field; a 200 whose body says `code: 503` is a failure
-    wearing a success, not a clean empty window."""
+    wearing a success, not a clean empty window.
+
+    `code_required` is for the endpoints measured to send that field on every reply. A
+    check that only runs when the field is present is skipped by a reply that drops it,
+    which is the same reply with the evidence removed - `{"taxa": [], "message": "backend
+    unavailable"}` under HTTP 200 would read as a taxon Dfam does not hold. /families
+    carries no `code` at all, so its callers leave this False and the field is checked
+    only if it turns up.
+    """
     try:
         data = json.loads(body.decode("utf-8"), object_pairs_hook=_no_dups)
     except (UnicodeDecodeError, ValueError) as e:
         raise DfamError(f"{url}: HTTP {status}, malformed JSON") from e
-    if isinstance(data, dict) and "code" in data:
-        _need(data["code"] == status, url,
-              f"HTTP {status} with code {data['code']!r} in the body - an error delivered "
-              f"inside a reply is not an answer")
+    if isinstance(data, dict) and (code_required or "code" in data):
+        got = data.get("code")
+        _need(got == status, url,
+              f"HTTP {status} with code {got!r} in the body - an error delivered inside a "
+              f"reply is not an answer, and a reply of this kind that carries no code of "
+              f"its own is not one either")
     return data
 
 
-def _api_json(path):
+def _api_json(path, code_required=False):
     """GET an API path. Returns (status, parsed, url). 404 is returned, not raised: the
     not-found reply is JSON and the caller decides what it means."""
     url = API + path
     status, ctype, body = _get(url, "application/json")
     _need(ctype == "application/json", url,
           f"HTTP {status}, expected JSON, got {ctype or 'no content type'} ({len(body)} bytes)")
-    return status, _json(url, status, body), url
+    return status, _json(url, status, body, code_required), url
 
 
 def _api_text(path):
@@ -467,14 +502,49 @@ def _hmm_parse(text):
     return hdr, lines[cut + 1:]
 
 
+def _score(f):
+    """An HMMER3 score field: a number, or '*' for 'cannot happen'."""
+    if f == "*":
+        return True
+    try:
+        float(f)
+    except ValueError:
+        return False
+    return True
+
+
+def _hmm_nodes(body):
+    """(node number, the three lines of that node) for each match state in a model body.
+
+    An HMMER3 node is three lines: match emissions, insert emissions, state transitions.
+    Counting the numbered first lines establishes the NUMBERING only - a reply holding
+    262 bare node numbers and nothing else has the right count. The triples come back
+    with it so the caller can check that each declared position carries values.
+    """
+    out = []
+    for i, line in enumerate(body):
+        m = NODE_LINE.match(line)
+        if m:
+            out.append((int(m.group(1)), body[i:i + 3]))
+    return out
+
+
 def profile_hmm(ref):
     """The family's profile HMM as HMMER3 text, with (record, text).
 
     A truncated HMM ends on a complete line, so length proves nothing: the checks are
     the '//' terminator, exactly one model, the model's own ACC, LENG and GA against the
-    record, and one match state per declared position - a header with the right ACC,
-    LENG and GA followed straight by '//' is a model with no matrix at all.
+    record, and one complete match-state node per declared position - a header with the
+    right ACC, LENG and GA followed straight by '//' is a model with no matrix at all.
     `format` is required and lowercase - `HMM` answers 400.
+
+    What the node check establishes and what it does not: each of the LENG positions is
+    present, in order, and carries four match emission scores, four insert emission
+    scores and seven state transitions, every one of them a number or HMMER's '*'. That
+    refuses a numbered skeleton with no values in it. It does NOT establish that the
+    numbers are the ones Dfam built from the seed alignment, or that nhmmer will score
+    anything sensibly with them; nothing short of running HMMER would, and there is no
+    HMMER binary here.
     """
     fam = family(ref)
     acc = fam["accession"]
@@ -490,11 +560,25 @@ def profile_hmm(ref):
     _need(hdr.get("LENG") == str(fam["length"]), url,
           f"model LENG is {hdr.get('LENG')!r}, not the record's {fam['length']}")
     _need(hdr.get("ALPH") == "DNA", url, f"model alphabet is {hdr.get('ALPH')!r}, not DNA")
-    nodes = [int(m.group(1)) for l in body for m in [NODE_LINE.match(l)] if m]
-    _need(nodes == list(range(1, fam["length"] + 1)), url,
+    nodes = _hmm_nodes(body)
+    numbers = [n for n, _ in nodes]
+    _need(numbers == list(range(1, fam["length"] + 1)), url,
           f"model carries {len(nodes)} match states numbered "
-          f"{nodes[:1] or ['-']}..{nodes[-1:] or ['-']}, not 1..{fam['length']} as its "
+          f"{numbers[:1] or ['-']}..{numbers[-1:] or ['-']}, not 1..{fam['length']} as its "
           f"own LENG declares")
+    for n, trio in nodes:
+        _need(len(trio) == 3, url,
+              f"match state {n} has no insert and transition lines after it - the model "
+              f"ends mid-node")
+        em, ins, tr = (l.split() for l in trio)
+        _need(len(em) >= 5 and all(_score(f) for f in em[1:5]), url,
+              f"match state {n} carries no match emission scores: {trio[0][:70]!r}")
+        _need(len(ins) == 4 and all(_score(f) for f in ins), url,
+              f"match state {n} is not followed by four insert emission scores: "
+              f"{trio[1][:70]!r}")
+        _need(len(tr) == 7 and all(_score(f) for f in tr), url,
+              f"match state {n} is not followed by seven state transitions: "
+              f"{trio[2][:70]!r}")
     ga = hdr.get("GA")
     if fam["gathering_threshold"] is None:
         _need(ga is None, url, f"model carries GA {ga!r} but the record reports no gathering threshold")
@@ -540,15 +624,20 @@ def taxon(name):
     /taxa?name= is a substring search that answers 200 for almost anything - 'Zzz' matches
     'Alternaria sp. zzz1740' - so an exact match is required rather than the first row.
     Every row is checked before the match: the API's own schema makes `id` and `name`
-    required, and a row missing its name is a malformed reply, not a taxon Dfam lacks.
+    required, and a row missing its name - or carrying an empty one, which no taxon has
+    and no requested name can equal - is a malformed reply, not a taxon Dfam lacks. Every
+    /taxa reply measured carried `code: 200`, so that field is required here too: a reply
+    that drops it along with the taxa would otherwise read as a name Dfam does not hold.
     """
     if not isinstance(name, str) or not name.strip():
         raise ValueError(f"not a taxon name: {name!r}")
-    status, data, url = _api_json(f"/taxa?{_query({'name': name})}")
+    status, data, url = _api_json(f"/taxa?{_query({'name': name})}", code_required=True)
     _need(status == 200 and isinstance(data, dict) and isinstance(data.get("taxa"), list), url,
           f"HTTP {status} or no 'taxa' list")
     for t in data["taxa"]:
-        _need(isinstance(t, dict) and isinstance(t.get("name"), str)
+        _need(isinstance(t, dict), url,
+              f"a taxon row is not an object: {json.dumps(t)[:120]}")
+        _need(isinstance(t.get("name"), str) and t["name"].strip()
               and type(t.get("id")) is int and t["id"] >= 1, url,
               f"a taxon row is not an {{id, name}} pair: {json.dumps(t)[:120]}")
     exact = [t for t in data["taxa"] if t["name"].lower() == name.strip().lower()]
@@ -579,27 +668,58 @@ def family_count(clade_id=None, include_uncurated=False, relatives=None):
     """total_count from /families. With no clade this is the whole release.
 
     Dfam's default is curated families only; include_uncurated adds the DR records.
+
+    The count is checked against the page it arrived with. Asked for one row, /families
+    returned exactly one row whenever total_count was positive and none when it was zero,
+    on every clade measured 2026-12-20. A reply declaring `total_count: 0` while carrying
+    a result row contradicts itself, and taking the zero turns a populated clade into an
+    empty one that reports itself complete.
     """
     params = {"limit": 1, **_clade_params(clade_id, include_uncurated, relatives)}
     status, data, url = _api_json(f"/families?{_query(params)}")
     _need(status == 200 and isinstance(data, dict), url, f"HTTP {status}")
     total = data.get("total_count")
     _need(type(total) is int and total >= 0, url, f"total_count is not a count: {total!r}")
+    rows = data.get("results")
+    _need(isinstance(rows, list), url, f"no 'results' list beside total_count {total}")
+    _need(len(rows) == min(1, total), url,
+          f"total_count is {total} but the one-row page beside it carries {len(rows)} rows - "
+          f"a count that contradicts its own page is not a count")
     return total
+
+
+def _at_rank(paths, tname):
+    """True when a row's clade paths place it at the taxon itself - some path ends there.
+    The same predicate decides the at-rank mode in families_in and accepts the row
+    _lineage reads the lineage off, so the two cannot disagree about what 'at the rank'
+    means."""
+    low = tname.lower()
+    return any(p and p[-1] == low for p in paths)
 
 
 def _lineage(tid, tname, include_uncurated):
     """The taxon's own clade path, read off a family assigned at that rank - a separate
     request, so the rows checked against it are not the rows it came from. None if Dfam
-    has no family at the rank, in which case no row-level lineage check is possible."""
+    has no family at the rank, in which case no row-level lineage check is possible.
+
+    The probe asks for the at-rank mode, so only a row that passes the at-rank predicate
+    is accepted: an earlier version took any path with the taxon's name somewhere in it
+    and truncated there, which let a row assigned under some other lineage supply a
+    fabricated path for every later row to be checked against. The residual is named in
+    the page: the lineage still comes from one family's own clade path, so a reply that
+    substitutes the probe AND every row checked against it is not caught here.
+    """
     params = {"limit": 1, **_clade_params(tid, include_uncurated, None)}
     status, data, url = _api_json(f"/families?{_query(params)}")
     _need(status == 200 and isinstance(data, dict), url, f"HTTP {status}")
     for r in data.get("results") or []:
-        for c in (r.get("clades") or []) if isinstance(r, dict) else []:
-            parts = [p.lower() for p in c.split(";")]
-            if tname.lower() in parts:
-                return parts[:parts.index(tname.lower()) + 1]
+        if not isinstance(r, dict):
+            continue
+        clades = r.get("clades")
+        paths = [[p.lower() for p in c.split(";")]
+                 for c in clades if isinstance(c, str)] if isinstance(clades, list) else []
+        if _at_rank(paths, tname):
+            return next(p for p in paths if p and p[-1] == tname.lower())
     return None
 
 
@@ -622,6 +742,14 @@ def families_in(species, relatives=None, include_uncurated=False, limit=None):
     ancestor either. Accessions must be distinct - two copies of one family are not two
     families.
 
+    `rows_checked` says whether every row was checked against the taxon's own lineage,
+    which needs a family assigned at the rank to read that lineage off; Dfam has none for
+    many species. Under 'ancestors' a second check runs either way and is not optional:
+    all ancestors of one taxon lie on one path, so the returned paths must form a chain,
+    and a row from another lineage breaks it. Under 'descendants' and 'both' there is no
+    such chain, so for those two modes `rows_checked=False` means the rows carry no
+    row-level check at all - read it before trusting the list.
+
     An unrecognised clade is silently dropped by the API rather than refused - 'Zzz'
     answered with the unfiltered total on 2026-12-20 - so the name is resolved to a taxon
     id first, and the filtered total is required to differ from the unfiltered one.
@@ -641,16 +769,20 @@ def families_in(species, relatives=None, include_uncurated=False, limit=None):
         want = total
     else:
         want = min(total, int(limit))
-    out, seen, start, url, asked = [], set(), 0, f"{API}/families", 0
-    # A page that comes back empty while rows are still owed is refused below. This bound is
-    # the second lock on the same door: without it, an empty page leaves `start` where it was
-    # and the loop asks for it again, forever, against a live service. Two requests per block
-    # plus two is slack for a server that returns fewer rows than it was asked for.
-    budget = 2 * -(-want // PAGE) + 2
-    while len(out) < want:
-        asked += 1
-        _need(asked <= budget, url,
-              f"{len(out)} of {want} rows after {asked - 1} requests - paging is not advancing")
+    out, seen, start, url = [], set(), 0, f"{API}/families"
+    chain = []                     # the longest ancestor path seen, under 'ancestors'
+    # The loop is bounded by construction rather than by a request budget. Every request
+    # that gets past the empty-page guard below appends at least one row, so `want`
+    # requests is the most any working server can need - one new row per page - and a
+    # `for` over that range cannot refuse a server that is slow but advancing. An earlier
+    # revision budgeted two requests per block plus two and refused five one-row pages
+    # that were each making real progress, which is the error-as-absence defect pointing
+    # the other way. The bound is also the second lock on the empty-page door: with that
+    # guard removed the loop stops after `want` requests and the assertion below it fails,
+    # instead of asking Dfam for the same page forever.
+    for _ in range(want):
+        if len(out) >= want:
+            break
         params = {"limit": min(PAGE, want - len(out)), "start": start,
                   **_clade_params(tid, include_uncurated, relatives)}
         status, data, url = _api_json(f"/families?{_query(params)}")
@@ -670,20 +802,38 @@ def families_in(species, relatives=None, include_uncurated=False, limit=None):
                                         f"family are not two families")
             seen.add(acc)
             clades = r.get("clades")
-            _need(isinstance(clades, list) and clades, url, f"{acc}: no clades")
+            _need(isinstance(clades, list) and clades
+                  and all(isinstance(c, str) for c in clades), url, f"{acc}: no clades")
             paths = [[p.lower() for p in c.split(";")] for c in clades]
             if relatives is None:
-                _need(any(p and p[-1] == tname.lower() for p in paths), url,
+                _need(_at_rank(paths, tname), url,
                       f"{acc} is not assigned to {tname} itself: {clades[0][:120]!r}")
-            elif lineage is not None:
-                # an ancestral family sits above the taxon, so its path is a prefix of the
-                # taxon's own lineage; a descendant's path extends past it. With no family
-                # at the rank there is no lineage to check against.
-                up = any(p == lineage[:len(p)] for p in paths)
-                down = any(lineage == p[:len(lineage)] for p in paths)
-                hit = {"ancestors": up, "descendants": down, "both": up or down}[relatives]
-                _need(hit, url, f"{acc} is not on {tname}'s lineage under clade_relatives="
-                                f"{relatives}: {clades[0][:120]!r}")
+            else:
+                if relatives == "ancestors":
+                    # Every ancestor of one taxon lies on one root-to-taxon path, so any two
+                    # ancestral rows are comparable: one path is a prefix of the other. A row
+                    # from somewhere else is comparable with neither, and this catches it
+                    # whether or not the at-rank probe found a lineage - which it does not for
+                    # a species with no families of its own (Bos taurus and Pan troglodytes
+                    # both answered 0 at the rank and several hundred on the lineage on
+                    # 2026-12-20, so refusing that case would refuse ordinary use).
+                    fit = [p for p in paths
+                           if p == chain[:len(p)] or chain == p[:len(chain)]]
+                    _need(fit, url,
+                          f"{acc}'s clade path is not on the same lineage as the rows before "
+                          f"it ({';'.join(chain[-3:])}): {clades[0][:120]!r}")
+                    longest = max(fit, key=len)
+                    if len(longest) > len(chain):
+                        chain = longest
+                if lineage is not None:
+                    # an ancestral family sits above the taxon, so its path is a prefix of the
+                    # taxon's own lineage; a descendant's path extends past it. With no family
+                    # at the rank there is no lineage to check against.
+                    up = any(p == lineage[:len(p)] for p in paths)
+                    down = any(lineage == p[:len(lineage)] for p in paths)
+                    hit = {"ancestors": up, "descendants": down, "both": up or down}[relatives]
+                    _need(hit, url, f"{acc} is not on {tname}'s lineage under clade_relatives="
+                                    f"{relatives}: {clades[0][:120]!r}")
             if not include_uncurated:
                 _need(acc.startswith("DF"), url,
                       f"{acc} is uncurated but include_raw was not asked for")
@@ -693,8 +843,12 @@ def families_in(species, relatives=None, include_uncurated=False, limit=None):
             if len(out) == want:
                 break
         start += len(rows)
-    # no row-count check after the loop: it exits only at exactly `want`, so an assertion
-    # there could not fail. A page that runs out early is caught above, where it happens.
+    # This cannot fail while the empty-page guard above stands: every page that gets past
+    # it appends at least one row, so `want` iterations deliver `want` rows. It is the
+    # backstop that makes the bounded loop refuse rather than return short if that guard
+    # is ever weakened - the shape the 900-second runaway took before the loop was bounded.
+    _need(len(out) == want, url,
+          f"{len(out)} of {want} rows after {want} requests - paging did not advance")
     return {"taxon_id": tid, "taxon": tname, "relatives": relatives, "total": total,
             "unfiltered": unfiltered, "rows": out, "complete": len(out) == total,
             "rows_checked": relatives is None or lineage is not None or not out}
@@ -747,6 +901,14 @@ def annotations(assembly, chrom, start, end, nrph=True):
     status, ctype, body = _get(url, "application/json")
     preview = body[:120].decode("utf-8", "replace")
     if status == 404:
+        # Dfam's own answer for an unknown assembly or sequence is a short plain-text body
+        # with no content type (`Sequence chr1 Not Found In Assembly dm6`). An HTML 404 is
+        # the web front end, not Dfam, and diagnosing it from the status alone would say
+        # "Dfam holds no assembly of that name" about a route that never reached Dfam.
+        _need(ctype != "text/html" and not body.lstrip().startswith(b"<"), url,
+              f"HTTP 404 served as {ctype or 'no content type'} with a markup body "
+              f"({len(body)} bytes) - that is the web front end answering, not Dfam's "
+              f"answer about an assembly: {preview!r}")
         raise DfamError(f"{url}: HTTP 404 - Dfam holds no assembly or sequence of that "
                         f"name, which is not the same as no repeats in this window: "
                         f"{preview!r}")
@@ -754,11 +916,8 @@ def annotations(assembly, chrom, start, end, nrph=True):
                               f"request is not an empty one: {preview!r}")
     _need(ctype == "application/json", url,
           f"expected JSON, got {ctype or 'no content type'} ({len(body)} bytes)")
-    data = _json(url, status, body)
+    data = _json(url, status, body, code_required=True)
     _need(isinstance(data, dict), url, "reply is not an object")
-    _need(data.get("code") == 200, url,
-          f"reply carries code {data.get('code')!r}, not 200 - an error delivered inside a "
-          f"200 body is not a clean window")
     _need(data.get("query") == f"{chrom}:{start}-{end}", url,
           f"reply describes {data.get('query')!r}, not the region asked for")
     _need(data.get("offset") == start and data.get("length") == end - start, url,
@@ -808,7 +967,11 @@ def annotations(assembly, chrom, start, end, nrph=True):
                     "bit_score": float(score), "e_value": ev})
     simple = []
     for t in tr:
-        _need(isinstance(t, dict) and t.get("seq_acc") == chrom, url,
+        # two checks, not one: a `null` row makes t.get() in the message raise an
+        # AttributeError while the guard is building its own reason, which leaves
+        # the module by a route its contract does not name
+        _need(isinstance(t, dict), url, f"a tandem repeat is not an object: {t!r:.60}")
+        _need(t.get("seq_acc") == chrom, url,
               f"tandem repeat on {t.get('seq_acc')!r}, not {chrom}")
         ts, te, unit = t.get("seq_start"), t.get("seq_end"), t.get("repeat_str")
         _need(type(ts) is int and type(te) is int and ts <= te, url,
@@ -824,6 +987,30 @@ def annotations(assembly, chrom, start, end, nrph=True):
             "curated": sum(1 for r in out if r["curation"] == "curated"),
             "uncurated": sum(1 for r in out if r["curation"] == "uncurated"),
             "hits": out, "tandem_repeats": simple}
+
+
+def footprint(rows, lo, hi, s="ali_start", e="ali_end"):
+    """Merged bases of `rows` inside [lo, hi], one-based and closed at both ends.
+
+    Hits overlap each other and run past the window on both sides, so each row is clipped
+    to the window before it counts; summing whole hits credits the window with bases
+    outside it. A row whose clipped interval is empty - one that only reaches the window
+    through the wider envelope, so its alignment sits entirely outside - contributes
+    nothing. It is skipped rather than counted: `max(start, lo)` above `min(end, hi)` is
+    an empty intersection, and subtracting one from the other counts NEGATIVE bases and
+    silently reduces the total. Empty `rows` is an answer, not an error: a window with no
+    repeats has a footprint of zero.
+    """
+    if hi < lo:
+        raise ValueError(f"window {lo}-{hi} runs backwards")
+    covered, last = 0, lo - 1
+    for r in sorted(rows, key=lambda r: r[s]):
+        a, b = max(r[s], lo), min(r[e], hi)
+        if a > b or b <= last:                 # empty inside the window, or already counted
+            continue
+        covered += b - max(a, last + 1) + 1
+        last = b
+    return covered
 
 
 # ---- the release tree: discover names, never assume them -----------------------------------
@@ -850,12 +1037,23 @@ def manifest(release="current"):
     Nothing here is a hard-coded filename: Dfam 4.0 pruned Dfam.h5.gz and
     Dfam_curatedonly.h5.gz, both of which answered 404 on 2026-12-20, and a skill that
     fetches a remembered path gets a 104 KB HTML page named .gz.
+
+    A release PATH and a release IDENTITY are two different things. `Dfam_4.0` names the
+    path; `RELEASE_DFAM_4_0` inside it is the tree's own statement of what it holds. When
+    the argument names a release rather than `current`, the two are required to agree, so
+    a `Dfam_4.0/` directory serving the 3.9 tree is refused instead of recorded as 4.0.
+    `current` is a moving pointer by definition and carries no such constraint; read the
+    `release` field it returns to learn where it pointed.
     """
     root = _index(f"{RELEASES}/{release}/")
     marks = [m.group(0) for n in root for m in [RELEASE_MARKER.match(n)] if m]
     _need(len(marks) == 1, f"{RELEASES}/{release}/",
           f"expected exactly one RELEASE_DFAM_x_y marker, found {marks}")
     major, minor = RELEASE_MARKER.match(marks[0]).groups()
+    named = re.match(r"\ADfam[_-](\d+)[._](\d+)/?\Z", release)
+    _need(named is None or named.groups() == (major, minor), f"{RELEASES}/{release}/",
+          f"the path names release {'.'.join(named.groups()) if named else ''} and the tree "
+          f"inside it is marked {marks[0]} - a release path is not a release identity")
     out = {"release": f"{major}.{minor}", "marker": marks[0], "dirs": {}}
     for sub in ("families/", "families/FamDB/"):
         url = f"{RELEASES}/{release}/{sub}"
@@ -877,23 +1075,27 @@ def hmm_shards(man, expect):
     numbering is visible in the listing, a missing LAST shard is not - shards 1..16 read
     as a complete set of sixteen - so the number has to come from the caller and be a
     number someone measured. Measured 2026-12-20: 17 shards, 189,244,908,354 bytes.
+
+    The set is compared by NAME, not by the number parsed out of each name. Keying on
+    `int(...)` maps `Dfam-1.hmm.gz` and `Dfam-01.hmm.gz` to the same shard, so a listing
+    carrying both reads as one shard and a 17-name alias set passes as seventeen while one
+    canonical shard is missing from it.
     """
     if type(expect) is not int or expect < 1:
         raise ValueError(f"expect must be a positive integer number of shards, not {expect!r}")
     files = man["dirs"]["families/"]["files"]
     url = man["dirs"]["families/"]["url"]
-    found = {}
-    for name, size in files.items():
-        m = re.match(r"\ADfam-(\d+)\.hmm\.gz\Z", name)
-        if m:
-            found[int(m.group(1))] = (name, size)
+    found = sorted(n for n in files if re.match(r"\ADfam-\d+\.hmm\.gz\Z", n))
     _need(found, url, "no Dfam-N.hmm.gz shards in the listing")
-    want = list(range(1, expect + 1))
-    _need(sorted(found) == want, url,
-          f"the listing holds HMM shards {sorted(found)}, not the {expect} expected: a set "
-          f"missing its last shard reads as a complete, shorter library")
-    names = [found[i][0] for i in want]
-    return names, sum(found[i][1] for i in want)
+    names = [f"Dfam-{i}.hmm.gz" for i in range(1, expect + 1)]
+    extra = sorted(set(found) - set(names))
+    absent = sorted(set(names) - set(found))
+    _need(not extra and not absent, url,
+          f"the listing's Dfam-N.hmm.gz files are not the {expect} expected "
+          f"(Dfam-1.hmm.gz..Dfam-{expect}.hmm.gz): missing {absent}, unexpected {extra} - "
+          f"a set missing its last shard reads as a complete, shorter library, and a "
+          f"zero-padded alias beside a canonical name reads as one shard")
+    return names, sum(files[n] for n in names)
 
 
 def _md5(path):
@@ -951,7 +1153,10 @@ def download(man, subdir, name, dest, chunk=1 << 20):
                 with gzip.open(tmp, "rb") as g:
                     for piece in iter(lambda: g.read(1 << 20), b""):
                         n += len(piece)
-            except (OSError, EOFError) as e:
+            # zlib.error is NOT an OSError: invalid DEFLATE data inside a well-formed gzip
+            # wrapper leaves this function as a raw zlib.error unless it is named here,
+            # and the module's contract says every bad reply arrives as DfamError
+            except (OSError, EOFError, zlib.error) as e:
                 raise DfamError(f"{url}: gzip stream is not readable to its end: {e}") from e
             _need(n > 0, url, "gzip stream is empty")
         _need(_md5(tmp) == want_md5, url, "file on disk does not match what was verified")
@@ -1017,10 +1222,19 @@ Four things this routes you through:
   chunked, with no `Content-Length`, so length proves nothing. The checks are the `//`
   terminator, exactly one model in the reply, the model's own `ACC`, `LENG` and `GA` against the
   record — `ACC DF000000001.4` is accession plus record version, and `LENG 262` is the record's
-  `length` — and **one match state per declared position**: the 262 numbered rows after the
-  `HMM` line, running 1 to 262. Without that last check a reply holding nothing but a correct
-  header and `//` passes as a model, which is a file `nhmmer` cannot use and a check that reads
-  `ACC`, `LENG`, `ALPH` and `GA` cannot tell from the real thing.
+  `length` — and **one complete match-state node per declared position**: the 262 numbered rows
+  after the `HMM` line, running 1 to 262, each followed by its insert-emission line and its
+  state-transition line. Without that a reply holding nothing but a correct header and `//`
+  passes as a model, which is a file `nhmmer` cannot use and a check that reads `ACC`, `LENG`,
+  `ALPH` and `GA` cannot tell from the real thing. Counting the numbered lines alone is not
+  enough either: 262 bare node numbers have the right count, so each node is required to carry
+  four match-emission scores, four insert-emission scores and seven state transitions, every one
+  of them a number or HMMER's `*`. **What that establishes, and what it does not.** It establishes
+  that every declared position is present, in order, and carries values rather than placeholders.
+  It does not establish that those values are the ones Dfam built from the seed alignment, or
+  that `nhmmer` scores anything sensibly with them. Nothing short of running HMMER would, and
+  there is no HMMER binary on the validating host — the same reason the `--cut_ga` behaviour
+  above is read and not run.
 - **The accession is not case-sensitive, and the digit count is.** `DF000000001`, `df000000001`,
   `Df000000001` and `dF000000001` all returned the same record on 2026-12-20; `DF00000001` and
   `DF0000000001` both answered 404. The helper normalises case and requires `DF` or `DR` plus
@@ -1046,33 +1260,29 @@ print(f"{ann['region']}  nrph={ann['nrph_asked']} (asked for; Dfam does not echo
       f"{len(ann['tandem_repeats'])} tandem repeats")
 print("by repeat type:", dict(collections.Counter(h["type"] for h in ann["hits"]).most_common()))
 
-def footprint(rows, lo, hi, s, e):
-    """Merged bases inside [lo, hi], one-based and closed at both ends. Hits overlap each
-    other and run past the window, so each row is clipped to the window before it counts."""
-    covered, last = 0, lo - 1
-    for r in sorted(rows, key=lambda r: r[s]):
-        a, b = max(r[s], lo), min(r[e], hi)
-        if b > last:
-            covered += b - max(a, last + 1) + 1
-            last = b
-    return covered
-
 span = REGION[3] - REGION[2] + 1                 # closed coordinates: 1,000,001 bases
-ali = footprint(ann["hits"], REGION[2], REGION[3], "ali_start", "ali_end")
-env = footprint(ann["hits"], REGION[2], REGION[3], "start", "end")
+ali = dfam.footprint(ann["hits"], REGION[2], REGION[3], "ali_start", "ali_end")
+env = dfam.footprint(ann["hits"], REGION[2], REGION[3], "start", "end")
 print(f"merged footprint of {span} bases: {ali} bp ({100 * ali / span:.1f}%) by alignment, "
       f"{env} bp ({100 * env / span:.1f}%) by envelope")
-print(f"widest hit reaches {max(h['end'] for h in ann['hits'])}, "
-      f"{max(h['end'] for h in ann['hits']) - REGION[3]} bases past the window")
+if ann["hits"]:                      # an empty window is an answer; max() of nothing is not
+    widest = max(h["end"] for h in ann["hits"])
+    print(f"widest hit reaches {widest}, {widest - REGION[3]} bases past the window")
+    print("highest bit score in the window:", max(h["bit_score"] for h in ann["hits"]))
+else:
+    print("no family hits in this window")
 
 with open("hg38_chr1_1-2Mb.dfam.bed", "w") as f:
     for h in ann["hits"]:
-        # BED is 0-based half-open with an integer score; Dfam's start is 1-based and closed
+        # BED is 0-based half-open, so the one-based start loses a base and the end is kept -
+        # right if the apidocs are, one base long if the reply's own `length` field is. Column
+        # five is BED's 0-1000 display score and NOT the bit score: bit scores here reach 4952,
+        # so the rounded value is clamped into the range the format allows and the real number
+        # is carried in column four, where nothing truncates it.
         f.write(f"{REGION[1]}\t{h['ali_start'] - 1}\t{h['ali_end']}\t"
                 f"{h['family']}|{h['accession']}|{h['curation']}|{h['bit_score']:.1f}\t"
-                f"{round(h['bit_score'])}\t{h['strand']}\n")
-print("wrote hg38_chr1_1-2Mb.dfam.bed; highest bit score in the window:",
-      max(h["bit_score"] for h in ann["hits"]))
+                f"{max(0, min(1000, round(h['bit_score'])))}\t{h['strand']}\n")
+print("wrote hg38_chr1_1-2Mb.dfam.bed")
 
 redundant = dfam.annotations(*REGION, nrph=False)
 print(f"nrph=False over the same window: {len(redundant['hits'])} hits")
@@ -1083,9 +1293,13 @@ chr1:1000000-2000000  nrph=True (asked for; Dfam does not echo it)  1742 family 
 by repeat type: {'SINE': 936, 'LINE': 287, 'Retroposon': 254, 'LTR': 199, 'DNA': 62, 'Satellite': 2, 'snRNA': 1, 'rRNA': 1}
 merged footprint of 1000001 bases: 362753 bp (36.3%) by alignment, 376707 bp (37.7%) by envelope
 widest hit reaches 2000197, 197 bases past the window
-wrote hg38_chr1_1-2Mb.dfam.bed; highest bit score in the window: 4952.3
+highest bit score in the window: 4952.3
+wrote hg38_chr1_1-2Mb.dfam.bed
 nrph=False over the same window: 63064 hits
 ```
+
+The BED that writes is 1,742 rows with every column-five value inside 0–1000; 12 of them are
+scores past 1,000 clamped to it, and all 12 carry their real bit score in column four.
 
 The traps, all measured 2026-12-20 on hg38:
 
@@ -1102,28 +1316,55 @@ The traps, all measured 2026-12-20 on hg38:
 - **A 429, a 500 or a 503 is an outage, and it is not the same thing as an unknown assembly.**
   Those three share the status check with the 404 but not its meaning, so the helper reports the
   404 and the 5xx separately: "Dfam holds no assembly or sequence of that name" against "Dfam did
-  not answer this window". A single `status == 200` guard that explains every failure as an
-  unknown assembly is the error-as-absence defect wearing a helpful message.
+  not answer this window; a failed request is not an empty one". A single `status == 200` guard
+  that explains every failure as an unknown assembly is the error-as-absence defect wearing a
+  helpful message — and because both branches print the status, the `Try it` block checks each
+  branch's **own sentence**, not the number. A check on `HTTP 500` alone cannot tell an outage
+  message from one that has been reworded to diagnose an absent assembly.
+- **Not every 404 on that path is Dfam's 404.** Dfam's own answer for an unknown assembly or
+  sequence is a short plain-text body with no content type at all. An HTML 404 is the web front
+  end, not Dfam, and reading the absence diagnosis off the status alone would say "Dfam holds no
+  assembly of that name" about a route that never reached Dfam. The 404 branch requires a
+  non-markup body before it says that.
 - **The reply carries its own `code`, and it can disagree with the HTTP status.** Every
-  `/annotations` reply measured carried `"code": 200`. The helper requires it, so a 200 whose
-  body says `code: 503` with empty lists raises instead of reading as a clean, repeat-free
-  window.
+  `/annotations` reply measured carried `"code": 200`, and so did every `/taxa` reply. The helper
+  requires that field on both endpoints rather than checking it only when it turns up: a check
+  that runs on presence is skipped by a reply that drops the field along with the data, and
+  `{"taxa": [], "message": "backend unavailable"}` under a 200 would then read as a name Dfam does
+  not hold. So a 200 whose body says `code: 503` with empty lists raises, and so does one that
+  carries no code of its own. `/families` sends no `code` at all, so its callers do not require
+  one — the field is still checked there if it appears.
 - **The reply does not name the assembly, and does not echo `nrph`.** Its keys are `offset`,
   `length`, `query`, `hits`, `tandem_repeats` and `code`; `query` is `chr1:30000-120000`, with no
   mention of hg38 or of which mode produced it. So an mm10 answer to an hg38 question is
   indistinguishable on the window alone, and nothing in the helper can confirm either. They come
-  back as `assembly_asked` and `nrph_asked` for that reason, and the `Try it` block pins the
-  hg38 window to values an mm10 reply could not satisfy (`DF000000269`/`L1MB3_3end` at
-  29,884-30,198, + strand, 199.8 bits) rather than to the shape of the reply.
+  back as `assembly_asked` and `nrph_asked` for that reason — names that say what they are, a
+  record of the request and not a statement about the reply — and the `Try it` block asserts both
+  **values**, because a field renamed to describe the request is still wrong if it reports the
+  wrong request. It also pins the hg38 window to values an mm10 reply could not satisfy
+  (`DF000000269`/`L1MB3_3end` at 29,884-30,198, + strand, 199.8 bits) rather than to the shape of
+  the reply. One anchored hit is one hit, though: a reply can carry it and an unrelated family
+  further down the window, so the block additionally checks a checksum over **every field of all
+  163 rows** (`4fa2f13a8af92273f9734e8fc0480be7` on 2026-12-20), which an inserted, dropped or
+  edited hit fails.
 - **Minus-strand coordinates run backwards.** `seq_start > seq_end` whenever `strand` is `-`;
   the relation held for 163 of 163 hits in `chr1:30000-120000`. A BED writer that copies the
   fields straight through emits negative-length intervals. The helper normalises and asserts the
   relation rather than silently sorting.
 - **Hits are not clipped to the window, so a footprint must be.** One of those 163 started at
   29,884 for a window beginning at 30,000, and in `chr1:1000000-2000000` the furthest hit ends at
-  2,000,197 — 197 bases past the end asked for. The helper requires overlap, not containment; it
-  is the *caller* that has to clip, which is why the block above clips each row to the window
-  before counting it. Summing whole hits credits the window with bases outside it.
+  2,000,197 — 197 bases past the end asked for. The helper requires overlap, not containment, so
+  `footprint()` clips every row to the window before counting it. Summing whole hits credits the
+  window with bases outside it. Clipping has one trap of its own, and it is the reason
+  `footprint()` is a function here rather than four lines in the example: a row admitted by the
+  **envelope** overlap test can have its **alignment** entirely outside the window — envelope
+  190–220 inside a window of 100–200 can hold an alignment at 205–210 — and clipping that row
+  gives a start of 205 against an end of 200. Subtracting one from the other counts **−4 bases**
+  and quietly shrinks the total. An empty intersection contributes zero and is skipped; the
+  `Try it` block checks that case directly, alongside a window with no rows at all, which is a
+  footprint of zero and not an error. Re-measured on 2026-12-20 after the fix, the megabase above
+  is unchanged at 362,753 bp and 376,707 bp, because none of its 1,742 rows has an alignment
+  outside the window — the defect was real and this window did not exercise it.
 - **Two coordinate pairs per hit, and they are not the same interval.** The apidocs call
   `ali_start`/`ali_end` "the start/end position of the hit within the sequence" and
   `seq_start`/`seq_end` "the alignment envelope used to reproduce alignments". The envelope is
@@ -1131,19 +1372,30 @@ The traps, all measured 2026-12-20 on hg38:
   helper asserts per row, and the merged footprint comes out at **36.3% by alignment against
   37.7% by envelope** over that megabase. The helper returns both; pick deliberately, and say
   which you used.
-- **Coordinates are one-based and the end is documented as closed.** `/annotations` documents
-  `start` as "one based" and `end` as "one based, fully-closed", and so are `seq_start`,
-  `seq_end`, `ali_start`, `ali_end` and the tandem-repeat bounds. The start is measured, not
-  just documented: all eight tandem repeats of `chr1:30000-120000` begin exactly on the first
-  base of their own unit when read one-based against the hg38 sequence (`TC` at 30,863 opens
-  `TCTCCC…` with a `G` at 30,862; `AAAT` at 44,836 opens `AAATAAAT…`; `TTTC` at 54,713 opens
-  `TTTCTTTC…`), where a zero-based reading would start each one mid-unit. The **end** is the
-  part that is not settled: every one of those eight runs continues past its stated end, so the
-  sequence cannot tell an inclusive end from an exclusive one, and Dfam's own reply contradicts
-  its docs here — `length` comes back as `end - start` (1,000 for `chr1:30000-31000`, 0 for a
-  one-base `chr1:1000-1000`), which is half-open arithmetic. So: subtract 1 from the start when
-  writing BED, as the block above does; the end is right if the documentation is, and one base
-  long if the `length` field is. A one-base query (`start == end`) is legal and answers 200.
+- **Coordinates are one-based, and what that rests on is narrower than it sounds.**
+  `/annotations` documents `start` as "one based" and `end` as "one based, fully-closed", and so
+  are `seq_start`, `seq_end`, `ali_start`, `ali_end` and the tandem-repeat bounds. One part of
+  that is measured rather than read, and it is worth being exact about which part. **Measured
+  once, on 2026-12-20, and not reproduced by any block on this page:** the eight tandem-repeat
+  **starts** of `chr1:30000-120000` each land on the first base of their own repeat unit when
+  read one-based against the hg38 sequence — `TC` at 30,863 opens `TCTCCC…` with a `G` at 30,862
+  (UCSC hg38 one-based 30,860–30,880 is `GTGTCTCCCTCTCTCTCTCTC`, read from
+  `https://api.genome.ucsc.edu/getData/sequence?genome=hg38;chrom=chr1;start=30859;end=30880`);
+  `AAAT` at 44,836 opens `AAATAAAT…`; `TTTC` at 54,713 opens `TTTCTTTC…`. A zero-based reading
+  starts each one mid-unit. That comparison covers the **origin of the returned tandem-repeat
+  starts** and nothing else. It does not test which bases a request's own `start` and `end`
+  select, and it does not test the hit coordinates `ali_start`/`ali_end` at all; no block here
+  retrieves the reference sequence, so a reader cannot re-run it without going to UCSC. What the
+  blocks do establish is weaker and separate: `length == end - start` is arithmetic on the
+  metadata, and a 200 for `start == end` shows the syntax is accepted. Neither settles interval
+  selection. The **end** is unsettled in the other direction: every one of those eight runs
+  continues past its stated end, so the sequence cannot tell an inclusive end from an exclusive
+  one, and Dfam's own reply contradicts its docs — `length` comes back as `end - start` (1,000
+  for `chr1:30000-31000`, 0 for a one-base `chr1:1000-1000`), which is half-open arithmetic. So:
+  subtract 1 from the start when writing BED, as the block above does; the end it writes is right
+  if the documentation is and one base long if the `length` field is, which is a choice the block
+  makes rather than a convention anyone has settled. Check a few intervals against the sequence
+  before you intersect.
 - **An inverted window is silently reordered, not refused.** `start=1000&end=999` answered for
   `chr1:999-1000`. The helper refuses `start > end` before sending anything.
 - **`e_value` is a string and `bit_score` is not consistently a float.** In the same 163 hits,
@@ -1156,12 +1408,15 @@ The traps, all measured 2026-12-20 on hg38:
 
 **`tandem_repeats` is a separate list, it is not TE annotation, and it is not complete.** It
 holds simple and low-complexity repeats with their unit, and the release tree publishes the same
-thing as a file: `https://www.dfam.org/releases/annotations/hg38_df40/masks/chr1.bed.bgz`, 8,614
-rows for chr1, five columns (sequence, start, end, unit, unit length) — a tandem-repeat mask,
-despite sitting in a directory called `annotations`. For `chr1:30000-120000` the two agree
-exactly: the API's eight entries are the file's first eight rows, coordinates and unit strings
-alike, and the `Try it` block checks all eight against those values, not a prefix of them — a
-prefix check passes just as happily on a reply with five of the eight rows dropped.
+thing as a file: `https://www.dfam.org/releases/annotations/hg38_df40/masks/chr1.bed.bgz`, 81,478
+bytes, 8,614 rows for chr1, five columns (sequence, start, end, unit, unit length) — a
+tandem-repeat mask, despite sitting in a directory called `annotations`. For
+`chr1:30000-120000` the two agree exactly: the API's eight entries are the file's first eight
+rows, coordinates and unit strings alike. The `Try it` block **fetches that file and compares
+against its rows**, rather than against eight literals copied out of it on one day: a literal
+list passes unchanged after the file changes, and it compares the API to a memory of the file
+instead of to the file. It checks all eight rows and the count, not a prefix — a prefix check
+passes just as happily on a reply with five of the eight rows dropped.
 
 They do not agree everywhere, and the disagreement is silent. That file has a `GGGGC` repeat at
 1,040,966–1,041,138. Measured 2026-12-20, the API reported it for the window
@@ -1177,18 +1432,21 @@ narrow query, and the narrow query returned none the wide one lacked. **So take 
 from `hits`, and take the simple-repeat mask from the `.bed.bgz` file rather than from this
 field.**
 
-One more thing about that directory, because it bears on whether an annotation is current:
-`/releases/annotations/` held **443** per-assembly directories on 2026-12-20 (444 listing rows,
-one of them `..`), grouped by a suffix on the directory name — 282 ending `_df38`, 16 `_df39`,
-45 `_df40`, 99 `_df51`, and one (`dm6`) with no suffix at all. Three of those four suffixes line
-up with releases `/releases/` actually lists: 3.8, 3.9 and 4.0. **`_df51` does not** — the
-release index runs 1.0 … 4.0 with no 5.1 — and all 99 of those directories are `GCA_*` assembly
-accessions. Nothing inside a directory names a release: `hg38_df40`, `GCA_000164785.2_df51` and
-`dm6` all hold the same `masks/`, `sequences/`, `assembly_alignments/`, `model_lengths/` and
-`*_idx.dat` set and no version marker. So read the suffix as a grouping that usually matches a
-release number, not as one. `hg38_df40` exists; the newest mouse directory is `mm10_df39`.
-Which release the API's `/annotations` endpoint serves for a given assembly is not stated in its
-reply, so do not assume annotation and family library are from the same release.
+One more thing about that directory, because it bears on whether an annotation is current.
+**Read once on 2026-12-20, and not re-checked by any block here:** `/releases/annotations/` held
+**443** per-assembly directories (444 listing rows, one of them `..`), grouped by a suffix on the
+directory name — 282 ending `_df38`, 16 `_df39`, 45 `_df40`, 99 `_df51`, and one (`dm6`) with no
+suffix at all. Three of those four suffixes line up with releases `/releases/` actually lists:
+3.8, 3.9 and 4.0. **`_df51` does not** — the release index runs 1.0 … 4.0 with no 5.1 — and all
+99 of those directories are `GCA_*` assembly accessions. Nothing inside a directory names a
+release: `hg38_df40`, `GCA_000164785.2_df51` and `dm6` all hold the same `masks/`, `sequences/`,
+`assembly_alignments/`, `model_lengths/` and `*_idx.dat` set and no version marker. Treating the
+suffix as a release grouping is an **interpretation of a naming convention**, not something the
+tree states, and a suffix cannot establish which release an annotation came from. So read it as a
+grouping that usually matches a release number, not as one. `hg38_df40` exists; the newest mouse
+directory is `mm10_df39`. Which release the API's `/annotations` endpoint serves for a given
+assembly is not stated in its reply, so do not assume annotation and family library are from the
+same release.
 
 ## Families for one species
 
@@ -1268,6 +1526,20 @@ refused rather than truncated: Mammalia (40674) has 10788 families at this setti
   reports `complete`. Past 5,000 rows it refuses with the number it would have needed rather
   than returning part of the answer: `Mammalia` with `descendants` is 10,788 families and comes
   back as a refusal naming 10,788.
+- **A count is checked against the page it arrived with.** `total_count` and a one-row page come
+  back together, and on every clade measured the page held exactly one row when the count was
+  positive and none when it was zero. A reply declaring `total_count: 0` beside a result row
+  contradicts itself, and taking the zero turns a populated clade into an empty one that reports
+  `complete=True` with no rows — an absence manufactured out of a malformed count. Both
+  directions are refused.
+- **The paging loop is bounded by construction, not by a request budget.** Every page that gets
+  past the empty-page check adds at least one row, so `want` requests is the most any working
+  server can need, and the loop runs at most that many times. An earlier revision of this page
+  put a budget of two requests per block plus two in front of the loop; five pages of one new row
+  each advance correctly and it refused them on the fifth. A bound that refuses a slow but
+  advancing server is the same mistake as reading a failure as an absence, pointed the other way.
+  The construction keeps the second lock the budget was there for: with the empty-page check
+  removed the loop still stops, after `want` requests, and the assertion after it fails.
 - **A row's clade path has to match the mode, not merely contain the name.** Under
   `clade_relatives=ancestors` every one of the 1,403 human rows carried a clade path that is a
   **prefix** of the human lineage, and all 52 at-rank rows carried one ending exactly at `Homo
@@ -1276,6 +1548,20 @@ refused rather than truncated: Mammalia (40674) has 10788 families at this setti
   containment test accepts it as both a human family and a human ancestor; the prefix and
   ends-at tests refuse it. The lineage it is checked against comes from a separate at-rank
   request, not from the rows being checked.
+- **The lineage check is often unavailable, and `rows_checked` says so.** Reading the taxon's own
+  lineage needs a family assigned at the taxon itself, and Dfam has none for most species:
+  measured 2026-12-20, *Bos taurus* and *Pan troglodytes* each returned **0** curated families at
+  the rank against 764 and 1,351 on the lineage. Refusing that case would refuse ordinary use, so
+  `families_in` reports `rows_checked=False` instead. Under `ancestors` a second check runs
+  whether or not a lineage was found, and it needs no lineage: every ancestor of one taxon lies on
+  a single root-to-taxon path, so any two ancestral paths are comparable — one is a prefix of the
+  other — and a row from somewhere else is comparable with neither. Under `descendants` and
+  `both` no such property holds, so for those two modes `rows_checked=False` means the rows carry
+  no row-level check at all. One residual, stated rather than guarded: the lineage, when there is
+  one, is read off one family's own clade path, so a reply that substitutes both that probe row
+  and every row checked against it is not caught here. The probe row must now itself pass the
+  at-rank test — the same predicate `families_in` uses — so a row assigned somewhere else can no
+  longer supply the path.
 
 ## Get the files
 
@@ -1351,8 +1637,13 @@ the families in shard 17. So the signature is `hmm_shards(man, expect)` with no 
 refuses anything that is not exactly `1..expect`, and the number on this page is 17 because that
 is what the listing held on 2026-12-20. The trade is explicit: when Dfam publishes an
 eighteenth shard this call refuses rather than silently handing back seventeen, and the refusal
-names both counts. The `Try it` block asserts 17 and the full byte total, and separately
-asserts that a reconstructed 16-shard listing is refused.
+names both counts. The comparison is by **filename**, not by the number parsed out of each name:
+keying a dictionary on `int("01")` maps `Dfam-01.hmm.gz` onto shard 1, so a listing carrying both
+spellings reads as one shard and a set with a zero-padded alias standing in for the canonical
+name passes as a complete seventeen with a real shard missing from it. The `Try it` block asserts
+17 and the full byte total, and separately asserts that a 16-shard listing, an 18-shard listing,
+a gapped one, an alias beside its canonical name and an alias standing in for one are each
+refused.
 
 **`download()` streams, because the files are bigger than any memory bound.** An earlier
 revision of this page capped every reply at 512 MiB. Nothing in the blocks above would have shown
@@ -1397,7 +1688,22 @@ release directory, and they are not 4.0 content.
 **Pin a release rather than tracking `current`.** `/releases/Dfam_4.0/` listed exactly the same
 contents as `/releases/current/` on 2026-12-20, and the release directory also carries the
 zero-byte marker `RELEASE_DFAM_4_0`, which `manifest()` reads and returns — so the release a
-download came from is recorded without parsing the release notes. `manifest("Dfam_4.0")` pins it.
+download came from is recorded without parsing the release notes. `manifest("Dfam_4.0")` pins it,
+and when the argument names a release the **path and the marker are required to agree**: a
+`Dfam_4.0/` directory whose tree is marked `RELEASE_DFAM_3_9` is refused rather than recorded as
+4.0, because a release path is not a release identity and only the marker is the tree's own
+statement about itself. `current` is a moving pointer by definition and carries no such
+constraint — read the `release` field it returns to learn where it pointed.
+
+**What the per-directory checks do and do not establish.** `manifest()` requires a `.md5` sidecar
+beside every data file and counts what it found; the `Try it` block checks those counts, the
+extensions and one downloaded component against its published checksum. Counts, extensions and
+sidecars are **shape**: a substituted set of 117 plausible FamDB names satisfies all three, and
+the one sampled download only speaks for the file it named. So the block also pins a checksum
+over **every published name and byte count in both directories** — 140 rows, md5
+`dccc1d09578762f769ba85c741a962c9` on 2026-12-20. That fails the day Dfam republishes anything
+under `families/`, which is the point: a shape check cannot tell a republished tree from a
+substituted one.
 
 ## What this skill does not do
 
@@ -1423,10 +1729,14 @@ download came from is recorded without parsing the release notes. `manifest("Dfa
   `danRer10 chr1` all answered on 2026-12-20, while `ce10` answered 404 for both `chrI` and
   `chr1` and I did not find a name it accepts.
 - **Intervals**: Dfam's coordinates are **one-based**, documented that way by `/annotations` and
-  measured against the hg38 sequence (see the annotation section), so the block there writes
+  measured once against the hg38 sequence for the returned tandem-repeat starts of one window
+  (see the annotation section for exactly what that covers), so the block there writes
   `start - 1` into BED and keeps the end. The end's inclusivity is the part that remains open:
   the apidocs say "fully-closed" while the reply's own `length` field is `end - start`. Treat the
-  last base as uncertain and check a few intervals against the sequence before intersecting.
+  last base as uncertain and check a few intervals against the sequence before intersecting. BED
+  column five is a 0–1000 display score, so the block clamps the rounded bit score into that
+  range and keeps the real number in column four; Dfam's bit scores reach 4,952 in that window
+  and a raw score in column five is out of spec for the format.
   One consequence worth stating plainly: the published `masks/chr1.bed.bgz` carries exactly the
   numbers the API returns, so despite the `.bed` name **those rows are not 0-based BED starts**
   either — intersecting that file against real BED without a one-base shift is off by one at
@@ -1443,27 +1753,46 @@ download came from is recorded without parsing the release notes. `manifest("Dfa
 
 **Data:** the live Dfam API and the current release tree (CC0, no account) — the MIR family
 `DF000000001`, the uncurated family `DR000006958`, the absent accession `DF999999999`, hg38
-`chr1:30000-120000`, `chr1:0-10000` and the one-base window `chr1:1040966-1040966`, mm10
-`chr1:1000000-1100000`, dm6 `chr1` (which does not exist), *Homo sapiens* at the rank and on its
-whole lineage, *Mammalia* with `descendants` (10,788 families, past the row cap),
-*Arabidopsis thaliana*, the `current` release listings, and the 264,500-byte FamDB partition
-`dfam40.uncurated.consensus.0.h5.gz`, fetched twice — once normally and once with the in-memory
-cap lowered to 1,024 bytes. **Run:** the block writes its own copy of
+`chr1:30000-120000`, `chr1:1000000-2000000`, `chr1:0-10000` and the one-base window
+`chr1:1040966-1040966`, mm10 `chr1:1000000-1100000`, dm6 `chr1` (which does not exist),
+*Homo sapiens* at the rank and on its whole lineage, *Bos taurus* on its lineage (a species with
+no families of its own), *Mammalia* with `descendants` (10,788 families, past the row cap),
+*Arabidopsis thaliana*, the `current` and `Dfam_4.0` release listings, the 81,478-byte published
+tandem-repeat mask `annotations/hg38_df40/masks/chr1.bed.bgz`, and the 264,500-byte FamDB
+partition `dfam40.uncurated.consensus.0.h5.gz`, fetched twice — once normally and once with the
+in-memory cap lowered to 1,024 bytes. **Run:** the block writes its own copy of
 the helper in a fresh directory, checks live replies, then checks that failing or malformed
 replies — served by a stub, by a real ranged request, and by a local server that understates its
-own body length under both a 200 and a 404 — raise `DfamError` instead of reading as "not found"
-or "nothing here". **Expect:** `all checks passed`, and an exit status of 0 from
-`python3 checks.py` itself. The live checks are mostly invariants (identity across endpoints, the
-model against its record, the download against its published md5) rather than today's counts, but
-four of them do pin a measured number, because the thing being guarded against is a *shorter*
-answer that still looks whole: the 17 HMM shards and their byte total, the 23/22 and 117/116 file
-counts of the two release directories, all eight tandem repeats of one window against the mask
-file, and every one of the 1,403 rows on the human lineage. Those will fail the day Dfam
-republishes, which is the point — a floor like "at least two shards" cannot fail that way, and
-cannot catch a library missing its last shard either. One live check is narrower than it looks
-and is labelled as such: the API's tandem repeats are compared with the release tree's mask file
-**for one window**, because the two were measured to disagree on others — see the annotation
-section.
+own body length under a 200 and a 404 and under both a plain `400` and a `+400` that
+`str.isdigit()` rejects while `http.client` reads it as 400 — raise `DfamError` instead of
+reading as "not found" or "nothing here". **Expect:** `all checks passed`, and an exit status of
+0 from `python3 checks.py` itself.
+
+The live checks are mostly invariants (identity across endpoints, the model against its record,
+the download against its published md5) rather than today's counts. Seven do pin a measured
+value, because the thing being guarded against is a *different or shorter* answer that still
+looks whole: the 17 HMM shards and their byte total; a checksum over all 140 published names and
+sizes in the two release directories, beside the 23/22 and 117/116 counts; all eight tandem
+repeats of one window against the mask file **read from the tree in the same run**, plus that
+file's own size, md5 and 8,614 rows; a checksum over every field of all 163 hits of
+`chr1:30000-120000`; both merged footprints of that window; the 1,742 hits and both footprints of
+`chr1:1000000-2000000`; and every one of the 1,403 rows on the human lineage. Those will fail the
+day Dfam republishes, which is the point — a floor like "at least two shards" cannot fail that
+way, and cannot catch a library missing its last shard, an inserted hit or a substituted
+filename either. One live check is narrower than it looks and is labelled as such: the API's
+tandem repeats are compared with the mask file **for one window**, because the two were measured
+to disagree on others — see the annotation section.
+
+**What is checked here, and what is a dated measurement.** Everything in the block below runs on
+every run. Several figures stated above this section do not, and are measurements read once on
+2026-12-20 with nothing here to re-check them: the 40-call rate-limit probe and the absence of a
+rate-limit header; the 160-row sample of null `name` values; the 50-record gathering-threshold
+sample (25 DF, 25 DR); the 443 annotation directories and their suffix groupings; the nested- and
+overlapping-window comparisons behind the `tandem_repeats` omission and the monotone `hits`
+counts; the 31,850-byte FamDB listing named as the largest in-memory reply; and the one-base
+origin of the tandem-repeat starts, which was read against the UCSC hg38 sequence rather than
+against anything Dfam serves. Each is dated and sourced where it appears. None of them is
+something this page verifies when you run it.
 
 ```bash
 d=$(mktemp -d) || exit 1; cd "$d" || exit 1
@@ -1480,7 +1809,7 @@ Curation is read from the accession prefix: DF is curated, DR is uncurated
 (families/README.txt: "DF [curated], and DR [uncurated]"). Every record and every
 annotation row this module returns carries that label.
 """
-import gzip, hashlib, http.client, io, json, math, os, re, tempfile, time
+import gzip, hashlib, http.client, io, json, math, os, re, tempfile, time, zlib
 import urllib.error, urllib.parse, urllib.request
 
 API_HOST = "dfam.org"            # serves /api
@@ -1494,7 +1823,8 @@ RETRY = (429, 500, 502, 503, 504)
 # MAX_BYTES bounds what this module holds IN MEMORY - API replies, directory listings,
 # checksum sidecars. It is not a limit on a file: download() streams to disk and caps
 # nothing, because the smallest HMM shard measured 3,091,266,848 bytes on 2026-12-20.
-# The largest in-memory reply measured was the 31,850-byte FamDB listing.
+# The largest reply read into memory here measured 31,850 bytes - the FamDB listing,
+# read 2026-12-20. Nothing on this page re-checks that figure on every run.
 MAX_BYTES = 64 * 1024 * 1024
 MAX_RANGE = 1_000_000            # /annotations: 1_000_001 answers 400 "Requested range is too long."
 PAGE = 500                       # /families rows per request when paging
@@ -1556,12 +1886,32 @@ def _open_stream(url, accept, extra=None):
                 getattr(e, "url", url) or url, io.BytesIO(body))
 
 
-def _short_read(headers, got):
-    """Bytes still owed against the reply's own Content-Length, or 0."""
+def _declared_length(url, headers):
+    """The reply's own Content-Length as an int, or None when it declared none.
+
+    A header that is present but is not a plain byte count is refused rather than
+    waived. `+400` fails str.isdigit() while http.client reads it as 400, so a waiver
+    on non-digit values skips the length comparison on exactly the reply that
+    misdeclared its length - the short-read case this check exists for. One function
+    serves both doors: the in-memory read below and the streamed read in _stream.
+    """
     n = headers.get("Content-Length")
-    if n is None or not n.isdigit() or got > MAX_BYTES:
+    if n is None:
+        return None
+    try:
+        declared = int(str(n).strip())
+    except (TypeError, ValueError):
+        declared = -1
+    _need(declared >= 0, url, f"Content-Length is not a byte count: {n!r}")
+    return declared
+
+
+def _short_read(url, headers, got):
+    """Bytes still owed against the reply's own Content-Length, or 0."""
+    declared = _declared_length(url, headers)
+    if declared is None or got > MAX_BYTES:
         return 0
-    return int(n) - got
+    return declared - got
 
 
 def _fetch(url, accept, extra=None):
@@ -1574,10 +1924,13 @@ def _fetch(url, accept, extra=None):
     """
     status, headers, final, reader = _open_stream(url, accept, extra)
     try:
+        # read at most MAX_BYTES + 1: the cap has to bound what is HELD, not only what is
+        # accepted. An unbounded read() would hand the same refusal back to the caller
+        # after pulling the whole oversized body into memory first.
         body = reader.read(MAX_BYTES + 1)
     finally:
         reader.close()
-    owed = _short_read(headers, len(body))
+    owed = _short_read(url, headers, len(body))
     if owed:
         raise http.client.IncompleteRead(body, owed)          # retried by _get
     return status, headers.get("Content-Type", "") or "", body, final
@@ -1645,9 +1998,9 @@ def _stream(url, accept, out, chunk=1 << 20, tries=None):
                 out.write(buf)
                 h.update(buf)
                 n += len(buf)
-            owed = headers.get("Content-Length")
-            _need(owed is None or not owed.isdigit() or n == int(owed), url,
-                  f"{n} bytes arrived against a declared Content-Length of {owed}")
+            declared = _declared_length(url, headers)
+            _need(declared is None or n == declared, url,
+                  f"{n} bytes arrived against a declared Content-Length of {declared}")
             return n, h.hexdigest()
         except (urllib.error.URLError, http.client.HTTPException, OSError) as e:
             if i + 1 < tries:
@@ -1659,29 +2012,39 @@ def _stream(url, accept, out, chunk=1 << 20, tries=None):
                 reader.close()
 
 
-def _json(url, status, body):
+def _json(url, status, body, code_required=False):
     """Parse an API body, refusing an error delivered inside it. /annotations and /taxa
     both carry their own `code` field; a 200 whose body says `code: 503` is a failure
-    wearing a success, not a clean empty window."""
+    wearing a success, not a clean empty window.
+
+    `code_required` is for the endpoints measured to send that field on every reply. A
+    check that only runs when the field is present is skipped by a reply that drops it,
+    which is the same reply with the evidence removed - `{"taxa": [], "message": "backend
+    unavailable"}` under HTTP 200 would read as a taxon Dfam does not hold. /families
+    carries no `code` at all, so its callers leave this False and the field is checked
+    only if it turns up.
+    """
     try:
         data = json.loads(body.decode("utf-8"), object_pairs_hook=_no_dups)
     except (UnicodeDecodeError, ValueError) as e:
         raise DfamError(f"{url}: HTTP {status}, malformed JSON") from e
-    if isinstance(data, dict) and "code" in data:
-        _need(data["code"] == status, url,
-              f"HTTP {status} with code {data['code']!r} in the body - an error delivered "
-              f"inside a reply is not an answer")
+    if isinstance(data, dict) and (code_required or "code" in data):
+        got = data.get("code")
+        _need(got == status, url,
+              f"HTTP {status} with code {got!r} in the body - an error delivered inside a "
+              f"reply is not an answer, and a reply of this kind that carries no code of "
+              f"its own is not one either")
     return data
 
 
-def _api_json(path):
+def _api_json(path, code_required=False):
     """GET an API path. Returns (status, parsed, url). 404 is returned, not raised: the
     not-found reply is JSON and the caller decides what it means."""
     url = API + path
     status, ctype, body = _get(url, "application/json")
     _need(ctype == "application/json", url,
           f"HTTP {status}, expected JSON, got {ctype or 'no content type'} ({len(body)} bytes)")
-    return status, _json(url, status, body), url
+    return status, _json(url, status, body, code_required), url
 
 
 def _api_text(path):
@@ -1767,14 +2130,49 @@ def _hmm_parse(text):
     return hdr, lines[cut + 1:]
 
 
+def _score(f):
+    """An HMMER3 score field: a number, or '*' for 'cannot happen'."""
+    if f == "*":
+        return True
+    try:
+        float(f)
+    except ValueError:
+        return False
+    return True
+
+
+def _hmm_nodes(body):
+    """(node number, the three lines of that node) for each match state in a model body.
+
+    An HMMER3 node is three lines: match emissions, insert emissions, state transitions.
+    Counting the numbered first lines establishes the NUMBERING only - a reply holding
+    262 bare node numbers and nothing else has the right count. The triples come back
+    with it so the caller can check that each declared position carries values.
+    """
+    out = []
+    for i, line in enumerate(body):
+        m = NODE_LINE.match(line)
+        if m:
+            out.append((int(m.group(1)), body[i:i + 3]))
+    return out
+
+
 def profile_hmm(ref):
     """The family's profile HMM as HMMER3 text, with (record, text).
 
     A truncated HMM ends on a complete line, so length proves nothing: the checks are
     the '//' terminator, exactly one model, the model's own ACC, LENG and GA against the
-    record, and one match state per declared position - a header with the right ACC,
-    LENG and GA followed straight by '//' is a model with no matrix at all.
+    record, and one complete match-state node per declared position - a header with the
+    right ACC, LENG and GA followed straight by '//' is a model with no matrix at all.
     `format` is required and lowercase - `HMM` answers 400.
+
+    What the node check establishes and what it does not: each of the LENG positions is
+    present, in order, and carries four match emission scores, four insert emission
+    scores and seven state transitions, every one of them a number or HMMER's '*'. That
+    refuses a numbered skeleton with no values in it. It does NOT establish that the
+    numbers are the ones Dfam built from the seed alignment, or that nhmmer will score
+    anything sensibly with them; nothing short of running HMMER would, and there is no
+    HMMER binary here.
     """
     fam = family(ref)
     acc = fam["accession"]
@@ -1790,11 +2188,25 @@ def profile_hmm(ref):
     _need(hdr.get("LENG") == str(fam["length"]), url,
           f"model LENG is {hdr.get('LENG')!r}, not the record's {fam['length']}")
     _need(hdr.get("ALPH") == "DNA", url, f"model alphabet is {hdr.get('ALPH')!r}, not DNA")
-    nodes = [int(m.group(1)) for l in body for m in [NODE_LINE.match(l)] if m]
-    _need(nodes == list(range(1, fam["length"] + 1)), url,
+    nodes = _hmm_nodes(body)
+    numbers = [n for n, _ in nodes]
+    _need(numbers == list(range(1, fam["length"] + 1)), url,
           f"model carries {len(nodes)} match states numbered "
-          f"{nodes[:1] or ['-']}..{nodes[-1:] or ['-']}, not 1..{fam['length']} as its "
+          f"{numbers[:1] or ['-']}..{numbers[-1:] or ['-']}, not 1..{fam['length']} as its "
           f"own LENG declares")
+    for n, trio in nodes:
+        _need(len(trio) == 3, url,
+              f"match state {n} has no insert and transition lines after it - the model "
+              f"ends mid-node")
+        em, ins, tr = (l.split() for l in trio)
+        _need(len(em) >= 5 and all(_score(f) for f in em[1:5]), url,
+              f"match state {n} carries no match emission scores: {trio[0][:70]!r}")
+        _need(len(ins) == 4 and all(_score(f) for f in ins), url,
+              f"match state {n} is not followed by four insert emission scores: "
+              f"{trio[1][:70]!r}")
+        _need(len(tr) == 7 and all(_score(f) for f in tr), url,
+              f"match state {n} is not followed by seven state transitions: "
+              f"{trio[2][:70]!r}")
     ga = hdr.get("GA")
     if fam["gathering_threshold"] is None:
         _need(ga is None, url, f"model carries GA {ga!r} but the record reports no gathering threshold")
@@ -1840,15 +2252,20 @@ def taxon(name):
     /taxa?name= is a substring search that answers 200 for almost anything - 'Zzz' matches
     'Alternaria sp. zzz1740' - so an exact match is required rather than the first row.
     Every row is checked before the match: the API's own schema makes `id` and `name`
-    required, and a row missing its name is a malformed reply, not a taxon Dfam lacks.
+    required, and a row missing its name - or carrying an empty one, which no taxon has
+    and no requested name can equal - is a malformed reply, not a taxon Dfam lacks. Every
+    /taxa reply measured carried `code: 200`, so that field is required here too: a reply
+    that drops it along with the taxa would otherwise read as a name Dfam does not hold.
     """
     if not isinstance(name, str) or not name.strip():
         raise ValueError(f"not a taxon name: {name!r}")
-    status, data, url = _api_json(f"/taxa?{_query({'name': name})}")
+    status, data, url = _api_json(f"/taxa?{_query({'name': name})}", code_required=True)
     _need(status == 200 and isinstance(data, dict) and isinstance(data.get("taxa"), list), url,
           f"HTTP {status} or no 'taxa' list")
     for t in data["taxa"]:
-        _need(isinstance(t, dict) and isinstance(t.get("name"), str)
+        _need(isinstance(t, dict), url,
+              f"a taxon row is not an object: {json.dumps(t)[:120]}")
+        _need(isinstance(t.get("name"), str) and t["name"].strip()
               and type(t.get("id")) is int and t["id"] >= 1, url,
               f"a taxon row is not an {{id, name}} pair: {json.dumps(t)[:120]}")
     exact = [t for t in data["taxa"] if t["name"].lower() == name.strip().lower()]
@@ -1879,27 +2296,58 @@ def family_count(clade_id=None, include_uncurated=False, relatives=None):
     """total_count from /families. With no clade this is the whole release.
 
     Dfam's default is curated families only; include_uncurated adds the DR records.
+
+    The count is checked against the page it arrived with. Asked for one row, /families
+    returned exactly one row whenever total_count was positive and none when it was zero,
+    on every clade measured 2026-12-20. A reply declaring `total_count: 0` while carrying
+    a result row contradicts itself, and taking the zero turns a populated clade into an
+    empty one that reports itself complete.
     """
     params = {"limit": 1, **_clade_params(clade_id, include_uncurated, relatives)}
     status, data, url = _api_json(f"/families?{_query(params)}")
     _need(status == 200 and isinstance(data, dict), url, f"HTTP {status}")
     total = data.get("total_count")
     _need(type(total) is int and total >= 0, url, f"total_count is not a count: {total!r}")
+    rows = data.get("results")
+    _need(isinstance(rows, list), url, f"no 'results' list beside total_count {total}")
+    _need(len(rows) == min(1, total), url,
+          f"total_count is {total} but the one-row page beside it carries {len(rows)} rows - "
+          f"a count that contradicts its own page is not a count")
     return total
+
+
+def _at_rank(paths, tname):
+    """True when a row's clade paths place it at the taxon itself - some path ends there.
+    The same predicate decides the at-rank mode in families_in and accepts the row
+    _lineage reads the lineage off, so the two cannot disagree about what 'at the rank'
+    means."""
+    low = tname.lower()
+    return any(p and p[-1] == low for p in paths)
 
 
 def _lineage(tid, tname, include_uncurated):
     """The taxon's own clade path, read off a family assigned at that rank - a separate
     request, so the rows checked against it are not the rows it came from. None if Dfam
-    has no family at the rank, in which case no row-level lineage check is possible."""
+    has no family at the rank, in which case no row-level lineage check is possible.
+
+    The probe asks for the at-rank mode, so only a row that passes the at-rank predicate
+    is accepted: an earlier version took any path with the taxon's name somewhere in it
+    and truncated there, which let a row assigned under some other lineage supply a
+    fabricated path for every later row to be checked against. The residual is named in
+    the page: the lineage still comes from one family's own clade path, so a reply that
+    substitutes the probe AND every row checked against it is not caught here.
+    """
     params = {"limit": 1, **_clade_params(tid, include_uncurated, None)}
     status, data, url = _api_json(f"/families?{_query(params)}")
     _need(status == 200 and isinstance(data, dict), url, f"HTTP {status}")
     for r in data.get("results") or []:
-        for c in (r.get("clades") or []) if isinstance(r, dict) else []:
-            parts = [p.lower() for p in c.split(";")]
-            if tname.lower() in parts:
-                return parts[:parts.index(tname.lower()) + 1]
+        if not isinstance(r, dict):
+            continue
+        clades = r.get("clades")
+        paths = [[p.lower() for p in c.split(";")]
+                 for c in clades if isinstance(c, str)] if isinstance(clades, list) else []
+        if _at_rank(paths, tname):
+            return next(p for p in paths if p and p[-1] == tname.lower())
     return None
 
 
@@ -1922,6 +2370,14 @@ def families_in(species, relatives=None, include_uncurated=False, limit=None):
     ancestor either. Accessions must be distinct - two copies of one family are not two
     families.
 
+    `rows_checked` says whether every row was checked against the taxon's own lineage,
+    which needs a family assigned at the rank to read that lineage off; Dfam has none for
+    many species. Under 'ancestors' a second check runs either way and is not optional:
+    all ancestors of one taxon lie on one path, so the returned paths must form a chain,
+    and a row from another lineage breaks it. Under 'descendants' and 'both' there is no
+    such chain, so for those two modes `rows_checked=False` means the rows carry no
+    row-level check at all - read it before trusting the list.
+
     An unrecognised clade is silently dropped by the API rather than refused - 'Zzz'
     answered with the unfiltered total on 2026-12-20 - so the name is resolved to a taxon
     id first, and the filtered total is required to differ from the unfiltered one.
@@ -1941,16 +2397,20 @@ def families_in(species, relatives=None, include_uncurated=False, limit=None):
         want = total
     else:
         want = min(total, int(limit))
-    out, seen, start, url, asked = [], set(), 0, f"{API}/families", 0
-    # A page that comes back empty while rows are still owed is refused below. This bound is
-    # the second lock on the same door: without it, an empty page leaves `start` where it was
-    # and the loop asks for it again, forever, against a live service. Two requests per block
-    # plus two is slack for a server that returns fewer rows than it was asked for.
-    budget = 2 * -(-want // PAGE) + 2
-    while len(out) < want:
-        asked += 1
-        _need(asked <= budget, url,
-              f"{len(out)} of {want} rows after {asked - 1} requests - paging is not advancing")
+    out, seen, start, url = [], set(), 0, f"{API}/families"
+    chain = []                     # the longest ancestor path seen, under 'ancestors'
+    # The loop is bounded by construction rather than by a request budget. Every request
+    # that gets past the empty-page guard below appends at least one row, so `want`
+    # requests is the most any working server can need - one new row per page - and a
+    # `for` over that range cannot refuse a server that is slow but advancing. An earlier
+    # revision budgeted two requests per block plus two and refused five one-row pages
+    # that were each making real progress, which is the error-as-absence defect pointing
+    # the other way. The bound is also the second lock on the empty-page door: with that
+    # guard removed the loop stops after `want` requests and the assertion below it fails,
+    # instead of asking Dfam for the same page forever.
+    for _ in range(want):
+        if len(out) >= want:
+            break
         params = {"limit": min(PAGE, want - len(out)), "start": start,
                   **_clade_params(tid, include_uncurated, relatives)}
         status, data, url = _api_json(f"/families?{_query(params)}")
@@ -1970,20 +2430,38 @@ def families_in(species, relatives=None, include_uncurated=False, limit=None):
                                         f"family are not two families")
             seen.add(acc)
             clades = r.get("clades")
-            _need(isinstance(clades, list) and clades, url, f"{acc}: no clades")
+            _need(isinstance(clades, list) and clades
+                  and all(isinstance(c, str) for c in clades), url, f"{acc}: no clades")
             paths = [[p.lower() for p in c.split(";")] for c in clades]
             if relatives is None:
-                _need(any(p and p[-1] == tname.lower() for p in paths), url,
+                _need(_at_rank(paths, tname), url,
                       f"{acc} is not assigned to {tname} itself: {clades[0][:120]!r}")
-            elif lineage is not None:
-                # an ancestral family sits above the taxon, so its path is a prefix of the
-                # taxon's own lineage; a descendant's path extends past it. With no family
-                # at the rank there is no lineage to check against.
-                up = any(p == lineage[:len(p)] for p in paths)
-                down = any(lineage == p[:len(lineage)] for p in paths)
-                hit = {"ancestors": up, "descendants": down, "both": up or down}[relatives]
-                _need(hit, url, f"{acc} is not on {tname}'s lineage under clade_relatives="
-                                f"{relatives}: {clades[0][:120]!r}")
+            else:
+                if relatives == "ancestors":
+                    # Every ancestor of one taxon lies on one root-to-taxon path, so any two
+                    # ancestral rows are comparable: one path is a prefix of the other. A row
+                    # from somewhere else is comparable with neither, and this catches it
+                    # whether or not the at-rank probe found a lineage - which it does not for
+                    # a species with no families of its own (Bos taurus and Pan troglodytes
+                    # both answered 0 at the rank and several hundred on the lineage on
+                    # 2026-12-20, so refusing that case would refuse ordinary use).
+                    fit = [p for p in paths
+                           if p == chain[:len(p)] or chain == p[:len(chain)]]
+                    _need(fit, url,
+                          f"{acc}'s clade path is not on the same lineage as the rows before "
+                          f"it ({';'.join(chain[-3:])}): {clades[0][:120]!r}")
+                    longest = max(fit, key=len)
+                    if len(longest) > len(chain):
+                        chain = longest
+                if lineage is not None:
+                    # an ancestral family sits above the taxon, so its path is a prefix of the
+                    # taxon's own lineage; a descendant's path extends past it. With no family
+                    # at the rank there is no lineage to check against.
+                    up = any(p == lineage[:len(p)] for p in paths)
+                    down = any(lineage == p[:len(lineage)] for p in paths)
+                    hit = {"ancestors": up, "descendants": down, "both": up or down}[relatives]
+                    _need(hit, url, f"{acc} is not on {tname}'s lineage under clade_relatives="
+                                    f"{relatives}: {clades[0][:120]!r}")
             if not include_uncurated:
                 _need(acc.startswith("DF"), url,
                       f"{acc} is uncurated but include_raw was not asked for")
@@ -1993,8 +2471,12 @@ def families_in(species, relatives=None, include_uncurated=False, limit=None):
             if len(out) == want:
                 break
         start += len(rows)
-    # no row-count check after the loop: it exits only at exactly `want`, so an assertion
-    # there could not fail. A page that runs out early is caught above, where it happens.
+    # This cannot fail while the empty-page guard above stands: every page that gets past
+    # it appends at least one row, so `want` iterations deliver `want` rows. It is the
+    # backstop that makes the bounded loop refuse rather than return short if that guard
+    # is ever weakened - the shape the 900-second runaway took before the loop was bounded.
+    _need(len(out) == want, url,
+          f"{len(out)} of {want} rows after {want} requests - paging did not advance")
     return {"taxon_id": tid, "taxon": tname, "relatives": relatives, "total": total,
             "unfiltered": unfiltered, "rows": out, "complete": len(out) == total,
             "rows_checked": relatives is None or lineage is not None or not out}
@@ -2047,6 +2529,14 @@ def annotations(assembly, chrom, start, end, nrph=True):
     status, ctype, body = _get(url, "application/json")
     preview = body[:120].decode("utf-8", "replace")
     if status == 404:
+        # Dfam's own answer for an unknown assembly or sequence is a short plain-text body
+        # with no content type (`Sequence chr1 Not Found In Assembly dm6`). An HTML 404 is
+        # the web front end, not Dfam, and diagnosing it from the status alone would say
+        # "Dfam holds no assembly of that name" about a route that never reached Dfam.
+        _need(ctype != "text/html" and not body.lstrip().startswith(b"<"), url,
+              f"HTTP 404 served as {ctype or 'no content type'} with a markup body "
+              f"({len(body)} bytes) - that is the web front end answering, not Dfam's "
+              f"answer about an assembly: {preview!r}")
         raise DfamError(f"{url}: HTTP 404 - Dfam holds no assembly or sequence of that "
                         f"name, which is not the same as no repeats in this window: "
                         f"{preview!r}")
@@ -2054,11 +2544,8 @@ def annotations(assembly, chrom, start, end, nrph=True):
                               f"request is not an empty one: {preview!r}")
     _need(ctype == "application/json", url,
           f"expected JSON, got {ctype or 'no content type'} ({len(body)} bytes)")
-    data = _json(url, status, body)
+    data = _json(url, status, body, code_required=True)
     _need(isinstance(data, dict), url, "reply is not an object")
-    _need(data.get("code") == 200, url,
-          f"reply carries code {data.get('code')!r}, not 200 - an error delivered inside a "
-          f"200 body is not a clean window")
     _need(data.get("query") == f"{chrom}:{start}-{end}", url,
           f"reply describes {data.get('query')!r}, not the region asked for")
     _need(data.get("offset") == start and data.get("length") == end - start, url,
@@ -2108,7 +2595,11 @@ def annotations(assembly, chrom, start, end, nrph=True):
                     "bit_score": float(score), "e_value": ev})
     simple = []
     for t in tr:
-        _need(isinstance(t, dict) and t.get("seq_acc") == chrom, url,
+        # two checks, not one: a `null` row makes t.get() in the message raise an
+        # AttributeError while the guard is building its own reason, which leaves
+        # the module by a route its contract does not name
+        _need(isinstance(t, dict), url, f"a tandem repeat is not an object: {t!r:.60}")
+        _need(t.get("seq_acc") == chrom, url,
               f"tandem repeat on {t.get('seq_acc')!r}, not {chrom}")
         ts, te, unit = t.get("seq_start"), t.get("seq_end"), t.get("repeat_str")
         _need(type(ts) is int and type(te) is int and ts <= te, url,
@@ -2124,6 +2615,30 @@ def annotations(assembly, chrom, start, end, nrph=True):
             "curated": sum(1 for r in out if r["curation"] == "curated"),
             "uncurated": sum(1 for r in out if r["curation"] == "uncurated"),
             "hits": out, "tandem_repeats": simple}
+
+
+def footprint(rows, lo, hi, s="ali_start", e="ali_end"):
+    """Merged bases of `rows` inside [lo, hi], one-based and closed at both ends.
+
+    Hits overlap each other and run past the window on both sides, so each row is clipped
+    to the window before it counts; summing whole hits credits the window with bases
+    outside it. A row whose clipped interval is empty - one that only reaches the window
+    through the wider envelope, so its alignment sits entirely outside - contributes
+    nothing. It is skipped rather than counted: `max(start, lo)` above `min(end, hi)` is
+    an empty intersection, and subtracting one from the other counts NEGATIVE bases and
+    silently reduces the total. Empty `rows` is an answer, not an error: a window with no
+    repeats has a footprint of zero.
+    """
+    if hi < lo:
+        raise ValueError(f"window {lo}-{hi} runs backwards")
+    covered, last = 0, lo - 1
+    for r in sorted(rows, key=lambda r: r[s]):
+        a, b = max(r[s], lo), min(r[e], hi)
+        if a > b or b <= last:                 # empty inside the window, or already counted
+            continue
+        covered += b - max(a, last + 1) + 1
+        last = b
+    return covered
 
 
 # ---- the release tree: discover names, never assume them -----------------------------------
@@ -2150,12 +2665,23 @@ def manifest(release="current"):
     Nothing here is a hard-coded filename: Dfam 4.0 pruned Dfam.h5.gz and
     Dfam_curatedonly.h5.gz, both of which answered 404 on 2026-12-20, and a skill that
     fetches a remembered path gets a 104 KB HTML page named .gz.
+
+    A release PATH and a release IDENTITY are two different things. `Dfam_4.0` names the
+    path; `RELEASE_DFAM_4_0` inside it is the tree's own statement of what it holds. When
+    the argument names a release rather than `current`, the two are required to agree, so
+    a `Dfam_4.0/` directory serving the 3.9 tree is refused instead of recorded as 4.0.
+    `current` is a moving pointer by definition and carries no such constraint; read the
+    `release` field it returns to learn where it pointed.
     """
     root = _index(f"{RELEASES}/{release}/")
     marks = [m.group(0) for n in root for m in [RELEASE_MARKER.match(n)] if m]
     _need(len(marks) == 1, f"{RELEASES}/{release}/",
           f"expected exactly one RELEASE_DFAM_x_y marker, found {marks}")
     major, minor = RELEASE_MARKER.match(marks[0]).groups()
+    named = re.match(r"\ADfam[_-](\d+)[._](\d+)/?\Z", release)
+    _need(named is None or named.groups() == (major, minor), f"{RELEASES}/{release}/",
+          f"the path names release {'.'.join(named.groups()) if named else ''} and the tree "
+          f"inside it is marked {marks[0]} - a release path is not a release identity")
     out = {"release": f"{major}.{minor}", "marker": marks[0], "dirs": {}}
     for sub in ("families/", "families/FamDB/"):
         url = f"{RELEASES}/{release}/{sub}"
@@ -2177,23 +2703,27 @@ def hmm_shards(man, expect):
     numbering is visible in the listing, a missing LAST shard is not - shards 1..16 read
     as a complete set of sixteen - so the number has to come from the caller and be a
     number someone measured. Measured 2026-12-20: 17 shards, 189,244,908,354 bytes.
+
+    The set is compared by NAME, not by the number parsed out of each name. Keying on
+    `int(...)` maps `Dfam-1.hmm.gz` and `Dfam-01.hmm.gz` to the same shard, so a listing
+    carrying both reads as one shard and a 17-name alias set passes as seventeen while one
+    canonical shard is missing from it.
     """
     if type(expect) is not int or expect < 1:
         raise ValueError(f"expect must be a positive integer number of shards, not {expect!r}")
     files = man["dirs"]["families/"]["files"]
     url = man["dirs"]["families/"]["url"]
-    found = {}
-    for name, size in files.items():
-        m = re.match(r"\ADfam-(\d+)\.hmm\.gz\Z", name)
-        if m:
-            found[int(m.group(1))] = (name, size)
+    found = sorted(n for n in files if re.match(r"\ADfam-\d+\.hmm\.gz\Z", n))
     _need(found, url, "no Dfam-N.hmm.gz shards in the listing")
-    want = list(range(1, expect + 1))
-    _need(sorted(found) == want, url,
-          f"the listing holds HMM shards {sorted(found)}, not the {expect} expected: a set "
-          f"missing its last shard reads as a complete, shorter library")
-    names = [found[i][0] for i in want]
-    return names, sum(found[i][1] for i in want)
+    names = [f"Dfam-{i}.hmm.gz" for i in range(1, expect + 1)]
+    extra = sorted(set(found) - set(names))
+    absent = sorted(set(names) - set(found))
+    _need(not extra and not absent, url,
+          f"the listing's Dfam-N.hmm.gz files are not the {expect} expected "
+          f"(Dfam-1.hmm.gz..Dfam-{expect}.hmm.gz): missing {absent}, unexpected {extra} - "
+          f"a set missing its last shard reads as a complete, shorter library, and a "
+          f"zero-padded alias beside a canonical name reads as one shard")
+    return names, sum(files[n] for n in names)
 
 
 def _md5(path):
@@ -2251,7 +2781,10 @@ def download(man, subdir, name, dest, chunk=1 << 20):
                 with gzip.open(tmp, "rb") as g:
                     for piece in iter(lambda: g.read(1 << 20), b""):
                         n += len(piece)
-            except (OSError, EOFError) as e:
+            # zlib.error is NOT an OSError: invalid DEFLATE data inside a well-formed gzip
+            # wrapper leaves this function as a raw zlib.error unless it is named here,
+            # and the module's contract says every bad reply arrives as DfamError
+            except (OSError, EOFError, zlib.error) as e:
                 raise DfamError(f"{url}: gzip stream is not readable to its end: {e}") from e
             _need(n > 0, url, "gzip stream is empty")
         _need(_md5(tmp) == want_md5, url, "file on disk does not match what was verified")
@@ -2263,7 +2796,7 @@ def download(man, subdir, name, dest, chunk=1 << 20):
     return {"path": dest, "bytes": want_size, "md5": want_md5, "release": man["release"]}
 PYEOF
 cat > checks.py <<'PYEOF'
-import io, json, os, dfam
+import gzip, hashlib, io, json, os, dfam
 
 def ok(cond, msg):
     if not cond:
@@ -2330,8 +2863,11 @@ fam, hmm_text = dfam.profile_hmm("DF000000001")
 ok(f"ACC   DF000000001.{fam['version']}" in hmm_text and f"\nLENG  {fam['length']}\n" in hmm_text,
    "the profile HMM's ACC and LENG match the family record")
 _hdr, _body = dfam._hmm_parse(hmm_text)
-ok(len([l for l in _body if dfam.NODE_LINE.match(l)]) == fam["length"] == 262,
-   "the model carries one match state per declared position, 262 of them")
+_nodes = dfam._hmm_nodes(_body)
+ok(len(_nodes) == fam["length"] == 262 and [n for n, _ in _nodes] == list(range(1, 263)),
+   "the model carries one match state per declared position, 262 of them, numbered 1 to 262")
+ok(all(len(t) == 3 and len(t[1].split()) == 4 and len(t[2].split()) == 7 for _, t in _nodes),
+   "every one of those 262 nodes carries its insert emissions and state transitions too")
 ok(_hdr.get("MS") == "TaxId:40674 TaxName:Mammalia"
    and sum(1 for l in hmm_text.splitlines() if l.startswith("TH ")) == 246,
    "MIR's model names Mammalia as its specificity clade and carries 246 per-taxon TH lines")
@@ -2351,6 +2887,8 @@ raises(ValueError, lambda: dfam.family("RF00162"), "a non-Dfam accession is refu
 # ---- live: annotation of a genomic window -------------------------------------------------
 ann = dfam.annotations("hg38", "chr1", 30000, 120000)
 ok(ann["region"] == "chr1:30000-120000" and ann["hits"], f"hg38 chr1:30000-120000 has {len(ann['hits'])} nrph hits")
+ok(ann["assembly_asked"] == "hg38" and ann["nrph_asked"] is True,
+   "the reply echoes neither the assembly nor nrph, so both come back as what was asked for")
 ok(ann["curated"] + ann["uncurated"] == len(ann["hits"]), "every hit is labelled curated or uncurated")
 ok(all(h["start"] < h["end"] for h in ann["hits"]),
    "minus-strand coordinates are normalised, so no interval has start above end")
@@ -2364,14 +2902,40 @@ ok((first["accession"], first["family"], first["start"], first["end"], first["st
     first["bit_score"], first["type"])
    == ("DF000000269", "L1MB3_3end", 29884, 30198, "+", 199.8, "LINE"),
    "the first hg38 hit of the window is L1MB3_3end/DF000000269 at 29884-30198, + strand, 199.8 bits")
-ok([(t["start"], t["end"], t["unit"]) for t in ann["tandem_repeats"]]
-   == [(30863, 30959, "TC"), (44836, 44876, "AAAT"), (54713, 54817, "TTTC"),
-       (66161, 66630, "TA"), (66205, 66632, "ATATA"), (83792, 84041, "AAAG"),
-       (99000, 99042, "TTTA"), (109565, 109614, "TG")],
-   "all eight of the API's tandem repeats match the release tree's mask file for this one window")
+# One anchored hit is one hit: a reply can carry it and an unrelated family further down the
+# window. This digest covers every field of every row, so an inserted, dropped or edited hit
+# fails it. It is today's annotation, and it will fail when Dfam republishes hg38 - which a
+# floor ("at least 100 hits") cannot do, and cannot catch a substituted row either.
+HIT_TABLE = "\n".join(
+    f"{h['accession']}\t{h['family']}\t{h['type']}\t{h['start']}\t{h['end']}\t"
+    f"{h['ali_start']}\t{h['ali_end']}\t{h['strand']}\t{h['bit_score']!r}\t{h['e_value']!r}"
+    for h in ann["hits"])
+ok(len(ann["hits"]) == 163
+   and hashlib.md5(HIT_TABLE.encode()).hexdigest() == "4fa2f13a8af92273f9734e8fc0480be7",
+   "all 163 hits of the window are the 163 measured on 2026-12-20, field for field")
+ok(dfam.footprint(ann["hits"], 30000, 120000) == 51687
+   and dfam.footprint(ann["hits"], 30000, 120000, "start", "end") == 53996,
+   "the merged footprint of the window is 51,687 bp by alignment and 53,996 by envelope")
 redundant = dfam.annotations("hg38", "chr1", 30000, 120000, nrph=False)
 ok(len(redundant["hits"]) > len(ann["hits"]),
    f"nrph=false returns more hits ({len(redundant['hits'])}) than nrph=true ({len(ann['hits'])})")
+ok(redundant["nrph_asked"] is False, "nrph=False comes back as False, not as a missing value")
+
+# the mask file itself, not a snapshot of it: the API's tandem repeats for this window are
+# compared against the rows of the published .bed.bgz read here, so a change to either side fails
+MASK = f"{dfam.RELEASES}/annotations/hg38_df40/masks/chr1.bed.bgz"
+_buf = io.BytesIO()
+_n, _md5 = dfam._stream(MASK, "application/octet-stream", _buf)
+ok(_n == 81478 and _md5 == "2fcc598e668adf63e4c8a0a83a59c307",
+   "the published hg38 chr1 tandem-repeat mask is 81,478 bytes with the md5 measured")
+MASK_ROWS = [l.split("\t") for l in gzip.decompress(_buf.getvalue()).decode().splitlines()]
+ok(len(MASK_ROWS) == 8614 and all(len(r) == 5 and r[0] == "chr1" for r in MASK_ROWS),
+   "the mask holds 8,614 five-column chr1 rows")
+_in_window = [(int(r[1]), int(r[2]), r[3]) for r in MASK_ROWS
+              if int(r[1]) <= 120000 and int(r[2]) >= 30000]
+ok([(t["start"], t["end"], t["unit"]) for t in ann["tandem_repeats"]] == _in_window
+   and len(_in_window) == 8,
+   "the API's eight tandem repeats are exactly the mask file's eight rows over this window")
 empty = dfam.annotations("mm10", "chr1", 1_000_000, 1_100_000)
 ok(empty["hits"] == [] and empty["region"] == "chr1:1000000-1100000",
    "an empty window answers as empty, with the region echoed back")
@@ -2387,6 +2951,32 @@ raises(dfam.DfamError, lambda: dfam.annotations("dm6", "chr1", 1_000_000, 1_100_
        "HTTP 404 - Dfam holds no assembly or sequence of that name")
 raises(ValueError, lambda: dfam.annotations("hg38", "chr1", 0, dfam.MAX_RANGE + 1),
        "a window one base over the limit is refused before the call")
+
+# the megabase the page's annotation example reports, with both footprints computed here
+mb = dfam.annotations("hg38", "chr1", 1_000_000, 2_000_000)
+MB_ALI = dfam.footprint(mb["hits"], 1_000_000, 2_000_000)
+MB_ENV = dfam.footprint(mb["hits"], 1_000_000, 2_000_000, "start", "end")
+ok(len(mb["hits"]) == 1742 and MB_ALI == 362753 and MB_ENV == 376707,
+   "chr1:1000000-2000000 holds 1,742 nrph hits covering 362,753 bp by alignment "
+   "(36.3% of the window) and 376,707 by envelope (37.7%)")
+ok(max(h["end"] for h in mb["hits"]) == 2000197,
+   "the furthest hit in that megabase ends 197 bases past the window, so a footprint must clip")
+
+# footprint() is arithmetic, so it is checked on cases rather than on the live reply alone
+ok(dfam.footprint([{"s": 205, "e": 210}], 100, 200, "s", "e") == 0,
+   "a row whose clipped interval is empty contributes zero bases, never a negative count")
+ok(dfam.footprint([{"s": 190, "e": 220}, {"s": 205, "e": 210}], 100, 200, "s", "e") == 11,
+   "an envelope reaching into the window counts only the 11 bases inside it")
+ok(dfam.footprint([], 100, 200, "s", "e") == 0,
+   "a window with no rows has a footprint of zero, which is an answer and not an error")
+ok(dfam.footprint([{"s": 100, "e": 200}, {"s": 120, "e": 140}], 100, 200, "s", "e") == 101,
+   "a row nested inside one already counted adds nothing")
+ok(dfam.footprint([{"s": 1, "e": 150}, {"s": 140, "e": 300}], 100, 200, "s", "e") == 101,
+   "two rows overlapping each other and both ends of the window merge to the whole window")
+ok(dfam.footprint([{"s": 100, "e": 100}], 100, 200, "s", "e") == 1,
+   "a one-base row counts one base, so the closed convention is not off by one")
+raises(ValueError, lambda: dfam.footprint([], 200, 100, "s", "e"),
+       "a backwards window is refused rather than counted as a negative span")
 
 # ---- live: species filter -----------------------------------------------------------------
 hs = dfam.families_in("Homo sapiens", limit=5)
@@ -2416,6 +3006,15 @@ ok(ar["total"] == 0 and ar["rows"] == [] and ar["rows_checked"] and ar["complete
 raises(dfam.NotFound, lambda: dfam.families_in("Zzz"),
        "an unknown species is NotFound rather than a silently unfiltered list")
 ok(dfam.family_count(3702) == 0, "a clade with no curated families answers 0, not an error")
+# a species with no families of its own: the at-rank probe finds no lineage to check against,
+# and the result says so rather than reporting the rows as checked
+bt = dfam.families_in("Bos taurus", relatives="ancestors", limit=5)
+ok(bt["total"] > 0 and dfam.family_count(bt["taxon_id"]) == 0
+   and bt["rows_checked"] is False and len(bt["rows"]) == 5,
+   f"Bos taurus has 0 curated families at the rank and {bt['total']} on its lineage, so the "
+   f"rows come back marked as not checked against the taxon's own lineage")
+BT_ID, BT_TOTAL = bt["taxon_id"], bt["total"]
+BT_CLADE = next(c for c in dfam.family("DF000000001")["clades"])
 
 # ---- live: the release tree ----------------------------------------------------------------
 man = dfam.manifest()
@@ -2436,8 +3035,19 @@ ok(len(fam_dir["files"]) == 23 and len(fam_dir["sidecars"]) == 22
 ok(sorted(n for n in famdb["files"] if not n.endswith(".h5.gz")) == ["README.txt"]
    and len([n for n in famdb["files"] if n.endswith(".h5.gz")]) == 116,
    "the 117 FamDB files are 116 .h5.gz partitions and README.txt")
+# counts, extensions and sidecars are shape: a substituted set of 117 plausible FamDB names
+# satisfies all three. This digest is over every published name and its byte count.
+MANIFEST_TABLE = "\n".join(f"{sub}\t{n}\t{d['files'][n]}" for sub, d in sorted(man["dirs"].items())
+                           for n in sorted(d["files"]))
+ok(len(MANIFEST_TABLE.splitlines()) == 140
+   and hashlib.md5(MANIFEST_TABLE.encode()).hexdigest() == "dccc1d09578762f769ba85c741a962c9",
+   "all 140 published names and sizes across the two directories are the ones measured")
 ok("Dfam.h5.gz" not in fam_dir["files"],
    "the pruned Dfam.h5.gz name is absent from the listing, so nothing can fetch it")
+pinned = dfam.manifest("Dfam_4.0")
+ok(pinned["marker"] == "RELEASE_DFAM_4_0" and pinned["release"] == "4.0"
+   and sorted(pinned["dirs"]["families/"]["files"]) == sorted(fam_dir["files"]),
+   "the pinned release path Dfam_4.0 carries the matching marker and the same families/ names")
 got = dfam.download(man, "families/FamDB/", "dfam40.uncurated.consensus.0.h5.gz",
                     "dfam_release/dfam40.uncurated.consensus.0.h5.gz")
 ok(got["md5"] == "e7092e3ba01d887d4e7f84c86fa2d2ba" and got["bytes"] == 264500,
@@ -2475,6 +3085,27 @@ hmm_ok = ("HMMER3/f [3.1b2]\nNAME  MIR\nACC   DF000000001.4\nLENG  262\nALPH  DN
           "GA    32.86;\nHMM          A        C        G        T\n"
           "            m->m     m->i     m->d     i->m     i->i     d->m     d->d\n"
           + NODES + "//").encode()
+HMM_HEAD = ("HMMER3/f [3.1b2]\nNAME  MIR\nACC   DF000000001.4\nLENG  262\nALPH  DNA\n"
+            "GA    32.86;\nHMM          A        C        G        T\n"
+            "            m->m     m->i     m->d     i->m     i->i     d->m     d->d\n")
+# numbering is not a matrix: these three carry 262 numbered match states and nothing usable
+bare_nodes = (HMM_HEAD + "".join(f"{i:>7}   0.02228  5.13440  4.65519  5.01551      {i} A x -\n"
+                                 for i in range(1, 263)) + "//").encode()
+valueless = (HMM_HEAD + "".join(f"{i:>7}   -  -  -  -      {i} A x -\n"
+                                f"          1.38629  1.38629  1.38629  1.38629\n"
+                                f"          0.01658  4.80123  4.80123  1.46634  0.26236  "
+                                f"1.09861  0.40547\n"
+                                for i in range(1, 263)) + "//").encode()
+short_tr = (HMM_HEAD + "".join(f"{i:>7}   0.02228  5.13440  4.65519  5.01551      {i} A x -\n"
+                               f"          1.38629  1.38629  1.38629  1.38629\n"
+                               f"          0.01658  4.80123  4.80123  1.46634\n"
+                               for i in range(1, 263)) + "//").encode()
+cut_node = (HMM_HEAD + "".join(f"{i:>7}   0.02228  5.13440  4.65519  5.01551      {i} A x -\n"
+                               f"          1.38629  1.38629  1.38629  1.38629\n"
+                               f"          0.01658  4.80123  4.80123  1.46634  0.26236  "
+                               f"1.09861  0.40547\n"
+                               for i in range(1, 262))
+            + "    262   4.88089  4.43347  5.01549  0.02644   2724 T x -\n//").encode()
 HIT = {"accession": "DF000000269", "sequence": "chr1", "strand": "+", "seq_start": 29884,
        "seq_end": 30198, "ali_start": 29901, "ali_end": 30196, "bit_score": 199.8,
        "e_value": "3e-56", "query": "L1MB3_3end", "type": "LINE"}
@@ -2498,9 +3129,12 @@ def page(bad, n=5, total=None, clade=None):
 FAM_DIR, ROOT_DIR = "/releases/current/families/", "/releases/current/"
 idx = listing(FAM_DIR, [("Dfam-1.hmm.gz", 10), ("Dfam-1.hmm.gz.md5", 48)])
 root_idx = listing(ROOT_DIR, [("RELEASE_DFAM_4_0", 0), ("relnotes.txt", 17797)])
-def shard_listing(upto):
-    return listing(FAM_DIR, [(f"Dfam-{i}.hmm.gz", 1000) for i in range(1, upto + 1)]
-                   + [(f"Dfam-{i}.hmm.gz.md5", 49) for i in range(1, upto + 1)])
+def shard_listing(upto, extra=()):
+    rows = [(f"Dfam-{i}.hmm.gz", 1000) for i in range(1, upto + 1)]
+    rows += [(f"Dfam-{i}.hmm.gz.md5", 49) for i in range(1, upto + 1)]
+    for name in extra:
+        rows += [(name, 1000), (name + ".md5", 49)]
+    return listing(FAM_DIR, rows)
 
 cases = [
     ("HTML page with HTTP 200 instead of a record",
@@ -2512,6 +3146,10 @@ cases = [
     ("HTTP 500 is not NotFound",
      {"/families/DF000000001$": (500, J, b"{}")},
      lambda: dfam.family("DF000000001"), "HTTP 500"),
+    ("a 404 served as the front end's HTML instead of Dfam's own answer",
+     {"/annotations?": (404, H, b"<!doctype html><html><body>not found</body></html>")},
+     lambda: dfam.annotations("hg38", "chr1", 30000, 120000),
+     "that is the web front end answering, not Dfam's answer about an assembly"),
     ("HTTP 429 after every retry is not NotFound",
      {"/families/DF000000001$": (429, J, b"{}")},
      lambda: dfam.family("DF000000001"), "HTTP 429"),
@@ -2547,6 +3185,21 @@ cases = [
       "/hmm?": (200, T, ("HMMER3/f [3.1b2]\nNAME  MIR\nACC   DF000000001.4\nLENG  262\n"
                          "ALPH  DNA\nGA    32.86;\n//").encode())},
      lambda: dfam.profile_hmm("DF000000001"), "0 match states"),
+    ("a model of 262 match lines with no insert or transition lines under them",
+     {"/families/DF000000001$": (200, J, rec), "/hmm?": (200, T, bare_nodes)},
+     lambda: dfam.profile_hmm("DF000000001"),
+     "is not followed by four insert emission scores"),
+    ("a model whose match states carry placeholders where the emission scores belong",
+     {"/families/DF000000001$": (200, J, rec), "/hmm?": (200, T, valueless)},
+     lambda: dfam.profile_hmm("DF000000001"), "carries no match emission scores"),
+    ("a model whose nodes carry four state transitions where seven belong",
+     {"/families/DF000000001$": (200, J, rec), "/hmm?": (200, T, short_tr)},
+     lambda: dfam.profile_hmm("DF000000001"),
+     "is not followed by seven state transitions"),
+    ("a model that ends in the middle of its last node",
+     {"/families/DF000000001$": (200, J, rec), "/hmm?": (200, T, cut_node)},
+     lambda: dfam.profile_hmm("DF000000001"),
+     "match state 262 has no insert and transition lines after it"),
     ("a model one match state short of its own LENG",
      {"/families/DF000000001$": (200, J, rec),
       "/hmm?": (200, T, hmm_ok.replace(
@@ -2591,7 +3244,7 @@ cases = [
      lambda: dfam.annotations("hg38", "chr1", 30000, 120000), "code 503 in the body"),
     ("an annotation reply with no code field at all",
      {"/annotations?": (200, J, ann_ok.replace(b'"code": 200, ', b""))},
-     lambda: dfam.annotations("hg38", "chr1", 30000, 120000), "carries code None"),
+     lambda: dfam.annotations("hg38", "chr1", 30000, 120000), "code None in the body"),
     ("a hit annotated on another chromosome",
      {"/annotations?": (200, J, ann_ok.replace(b'"sequence": "chr1"', b'"sequence": "chr2"'))},
      lambda: dfam.annotations("hg38", "chr1", 30000, 120000), "not chr1"),
@@ -2621,6 +3274,19 @@ cases = [
     ("a listing carrying one shard more than the release published",
      {"/releases/current/families/$": (200, H, shard_listing(18))},
      lambda: dfam.hmm_shards(dfam.manifest(), 17), "not the 17 expected"),
+    ("a zero-padded alias beside the canonical shard it duplicates",
+     {"/releases/current/families/$": (200, H, shard_listing(17, ["Dfam-01.hmm.gz"]))},
+     lambda: dfam.hmm_shards(dfam.manifest(), 17), "unexpected ['Dfam-01.hmm.gz']"),
+    ("a zero-padded alias standing in for the canonical shard",
+     {"/releases/current/families/$": (200, H, listing(FAM_DIR, [
+         (f"Dfam-{i}.hmm.gz", 1000) for i in range(2, 18)]
+         + [(f"Dfam-{i}.hmm.gz.md5", 49) for i in range(2, 18)]
+         + [("Dfam-01.hmm.gz", 1000), ("Dfam-01.hmm.gz.md5", 49)]))},
+     lambda: dfam.hmm_shards(dfam.manifest(), 17), "missing ['Dfam-1.hmm.gz']"),
+    ("a release path that names 4.0 over a tree marked 3.9",
+     {"/releases/Dfam_4.0/$": (200, H, listing("/releases/Dfam_4.0/",
+                                               [("RELEASE_DFAM_3_9", 0), ("relnotes.txt", 17797)]))},
+     lambda: dfam.manifest("Dfam_4.0"), "a release path is not a release identity"),
     ("a data file published with no .md5 sidecar",
      {"/releases/current/families/$": (200, H, listing(FAM_DIR, [("Dfam-1.hmm.gz", 10)]))},
      lambda: dfam.manifest(), "without a .md5 sidecar"),
@@ -2712,17 +3378,26 @@ cases = [
 
     # --- taxa and the species filter ---------------------------------------------------------
     ("a taxa reply with no taxa list",
-     {"/taxa?": (200, J, b'{"taxa":"Homo sapiens"}')},
+     {"/taxa?": (200, J, b'{"taxa":"Homo sapiens","code":200}')},
      lambda: dfam.taxon("Homo sapiens"), "no 'taxa' list"),
     ("a taxa row with an id and no name",
      {"/taxa?": (200, J, b'{"taxa":[{"id":9606}],"code":200}')},
      lambda: dfam.taxon("Homo sapiens"), "not an {id, name} pair"),
+    ("a taxa row whose name arrived empty",
+     {"/taxa?": (200, J, b'{"taxa":[{"id":9606,"name":""}],"code":200}')},
+     lambda: dfam.taxon("Homo sapiens"), "not an {id, name} pair"),
+    ("a taxa row that is null",
+     {"/taxa?": (200, J, b'{"taxa":[null],"code":200}')},
+     lambda: dfam.taxon("Homo sapiens"), "not an object"),
+    ("an outage delivered as an empty taxa list under HTTP 200",
+     {"/taxa?": (200, J, b'{"taxa":[],"message":"backend unavailable"}')},
+     lambda: dfam.taxon("Homo sapiens"), "carries no code of its own"),
     ("two taxa sharing one name",
      {"/taxa?": (200, J, b'{"taxa":[{"id":9606,"name":"Homo sapiens"},'
-                         b'{"id":1,"name":"homo sapiens"}]}')},
+                         b'{"id":1,"name":"homo sapiens"}],"code":200}')},
      lambda: dfam.taxon("Homo sapiens"), "share the name"),
     ("a taxon id that arrived as a string",
-     {"/taxa?": (200, J, b'{"taxa":[{"id":"9606","name":"Homo sapiens"}]}')},
+     {"/taxa?": (200, J, b'{"taxa":[{"id":"9606","name":"Homo sapiens"}],"code":200}')},
      lambda: dfam.taxon("Homo sapiens"), "not an {id, name} pair"),
     ("a family count answered 500",
      {"limit=1": (500, J, b"{}")},
@@ -2732,8 +3407,18 @@ cases = [
      lambda: dfam.family_count(), "total_count is not a count"),
     ("a clade filter that silently did not apply",
      {"limit=1&clade=9606": (200, J, json.dumps(
-         {"total_count": dfam.family_count(), "results": []}).encode())},
+         {"total_count": dfam.family_count(), "results": [{"accession": "DF000000001"}]}).encode())},
      lambda: dfam.families_in("Homo sapiens", limit=5), "the filter did not apply"),
+    ("a count declaring zero families beside a page that carries one",
+     {"limit=1&clade=9606": (200, J, json.dumps(
+         {"total_count": 0, "results": [{"accession": "DF000000001"}]}).encode())},
+     lambda: dfam.families_in("Homo sapiens", limit=5), "contradicts its own page"),
+    ("a count declaring families beside an empty page",
+     {"limit=1&clade=9606": (200, J, json.dumps({"total_count": 7, "results": []}).encode())},
+     lambda: dfam.families_in("Homo sapiens", limit=5), "contradicts its own page"),
+    ("a count with no results list beside it",
+     {"limit=1&clade=9606": (200, J, json.dumps({"total_count": 7}).encode())},
+     lambda: dfam.families_in("Homo sapiens", limit=5), "no 'results' list beside total_count"),
     ("a species page answered 500",
      {"limit=5&start=0": (500, J, b"{}")},
      lambda: dfam.families_in("Homo sapiens", limit=5), "HTTP 500"),
@@ -2749,12 +3434,6 @@ cases = [
     ("a species page short of the rows its total implies",
      {"limit=5&start=0": (200, J, json.dumps({"total_count": HS_TOTAL, "results": []}).encode())},
      lambda: dfam.families_in("Homo sapiens", limit=5), "is empty with 0 of 5 rows in hand"),
-    ("a server that dribbles one row per page instead of the block asked for",
-     {"limit=5&start=0": (200, J, page({}, n=1)),
-      "limit=4&start=1": (200, J, page({"accession": "DF000000002"}, n=1)),
-      "limit=3&start=2": (200, J, page({"accession": "DF000000003"}, n=1)),
-      "limit=2&start=3": (200, J, page({"accession": "DF000000004"}, n=1))},
-     lambda: dfam.families_in("Homo sapiens", limit=5), "paging is not advancing"),
     ("a second page that runs out before the total is in",
      {"limit=500&start=500": (200, J, json.dumps({"total_count": 1403, "results": []}).encode())},
      lambda: dfam.families_in("Homo sapiens", relatives="ancestors"),
@@ -2804,9 +3483,22 @@ cases = [
      lambda: dfam.families_in("Homo sapiens", limit=5), "uncurated but include_raw"),
 
     # --- annotation rows ----------------------------------------------------------------------
+    # the expected text is the outage branch's own wording: both branches print "HTTP 500",
+    # so a check on the status alone cannot tell an outage message from one that diagnoses
+    # an absent assembly, which is the sentence this page exists to refuse
     ("an annotation HTTP 500 with a JSON body",
      {"/annotations?": (500, J, b"{}")},
-     lambda: dfam.annotations("hg38", "chr1", 30000, 120000), "HTTP 500"),
+     lambda: dfam.annotations("hg38", "chr1", 30000, 120000),
+     "Dfam did not answer this window; a failed request is not an empty one"),
+    ("an annotation HTTP 503 is an outage, not an empty window",
+     {"/annotations?": (503, J, b"{}")},
+     lambda: dfam.annotations("hg38", "chr1", 30000, 120000),
+     "Dfam did not answer this window; a failed request is not an empty one"),
+    ("a null tandem repeat row",
+     {"/annotations?": (200, J, ann_ok.replace(b'"tandem_repeats": []',
+                                               b'"tandem_repeats": [null]'))},
+     lambda: dfam.annotations("hg38", "chr1", 30000, 120000),
+     "a tandem repeat is not an object"),
     ("an annotation reply that arrived as a list",
      {"/annotations?": (200, J, b"[]")},
      lambda: dfam.annotations("hg38", "chr1", 30000, 120000), "reply is not an object"),
@@ -2871,6 +3563,58 @@ cases = [
 for name, routes, fn, why in cases:
     stub(routes)
     raises(dfam.DfamError, fn, name, why)
+dfam._fetch = real
+
+# ---- a slow but advancing server is not a broken one ----------------------------------------
+# five pages of one new row each make real progress and must finish. An earlier revision
+# budgeted two requests per block plus two and refused this on the fifth page, which is the
+# same error as reading a failure as an absence, pointed the other way.
+stub({"limit=5&start=0": (200, J, page({}, n=1)),
+      "limit=4&start=1": (200, J, page({"accession": "DF000000002"}, n=1)),
+      "limit=3&start=2": (200, J, page({"accession": "DF000000003"}, n=1)),
+      "limit=2&start=3": (200, J, page({"accession": "DF000000004"}, n=1)),
+      "limit=1&start=4": (200, J, page({"accession": "DF000000005"}, n=1))})
+dribble = dfam.families_in("Homo sapiens", limit=5)
+ok(len(dribble["rows"]) == 5 and len({r["accession"] for r in dribble["rows"]}) == 5,
+   "five pages of one new row each page to the full five rows instead of being refused")
+dfam._fetch = real
+
+# ---- the lineage the rows are checked against ------------------------------------------------
+# Bos taurus has no family at its own rank, so there is no lineage to check rows against. The
+# chain check does not depend on one: every ancestor of a taxon lies on a single path, so a row
+# from another lineage cannot be comparable with the rows around it.
+def bt_page(rows, total):
+    return json.dumps({"total_count": total, "results": [
+        {"accession": a, "name": "x", "title": "t", "length": 262,
+         "repeat_type_name": "SINE", "clades": [c]} for a, c in rows]}).encode()
+
+BT_KEY = f"limit=5&start=0&clade={BT_ID}&clade_relatives=ancestors"
+stub({BT_KEY: (200, J, bt_page([("DF000000001", BT_CLADE),
+                                ("DF000000002", "root;cellular organisms;Viridiplantae"),
+                                ("DF000000003", BT_CLADE), ("DF000000004", BT_CLADE),
+                                ("DF000000005", BT_CLADE)], BT_TOTAL))})
+raises(dfam.DfamError, lambda: dfam.families_in("Bos taurus", relatives="ancestors", limit=5),
+       "a foreign row among the ancestors is refused even with no at-rank lineage to check "
+       "against", "is not on the same lineage as the rows before it")
+stub({BT_KEY: (200, J, bt_page([("DF000000001", BT_CLADE), ("DF000000002", BT_CLADE[:BT_CLADE.rindex(";")]),
+                                ("DF000000003", BT_CLADE), ("DF000000004", BT_CLADE),
+                                ("DF000000005", BT_CLADE)], BT_TOTAL))})
+shorter = dfam.families_in("Bos taurus", relatives="ancestors", limit=5)
+ok(len(shorter["rows"]) == 5 and shorter["rows_checked"] is False,
+   "a genuine ancestor sitting one rank higher is on the same chain and is kept")
+dfam._fetch = real
+
+# A probe row that is not assigned at the rank supplies no lineage: an earlier revision took the
+# taxon's name from anywhere in that row's path and truncated there, which let a substituted
+# probe hand every later row a fabricated lineage to pass against.
+stub({"limit=1&clade=9606$": (200, J, json.dumps({"total_count": 1, "results": [
+    {"accession": "DF000000001", "name": "x", "title": "t", "length": 262,
+     "repeat_type_name": "SINE",
+     "clades": ["root;cellular organisms;Viridiplantae;Homo sapiens;Invented subspecies"]}]}).encode())})
+forged = dfam.families_in("Homo sapiens", relatives="descendants", limit=5)
+ok(forged["rows_checked"] is False,
+   "a probe row not assigned at the rank yields no lineage, so the result reports the rows as "
+   "unchecked instead of certifying them against a fabricated one")
 dfam._fetch = real
 
 # ---- a falsy gathering threshold is a value, not an absence --------------------------------
@@ -2949,6 +3693,15 @@ stream_stub({"empty.h5.gz.md5": (200, T, _hl.md5(empty_gz).hexdigest().encode() 
              "empty.h5.gz$": (200, "application/octet-stream", empty_gz)})
 raises(dfam.DfamError, lambda: dfam.download(man2, FDB, "empty.h5.gz", "dfam_release/empty.h5.gz"),
        "a valid gzip holding nothing is refused, md5 or no md5", "gzip stream is empty")
+bad_deflate = _gz.compress(b"x" * 4096)
+bad_deflate = bad_deflate[:10] + b"\xff\xff\xff\xff" + bad_deflate[14:]
+man2["dirs"][FDB]["files"]["rot.h5.gz"] = len(bad_deflate)
+man2["dirs"][FDB]["sidecars"].add("rot.h5.gz.md5")
+stream_stub({"rot.h5.gz.md5": (200, T, _hl.md5(bad_deflate).hexdigest().encode() + b"  rot.h5.gz\n"),
+             "rot.h5.gz$": (200, "application/octet-stream", bad_deflate)})
+raises(dfam.DfamError, lambda: dfam.download(man2, FDB, "rot.h5.gz", "dfam_release/rot.h5.gz"),
+       "a gzip wrapper around invalid DEFLATE data leaves as DfamError, not as a raw zlib error",
+       "not readable to its end")
 truncated_gz = _gz.compress(b"x" * 4096)[:-8]
 man2["dirs"][FDB]["files"]["cut.h5.gz"] = len(truncated_gz)
 man2["dirs"][FDB]["sidecars"].add("cut.h5.gz.md5")
@@ -2964,6 +3717,10 @@ stream_stub({NAME + "$": (200, "application/octet-stream", good, None, len(good)
 raises(dfam.DfamError, lambda: dfam.download(man, FDB, NAME, "dfam_release/x.gz"),
        "a streamed body shorter than its own declared Content-Length is refused",
        "against a declared Content-Length")
+stream_stub({NAME + "$": (200, "application/octet-stream", good, None, "no idea")})
+raises(dfam.DfamError, lambda: dfam.download(man, FDB, NAME, "dfam_release/x.gz"),
+       "a Content-Length that is not a byte count is refused, not waived as if absent",
+       "Content-Length is not a byte count")
 dfam._open_stream = real_open
 raises(dfam.DfamError,
        lambda: dfam._stream("http://127.0.0.1:1/nothing", "application/octet-stream",
@@ -2972,13 +3729,17 @@ raises(dfam.DfamError,
        "transfer failed")
 real_md5 = dfam._md5
 dfam._md5 = lambda path: "0" * 32
+# the body comes from the copy already fetched, not from a third transfer of the same file
+stream_stub({NAME + "$": (200, "application/octet-stream", good)})
 try:
     raises(dfam.DfamError, lambda: dfam.download(man, FDB, NAME, "dfam_release/y.gz"),
            "a file whose bytes on disk differ from what was verified is refused", "does not match what")
 finally:
     dfam._md5 = real_md5
+    dfam._open_stream = real_open
 ok(not any(os.path.exists(p) for p in ("dfam_release/x.gz", "dfam_release/y.gz",
-                                       "dfam_release/empty.h5.gz", "dfam_release/cut.h5.gz")),
+                                       "dfam_release/empty.h5.gz", "dfam_release/cut.h5.gz",
+                                       "dfam_release/rot.h5.gz")),
    "every refused download left no file at its destination")
 
 # ---- arguments refused before any request ---------------------------------------------------
@@ -3006,17 +3767,46 @@ finally:
     dfam.MAX_BYTES = limit
     dfam._fetch = real
 
+# the cap has to bound what is HELD, not only what is accepted: an unbounded read() refuses the
+# same replies after pulling the whole body in first, so the refusal alone cannot see the change
+class Counting:
+    def __init__(self, body):
+        self.body, self.asked, self.pos = body, [], 0
+    def read(self, n=-1):
+        self.asked.append(n)
+        end = len(self.body) if n is None or n < 0 else self.pos + n
+        chunk, self.pos = self.body[self.pos:end], min(end, len(self.body))
+        return chunk
+    def close(self):
+        pass
+
+_rdr = Counting(b"x" * 64)
+dfam._open_stream = lambda url, accept, extra=None: (200, {"Content-Type": J}, url, _rdr)
+try:
+    dfam._fetch(f"{dfam.API}/version", "application/json")
+finally:
+    dfam._open_stream = real_open
+ok(_rdr.asked == [dfam.MAX_BYTES + 1],
+   "the in-memory door asks the reader for at most MAX_BYTES + 1 bytes and never for all of it")
+
 import http.server, threading
 class Short(http.server.BaseHTTPRequestHandler):
-    """Declares 400 bytes and sends 10, under whichever status the path asks for."""
+    """Declares 400 bytes and sends 2 or 10, under whichever status the path asks for.
+
+    A path containing 'plus', and the accession DF000000002, get '+400' instead:
+    str.isdigit() is False for that string while http.client reads it as 400, so a length
+    check that waives a non-digit value skips the comparison on exactly the reply that
+    misdeclared its length.
+    """
     protocol_version = "HTTP/1.1"
     def do_GET(self):
-        self.send_response(404 if "DF000000001" in self.path else 200)
+        self.send_response(404 if "DF0000000" in self.path else 200)
         self.send_header("Content-Type", "application/json")
-        self.send_header("Content-Length", "400")
+        self.send_header("Content-Length",
+                         "+400" if ("plus" in self.path or "DF000000002" in self.path) else "400")
         self.send_header("Connection", "close")
         self.end_headers()
-        self.wfile.write(b'{}' if "DF000000001" in self.path else b'{"a":1234}')
+        self.wfile.write(b'{}' if "DF0000000" in self.path else b'{"a":1234}')
         self.close_connection = True
     def log_message(self, *a):
         pass
@@ -3030,10 +3820,17 @@ try:
                              tries=1),
            "a complete-looking JSON body shorter than its own Content-Length is refused",
            "request failed")
+    raises(dfam.DfamError,
+           lambda: dfam._get(f"http://127.0.0.1:{srv.server_port}/plus", "application/json",
+                             tries=1),
+           "a body short of a '+400' Content-Length is refused too, because http.client reads "
+           "that header as 400 whatever str.isdigit() says", "request failed")
     dfam.API = f"http://127.0.0.1:{srv.server_port}"
     raises(dfam.DfamError, lambda: dfam.family("DF000000001"),
            "a 404 that declares 400 bytes and delivers two is a failed request, not an "
            "absent family", "request failed")
+    raises(dfam.DfamError, lambda: dfam.family("DF000000002"),
+           "a 404 declaring '+400' is refused on the same reading", "request failed")
 finally:
     dfam.API = api
     srv.shutdown()
@@ -3043,27 +3840,60 @@ PYEOF
 python3 checks.py
 ```
 
-Each assertion in the helper was neutralised in turn and the block re-run: **121 mutations across
-the 121 mutable assertions the module contains** — 97 `_need` checks and 24 raising argument or
-branch guards, counted from the syntax tree rather than sampled; the one `raise` left out is the
-body of `_need` itself, which is the mechanism all 97 of them fire through. **The block failed
-for all 121**: 93 printed a `FAIL:` line and 28 ended in an uncaught exception at the check that
-targets the neutralised guard. Those runs replace `time.sleep` before `checks.py` is executed,
-because the retry backoff is wall time rather than a guard; nothing else about the module changes.
+Each assertion in the helper was neutralised in turn and the block re-run: **133 mutations across
+the 133 mutable assertions the module contains** — 108 `_need` checks and 25 raising argument,
+branch and cleanup guards, counted from the syntax tree rather than sampled; the one `raise` left
+out is the body of `_need` itself, which is the mechanism all 108 of them fire through. **The
+block failed for 132 of the 133**: 98 printed a `FAIL:` line and 34 ended in an uncaught
+exception at the check that targets the neutralised guard. Those runs replace `time.sleep`,
+because the retry backoff is wall time rather than a guard, and they replay Dfam's replies from a
+recording of one un-mutated **live** run of the same file rather than making 133 more passes over
+the same windows against a public service. What a mutation run establishes is that each guard is
+load-bearing for some check; a recording settles that as well as a live call does, and the
+recording itself, the cold run reported below and every number on this page came from live
+requests. Nothing else about the module changes.
 
-That number is what the suite reached, not what it started at. An earlier pass over the same 121
-mutations left four of them standing, and each gap is now a check: a plain-text body that is not
-UTF-8, an `/annotations` window answered as HTML, and the 404's own explanation (the generic
-non-200 branch also says `HTTP 404`, so an assertion on that substring could not tell the two
-messages apart). The fourth was worse than a missing check — neutralising the empty-page guard
-sent the paging loop round forever, asking Dfam for the same page until the run was killed at
-900 s, so the helper now also carries a request budget that bounds the loop independently of that
-guard.
+**One mutation survives, and it is the one that cannot fire.** Neutralising the row-count
+assertion after the paging loop changes nothing the suite can see, because the empty-page guard in
+front of it already refuses every page that would make it fail: a page that gets past that guard
+appends at least one row, so `want` iterations always deliver `want` rows. It is a backstop, not
+a check, and it was demonstrated rather than assumed. Neutralising the **empty-page guard** on its
+own now produces `0 of 5 rows after 5 requests - paging did not advance` and stops; the same
+mutation in an earlier revision sent the loop round forever, asking Dfam for the same page until
+the run was killed at 900 s. Neutralising **both** returns zero rows with no error at all, and
+the suite reports `no DfamError raised`. So the assertion is unreachable only while the guard
+ahead of it stands, and it is what makes the bounded loop refuse instead of returning short.
+
+That result is what the suite reached, not what it started at. An earlier pass over an earlier
+version of this module left four mutations standing, and each gap is now a check: a plain-text
+body that is not UTF-8, an `/annotations` window answered as HTML, the 404's own explanation (the
+generic non-200 branch also says `HTTP 404`, so an assertion on that substring could not tell the
+two messages apart), and the paging runaway above. A later pass found two more that the then
+disclosure did not name, and both are now caught rather than disclosed: an unbounded
+`reader.read()` in place of the bounded one, which was invisible because the size cap is checked
+*after* the read, so both versions refuse the same replies — the suite now asserts the number of
+bytes the reader is asked for; and an outage message reworded to diagnose an absent assembly,
+which passed because the 5xx checks matched on `HTTP 500` alone — they now match the branch's own
+sentence. Two more were found in the same pass and fixed in the module rather than in the suite:
+a clipped footprint that counted negative bases on an empty intersection, and a paging budget
+that refused a slow but advancing server.
 
 Extracted verbatim from this file and run cold in a fresh `mktemp -d` on 2026-12-20, the block
-printed **180 `ok` lines** and `all checks passed` and exited 0, in 4 min 31 s — much of that is
-the retry backoff the stubbed 429 and 5xx cases exist to exercise — having downloaded 529,000
-bytes, the same 264,500-byte FamDB partition twice.
+printed **223 `ok` lines** and `all checks passed` and exited 0, in 6 min 25 s — much of that is
+the retry backoff the stubbed 429 and 5xx cases exist to exercise.
+
+**What it transfers, counted from the code.** 178 requests and 3,844,694 bytes, measured by
+recording every reply of one run: 135 requests and 2,958,280 bytes from the API — the two
+`chr1:30000-120000` windows (38,364 bytes with `nrph=true`, 745,843 with `nrph=false`), the
+412,757-byte megabase, the three pages of the human lineage, two profile HMMs — 33 requests and
+886,394 bytes from the release tree, and 10 requests of 2 bytes each against the local server the
+block starts itself. The release-tree share is the 264,500-byte FamDB partition **twice** (once
+normally, once with the in-memory cap lowered to 1,024 bytes), one 1,000-byte ranged request
+against it, the 81,478-byte chr1 mask, and 274,916 bytes of directory listings and `.md5`
+sidecars across 29 requests. An earlier revision of this page said 529,000 bytes, which was wrong
+twice over: it counted only the partition, and it counted it twice when the block fetched it
+three times. The third fetch was the disk-hash failure test, which now serves the body already on
+disk from memory instead of pulling it again — the check is unchanged and the transfer is gone.
 
 ## Sources
 
@@ -3083,8 +3913,13 @@ bytes, the same 264,500-byte FamDB partition twice.
   `https://github.com/EddyRivasLab/hmmer` — `p7_pli_NewModelThresholds()` in `src/p7_pipeline.c`
   and its call site in `src/nhmmer.c`.
 - The published simple-repeat mask the API's tandem repeats were checked against:
-  `https://www.dfam.org/releases/annotations/hg38_df40/masks/chr1.bed.bgz` (81,478 bytes, 8,614
-  rows, read 2026-12-20).
+  `https://www.dfam.org/releases/annotations/hg38_df40/masks/chr1.bed.bgz` (81,478 bytes, md5
+  `2fcc598e668adf63e4c8a0a83a59c307`, 8,614 rows, read 2026-12-20 and re-read by the `Try it`
+  block on every run).
+- The reference sequence the one-based tandem-repeat starts were read against, which is **not**
+  Dfam and is not fetched by any block here: UCSC's REST API,
+  `https://api.genome.ucsc.edu/getData/sequence?genome=hg38;chrom=chr1;start=30859;end=30880`,
+  read 2026-12-20, returning `gtgtctccctctctctctctc` for one-based chr1:30,860–30,880.
 - Papers: *Unifying Repbase and Dfam: a new open foundation for transposable element research*
   (Mobile DNA, 2026, PMID 42343465); *The Dfam community resource of transposable element
   families, sequence models, and genome annotations* (Mobile DNA, 2021, PMID 33436076); *The Dfam
