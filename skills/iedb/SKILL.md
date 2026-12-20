@@ -482,8 +482,8 @@ Every branch reports *unknown*, never *none*. Four of them are worth naming:
 The `HTTPError` branch was exercised against a live `404` (an unknown table) and a live
 `400` (a malformed filter). **Throttling was never encountered**: across several
 hundred requests on 2026-12-20 — the `Try it` block makes 176 of them, counted by
-instrumenting the opener, and was run three times, beside the worked examples and a
-full export download — none was refused for rate. That is a statement about
+instrumenting the opener, and was run three times, beside the worked examples and four
+export downloads — none was refused for rate. That is a statement about
 the requests made here, not about IEDB's policy — no published rate limit was found and
 none is claimed either way, so whether a throttled request arrives as `429` with a
 `Retry-After`, as a `503`, or as a dropped connection is **untested**. All three land in
