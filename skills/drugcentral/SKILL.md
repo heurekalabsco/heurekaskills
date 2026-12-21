@@ -13,7 +13,7 @@ datasets: ["https://api.drugcentral.org/dbversion", "https://api.drugcentral.org
 allowed-tools: Read, Write, Edit, Bash
 verified:
   date: 2026-12-21
-  against: DrugCentral DRS API 2.0.0 live at api.drugcentral.org, dbversion 56 built 2026-09-02, and the 2027 download tree on unmtid-dbs.net / Python 3.14.6 standard library only / curl 8.7.1 / jq 1.7.1 / macOS 27.2, no key or account
+  against: DrugCentral DRS API 2.0.0 live at api.drugcentral.org, dbversion 56 built 2026-09-02, and the 2027 download tree on unmtid-dbs.net / Python 3.14.6 standard library only / curl 8.7.1 / jq 1.7.1 / macOS 27.2.1, no key or account
   executed: 15
   unverified: 1
   unverified_reason: The pg_restore block in Get the files was not run. The custom-format dump is 1378106682 bytes and needs a PostgreSQL 16 server plus the RDKit cartridge to load, and this host has neither. Its URL, byte length, Last-Modified date and PGDMP magic bytes were read with a range request, and the block's magic-byte guard was tested both ways. Re-run from a host with PostgreSQL 16 and about 20 GB free.
@@ -134,27 +134,36 @@ the live API and the published files; where a field's meaning is stated, it is s
 was measured, and where it was not measurable it is left unexplained rather than guessed.
 
 It also reproduces **no SNOMED CT term and no MedDRA term**, and **no row of the `atc` table**, so
-no ATC level name. Checked against the published file rather than asserted, on 2026-12-21:
+no ATC level name. Two different kinds of assurance sit behind that, and they have different
+standing, so they are named separately rather than run together.
 
-- `omop_relationship.concept_name` holds 4,082 distinct values and `snomed_full_name` 2,701, with
-  2,508 in common — **4,275 distinct condition names between them**, every one at least four
-  characters. **None appears anywhere in this file** as a whole-token, case-insensitive match.
-  (An earlier version of this line said 4,274. The count was re-measured twice today and is
-  4,275; the claim it carries is unchanged, and it is the claim rather than the count that the
-  check tests.)
-- `faers.meddra_name`: the first 100,000 rows of the table carry **1,995 distinct terms**, again
-  all four characters or longer, and **none appears in this file** either. That is a defined
-  slice of the table rather than all of it, and the bound is stated rather than rounded up to
-  "no MedDRA term exists in the page".
+- **Structural, and tested here.** Every condition on this page is named by a code.
+  `concept_name` and `snomed_full_name` are stripped inside `dc_get`, before any caller sees a
+  row, and the *Try it* block asserts on every row it reads, from every endpoint it touches, that
+  neither key is present. No block on this page fetches a `faers` row or an `atc` row at all.
+  `concept_name`, `snomed_full_name` and `meddra_name` appear in this file only as the names of
+  columns being declined.
+- **A text scan, run at build time on 2026-12-21, and not reproducible from this page.** Every
+  distinct value of `omop_relationship.concept_name` and `omop_relationship.snomed_full_name`, and
+  every distinct `faers.meddra_name` over the first 100,000 rows of that table, was matched
+  against this file as a whole-token case-insensitive search. **None matched.** The script that
+  did it is not part of this skill and cannot be: it needs the name columns in hand, which is the
+  one thing the door takes away. Earlier versions of this paragraph quoted the vocabulary sizes
+  behind the scan; those counts are gone, because a page should not state a figure its own blocks
+  cannot derive. Read the result as a build-time check with no standing reproduction, and note the
+  MedDRA half carries a second bound on top — 100,000 rows is a defined slice of `faers`, not all
+  of it.
 
-Every condition here is named by a code, and `concept_name` and `snomed_full_name` appear only as
-the names of columns being declined. Where a *drug* is named it comes from `structures.name`,
+Where a *drug* is named it comes from `structures.name`,
 DrugCentral's own INN-based naming, which is DrugCentral's to license — and a few drug names
 coincide with ATC level-4 labels (`Lithium`, `Sodium`) without being taken from there.
 
 **Two places in this skill do touch name-bearing rows, and both are a choice rather than an
 oversight.** The distinction being drawn throughout is between *fetching* a row and *returning or
 printing* a name out of it, so the two have to be named rather than left for a reader to notice.
+A third toucher is the build-time scan above, which is not in this skill and is counted separately
+for that reason: it read the two columns to check this file against them and printed nothing but
+whether anything matched.
 
 - **The `datasets:` list in the frontmatter includes two raw condition endpoints**,
   `/omop_relationship/struct_id/4874` and
@@ -221,7 +230,7 @@ codes.** Counted field by field over all 42,515 `omop_relationship` rows on 2026
 | `umls_cui` | 38,636 | |
 | `snomed_full_name` **and** `umls_cui` | 38,630 | |
 
-`concept_name` differs from `snomed_full_name` on 615 of the rows that carry both. So on nine
+So on nine
 rows in ten the condition **name** is SNOMED CT's own text reached through the OMOP vocabulary,
 and both terminologies have licensors of their own. A grant DrugCentral does not hold is not one
 it can pass on: its CC BY-SA 4.0 covers DrugCentral. The **codes** are references to those
@@ -369,7 +378,7 @@ Write this to `dc.py`.
 
 ```python
 """DrugCentral REST access. No key, no account."""
-import http.client, json, re, urllib.request, urllib.parse, urllib.error
+import http.client, json, urllib.request, urllib.parse, urllib.error
 
 API = "https://api.drugcentral.org"
 
@@ -381,9 +390,14 @@ API = "https://api.drugcentral.org"
 # read a name out of a row, while a count over presence stays possible.
 WITHHELD = ("concept_name", "snomed_full_name")
 
-# The only two error strings this page's logic turns on, and so the only ones an
-# exception message is allowed to repeat. Anything else is reported by length.
-SAFE_DETAIL = re.compile(r"\A(?:Not Found|[a-z_]{1,40} not found)\Z")
+# The keys this page looks up on. A 404 is read as "no such row" only when its
+# detail names one of these exactly, so the set is a literal list rather than a
+# pattern: `[a-z_]{1,40} not found` matched any word of that shape, which let a
+# 500 carrying {"detail": "<a condition name> not found"} print the name.
+LOOKUP_KEYS = ("id", "name", "struct_id", "accession", "snomed_conceptid")
+SAFE_DETAIL = frozenset(["Not Found"] + [f"{k} not found" for k in LOOKUP_KEYS])
+
+DEFAULT_PORT = {"http": 80, "https": 443}
 
 class DrugCentralError(RuntimeError):
     """The instrument failed. Never raised to mean 'the answer is empty'."""
@@ -392,9 +406,44 @@ class DrugCentralTruncated(DrugCentralError):
     """The body was cut off. Retryable; never a short answer."""
 
 def origin(url):
-    """(scheme, host) -- what "the same place" means for an arrival check."""
+    """(scheme, host) -- what "the same place" means for an arrival check.
+
+    The scheme and host are case-folded and an explicit default port is dropped,
+    because `https://API.drugcentral.org:443/x` is the same place as
+    `https://api.drugcentral.org/x` and a relocation that spells it either way is
+    an ordinary relocation. Nothing else is normalised: a non-default port is
+    part of the identity of the place, and `http` is not `https`.
+    """
     p = urllib.parse.urlsplit(url)
-    return (p.scheme, p.netloc)
+    try:
+        host, port = (p.hostname or "").lower(), p.port
+    except ValueError:                      # an unparseable port is not a place
+        return (p.scheme.lower(), p.netloc.lower())
+    if port == DEFAULT_PORT.get(p.scheme.lower()):
+        port = None
+    return (p.scheme.lower(), host if port is None else f"{host}:{port}")
+
+def where(url):
+    """An arrival's origin as text -- scheme and host, never path or query.
+
+    A redirect URL can carry anything in its path, query or fragment, a condition
+    name included, so an exception that quotes the whole arrival is a disclosure
+    path in the same way an echoed body is. The origin is the part the arrival
+    check actually turns on, so it is the part that goes in the message.
+    """
+    scheme, host = origin(url)
+    return f"{scheme}://{host}" if host else f"{scheme or 'no scheme'}://?"
+
+def media_type(ctype):
+    """The bare media type, lower-cased: `text/csv; charset=utf-8` -> `text/csv`.
+
+    Compared whole and case-insensitively, so `Application/Octet-Stream` is the
+    octet-stream it says it is and `text/html; hint="text/csv"` is text/html. A
+    substring test got both of those backwards. Dropping the parameters also
+    keeps them out of exception messages, because a parameter can carry text --
+    a filename, or a condition name.
+    """
+    return ctype.split(";", 1)[0].strip().lower()
 
 def describe(raw, ctype):
     """An error body's shape, never its bytes.
@@ -402,12 +451,13 @@ def describe(raw, ctype):
     A 500 from a condition endpoint can echo rows, names included, so the body
     does not go into an exception message -- an error path that prints the body
     is a disclosure path. The API's own `detail` does go in, but only when it is
-    one of the two strings this page's logic reads: telling "struct_id not found"
-    from "Not Found" is the whole reason it reads detail at all. Any other detail
-    is reported by length rather than dropped silently, so a new error vocabulary
-    upstream is visible without being quoted.
+    one of the fixed strings this page's logic reads: telling "struct_id not
+    found" from "Not Found" is the whole reason it reads detail at all. Any
+    other detail is reported by length rather than dropped silently, so a new
+    error vocabulary upstream is visible without being quoted, and no other
+    field of the body is looked at at all.
     """
-    shape = f"{len(raw)} bytes of {ctype or 'unknown type'}"
+    shape = f"{len(raw)} bytes of {media_type(ctype) or 'unknown type'}"
     try:
         doc = json.loads(raw)
     except Exception:
@@ -415,7 +465,7 @@ def describe(raw, ctype):
     detail = doc.get("detail") if isinstance(doc, dict) else None
     if not isinstance(detail, str):
         return shape
-    if SAFE_DETAIL.match(detail):
+    if detail in SAFE_DETAIL:
         return f"{shape}, detail {detail!r}"
     return f"{shape}, detail withheld ({len(detail)} chars)"
 
@@ -429,18 +479,30 @@ def dc_check(url, status, final, ctype, declared, nbytes, accept_ctypes, min_byt
     Raises on anything suspect; returns None when the response is usable.
     """
     if origin(final) != origin(url):
-        raise DrugCentralError(f"request for {url} ended at {final}")
+        raise DrugCentralError(f"request for {url} ended at {where(final)}")
     if status != 200:
         raise DrugCentralError(
             f"HTTP {status} from {url}: only 200 is a whole answer, and 206 is not")
-    if not any(c in ctype for c in accept_ctypes):
-        raise DrugCentralError(f"{url} returned {ctype!r}, none of {accept_ctypes}")
+    if media_type(ctype) not in accept_ctypes:
+        raise DrugCentralError(
+            f"{url} returned {media_type(ctype)!r}, none of {accept_ctypes}")
     if declared is not None and nbytes != int(declared):
         raise DrugCentralTruncated(
             f"{url} declared {declared} bytes and delivered {nbytes}")
     if nbytes < min_bytes:
         raise DrugCentralTruncated(
             f"{url} returned {nbytes} bytes, under the {min_bytes}-byte floor")
+
+def accept_header(accept_ctypes):
+    """The Accept header for a request whose answer dc_check will judge.
+
+    Derived from the same tuple the check compares against, so the request and
+    the predicate cannot drift: a header that asks for less than the check
+    accepts earns a 406 from any server that honours content negotiation, which
+    is how the shipped CSV helper and the `Try it` copy came to fetch different
+    things through identical guards.
+    """
+    return ", ".join(accept_ctypes)
 
 def withhold(row):
     """Drop the condition-name columns; leave their presence as a boolean."""
@@ -452,23 +514,41 @@ def withhold(row):
             out[f"has_{field}"] = out.pop(field) is not None   # non-null, not truthy
     return out
 
+def _read_error_body(e, url):
+    """The body of an HTTPError, or a raised failure -- never a partial read.
+
+    An error body can be cut off in flight exactly as a 200 body can, and an
+    IncompleteRead escaping from here lands outside every branch below it.
+    """
+    try:
+        return e.read()
+    except http.client.IncompleteRead as cut:
+        raise DrugCentralTruncated(
+            f"the HTTP {e.code} body from {url} was cut off after "
+            f"{len(cut.partial)} bytes with {cut.expected} still expected") from None
+    except (http.client.HTTPException, OSError) as cut:
+        raise DrugCentralError(
+            f"the HTTP {e.code} body from {url} could not be read: "
+            f"{type(cut).__name__}") from None
+
 def dc_get(path, missing_key=None, **params):
     """GET one DrugCentral path.
 
     Returns a list of rows, possibly empty, with the WITHHELD columns already
     gone -- the narrowing is at the door, not in the printing.
     Returns None only when the server answered 404 FROM THE API'S OWN ORIGIN
-    with the exact body {"detail": "<missing_key> not found"} -- that is
-    DrugCentral saying the lookup matched no row, and the caller must name the
-    key it looked up on. Every other outcome raises, so no failure can be read
-    as 'no data'.
+    with a JSON body that is exactly {"detail": "<missing_key> not found"} and
+    nothing else -- that is DrugCentral saying the lookup matched no row, and
+    the caller must name the key it looked up on. Every other outcome raises, so
+    no failure can be read as 'no data'.
     """
     url = path if path.startswith("http") else API + path
     if origin(url) != origin(API):
         raise DrugCentralError(f"dc_get speaks only to {API}; refusing {url}")
     if params:
         url += "?" + urllib.parse.urlencode(params)
-    req = urllib.request.Request(url, headers={"Accept": "application/json"})
+    accept = ("application/json",)
+    req = urllib.request.Request(url, headers={"Accept": accept_header(accept)})
     try:
         with urllib.request.urlopen(req, timeout=120) as r:
             status, final = r.status, r.geturl()
@@ -480,16 +560,26 @@ def dc_get(path, missing_key=None, **params):
             f"{url} was cut off after {len(e.partial)} bytes with "
             f"{e.expected} still expected") from None
     except urllib.error.HTTPError as e:
-        raw, arrived = e.read(), e.geturl()
+        arrived = e.geturl()
+        # Where it came from is settled BEFORE the body is touched: reading first
+        # lets a cut-off cross-host error body escape as a raw IncompleteRead,
+        # past both this door and anything wrapping it.
         if origin(arrived) != origin(url):
             raise DrugCentralError(
-                f"request for {url} ended at {arrived} with HTTP {e.code}") from None
+                f"request for {url} ended at {where(arrived)} with HTTP {e.code}") from None
+        raw = _read_error_body(e, url)
         if e.code == 404 and missing_key is not None:
             try:
-                detail = json.loads(raw).get("detail")
+                doc = json.loads(raw)
             except Exception:
-                detail = None
-            if detail == f"{missing_key} not found":
+                doc = None
+            # The documented absence body is exactly {"detail": "<key> not
+            # found"} and nothing else. A 404 carrying that detail AND an
+            # "error" key is a failure wearing the shape of an absence, so the
+            # key set is compared whole instead of being read with .get().
+            if (media_type(e.headers.get("Content-Type", "")) == "application/json"
+                    and isinstance(doc, dict) and set(doc) == {"detail"}
+                    and doc["detail"] == f"{missing_key} not found"):
                 return None
         raise DrugCentralError(
             f"HTTP {e.code} from {url}: "
@@ -497,7 +587,7 @@ def dc_get(path, missing_key=None, **params):
     except (urllib.error.URLError, http.client.HTTPException, TimeoutError) as e:
         raise DrugCentralError(f"{url} failed mid-request: {type(e).__name__}: {e}") from None
 
-    dc_check(url, status, final, ctype, declared, len(body), ("application/json",))
+    dc_check(url, status, final, ctype, declared, len(body), accept)
     try:
         rows = json.loads(body)
     except json.JSONDecodeError as e:
@@ -505,6 +595,35 @@ def dc_get(path, missing_key=None, **params):
     if not isinstance(rows, list):
         raise DrugCentralError(f"{url} returned {type(rows).__name__}, not a list")
     return [withhold(r) for r in rows]
+
+def dc_rows(path, missing_key):
+    """A single-key lookup: its rows, or None when DrugCentral holds no row.
+
+    `/<table>/<key>/<value>` says "no such row" with a 404 naming the key -- so a
+    200 carrying an empty list from one of those paths is neither that absence
+    nor an answer. It is the endpoint changing how it says "nothing", and a
+    caller must see that rather than read it as a missing drug. This never
+    returns `[]`; dc_get still does, because a paged table read with `skip` past
+    the last row legitimately returns an empty page and `dc_all` relies on it.
+    """
+    rows = dc_get(path, missing_key=missing_key)
+    if rows is None:
+        return None
+    if not rows:
+        raise DrugCentralError(
+            f"{path} answered 200 with an empty list; DrugCentral reports a row "
+            f"that does not exist as 404 with {missing_key!r} named, so an empty "
+            f"200 here is the endpoint changing its answer, not an absence")
+    return rows
+
+def dc_one(path, missing_key):
+    """The single row a `/<table>/id/<value>` lookup holds, or None.
+
+    `rows[0]` on an empty list is an IndexError raised in the middle of whatever
+    called it; this names the path instead, at the door.
+    """
+    rows = dc_rows(path, missing_key)
+    return None if rows is None else rows[0]
 
 def dc_text(url, accept_ctypes, min_bytes):
     """Fetch a non-JSON artefact (a CSV, a TSV) through the same guards.
@@ -518,9 +637,12 @@ def dc_text(url, accept_ctypes, min_bytes):
     text/csv -- measured 2026-12-21 -- so a single expected value written from
     the file extension would refuse every valid fetch. What the check is for is
     refusing an HTML interstitial served at 200, so it lists what a CSV may
-    plausibly arrive as and refuses the rest.
+    plausibly arrive as and refuses the rest. The Accept header is built from
+    that same tuple rather than written out again: a header narrower than the
+    check is a 406 waiting for a server that negotiates.
     """
-    req = urllib.request.Request(url, headers={"Accept": "text/csv, text/plain"})
+    req = urllib.request.Request(
+        url, headers={"Accept": accept_header(accept_ctypes)})
     try:
         with urllib.request.urlopen(req, timeout=120) as r:
             status, final = r.status, r.geturl()
@@ -532,9 +654,13 @@ def dc_text(url, accept_ctypes, min_bytes):
             f"{url} was cut off after {len(e.partial)} bytes with "
             f"{e.expected} still expected") from None
     except urllib.error.HTTPError as e:
+        arrived = e.geturl()
+        if origin(arrived) != origin(url):
+            raise DrugCentralError(
+                f"request for {url} ended at {where(arrived)} with HTTP {e.code}") from None
         raise DrugCentralError(
             f"HTTP {e.code} from {url}: "
-            f"{describe(e.read(), e.headers.get('Content-Type', ''))}") from None
+            f"{describe(_read_error_body(e, url), e.headers.get('Content-Type', ''))}") from None
     except (urllib.error.URLError, http.client.HTTPException, TimeoutError) as e:
         raise DrugCentralError(f"{url} failed mid-request: {type(e).__name__}: {e}") from None
 
@@ -581,21 +707,73 @@ def dc_all(path, page=10000, floor=500):
     return out
 ```
 
-Ten things that look like belt and braces and are not. The `missing_key` argument means a
+Everything below looks like belt and braces and is not; each names the failure it is for, and
+every guard here was fired both ways at build time — the wrong thing present, and the valid input
+it must still accept. The `missing_key` argument means a
 404 can only be read as *empty* for the key you actually looked up — a typo'd endpoint, whose
-detail is `Not Found`, raises. **The 404 branch checks where the response arrived from before it
-reads the 404 at all**, because a redirect to another host that ends in
+detail is `Not Found`, raises.
+
+**The 404 body is compared whole, not read with `.get()`.** The documented absence is exactly
+`{"detail": "<key> not found"}`, served as `application/json`, and nothing else; a 404 carrying
+that detail *and* an `"error": "database unavailable"` key is a failure wearing the shape of an
+absence, and `set(doc) == {"detail"}` is what refuses it. A `.get("detail")` test accepted it and
+returned `None`.
+
+**The 404 branch settles where the response arrived from before it touches the body at all** —
+`e.geturl()` first, `e.read()` second. A redirect to another host that ends in
 `404 {"detail":"struct_id not found"}` is somebody else's 404 and would otherwise come back as
-`None` — an absence manufactured by a failure, which is this page's named enemy. `origin()`
-compares scheme and host of the URL **arrived at** against the one sent, so a redirect off the
-host, or a downgrade to `http`, raises instead of returning somebody else's JSON; a redirect that
-stays on the same host is ordinary and passes. The `isinstance(rows, list)` check catches an error
-object that parses as JSON. The `Content-Length` comparison catches a body that arrived short
-*without* raising, which the `IncompleteRead` branch cannot see. The `status != 200` check is what
-refuses a `206 Partial Content` carrying a well-formed but partial body — `urlopen` does not raise
-on 206, so without it a partial answer reads as the whole one. `describe()` keeps the response
-body out of the exception message. `withhold()` takes the condition names off at the door rather
-than at the print. `DrugCentralTruncated` is a subclass of `DrugCentralError`, so a caller that
+`None`, an absence manufactured by a failure; and reading first meant a *cut-off* cross-host error
+body escaped as a bare `IncompleteRead`, past this door and past anything wrapping it.
+`_read_error_body` is why an error body that is itself truncated raises `DrugCentralTruncated`
+rather than leaking out of the except clause.
+
+`origin()` compares scheme and host of the URL **arrived at** against the one sent, so a redirect
+off the host, or a downgrade to `http`, raises instead of returning somebody else's JSON. It
+case-folds the scheme and host and drops an explicit default port, because
+`https://API.drugcentral.org:443/moved` is the same place: comparing `p.netloc` raw refused both
+of those ordinary relocations. A non-default port is not normalised away — that is a different
+place. `where()` is what goes into the message: an arrival's path, query and fragment can carry
+anything, a condition name included, and only the origin was tested.
+
+`media_type()` compares the media type whole and case-insensitively. `c in ctype` was a substring
+test, and it got both ends wrong: it refused `Application/Octet-Stream`, which is exactly how a
+CSV may arrive, and accepted `text/html; hint="text/csv"`. Parameters are dropped before the
+value is compared or printed, because a parameter is another place text can ride.
+
+`accept_header()` builds the `Accept` header from the same tuple `dc_check` compares against, so
+the request and the predicate cannot drift. They had: the CSV helper asked for
+`text/csv, text/plain` while the check accepted `application/octet-stream`, which is a 406 from
+any server that honours content negotiation — and the `Try it` copy, which sent no `Accept` at
+all, got the file. Two implementations of one door fetching different things through identical
+guards is the failure mode a second implementation exists to avoid.
+
+The `isinstance(rows, list)` check catches an error object that parses as JSON. The
+`Content-Length` comparison catches a body that arrived short *without* raising, which the
+`IncompleteRead` branch cannot see. The `status != 200` check is what refuses a `206 Partial
+Content` carrying a well-formed but partial body — `urlopen` does not raise on 206, so without it
+a partial answer reads as the whole one. These callers ask for whole files and send no `Range`,
+so refusing 206 is right for them.
+
+`describe()` keeps the response body out of the exception message, and quotes `detail` only when
+it is one of the fixed strings this page's logic reads — the set is written out from
+`LOOKUP_KEYS` rather than matched with a pattern. The pattern that was here,
+`[a-z_]{1,40} not found`, matched any word of that shape, so a `500` carrying
+`{"detail": "<a condition name> not found"}` printed the name. Every other detail is reported by
+length, and no other field of the body is looked at.
+
+`withhold()` takes the condition names off at the door rather than at the print.
+
+**`dc_rows` and `dc_one` are where a `200 []` stops being an answer.** A `/<table>/<key>/<value>`
+lookup reports a row that does not exist as a 404 naming the key — measured on struct 22, struct
+999999999 and sodium chloride — so a 200 carrying an empty list from one of those paths is the
+endpoint changing how it says "nothing", not DrugCentral saying it. `rows[0]` on that list was an
+`IndexError` raised in the middle of `mechanism()`, and on the condition endpoint it was
+`state="ok"` with zero rows for a drug that has seventeen. `dc_get` still returns `[]`, because a
+paged table read with `skip` past the last row legitimately has nothing to give and `dc_all`
+depends on it; the distinction is between a paged read and a single-key lookup, and it is in which
+function you call.
+
+`DrugCentralTruncated` is a subclass of `DrugCentralError`, so a caller that
 only knows the base class still fails loudly rather than retrying blindly. And `dc_all`'s probe
 past the end is what makes a short page evidence rather than a hope.
 
@@ -619,7 +797,7 @@ Write this to `resolve.py` alongside `dc.py`.
 
 ```python
 from urllib.parse import quote
-from dc import dc_get, DrugCentralError
+from dc import dc_one, dc_rows, DrugCentralError
 
 def resolve(query):
     """Name -> DrugCentral struct_id(s). Never guesses between candidates.
@@ -635,13 +813,13 @@ def resolve(query):
     q = query.strip()
     enc, low = quote(q, safe=""), q.casefold()
 
-    byname = dc_get(f"/structures/name/{enc}", missing_key="name") or []
+    byname = dc_rows(f"/structures/name/{enc}", "name") or []
     exact = [(r["id"], r["name"], "preferred name")
              for r in byname if r["name"].casefold() == low]
     if exact:
         return sorted(set(exact))
 
-    syn = dc_get(f"/synonyms/name/{enc}", missing_key="name") or []
+    syn = dc_rows(f"/synonyms/name/{enc}", "name") or []
     hits = [r for r in syn if r["lname"].casefold() == low]
     orphan = [r for r in hits if r["id"] is None]
     if orphan and not any(r["id"] is not None for r in hits):
@@ -650,11 +828,11 @@ def resolve(query):
             f"which has no structures row; look up a specific salt or ester instead")
     out = []
     for sid in sorted({r["id"] for r in hits if r["id"] is not None}):
-        s = dc_get(f"/structures/id/{sid}", missing_key="id")
-        if not s:
+        s = dc_one(f"/structures/id/{sid}", "id")
+        if s is None:
             raise DrugCentralError(
                 f"synonym {q!r} named struct_id {sid}, which /structures does not hold")
-        out.append((sid, s[0]["name"], f"synonym {low!r}"))
+        out.append((sid, s["name"], f"synonym {low!r}"))
     if out:
         return out
 
@@ -704,20 +882,20 @@ both appear), so case-fold before grouping on it.
 Write this to `mechanism.py`.
 
 ```python
-from dc import dc_get, DrugCentralError
+from dc import dc_one, dc_rows
 
 EXCLUDED_SOURCES = {"DRUGBANK"}   # see "Third-party rows inside DrugCentral"
 
 def mechanism(struct_id, exclude=EXCLUDED_SOURCES):
     """Four distinguishable states, never collapsed into one another."""
     blank = {"struct_id": struct_id, "name": None, "act_rows": 0, "moa": [], "dropped": 0}
-    struct = dc_get(f"/structures/id/{struct_id}", missing_key="id")
+    struct = dc_one(f"/structures/id/{struct_id}", "id")
     if struct is None:
         return {**blank, "state": "no such struct_id"}
 
-    acts = dc_get(f"/act_table_full/struct_id/{struct_id}", missing_key="struct_id")
+    acts = dc_rows(f"/act_table_full/struct_id/{struct_id}", "struct_id")
     if acts is None:
-        return {**blank, "name": struct[0]["name"],
+        return {**blank, "name": struct["name"],
                 "state": "no drug-target row of any kind is recorded"}
 
     moa_rows = [a for a in acts if a["moa"] == 1]
@@ -727,7 +905,7 @@ def mechanism(struct_id, exclude=EXCLUDED_SOURCES):
     return {
         "state": "curated mechanism" if kept else
                  f"{len(acts)} bioactivity rows, none flagged moa=1",
-        "struct_id": struct_id, "name": struct[0]["name"],
+        "struct_id": struct_id, "name": struct["name"],
         "act_rows": len(acts), "dropped": dropped,
         "moa": [{"target": a["target_name"],
                  "accessions": [x for x in (a["accession"] or "").split("|") if x],
@@ -777,8 +955,10 @@ splitting that matters is on the way out, not the way in.
 published affinities are consistent with a p-scale: haloperidol at D(2) reads `Ki 9.7` (≈0.2 nM),
 imatinib at ABL1 `Kd 8.96` (≈1.1 nM), atorvastatin at HMG-CoA reductase `IC50 8.42` (≈3.8 nM).
 
-**The field has no unit, so you have to supply the reading, and the size of getting it wrong is
-worth computing rather than asserting.** Do not take the number from this paragraph:
+**The field has no unit, so you have to supply the reading, and both the size and the direction
+of getting it wrong are worth computing rather than asserting.** Do not take either from this
+paragraph — the paragraph has been wrong twice, once about the size and once about the direction,
+which is why the block prints both:
 
 ```python
 from math import log10
@@ -786,25 +966,37 @@ v = 8.42                                     # atorvastatin at HMG-CoA reductase
 molar = 10 ** -v                             # the p-scale reading
 print(f"{v} as a negative log = {molar:.4g} M = {molar * 1e9:.3g} nM")
 for guess, label in [(v * 1e-9, "read as nanomolar"), (v, "read as molar")]:
-    print(f"  {label:18s} {guess:.4g} M -> {guess / molar:.6g}x, "
-          f"{log10(guess / molar):.2f} orders of magnitude out")
+    ratio = guess / molar
+    # The misread number is itself a CONCENTRATION, so a ratio above 1 says the
+    # misreading asks for more drug than the true affinity needs: the
+    # concentration is overstated and the potency understated, by the same
+    # factor. The direction is printed rather than written into the prose
+    # because the prose got it backwards twice.
+    direction = ("overstates the concentration, understates the potency" if ratio > 1
+                 else "understates the concentration, overstates the potency"
+                 if ratio < 1 else "no error")
+    print(f"  {label:18s} {guess:.4g} M -> {ratio:.6g}x, "
+          f"{log10(ratio):.2f} orders of magnitude out, {direction}")
 ```
 
 prints
 
 ```
 8.42 as a negative log = 3.802e-09 M = 3.8 nM
-  read as nanomolar  8.42e-09 M -> 2.21469x, 0.35 orders of magnitude out
-  read as molar      8.42 M -> 2.21469e+09x, 9.35 orders of magnitude out
+  read as nanomolar  8.42e-09 M -> 2.21469x, 0.35 orders of magnitude out, overstates the concentration, understates the potency
+  read as molar      8.42 M -> 2.21469e+09x, 9.35 orders of magnitude out, overstates the concentration, understates the potency
 ```
 
-So **reading `act_value` 8.42 as 8.42 nM overstates the potency by 2.21×, which is 0.35 orders of
-magnitude** — the same ballpark, the wrong number. Eight or nine orders only appear if the *unit*
-is misread too, taking the bare 8.42 as molar. The finding to keep hold of is not the size of the
-error: it is that `act_value` is a negative log and `act_unit` is null on every one of the 22,364
-rows, so nothing in the row tells you which reading is meant. An earlier draft of this page said
-"wrong by eight orders of magnitude" twice without doing the division; the block above is here so
-the next reader does not have to take it on trust either.
+So **reading `act_value` 8.42 as 8.42 nM asks for 2.21× more drug than the true 3.80 nM: it
+overstates the concentration and understates the potency, by 0.35 orders of magnitude** — the
+same ballpark, the wrong number, and wrong in the direction that makes the drug look weaker than
+it is. Nine orders only appear if the *unit* is misread too, taking the bare 8.42 as molar, and
+that error runs the same way. The finding to keep hold of is neither the size nor the direction:
+it is that `act_value` is a negative log and `act_unit` is null on every one of the 22,364 rows,
+so nothing in the row tells you which reading is meant. Two earlier drafts of this page got this
+sentence wrong — the first said "wrong by eight orders of magnitude" without doing the division,
+the second had the direction backwards — so the block computes the direction from the ratio
+instead of leaving it to prose.
 
 `act_type` is `Ki` (8,261),
 `IC50` (6,944), `Kd` (4,433), `EC50` (1,008), null (1,616) and ten rarer types; `relation` is `=`
@@ -820,8 +1012,9 @@ import csv, io
 from dc import dc_text, DrugCentralError, DrugCentralTruncated
 
 # struct_id -> set of agencies. The byte floors are ~60% of the sizes measured on
-# 2026-12-21 (42482 / 8099 / 7716), low enough to absorb a year of growth or
-# shrinkage and high enough to refuse an error page or a half-written file.
+# 2026-12-21 (42482 / 8099 / 7716). What they refuse is an error page or a
+# half-written file; what they also refuse is a genuinely smaller export, and
+# that cost is measured under the block.
 CSV_CTYPES = ("text/csv", "text/plain", "application/octet-stream")
 AGENCIES = {"FDA":  ("https://drugcentral.org/static/FDA_Approved.csv", 25000),
             "EMA":  ("https://drugcentral.org/static/EMA_Approved.csv", 4800),
@@ -833,7 +1026,9 @@ ALL_THREE = ("https://drugcentral.org/static/FDA+EMA+PMDA_Approved.csv", 1700)
 def _approval_csv(url, floor):
     """One headerless two-column approval CSV -> {struct_id: name}."""
     text = dc_text(url, CSV_CTYPES, floor)
-    rows = list(csv.reader(io.StringIO(text)))
+    # A blank line is not a record (RFC 4180), so an extra line break at the end
+    # of the file is not a malformed row; an all-blank file still leaves nothing.
+    rows = [r for r in csv.reader(io.StringIO(text)) if r]
     if not rows or any(len(r) != 2 for r in rows):
         raise DrugCentralError(
             f"{url} is not the two-column headerless CSV expected; "
@@ -860,7 +1055,9 @@ def approval_lists():
     FDA+EMA+PMDA_Approved.csv exactly, in both directions: lose rows off the
     end of any agency list and the computed intersection falls short of the
     published one; lose rows off the fourth file and it falls short of the
-    computed one. On 2026-12-21 both sides were the same 168 struct ids.
+    computed one. On 2026-12-21 both sides were the same 168 struct ids. What
+    this cannot tell apart is a shorter file from a smaller export -- measured
+    under the block, in both directions.
     """
     lists = {agency: _approval_csv(url, floor)
              for agency, (url, floor) in AGENCIES.items()}
@@ -885,21 +1082,48 @@ Three guards, each for a different failure. The **first-column digit check** run
 not just the first: skip a header that is not there and you lose a drug, and an HTML page that
 arrives with a plausible content type has no row whose first field is a bare number. The
 `isascii()` beside `isdigit()` is not decoration — `"٢"` is a digit to Python and not a struct id.
+What it does **not** do is insist on a line shape. `csv.reader` parses the file and the check runs
+on records, because RFC 4180 lets a record carry a quoted id, a line break inside a quoted field,
+and no line break at all after the last one — all three valid, and all three refused by the
+line-shape `grep` this page used to run beside this helper. A blank line is dropped first, since a
+blank line is not a record; an all-blank file still leaves nothing and is refused.
+
 Going through `dc_text` rather than a
 bare `urlopen` is the second — **an approval list is the one place where a failed fetch read as an
 empty answer says a drug is not approved** — and it brings the arrival check, the 206 refusal, the
 `Content-Length` comparison and the byte floor with it.
 
 **The cross-file equation is the third, and it is the only one that sees a clean row-boundary
-cut.** Its blind spot is measurable, so here it is measured. A truncated HTTP body is a prefix, so
-the rows lost are always the last ones; the check fires as soon as the lost run contains one of
-the 168 intersection members. In each file's own row order on 2026-12-21 the last intersection
-member sits **19 rows from the end of the FDA list** (343 bytes of 42,482), **6 rows from the end
-of EMA**, and **0 rows from the end of PMDA**. So a cut that removes at most the last 19 FDA rows,
-served with a matching `Content-Length`, is invisible to all four guards, and at most 19 of 2,331
-drugs could read as "not on the FDA list" when they are on it. A cut that removes 20 or more rows
-is caught. That is the bound; this page does not claim the file cannot arrive short, only that it
-cannot arrive short by much without saying so.
+cut.** It fails in both directions, and both were measured on 2026-12-21 rather than reasoned
+about, because a guard stated in one direction only is half a guard.
+
+**What it misses.** A truncated HTTP body is a prefix, so the rows lost are always the last ones,
+and the check fires as soon as the lost run contains one of the 168 intersection members. In each
+file's own row order the last intersection member sits **19 rows from the end of the FDA list**
+(343 bytes of 42,482), **6 rows from the end of EMA**, and **0 rows from the end of PMDA**. So a
+cut that removes at most the last 19 FDA rows, served with a matching `Content-Length`, is
+invisible to all four guards, and at most 19 of 2,331 drugs could read as "not on the FDA list"
+when they are on it. A cut of 20 or more is caught.
+
+**What it refuses wrongly.** A complete export that is genuinely smaller looks exactly like a
+prefix of a larger one, and both guards treat it as one. Cutting the FDA list to a complete
+shorter list drops below the 25,000-byte floor at **row 1,369 of 2,331** — so any real shrinkage
+past about two fifths of today's list is reported as a truncated file (EMA below row 266 of 456,
+PMDA below 260 of 435, the fourth file below 97 of 168). And a *complete* FDA list from a revision
+that withdrew one of the 168, served beside a *complete* fourth file from the revision before it,
+was diagnosed as "at least one of the four arrived incomplete" — two whole files, one spurious
+verdict. Treat a failure here as "these four files do not belong to one release", which is what it
+actually tests, rather than as proof that bytes went missing.
+
+**What would separate the two, and whether it exists.** A row count or a byte length published by
+DrugCentral *against the export revision* would distinguish a short prefix from a smaller export,
+where a fixed historical minimum cannot. Looked for on 2026-12-21 and not found: the download page
+states no counts or sizes, `https://drugcentral.org/static/` answers `403` to a directory listing,
+and the `2027/` download tree carries no checksum or manifest — its Apache index lists sizes for
+the TSV, SDF and dump files only, and those are the size of whatever is on disk rather than a
+declared expectation, while the four approval CSVs are not in that tree at all. nginx does send
+`ETag` and `Last-Modified` on each CSV, but an ETag derived from the file being served cannot say
+whether that file is the whole export. So the bound above is where this stops.
 
 Counted on 2026-12-21: **FDA 2,331, EMA 456, PMDA 435**, union 2,497 distinct struct ids. All
 three agencies: 168 — exactly the 168 rows of `FDA+EMA+PMDA_Approved.csv`, and the same 168 ids,
@@ -933,7 +1157,7 @@ carries SNOMED CT and UMLS content* above for why, and *Resolving a code to a na
 what to do instead.
 
 ```python
-from dc import dc_get, DrugCentralError
+from dc import dc_one, dc_rows, DrugCentralError
 
 def conditions(struct_id):
     """Condition CODES for a drug. The condition's name is not returned.
@@ -958,13 +1182,13 @@ def conditions(struct_id):
     indication rows are uncoded.
     """
     blank = {"name": None, "rows": 0, "coded": 0, "uncoded": 0, "by_type": {}}
-    struct = dc_get(f"/structures/id/{struct_id}", missing_key="id")
+    struct = dc_one(f"/structures/id/{struct_id}", "id")
     if struct is None:
         return {**blank, "state": "no such struct_id"}
 
-    rows = dc_get(f"/omop_relationship/struct_id/{struct_id}", missing_key="struct_id")
+    rows = dc_rows(f"/omop_relationship/struct_id/{struct_id}", "struct_id")
     if rows is None:
-        return {**blank, "name": struct[0]["name"],
+        return {**blank, "name": struct["name"],
                 "state": "no condition row recorded"}
 
     by_type, coded, uncoded = {}, 0, 0
@@ -975,26 +1199,39 @@ def conditions(struct_id):
         elif type(code) is int:
             coded += 1
         else:
+            # The value is reported by type and length, not echoed: a row that
+            # arrived with text in the code field would otherwise print it.
             raise DrugCentralError(
-                f"struct {struct_id}: snomed_conceptid arrived as "
-                f"{type(code).__name__} {code!r}, not an exact int -- the JSON "
-                f"was parsed by something that cannot hold an 18-digit id")
+                f"struct {struct_id}: snomed_conceptid arrived as a "
+                f"{type(code).__name__} {len(str(code))} characters long, not an "
+                f"exact int -- the JSON was parsed by something that cannot hold "
+                f"a code this size exactly")
         by_type.setdefault(r["relationship_name"], []).append({
             "snomed_conceptid": code,
             "concept_id": r["concept_id"],
             "umls_cui": r["umls_cui"],
         })
-    if coded + uncoded != len(rows):
-        raise DrugCentralError(
-            f"struct {struct_id}: {len(rows)} rows but {coded} coded + {uncoded} uncoded")
-    return {"state": "ok", "name": struct[0]["name"],
+    # There is no `coded + uncoded == len(rows)` check here. The loop above
+    # increments exactly one of the two per row and raises on anything else, so
+    # that identity holds by construction and could not fail; what catches a bad
+    # row is the `else` branch, which a mutation does fire.
+    return {"state": "ok", "name": struct["name"],
             "rows": len(rows), "coded": coded, "uncoded": uncoded,
             "by_type": {k: v for k, v in sorted(by_type.items())}}
 ```
 
 All three states carry the same keys, so a caller reading `["coded"]` never hits a `KeyError` on
-the branch it did not expect. `type(code) is int` is deliberate rather than `isinstance`: `True`
-is an `isinstance` of `int` and would be counted as a code, while `type(True) is int` is false.
+the branch it did not expect.
+
+`type(code) is int` is deliberate rather than `isinstance`, and the trade is worth naming because
+it refuses something valid. `True` is an `isinstance` of `int` and would be counted as a code,
+while `type(True) is int` is false — that is what the exact-type test buys. What it costs is that
+a lossless `int` **subclass** carrying the right id, an `IntEnum` for instance, is refused too.
+Here that is free: the value comes straight out of `json.loads`, which produces `int` and `bool`
+and no subclass of either, so the only thing the test can ever see is the parser's own output and
+the question is only whether that parser held the code exactly. Where a caller supplies the value
+— `drugs_with_condition` below — the refusal names the one-call remedy, `int(x)`, rather than
+leaving the caller to guess.
 
 Over 42,515 rows on 2026-12-21: **`contraindication` 27,755, `indication` 12,231, `off-label
 use` 2,525**, plus `symptomatic treatment` 2, `reduce risk` 1 and `diagnosis` 1. Contraindications
@@ -1043,7 +1280,8 @@ that is not there. Measured on 2026-12-21: `conditions(4198)` reports
 indications. The cost is one extra request per call on the drugs that do have conditions.
 
 **A SNOMED code can be 18 digits, and two common tools change it.** The 38,602 codes run from
-151,004 to 987,840,791,000,119,102 and 2,670 are distinct; 15 rows carry one of 9 codes above
+151,004 to 987,840,791,000,119,102 — six digits at the low end and 18 at the high — and 2,670 are
+distinct; 15 rows carry one of 9 codes above
 2^53−1, which a JSON parser backed by a double cannot hold exactly. Measured on 2026-12-21
 against `/omop_relationship/snomed_conceptid/10692761000119107`:
 
@@ -1072,6 +1310,7 @@ so here is the block that produces all three, rather than three numbers to take 
 from dc import dc_all
 
 CORRUPT_ABOVE = 2 ** 53 - 1
+NAME_FLAG = "has_snomed_full_name"
 
 rows = dc_all("/omop_relationship")
 codes = [r["snomed_conceptid"] for r in rows]
@@ -1079,17 +1318,26 @@ coded = [c for c in codes if c is not None]
 assert all(type(c) is int for c in coded), "a code did not arrive as an exact int"
 
 # 1. the cross-tab, row by row. has_snomed_full_name is the boolean dc_get leaves
-#    where the name was: the count is possible, the text never arrives.
-tab = {}
+#    where the name was: the count is possible, the text never arrives. A row
+#    carrying no snomed_full_name KEY at all is a different thing from a row whose
+#    snomed_full_name is null -- an optional column the API stopped sending is not
+#    a row with an empty name -- so those are counted on their own line instead of
+#    raising a KeyError part way down the table.
+tab, no_column = {}, 0
 for r in rows:
-    key = (r["snomed_conceptid"] is not None, r["has_snomed_full_name"])
+    if NAME_FLAG not in r:
+        no_column += 1
+        continue
+    key = (r["snomed_conceptid"] is not None, r[NAME_FLAG])
     tab[key] = tab.get(key, 0) + 1
 print(f"omop_relationship rows: {len(rows)}")
 print(f"  code and name   {tab.get((True, True), 0)}")
 print(f"  name, no code   {tab.get((False, True), 0)}")
 print(f"  code, no name   {tab.get((True, False), 0)}")
 print(f"  neither         {tab.get((False, False), 0)}")
-print(f"  column totals: {len(coded)} coded, {sum(r['has_snomed_full_name'] for r in rows)} named")
+print(f"  no name column  {no_column}")
+print(f"  column totals: {len(coded)} coded, "
+      f"{sum(1 for r in rows if r.get(NAME_FLAG))} named")
 
 # 2. the large-code distribution
 big = sorted({c for c in coded if c > CORRUPT_ABOVE})
@@ -1115,6 +1363,7 @@ omop_relationship rows: 42515
   name, no code   32
   code, no name   0
   neither         3881
+  no name column  0
   column totals: 38602 coded, 38634 named
 codes: 38602 non-null, 2670 distinct, 151004 to 987840791000119102
   above 2**53-1:    15 rows, 9 distinct
@@ -1129,7 +1378,15 @@ with the 32 makes up the 3,913 uncoded rows. The two codes a double changes are 
 test on. `act_unit` has exactly one distinct value across 22,364 rows and it is null, so nothing in
 the table supplies the unit the `act_value` reading needs.
 
-Twelve reads go into those two tables at the default page size — five pages and an end probe on
+**`no name column 0` is a separate line from `name, no code 32` on purpose.** `snomed_full_name`
+is optional, so a row can arrive without the column at all, and that is not the same fact as a
+row whose `snomed_full_name` is null — one is the API no longer sending a field, the other is the
+field arriving empty. Reading `r["has_snomed_full_name"]` straight raised a `KeyError` part way
+down the table on the first; it is now counted on its own line, so an absent optional column is
+visible rather than fatal and not folded in with the nulls either. Today the line is zero, which
+is a measurement and not a promise.
+
+Ten reads go into those two tables at the default page size — five pages and an end probe on
 `/omop_relationship`, three and a probe on `/act_table_full` — so on the cut-off rate measured
 above expect to see a `cut off at limit=10000, retrying at 5000` line from `dc_all` roughly as
 often as not. The run quoted here printed none; the next run of the same block printed one, on
@@ -1170,7 +1427,7 @@ arriving from the other direction.
 Two things DrugCentral itself will still do with a bare code, no terminology licence involved:
 
 ```python
-from dc import dc_get, DrugCentralError
+from dc import dc_rows, DrugCentralError
 
 def drugs_with_condition(snomed_conceptid):
     """Which drugs carry this condition code, and under which relationship.
@@ -1193,19 +1450,24 @@ def drugs_with_condition(snomed_conceptid):
         code = int(code)
     elif type(code) is not int:          # not isinstance: bool is an isinstance of int
         raise DrugCentralError(
-            f"snomed_conceptid arrived as {type(code).__name__} {code!r}; pass an "
-            f"int or a digit string -- a float cannot hold an 18-digit code")
+            f"snomed_conceptid arrived as {type(code).__name__}; pass an int, a "
+            f"digit string, or int(x) if you hold an int subclass -- a float "
+            f"cannot hold a 17-digit code and bool is an isinstance of int")
 
-    rows = dc_get(f"/omop_relationship/snomed_conceptid/{code}",
-                  missing_key="snomed_conceptid")
+    rows = dc_rows(f"/omop_relationship/snomed_conceptid/{code}", "snomed_conceptid")
     if rows is None:
         return None                     # DrugCentral holds no row under this code
     for r in rows:
         got = r["snomed_conceptid"]
         if type(got) is not int or got != code:
+            # Reported as a code only when it IS one. A row that came back with
+            # text in the code field would otherwise be echoed into the message,
+            # which is the disclosure path describe() exists to close.
+            seen = (got if type(got) is int
+                    else f"a {type(got).__name__} {len(str(got))} characters long")
             raise DrugCentralError(
                 f"asked for snomed_conceptid {code} and a row came back carrying "
-                f"{got!r} -- the code was changed in flight, by this client or by "
+                f"{seen} -- the code was changed in flight, by this client or by "
                 f"something between")
     return sorted((r["struct_id"], r["relationship_name"]) for r in rows)
 
@@ -1223,11 +1485,18 @@ a reference is for, and `None` rather than `[]` keeps "DrugCentral does not hold
 from "it holds it against no drug".
 
 Passing the same code as the float a double-backed reader would hand you raises instead:
-`drugs_with_condition(1.0692761000119108e+16)` reports that a float cannot hold an 18-digit code,
+`drugs_with_condition(1.0692761000119108e+16)` reports that a float cannot hold a code this
+large — `10692761000119107` is 17 digits, and the largest in the table is 18 —
 where the unguarded version put `1.0692761000119108e+16` in the URL, got rows back for a
 *different* concept, and returned them as a match for the code you asked about. Checked both
 ways on 2026-12-21: the two valid spellings return the four rows above, the float and `True` both
 raise, and a response carrying `…108` against a request for `…107` raises rather than matching.
+
+**The round-trip check reports a mismatching value as a code only when it is one.** Printing it
+with `!r` meant a row that came back with *text* in the `snomed_conceptid` field had that text
+printed by the very thing refusing it — the same disclosure path `describe()` closes on the error
+side. Anything that is not an `int` is now reported by type and length: a wrong code is still
+named exactly, and a condition name parked in the code field is not.
 
 ## ATC codes
 
@@ -1235,11 +1504,11 @@ raise, and a response carrying `…108` against a request for `…107` raises ra
 is no WHO text to carry and the same rule that drops SNOMED names leaves these in.
 
 ```python
-from dc import dc_get
+from dc import dc_rows
 
 def atc_codes(struct_id):
     """ATC level-5 codes for a drug. Codes only; no WHO level names."""
-    rows = dc_get(f"/struct2atc/struct_id/{struct_id}", missing_key="struct_id")
+    rows = dc_rows(f"/struct2atc/struct_id/{struct_id}", "struct_id")
     if rows is None:
         return []                       # DrugCentral records no ATC code for this drug
     return sorted({r["atc_code"] for r in rows})
@@ -1259,11 +1528,11 @@ republishing anything you look up, exactly as with SNOMED.
 ## From a target to its approved drugs
 
 ```python
-from dc import dc_get
+from dc import dc_one, dc_rows
 
 def drugs_against(accession, approvals, exclude={"DRUGBANK"}):
     """UniProt accession -> approved drugs with a curated MoA against it."""
-    rows = dc_get(f"/act_table_full/accession/{accession}", missing_key="accession")
+    rows = dc_rows(f"/act_table_full/accession/{accession}", "accession")
     if rows is None:
         return None                      # no activity row of any kind on this accession
     out = []
@@ -1272,8 +1541,8 @@ def drugs_against(accession, approvals, exclude={"DRUGBANK"}):
             continue
         if r["moa_source"] in exclude or r["act_source"] in exclude:
             continue
-        s = dc_get(f"/structures/id/{r['struct_id']}", missing_key="id")
-        out.append((r["struct_id"], s[0]["name"] if s else None, r["action_type"],
+        s = dc_one(f"/structures/id/{r['struct_id']}", "id")
+        out.append((r["struct_id"], s["name"] if s else None, r["action_type"],
                     ",".join(sorted(approvals.get(r["struct_id"], ()))) or "not listed",
                     r["moa_source"]))
     return sorted(set(out))
@@ -1308,27 +1577,46 @@ rows=$(( $(wc -l < drug.target.interaction.tsv) - 1 ))
 echo "drug-target rows: $rows"
 [ "$rows" -ge 22000 ] || { echo "FAIL: short file, expected >=22000 rows" >&2; exit 1; }
 
-# 2. approval, one headerless two-column CSV per agency.
-#    `wc -l` alone counts the lines of an HTML interstitial just as happily, so
-#    every line is required to look like a row: digits, a comma, then a name.
+# 2. approval: three agency CSVs and the published three-way intersection.
+#    `wc -l` counts the lines of an HTML interstitial just as happily, and a
+#    line-shape grep is worse than no check: RFC 4180 allows a quoted field, a
+#    line break inside a quoted field, and no line break after the last record,
+#    and `grep -c '^[0-9][0-9]*,..*$'` refuses all three -- measured, on files
+#    both Python parsers accept. So the files are parsed with the same `csv`
+#    module the Python blocks use, and the intersection is compared in BOTH
+#    directions: a short agency list makes the computed set fall short of the
+#    published one, a short fourth file makes it overshoot, and a check that
+#    only walks the fourth file sees neither an omitted id nor an empty file.
 for a in FDA EMA PMDA; do
-  f="${a}_Approved.csv"
-  curl -fsSL -o "$f" "https://drugcentral.org/static/${f}"
-  rows=$(wc -l < "$f")
-  good=$(grep -c '^[0-9][0-9]*,..*$' "$f" || true)
-  [ "$rows" -eq "$good" ] || { echo "FAIL: $f has $rows lines, $good look like rows" >&2; exit 1; }
-  echo "$a: $rows rows"
+  curl -fsSL -o "${a}_Approved.csv" "https://drugcentral.org/static/${a}_Approved.csv"
 done
-# the fourth file is the published three-way intersection: every id in it must be
-# on all three lists, which is what catches a list cut off at a row boundary.
-curl -fsSL -o "ALL3_Approved.csv" "https://drugcentral.org/static/FDA+EMA+PMDA_Approved.csv"
-missing=$(cut -d, -f1 ALL3_Approved.csv | sort -u | while read -r id; do
-  for a in FDA EMA PMDA; do
-    grep -qx "${id},.*" "${a}_Approved.csv" || echo "$id not on $a"
-  done
-done | wc -l)
-[ "$missing" -eq 0 ] || { echo "FAIL: $missing intersection entries missing from a list" >&2; exit 1; }
-echo "intersection: $(wc -l < ALL3_Approved.csv) ids, all present on all three lists"
+curl -fsSL -o ALL3_Approved.csv "https://drugcentral.org/static/FDA+EMA+PMDA_Approved.csv"
+python3 - <<'PY'
+import csv, sys
+def ids(path):
+    with open(path, newline="", encoding="utf-8-sig") as fh:
+        # A blank line is not a record, so a trailing line break is not a bad row.
+        rows = [r for r in csv.reader(fh) if r]
+    if not rows or any(len(r) != 2 for r in rows):
+        sys.exit(f"FAIL: {path}: {len(rows)} records, widths "
+                 f"{sorted({len(r) for r in rows})}, not a two-column CSV")
+    if not all(r[0].isascii() and r[0].isdigit() for r in rows):
+        sys.exit(f"FAIL: {path}: a first column is not a struct id -- a header, or "
+                 f"an HTML page served at 200")
+    return {int(r[0]) for r in rows}
+lists = {a: ids(f"{a}_Approved.csv") for a in ("FDA", "EMA", "PMDA")}
+published = ids("ALL3_Approved.csv")
+computed = lists["FDA"] & lists["EMA"] & lists["PMDA"]
+if computed != published:
+    sys.exit(f"FAIL: {len(computed)} ids are on all three agency lists and "
+             f"{len(published)} are published as being; {len(published - computed)} "
+             f"published ids are missing from an agency list and "
+             f"{len(computed - published)} are missing from the fourth file -- at "
+             f"least one of the four arrived incomplete")
+for a, s in lists.items():
+    print(f"{a}: {len(s)} ids")
+print(f"intersection: {len(published)} ids, and the four files agree both ways")
+PY
 
 # 3. structures: 4310 records, tags ID, PREFERRED_NAME, CAS_RN, SYNONYMS, URL
 curl -fsSL -o structures.molV3.sdf.gz "$BASE/structures.molV3.sdf.gz"
@@ -1336,7 +1624,14 @@ echo "sdf records: $(gunzip -c structures.molV3.sdf.gz | grep -c '^\$\$\$\$')"
 ```
 
 `curl -f` fails the command on a 4xx or 5xx instead of writing the error page into the file, and
-the row-count floor is what stops a truncated download passing as a short table. Note what `-f`
+the row-count floor is what stops a truncated download passing as a short table. The approval
+files get a parser rather than a floor, and for two reasons: `wc -l` counts the lines of an HTML
+interstitial just as happily as rows, and a line-shape `grep` refuses valid CSV — a quoted id, a
+line break inside a quoted name, and a last record with no trailing line break were all refused by
+the `^[0-9][0-9]*,..*$` pattern that stood here, on files `csv.reader` accepts. The same block
+compares the published intersection against the computed one **in both directions**: the
+one-directional walk that stood here passed a combined file that omitted an id present on all
+three lists, and passed an empty combined file. Note what `-f`
 does **not** cover: the download page's dump link points at `https://drugcentral.org/ActiveDownload`,
 which answers **200 with an 8,792-byte HTML interstitial page, not the dump**. A 200 passes `-f`,
 so saving it to a `.pgdump` file succeeds and the failure surfaces later, inside `pg_restore`, on
@@ -1397,17 +1692,17 @@ whose text it is or what republishing it would require.
 ### Identifier joins
 
 ```python
-from dc import dc_get
+from dc import dc_one, dc_rows
 
 def xrefs(struct_id):
-    rows = dc_get(f"/identifier/struct_id/{struct_id}", missing_key="struct_id")
+    rows = dc_rows(f"/identifier/struct_id/{struct_id}", "struct_id")
     out = {}
     for r in (rows or []):
         out.setdefault(r["id_type"], []).append(r["identifier"])
-    struct = dc_get(f"/structures/id/{struct_id}", missing_key="id")
+    struct = dc_one(f"/structures/id/{struct_id}", "id")
     if struct:                                  # primary CAS is not in `identifier`
-        out["CAS_RN"] = [struct[0]["cas_reg_no"]] if struct[0]["cas_reg_no"] else []
-        out["INCHIKEY"] = [struct[0]["inchikey"]] if struct[0]["inchikey"] else []
+        out["CAS_RN"] = [struct["cas_reg_no"]] if struct["cas_reg_no"] else []
+        out["INCHIKEY"] = [struct["inchikey"]] if struct["inchikey"] else []
     return out
 ```
 
@@ -1436,19 +1731,23 @@ matches on standard InChIKey across 25 resources.
 both reachable on 2026-12-21. The example is routed through the four traps that cost the most:
 `penicillin`, whose `/structures/name` lookup returns five rows and no exact match;
 `sodium chloride`, a real FDA-approved drug with no drug–target row at all; `flucytosine`, whose
-five indication rows carry no SNOMED code between them; and the 18-digit condition code
+five indication rows carry no SNOMED code between them; and the 17-digit condition code
 `10692761000119107`, which a JSON reader backed by a double returns off by one.
 
 **Run.** In a fresh empty directory, with nothing else set up:
 
 `get()` and `check()` below are **a second implementation of `dc_get` and `dc_check`**, not an
 import of them, because this block has to run in a directory with nothing in it. Two
-implementations of one door drift, and on the first draft of this page they had: this copy
-accepted a `206 Partial Content` the shipped one refused, and reported zero conditions from it. So
-the guards here are the same five in the same order, `check()` is split out as the same pure
-predicate for the same reason, and **the block exercises its own copy of the guards against made-up
-responses before it makes a single request** — if an edit disables one of them, the first thing the
-reader sees is a failed assertion rather than a plausible table.
+implementations of one door drift, and this pair has drifted twice: the first draft accepted a
+`206 Partial Content` the shipped one refused and reported zero conditions from it, and the second
+sent no `Accept` header where the shipped CSV helper sent one too narrow for the type the server
+actually serves — identical predicates, different fetches, which is the failure a second
+implementation exists to avoid and instead produced. The `Accept` header is now built from the
+same tuple `check()` compares against, in both copies, so the request cannot be narrower than the
+check. The guards are the same five in the same order, `check()` is split out as the same pure
+predicate for the same reason, and **the block exercises its own copy of the guards against
+made-up responses before it makes a single request** — if an edit disables one of them, the first
+thing the reader sees is a failed assertion rather than a plausible table.
 
 ```bash
 COLD=$(mktemp -d) && cd "$COLD"
@@ -1458,22 +1757,41 @@ from urllib.parse import quote, urlsplit
 
 API = "https://api.drugcentral.org"
 WITHHELD = ("concept_name", "snomed_full_name")
+DEFAULT_PORT = {"http": 80, "https": 443}
 class DCError(RuntimeError): pass
 class DCTruncated(DCError): pass
 
 def origin(url):
+    """Scheme and host, case-folded, with an explicit default port dropped."""
     p = urlsplit(url)
-    return (p.scheme, p.netloc)
+    try:
+        host, port = (p.hostname or "").lower(), p.port
+    except ValueError:
+        return (p.scheme.lower(), p.netloc.lower())
+    if port == DEFAULT_PORT.get(p.scheme.lower()):
+        port = None
+    return (p.scheme.lower(), host if port is None else f"{host}:{port}")
+
+def where(url):
+    """An arrival's origin as text. Never its path or query -- those can carry
+    anything, a condition name included, and only the origin was tested."""
+    scheme, host = origin(url)
+    return f"{scheme}://{host}" if host else f"{scheme or 'no scheme'}://?"
+
+def media_type(ctype):
+    """`text/csv; charset=utf-8` -> `text/csv`. Compared whole, case-folded, so
+    `Application/Octet-Stream` passes and `text/html; hint="text/csv"` does not."""
+    return ctype.split(";", 1)[0].strip().lower()
 
 def check(url, status, final, ctype, declared, nbytes, accept, min_bytes=0):
     """The same predicate as dc_check in dc.py, in the same order, kept in step
     by hand. Pure, so the asserts at the bottom of this file can fire it."""
     if origin(final) != origin(url):
-        raise DCError(f"{url} ended at {final}")
+        raise DCError(f"{url} ended at {where(final)}")
     if status != 200:
         raise DCError(f"HTTP {status} from {url}: only 200 is a whole answer")
-    if not any(c in ctype for c in accept):
-        raise DCError(f"{url} returned {ctype!r}, none of {accept}")
+    if media_type(ctype) not in accept:
+        raise DCError(f"{url} returned {media_type(ctype)!r}, none of {accept}")
     if declared is not None and nbytes != int(declared):
         raise DCTruncated(f"{url}: declared {declared}, got {nbytes}")
     if nbytes < min_bytes:
@@ -1487,14 +1805,17 @@ def withhold(row):
     return out
 
 def get(path, missing_key=None):
+    """Rows, or None for the documented named 404. Never [] for a 404."""
     url = API + path
+    accept = ("application/json",)
+    req = urllib.request.Request(url, headers={"Accept": ", ".join(accept)})
     try:
-        with urllib.request.urlopen(url, timeout=120) as r:
+        with urllib.request.urlopen(req, timeout=120) as r:
             status, final = r.status, r.geturl()
             ctype = r.headers.get("Content-Type", "")
             declared = r.headers.get("Content-Length")
             raw = r.read()
-        check(url, status, final, ctype, declared, len(raw), ("application/json",))
+        check(url, status, final, ctype, declared, len(raw), accept)
         try:
             rows = json.loads(raw)
         except json.JSONDecodeError as e:
@@ -1503,29 +1824,61 @@ def get(path, missing_key=None):
         raise DCTruncated(f"{url} cut off after {len(e.partial)} bytes, "
                           f"{e.expected} expected") from None
     except urllib.error.HTTPError as e:
-        body, arrived = e.read(), e.geturl()
-        if origin(arrived) != origin(url):            # before the 404 is read, not after
-            raise DCError(f"{url} ended at {arrived} with HTTP {e.code}") from None
+        arrived = e.geturl()
+        if origin(arrived) != origin(url):      # settled BEFORE the body is read:
+            raise DCError(f"{url} ended at {where(arrived)} "   # reading first lets a
+                          f"with HTTP {e.code}") from None      # cut-off body escape
+        try:
+            body = e.read()
+        except http.client.IncompleteRead as cut:
+            raise DCTruncated(f"the HTTP {e.code} body from {url} cut off after "
+                              f"{len(cut.partial)} bytes, {cut.expected} expected") from None
         if e.code == 404 and missing_key is not None:
-            try: detail = json.loads(body).get("detail")
-            except Exception: detail = None
-            if detail == f"{missing_key} not found":
+            try: doc = json.loads(body)
+            except Exception: doc = None
+            # Exactly {"detail": "<key> not found"} and nothing else. A 404 that
+            # also carries an "error" key is a failure wearing an absence's shape.
+            if (media_type(e.headers.get("Content-Type", "")) == "application/json"
+                    and isinstance(doc, dict) and set(doc) == {"detail"}
+                    and doc["detail"] == f"{missing_key} not found"):
                 return None
-        raise DCError(f"HTTP {e.code} from {url}: "
-                      f"{len(body)} bytes of {e.headers.get('Content-Type', '?')}") from None
+        raise DCError(f"HTTP {e.code} from {url}: {len(body)} bytes of "
+                      f"{media_type(e.headers.get('Content-Type', '')) or '?'}") from None
     if not isinstance(rows, list):
         raise DCError(f"{url} returned {type(rows).__name__}")
     return [withhold(r) if isinstance(r, dict) else r for r in rows]
 
+def rows_of(path, missing_key):
+    """A single-key lookup's rows, or None. Never []: DrugCentral says 'no such
+    row' with a named 404, so an empty 200 is the endpoint changing its answer."""
+    rows = get(path, missing_key)
+    if rows is None:
+        return None
+    if not rows:
+        raise DCError(f"{path} answered 200 with an empty list, not the "
+                      f"documented 404 naming {missing_key!r}")
+    return rows
+
+def one(path, missing_key):
+    rows = rows_of(path, missing_key)
+    return None if rows is None else rows[0]
+
 # The guards above, fired with no network: each wrong thing PRESENT, and the
 # valid case it must still accept. A disabled guard fails here, loudly, first.
 JSON_OK = ("application/json",)
+CSV_CT = ("text/csv", "text/plain", "application/octet-stream")
 U = API + "/omop_relationship/struct_id/4874"
+CSVU = "https://drugcentral.org/static/FDA_Approved.csv"
 for label, args, kind in [
     ("a cross-host arrival", (U, 200, "https://evil.example.org/x", "application/json",
                               None, 10, JSON_OK), DCError),
+    ("an http downgrade",    (U, 200, "http://api.drugcentral.org/x", "application/json",
+                              None, 10, JSON_OK), DCError),
     ("a 206 partial body",   (U, 206, U, "application/json", None, 10, JSON_OK), DCError),
     ("HTML at 200",          (U, 200, U, "text/html", None, 10, JSON_OK), DCError),
+    ("HTML naming CSV in a parameter",
+                             (CSVU, 200, CSVU, 'text/html; hint="text/csv"', None,
+                              10, CSV_CT), DCError),
     ("a short body",         (U, 200, U, "application/json", "99", 10, JSON_OK), DCTruncated),
     ("a body under a floor", (U, 200, U, "application/json", "10", 10, JSON_OK, 25000), DCTruncated),
 ]:
@@ -1536,18 +1889,31 @@ for label, args, kind in [
         pass
 check(U, 200, U, "application/json", "10", 10, JSON_OK)             # the valid case
 check(U, 200, U + "/", "application/json", None, 10, JSON_OK)       # a same-host redirect
-check("https://drugcentral.org/static/FDA_Approved.csv", 200,
-      "https://drugcentral.org/static/approved/FDA_Approved.csv", "application/octet-stream",
-      "42482", 42482, ("text/csv", "text/plain", "application/octet-stream"), 25000)
+check(U, 200, "https://API.DrugCentral.org:443/x", "application/json",
+      None, 10, JSON_OK)                     # same host, spelt with case and :443
+check(U, 200, U, "application/json; charset=utf-8", None, 10, JSON_OK)
+for served in ("application/octet-stream", "Application/Octet-Stream", "text/csv"):
+    check(CSVU, 200, "https://drugcentral.org/static/approved/FDA_Approved.csv",
+          served, "42482", 42482, CSV_CT, 25000)
 assert withhold({"snomed_conceptid": 1, "concept_name": "x", "snomed_full_name": None}) == \
     {"snomed_conceptid": 1, "has_concept_name": True, "has_snomed_full_name": False}
+assert "has_snomed_full_name" not in withhold({"snomed_conceptid": 1})   # absent != null
 print("guard check: the five response guards fire on bad input and pass the good cases")
 
 def conditions(sid):
-    """Condition codes, never names. Uncoded rows are kept and counted."""
-    rows = get(f"/omop_relationship/struct_id/{sid}", "struct_id")
+    """Condition codes, never names. Uncoded rows are kept and counted.
+
+    Three states, not two. /omop_relationship answers the identical 404 for a
+    drug with no condition row and for a struct id that does not exist, so the
+    id is resolved first -- otherwise a typo'd id reports zero conditions, which
+    is a statement about a drug that is not there.
+    """
+    blank = {"rows": 0, "coded": 0, "uncoded": 0, "ind": 0, "ind_uncoded": 0}
+    if one(f"/structures/id/{sid}", "id") is None:
+        return {**blank, "state": "no such struct_id"}
+    rows = rows_of(f"/omop_relationship/struct_id/{sid}", "struct_id")
     if rows is None:
-        return {"rows": 0, "coded": 0, "uncoded": 0, "ind": 0, "ind_uncoded": 0}
+        return {**blank, "state": "no condition row recorded"}
     coded = uncoded = 0
     for r in rows:
         code = r["snomed_conceptid"]
@@ -1556,50 +1922,60 @@ def conditions(sid):
         elif type(code) is int:
             coded += 1
         else:
-            raise DCError(f"struct {sid}: snomed_conceptid is {type(code).__name__}")
-    assert coded + uncoded == len(rows), (sid, coded, uncoded, len(rows))
+            # By type and length: a row that arrived with text in the code field
+            # would otherwise be printed by the thing refusing it.
+            raise DCError(f"struct {sid}: snomed_conceptid is a "
+                          f"{type(code).__name__} {len(str(code))} characters long")
+    # There is no `coded + uncoded == len(rows)` assertion here: the loop above
+    # increments exactly one of the two per row and raises on anything else, so
+    # that identity holds by construction and could not fail. What catches a bad
+    # row is the branch above it.
     ind = [r for r in rows if r["relationship_name"] == "indication"]
-    return {"rows": len(rows), "coded": coded, "uncoded": uncoded,
+    return {"state": "ok", "rows": len(rows), "coded": coded, "uncoded": uncoded,
             "ind": len(ind),
             "ind_uncoded": sum(1 for r in ind if r["snomed_conceptid"] is None)}
 
 def resolve(q):
     enc, low = quote(q, safe=""), q.casefold()
-    byname = get(f"/structures/name/{enc}", "name") or []
+    byname = rows_of(f"/structures/name/{enc}", "name") or []
     exact = [(r["id"], r["name"]) for r in byname if r["name"].casefold() == low]
     if exact:
         return sorted(set(exact)), len(byname)
-    syn = get(f"/synonyms/name/{enc}", "name") or []
+    syn = rows_of(f"/synonyms/name/{enc}", "name") or []
     sids = sorted({r["id"] for r in syn
                    if r["lname"].casefold() == low and r["id"] is not None})
-    return [(s, get(f"/structures/id/{s}", "id")[0]["name"]) for s in sids], len(byname)
+    return [(s, one(f"/structures/id/{s}", "id")["name"]) for s in sids], len(byname)
 
 with urllib.request.urlopen(API + "/dbversion", timeout=60) as r:
     ver = json.loads(r.read())          # this one endpoint returns an object, not a list
 print(f"dbversion {ver['version']} built {ver['dtime'][:10]}")
 
-CSV_CT = ("text/csv", "text/plain", "application/octet-stream")
 BASE = "https://drugcentral.org/static/"
 
 def approval_csv(name, floor):
     """One approval CSV, through the same check() as the JSON door.
 
-    served as application/octet-stream, measured 2026-12-21, which is why the
+    Served as application/octet-stream, measured 2026-12-21, which is why the
     accepted types are a tuple; the point of the check is to refuse an HTML
-    interstitial served at 200. The arrival test is on scheme and host, not on
-    the whole URL: a complete CSV moved to another path on drugcentral.org is
-    an ordinary relocation and is accepted.
+    interstitial served at 200. The Accept header is built from that same tuple,
+    so this request and the shipped dc_text request are the same request -- a
+    header narrower than the check earns a 406 from a server that negotiates.
+    The arrival test is on scheme and host, not on the whole URL: a complete CSV
+    moved to another path on drugcentral.org is an ordinary relocation.
     """
     url = BASE + name
-    with urllib.request.urlopen(url, timeout=120) as r:
+    req = urllib.request.Request(url, headers={"Accept": ", ".join(CSV_CT)})
+    with urllib.request.urlopen(req, timeout=120) as r:
         status, final = r.status, r.geturl()
         ctype, declared = r.headers.get("Content-Type", ""), r.headers.get("Content-Length")
         blob = r.read()
     check(url, status, final, ctype, declared, len(blob), CSV_CT, floor)
-    rows = list(csv.reader(io.StringIO(blob.decode("utf-8-sig"))))
+    # A blank line is not a record (RFC 4180), so a trailing line break is not a
+    # malformed row; an all-blank file still leaves nothing to check.
+    rows = [r for r in csv.reader(io.StringIO(blob.decode("utf-8-sig"))) if r]
     assert rows and all(len(r) == 2 for r in rows), f"{url}: not two columns"
     assert all(r[0].isascii() and r[0].isdigit() for r in rows), \
-        f"{url}: a first column is not a struct id -- a header, or not a CSV: {rows[0]}"
+        f"{url}: a first column is not a struct id -- a header, or not a CSV"
     return {int(sid) for sid, _name in rows}
 
 fda = approval_csv("FDA_Approved.csv", 25000)
@@ -1623,9 +1999,9 @@ for q in ["penicillin", "sodium chloride", "efinaconazole", "flucytosine"]:
     hits, raw = resolve(q)
     assert len(hits) == 1, f"{q}: expected one exact hit, got {hits}"
     sid, name = hits[0]
-    acts = get(f"/act_table_full/struct_id/{sid}", "struct_id")
-    exists = get(f"/structures/id/{sid}", "id") is not None
-    assert exists, f"{q}: resolved to {sid} which /structures does not hold"
+    acts = rows_of(f"/act_table_full/struct_id/{sid}", "struct_id")
+    assert one(f"/structures/id/{sid}", "id") is not None, \
+        f"{q}: resolved to {sid} which /structures does not hold"
     if acts is None:
         state, moa = "no drug-target row recorded", []
     else:
@@ -1637,12 +2013,13 @@ for q in ["penicillin", "sodium chloride", "efinaconazole", "flucytosine"]:
             if a["act_value"] is not None:
                 # 0.0 is admitted: a present zero is a valid negative log (1 M),
                 # and the count of them is a measurement, not a licence to refuse
-                # one. None is the absent case and is tested above, by `is not None`.
-                assert 0.0 <= a["act_value"] <= 14.0, \
-                    f"{q}: act_value {a['act_value']} is outside the p-scale range"
+                # one. The ceiling is 20 -- nothing binds at 1e-20 M -- not 14,
+                # which refused a pKd of 15 that a tight binder can really have.
+                assert 0.0 <= a["act_value"] <= 20.0, \
+                    f"{q}: act_value {a['act_value']} cannot be a negative log"
     c = conditions(sid)
     atc = sorted({r["atc_code"] for r in
-                  (get(f"/struct2atc/struct_id/{sid}", "struct_id") or [])})
+                  (rows_of(f"/struct2atc/struct_id/{sid}", "struct_id") or [])})
     print(f"{q:16s} {sid:<5} {name:<22s} {raw:<3} "
           f"{'yes' if sid in fda else 'no':<3} {0 if acts is None else len(acts):<3} "
           f"{len(moa):<4} rows={c['rows']:<3} ind={c['ind']:<3} "
@@ -1659,22 +2036,31 @@ assert 1188 in fda, "flucytosine should be on the FDA list"
 print(f"uncoded check: flucytosine has {fcy['ind']} indication rows and "
       f"{fcy['ind_uncoded']} carry no SNOMED code -- dropping them would print 0")
 
-# An 18-digit SNOMED code must survive the reader exactly.
+# Three states, not two: an unknown struct id is not a drug with no conditions,
+# and this assertion can fail -- it did, before the id was resolved first.
+assert (conditions(999999999)["state"], conditions(4198)["state"],
+        conditions(1188)["state"]) == ("no such struct_id",
+                                       "no condition row recorded", "ok")
+print("state check: an unknown struct id, a drug with no condition row and a drug "
+      "with 17 of them are three different answers")
+
+# A 17-digit SNOMED code must survive the reader exactly; the table's largest is 18.
 BIG = 10692761000119107
-big = get(f"/omop_relationship/snomed_conceptid/{BIG}", "snomed_conceptid")
-assert big is not None and big, f"code {BIG} returned {big!r}"
+big = rows_of(f"/omop_relationship/snomed_conceptid/{BIG}", "snomed_conceptid")
+assert big is not None, f"code {BIG} returned {big!r}"
 for r in big:
     assert r["snomed_conceptid"] == BIG and type(r["snomed_conceptid"]) is int, \
-        f"code came back as {r['snomed_conceptid']!r}, not the exact int {BIG}"
-assert get("/omop_relationship/snomed_conceptid/999999999999",
-           "snomed_conceptid") is None, "an unheld code should 404 with its key named"
+        f"code came back as a {type(r['snomed_conceptid']).__name__}, not the exact int {BIG}"
+assert rows_of("/omop_relationship/snomed_conceptid/999999999999",
+               "snomed_conceptid") is None, "an unheld code should 404 with its key named"
 # The same code as a float is what a double-backed reader hands you, and it
 # interpolates as 1.0692761000119108e+16 -- a request for a different concept.
 assert f"{float(BIG):.0f}" != str(BIG), "this code no longer needs a float guard"
-print(f"code check: {len(big)} rows carry {BIG} exactly; a double would say {BIG + 1}")
+print(f"code check: {len(big)} rows carry {BIG} exactly ({len(str(BIG))} digits); "
+      f"a double would say {BIG + 1}")
 
 # The condition name must not be in any row this block has read, from any endpoint.
-for r in big + get("/omop_relationship/struct_id/1188", "struct_id"):
+for r in big + rows_of("/omop_relationship/struct_id/1188", "struct_id"):
     assert not (set(r) & set(WITHHELD)), f"a condition name came through: {sorted(set(r) & set(WITHHELD))}"
     assert "has_snomed_full_name" in r, "the presence flag is missing"
 print("narrowing check: no row carries concept_name or snomed_full_name; "
@@ -1683,8 +2069,8 @@ print("narrowing check: no row carries concept_name or snomed_full_name; "
 missing = get("/act_table_full/struct_id/999999999", "struct_id")
 real_but_empty = get("/act_table_full/struct_id/22", "struct_id")
 assert missing is None and real_but_empty is None, "the 404 bodies have diverged"
-assert get("/structures/id/22", "id") is not None, "struct 22 should exist"
-assert get("/structures/id/999999999", "id") is None, "struct 999999999 should not exist"
+assert one("/structures/id/22", "id") is not None, "struct 22 should exist"
+assert one("/structures/id/999999999", "id") is None, "struct 999999999 should not exist"
 print("absence check: /act_table_full 404 is identical for an empty drug and a missing one; "
       "/structures/id tells them apart")
 
@@ -1702,18 +2088,38 @@ Invariants — a failure here means this page is wrong, not that upstream moved:
 - `resolve("penicillin")` returns exactly one struct id even though `/structures/name/penicillin`
   returns several rows and none of them is named `penicillin`.
 - `act_unit` is null on every row returned, and every non-null `act_value` satisfies
-  `0 <= v <= 14`. That bound is deliberately wider than today's observed 0.44–13.0, so a new row
-  is not a failure; a value with a unit, or a raw nanomolar number, is, and it breaks the
-  reading in *Reading a row*. **Zero is inside the bound.** A present `0.0` is a valid negative
+  `0 <= v <= 20`. The ceiling is what cannot be a negative log of a molar concentration at all:
+  nothing binds at 1e-20 M. It is deliberately not tight against today's observed 0.44–13.0 —
+  **a pKd of 15 is a real affinity**, a femtomolar binder, and a ceiling of 14 refused it, which
+  is a guard refusing valid data. Be clear about what this bound cannot do: it does **not**
+  reliably catch a raw nanomolar number, because a concentration under 20 nM is numerically
+  indistinguishable from a p-scale value. What it catches is a value too large to be a negative
+  log — a raw Ki in nM for anything weaker than 20 nM, which is most of the table if the field
+  ever changes meaning. **Zero is inside the bound.** A present `0.0` is a valid negative
   log — 1 M, a weak binder — and the measurement that none of the 20,752 values is zero today is
   a count, not grounds for refusing one tomorrow. The absent case is `None` and is tested by
   `is not None`, which is a different question and a different branch.
-- A 404 is only read as "empty" when its `detail` names the key that was looked up **and the
-  response arrived from `api.drugcentral.org`**. Mutating the detail test to accept any 404 makes
-  a typo'd endpoint — `/act_table_fulll/...` — return `None` instead of raising, which a caller
-  reads as "no mechanism recorded". Dropping the arrival test makes a redirect to another host
-  that ends in `404 {"detail":"struct_id not found"}` return `None` as well — somebody else's
-  404, read as DrugCentral's absence. Both directions of both were checked.
+- A 404 is only read as "empty" when its body is **exactly** `{"detail": "<the key looked up>
+  not found"}`, served as `application/json`, **and the response arrived from
+  `api.drugcentral.org`**. Mutating the detail test to accept any 404 makes a typo'd endpoint —
+  `/act_table_fulll/...` — return `None` instead of raising, which a caller reads as "no mechanism
+  recorded". Reading the body with `.get("detail")` instead of comparing its key set makes a 404
+  carrying that detail *plus* `"error": "database unavailable"` return `None` too — a failure
+  wearing the shape of an absence. Dropping the arrival test makes a redirect to another host that
+  ends in `404 {"detail":"struct_id not found"}` return `None` as well — somebody else's 404, read
+  as DrugCentral's absence; and reading the body before the arrival makes a *cut-off* cross-host
+  404 escape as a bare `IncompleteRead`, past this door and past the caller. All four directions
+  were checked.
+- **A `200` with an empty list from a single-key lookup is not an absence.** `rows_of()` raises on
+  it, because DrugCentral says "no such row" with a named 404 — so an empty 200 is the endpoint
+  changing its answer. Before that, `/structures/id` returning `[]` was an `IndexError` and the
+  condition endpoint returning `[]` was `state="ok"` with zero rows for a drug that has
+  seventeen.
+- **An unknown struct id and a drug with no condition row are different answers**, asserted
+  directly: `conditions(999999999)`, `conditions(4198)` and `conditions(1188)` must report
+  `no such struct_id`, `no condition row recorded` and `ok`. This block's copy collapsed the first
+  two into the same zero counts until the id was resolved first, which is a statement about a drug
+  that is not there.
 - `/act_table_full/struct_id/22` and `/act_table_full/struct_id/999999999` both answer 404 with
   the same detail, while `/structures/id/22` answers 200 and `/structures/id/999999999` answers
   404. That asymmetry is the whole reason `mechanism()` and `conditions()` resolve the id first.
@@ -1722,20 +2128,28 @@ Invariants — a failure here means this page is wrong, not that upstream moved:
   page arrives at 200 with a plausible content type, no row passes.
 - **The three agency lists and the published three-way intersection agree.** That is the only
   check that sees an approval CSV cut at a row boundary and served with a matching
-  `Content-Length`, which is the failure that turns an FDA-approved drug into `FDA no`. Its blind
-  spot is the last 19 rows of the FDA file, measured.
+  `Content-Length`, which is the failure that turns an FDA-approved drug into `FDA no`. It fails
+  both ways and both are measured in *Where it is approved*: it misses a cut of the last 19 FDA
+  rows, and it refuses a complete export that is genuinely smaller or a set of four complete files
+  from two different revisions. A failure here means the four files do not belong to one release.
 - **No condition name appears in the output at all**, and no row returned by `get()` carries
   `concept_name` or `snomed_full_name` as a key — the narrowing is in the door, so there is
   nothing for a later edit to forget to stop printing. What is left where each name was is a
   `has_*` boolean.
-- `check()` — this block's copy of `dc_check` — refuses a cross-host arrival, a 206, HTML at 200,
-  a body short of its declared length and a body under a floor, and accepts a same-host redirect,
-  an exact length, and `application/octet-stream` at a floor it clears. All eight cases run
-  before the first request.
-- **An uncoded row is counted, not dropped.** `coded + uncoded` must equal the row count, and
-  flucytosine must report 5 indication rows of which 5 are uncoded. If a later build codes them,
-  the assertion fires and this page's claim needs restating — that is the point of asserting it.
-- **An 18-digit code arrives exact.** `10692761000119107` must come back as that `int`, not as
+- `check()` — this block's copy of `dc_check` — refuses a cross-host arrival, an `http`
+  downgrade, a 206, HTML at 200, `text/html` that merely names `text/csv` in a parameter, a body
+  short of its declared length and a body under a floor; and it accepts a same-host redirect, the
+  same host spelt with capitals and an explicit `:443`, a `charset` parameter, an exact length,
+  and `text/csv`, `application/octet-stream` and `Application/Octet-Stream` at a floor they clear.
+  All fourteen cases run before the first request. `withhold` is checked there too, including that
+  an **absent** optional column leaves no flag, which is not the same as a null one.
+- **An uncoded row is counted, not dropped.** Flucytosine must report 5 indication rows of which 5
+  are uncoded; if a later build codes them, the assertion fires and this page's claim needs
+  restating — that is the point of asserting it. There is no `coded + uncoded == len(rows)`
+  assertion any more: the loop increments exactly one of the two per row and raises on anything
+  else, so it was true by construction and could not fail. What catches a bad row is the branch
+  that refuses a code which is neither `None` nor an exact `int`.
+- **A 17-digit code arrives exact.** `10692761000119107` must come back as that `int`, not as
   `10692761000119108`. A reader that holds JSON numbers as doubles fails here, which is the
   intended outcome.
 - A body shorter than its declared `Content-Length`, or cut off mid-read, raises rather than
@@ -1757,7 +2171,8 @@ efinaconazole    4874  efinaconazole          1   yes 1   1    rows=3   ind=3   
 flucytosine      1188  flucytosine            1   yes 4   1    rows=17  ind=5   ind_uncoded=5   atc=D01AE21,J02AX01  [curated mechanism]
      INHIBITOR  Thymidylate synthase                   P0CS13  [Cryptococcus neoformans var.]  via CHEMBL
 uncoded check: flucytosine has 5 indication rows and 5 carry no SNOMED code -- dropping them would print 0
-code check: 4 rows carry 10692761000119107 exactly; a double would say 10692761000119108
+state check: an unknown struct id, a drug with no condition row and a drug with 17 of them are three different answers
+code check: 4 rows carry 10692761000119107 exactly (17 digits); a double would say 10692761000119108
 narrowing check: no row carries concept_name or snomed_full_name; has_concept_name / has_snomed_full_name carry the presence instead
 absence check: /act_table_full 404 is identical for an empty drug and a missing one; /structures/id tells them apart
 limit check: an unparameterised /act_table_full still returns exactly 10 rows
@@ -1767,7 +2182,7 @@ Four lines, five things worth looking at. Benzylpenicillin's mechanism row carri
 pipe-delimited accessions** in one string — the multi-accession case from *Reading a row*, and a
 join against UniProt on that raw value matches nothing. Sodium chloride is FDA-approved with
 zero drug–target rows and zero condition rows, both reported as facts rather than failures, and
-it still has four ATC codes. Neither of the first two mechanism targets is human — `Escherichia
+it still has four ATC codes. None of the three mechanism targets is human — `Escherichia
 coli` for benzylpenicillin, *Trichophyton rubrum* for efinaconazole, *Cryptococcus neoformans*
 for flucytosine — which is the species point from *Limits* arriving in the first example a reader
 runs. **`ind_uncoded=19` on benzylpenicillin and `ind_uncoded=5` on flucytosine are the whole
