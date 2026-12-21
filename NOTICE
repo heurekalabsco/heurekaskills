@@ -19,8 +19,19 @@ time, and this file does not travel with it — so every adapted skill listed
 below additionally carries its upstream licence TEXT and copyright line in
 `skills/<slug>/LICENSE.txt`, taken from the upstream project's own licence
 file. `scripts/validate.js` requires that file of every skill whose
-frontmatter names an `attribution`, and requires the licence it carries to
-be the one that skill's `license` field claims.
+frontmatter names an `attribution`, requires the operative text it carries to
+be that of a licence the skill's `license` field offers, and requires its
+copyright line to name the same holder credited below. It also refuses the
+reverse: a skill with no `attribution` may not carry that file, because the
+file would then claim someone else's licence over text written here. CC0-1.0
+and the Unlicense are the one exception to the copyright line, since they
+waive copyright instead of reserving it and their texts name no holder.
+
+Where an upstream licenses its content and its code separately, the shipped
+notice carries the licences that govern what that skill directory actually
+distributes — these skills are documentation, so an upstream's code-only
+licence governs nothing here. The notice names that licence, says what it
+covers upstream, and says the material is not distributed here.
 
 =======================================================================
 THIRD-PARTY ATTRIBUTION
@@ -99,13 +110,22 @@ project:
 
   skills/paperpush
 
-On 2026-12-03, after this skill was published, the project relicensed to
-GPL-3.0-only and moved the BSD 2-Clause terms into a file named
-NOTICE-BSD-2-Clause, which its README says "preserves the terms for
-previously released code". This skill was adapted from the BSD 2-Clause
-release and stays under those terms, which is the text it ships; the newer
-GPL-3.0-only grant covers neither this skill nor anything adapted from the
-project since that date.
+After this skill was published, the project relicensed to GPL-3.0-only and
+moved the BSD 2-Clause terms into a file named NOTICE-BSD-2-Clause, which its
+README says "preserves the terms for previously released code". The commit
+recorded as making that change is dated 2026-12-03; that date is read off the
+project's own history and is not independently established here. What is
+independently checked is PyPI's per-release metadata, read 2026-12-21:
+release 0.7.2, uploaded 2026-12-02, declares BSD-2-Clause, and release 0.7.3,
+uploaded 2026-12-04, declares GPL-3.0-only AND OFL-1.1-RFN. That brackets the
+switch without fixing its day.
+
+This skill was adapted from release 0.5.4, which PyPI also records as
+BSD-2-Clause, and stays under those terms, which is the text it ships. What
+governs an adaptation is the revision it was taken FROM, not the day it was
+taken: material copied from a pre-switch revision is BSD 2 Clause whenever it
+is copied, and material taken from a post-switch revision is GPL-3.0-only
+however early the work began.
 
   paperpush
   Copyright (c) 2024, Pachter Lab

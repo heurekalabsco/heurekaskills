@@ -113,7 +113,13 @@ CC-BY-4.0 — check the skill.
 Each adapted skill also ships the upstream licence text and copyright line as
 `skills/<slug>/LICENSE.txt`, so the notice travels with the skill when it is installed
 on its own. `NOTICE` credits the repository as a distribution; that file credits the
-skill as one.
+skill as one. A skill with no `attribution` does not carry that file — it would be
+claiming someone else's licence over text written here — and CI refuses one that does.
+CC0-1.0 and the Unlicense are the one exception to the copyright line: they waive
+copyright rather than reserving it, so their texts name no holder. Where an upstream
+licenses its content and its code separately, the notice carries the licences governing
+what the skill directory ships, which is documentation; it names the code-only licence,
+says what it covers upstream, and says that material is not distributed here.
 
 Skills are documentation describing how to use third-party tools and data sources.
 They are provided **as is, without warranty of any kind**, and naming a tool here is

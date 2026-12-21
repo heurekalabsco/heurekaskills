@@ -4,8 +4,18 @@ Copyright (c) 2025 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 This skill is adapted from the BioNeMo Agent Toolkit
 (https://github.com/NVIDIA-BioNeMo/bionemo-agent-toolkit) and is redistributed
 under the licences that project declares. Its own LICENSE, and the attribution
-its NOTICE requires, are reproduced below, followed by the full text of each
-licence they name.
+its NOTICE requires, are reproduced below, followed by the full text of the
+licences that govern the material this skill directory distributes: SKILL.md
+and the reference pages under references/. That LICENSE licenses the project's
+source code under the Apache License, Version 2.0 and makes its skills,
+documentation and other content files additionally available under CC-BY-4.0,
+so both licences' full texts follow.
+
+The BSD-3-Clause declaration in that LICENSE is reproduced because it is part
+of the statement, not because it applies here. Upstream scopes it to the
+imported RFD4-Proteina Rosetta workflow helpers and regression tests. This
+directory ships none of that material, so BSD-3-Clause governs nothing
+distributed here and its text is not reproduced.
 
 -----------------------------------------------------------------------
 LICENSE, as published by the BioNeMo Agent Toolkit

@@ -25,6 +25,14 @@ Under the following terms:
     technological measures that legally restrict others from doing
     anything the license permits.
 
+This notice covers the material this skill directory distributes: SKILL.md and
+references/sections.md, which are instructional text adapted from the sciwrite
+Agent Skill. Upstream's README licenses the skill, its reference files, the
+documentation and the test passages under CC BY 4.0, and its code — named
+there as the Python scripts in tools/ and the GitHub Actions workflow — under
+the BSD 3-Clause License. None of that code is distributed here, so
+BSD-3-Clause governs nothing in this directory and its text is not reproduced.
+
 -----------------------------------------------------------------------
 Creative Commons Attribution 4.0 International Public License — the full
 text of the licence named above, as published by Creative Commons at
