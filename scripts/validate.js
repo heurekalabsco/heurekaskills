@@ -299,13 +299,15 @@ const coverage = [];
 // out of a skill still counts against the skill it left.
 //
 // "Touches" means ANY file under the skill changed — a reference page in any format, a data
-// file, a script — with exactly two things subtracted, which together are one edit: adding or
-// amending the upstream licence notice, and the `version:` bump that addition owes. #545 found
-// why: adding LICENSE.txt to 18 adapted skills, plus their patch bumps, made four skills
-// already under the #388 floor fail a PR that neither created their debt nor could pay it.
+// file, a script — with exactly three things subtracted, which together are one edit: adding
+// or amending the upstream licence notice, the SKILL.md `license:` field that notice must
+// agree with, and the `version:` bump the pair owes. #545 found why: adding LICENSE.txt to 18
+// adapted skills, plus their patch bumps, made four skills already under the #388 floor fail
+// a PR that neither created their debt nor could pay it.
 //
-// The exemption is those two files and nothing else. An earlier draft skipped every
-// non-Markdown path, which let a substantive edit to a published `.txt` or `.json` reference
+// The exemption is that one file and those two frontmatter lines, and nothing else. An
+// earlier draft skipped every non-Markdown path, which let a substantive edit to a published
+// `.txt` or `.json` reference
 // out of the floor entirely; the audit demonstrated it by adding workflow instructions to a
 // skill's `references/*.txt` and watching the floor go quiet. A format is not a proxy for
 // "not content" — this registry publishes `.txt` and `.json` references that readers act on.
@@ -315,8 +317,8 @@ const coverage = [];
 // asking whether a reader received something new and the answer is yes — the notice is
 // published bytes and it owes a bump. This set answers a different question: did the skill's
 // instructional content move, such that debts measured against it are this PR's to pay. The
-// licence notice adds no runnable block and changes no verification record, so it moves
-// neither thing either reader of this set measures.
+// licence notice and the field naming it add no runnable block and change no verification
+// record, so they move neither thing either reader of this set measures.
 //
 // This is not an escape hatch. What the floor tests is a property of SKILL.md alone, so a
 // skill whose SKILL.md did not really change is still under the floor afterwards and still
@@ -352,7 +354,23 @@ const CHANGED = (() => {
       if (f === `skills/${slug}/${SKILL_LICENCE_FILE}`) continue;
       // Stripped for SKILL.md only, because that is the one file whose version line this
       // repo moves; a `version:` at column 0 of a reference page would be its own content.
-      const strip = (s) => (f === `skills/${slug}/SKILL.md` ? s.replace(/^version:.*$/m, '') : s);
+      // `license:` joins it for the same reason, not a second one: §8 refuses a skill whose
+      // `license:` and LICENSE.txt disagree, so amending the notice IS amending `license:`
+      // whenever the licence named changes. The collision is structural — an exemption for
+      // the notice that did not also cover the field would be no exemption at all for the
+      // case that motivates it, which is #545's: a skill already under the floor, whose
+      // licence this PR corrects, failing on a debt it neither created nor can pay.
+      //
+      // WHAT THIS CAN HIDE, exactly and only: a `license:`-only change to the SKILL.md of a
+      // skill that ALREADY carries #388 floor debt. Such a PR passes without paying it. It
+      // hides nothing on a skill with no debt — the floor has nothing to fire on there — and
+      // it hides no other edit: the replace is first-occurrence and non-global, so a second
+      // `license:` line further down the body is still compared, as is every other byte of
+      // the file and every other file under the skill. The skill stays under the floor
+      // afterwards and stays printed in the queue at the end of this run.
+      const strip = (s) => (f === `skills/${slug}/SKILL.md`
+        ? s.replace(/^version:.*$/m, '').replace(/^license:.*$/m, '')
+        : s);
       let now = '';
       try { now = fs.readFileSync(path.join(ROOT, f), 'utf8'); } catch { now = ''; }
       if (strip(fileAtBase(f)) !== strip(now)) out.add(slug);
@@ -1194,6 +1212,50 @@ if (!fs.existsSync(noticePath)) {
   );
   for (const slug of listed) noticeListed.add(slug);
 
+  // 7a. The licence a stanza NAMES, paired against the frontmatter of the skills it lists.
+  //
+  //     Without this, the three-way K-Dense split reads as a classification and is prose.
+  //     Moving skills/anndata's slug out of the BSD-3-Clause stanza and into the MIT one
+  //     changed nothing any check could see: all three stanzas credit the same holder, so
+  //     §8's holder pairing compares K-Dense against K-Dense and agrees either way, and
+  //     §8's text check reads only the skill's own LICENSE.txt against its own frontmatter
+  //     and never consults NOTICE at all. A reader would have been told MIT by the file
+  //     that exists to tell them.
+  //
+  //     WHAT THIS ESTABLISHES: that the licence a stanza says it redistributes its listed
+  //     skills under is one the skill's own `license:` field names. WHAT IT DOES NOT: that
+  //     either statement is the upstream's actual licence — nothing inside this repository
+  //     can establish that, and §8 says the same of its own pairing. Nor does it pin a
+  //     skill to ONE stanza: the test is containment, so a skill declaring
+  //     `CC-BY-4.0 AND Apache-2.0` satisfies a stanza naming either conjunct. What it
+  //     removes is the silent contradiction, where NOTICE and the frontmatter name
+  //     different licences for the same skill.
+  //
+  //     The label vocabulary is closed and add-only ON PURPOSE. An unreadable label is an
+  //     error naming the line, never a skip: a prose spelling this map has not seen would
+  //     otherwise read as "no licence declared" and take the stanza's skills out of the
+  //     check without saying so.
+  const NOTICE_LICENCE_LABEL = new Map([
+    ['the MIT License', 'MIT'],
+    ['the BSD 2-Clause License', 'BSD-2-Clause'],
+    ['the BSD 3-Clause License', 'BSD-3-Clause'],
+    ['the Apache License, Version 2.0', 'Apache-2.0'],
+    ['CC-BY-4.0', 'CC-BY-4.0'],
+    ['CC0-1.0', 'CC0-1.0'],
+    ['the ISC License', 'ISC'],
+    ['the Unlicense', 'Unlicense'],
+  ]);
+  // Indented, like isListLine, so this reads the stanza's credit BLOCK and not its prose.
+  // The BSD-3-Clause stanza's body says "published under the BSD 3-Clause License by
+  // scverse" at column 0; that sentence is about the libraries the skills document, not a
+  // grant this repository makes, and must not be read as the stanza's label.
+  const stanzaLicenceLabel = (line) => {
+    const m = /^[ \t]{2,}Licensed under[ \t]+(.+)$/.exec(line);
+    if (!m) return null;
+    const raw = m[1].replace(/\s*\(https?:\/\/[^)]*\)\s*$/, '').trim();
+    return { raw, id: NOTICE_LICENCE_LABEL.get(raw) };
+  };
+
   // Stanza boundaries are the rule lines this file already uses to separate sources. The
   // preamble above the first rule carries this repository's own copyright and no skill
   // list, so it contributes nothing.
@@ -1207,6 +1269,36 @@ if (!fs.existsSync(noticePath)) {
       const set = noticeHolders.get(slug) ?? new Set();
       for (const h of holders) set.add(h);
       noticeHolders.set(slug, set);
+    }
+
+    // 7a, per stanza. A stanza that lists skills makes a grant, so it has to name one.
+    const labels = lines.map(stanzaLicenceLabel).filter(Boolean);
+    if (!labels.length) {
+      err('NOTICE', `the stanza listing skills/${inStanza[0]} carries no indented `
+                  + '"Licensed under <licence>" line — that line is what pairs the stanza '
+                  + "against its skills' license: fields, so without it the stanza's grant "
+                  + 'is unchecked prose');
+      continue;
+    }
+    for (const { raw, id } of labels) {
+      if (!id) {
+        err('NOTICE', `cannot read "Licensed under ${raw.slice(0, 48)}" as a licence — write it `
+                    + `as one of: ${[...NOTICE_LICENCE_LABEL.keys()].join('; ')}, or add this `
+                    + 'spelling to NOTICE_LICENCE_LABEL in scripts/validate.js. An unrecognised '
+                    + "label is refused rather than skipped, so the stanza's skills stay checked");
+        continue;
+      }
+      for (const slug of inStanza) {
+        if (unreadable.has(slug) || !slugs.includes(slug)) continue;   // already reported
+        const expr = licenceExpr.get(slug) ?? '';
+        const dnf = spdxDnf(expr);
+        if (dnf === null) continue;                                    // §3b reported it
+        if (!dnf.flat().some((x) => licenceId(x) === licenceId(id))) {
+          err('NOTICE', `lists skills/${slug} under the stanza licensed under ${id}, but that `
+                      + `skill's frontmatter says license: ${expr} — one of the two is wrong, `
+                      + 'and a reader who reads NOTICE is told the stanza\'s licence');
+        }
+      }
     }
   }
 

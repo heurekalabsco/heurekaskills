@@ -80,6 +80,27 @@ declares rather than listed under a single repository-wide grant. Five of
 the six are resolved; the sixth, skills/biopython, is not, and the MIT
 stanza says why.
 
+Which stanza a skill is listed in is checked, not merely written. Each
+stanza names its grant on an indented "Licensed under" line, and
+`scripts/validate.js` requires that licence to be one the skill's own
+`license` frontmatter field names, for every skill the stanza lists. So a
+slug listed under the wrong stanza is a build failure rather than a silent
+contradiction between this file and the skill. Three things that check does
+NOT establish, which no reader should infer from the grouping:
+
+  - It does not establish that either statement is the upstream's actual
+    licence. Both the stanza and the frontmatter field are written here,
+    and the same limit applies to every other pairing in this file.
+  - It does not pin a skill to one stanza. The test is containment, so a
+    skill declaring two licences — skills/boltz2-nim and skills/diffdock-nim
+    declare `CC-BY-4.0 AND Apache-2.0` — satisfies a stanza naming either
+    one of them.
+  - It does not read this prose. Only the indented "Licensed under" line is
+    the stanza's label; sentences in a stanza's body that name a licence,
+    such as the BSD-3-Clause stanza's account of who publishes the
+    libraries those skills document, are about those libraries and are not
+    a grant made here.
+
 Upstream publishes a licence FILE only for MIT. Where the per-skill field
 names a different licence, the notice shipped inside that skill carries the
 canonical SPDX text of the licence named rather than a copy of an upstream
