@@ -572,7 +572,7 @@ def dc_all(path, page=10000, floor=500):
     return out
 ```
 
-Nine things that look like belt and braces and are not. The `missing_key` argument means a
+Ten things that look like belt and braces and are not. The `missing_key` argument means a
 404 can only be read as *empty* for the key you actually looked up — a typo'd endpoint, whose
 detail is `Not Found`, raises. **The 404 branch checks where the response arrived from before it
 reads the 404 at all**, because a redirect to another host that ends in
