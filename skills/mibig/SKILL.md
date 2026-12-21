@@ -480,8 +480,10 @@ names and values from the files, and the field *meanings* from the schema.
 MIBiG has no per-entry endpoint. `/repository/BGC0000001`, `/api/v1/repository/BGC0000001`,
 `/api/v1/entry/BGC0000001` and `/api/v1/search` all answered 404 on 2026-12-21, and the one
 parameterised route in the site application's own routing table is `/submit/bgc/:id`, a
-submission form — the repository browser renders one table and links nothing. Search the
-release you downloaded, or the one live index endpoint that does exist.
+submission form — the repository browser renders one table and links nothing. Three
+collection endpoints do answer: `/api/v1/stats`, `/api/v1/repository` and `/api/v1/version`,
+which on 2026-12-21 reported `api 4.0alpha1` built 2026-04-13. Search the release you
+downloaded, or read the index.
 
 ```python
 import json, mibig as M
@@ -860,8 +862,8 @@ re-measuring — which is the point.
 - MIBiG — `https://mibig.secondarymetabolites.org/` (licence and citation in the site footer,
   rendered)
 - Release downloads — `https://dl.secondarymetabolites.org/mibig/`
-- Live statistics and index — `https://mibig.secondarymetabolites.org/api/v1/stats` and
-  `/api/v1/repository`
+- Live statistics, index and build — `https://mibig.secondarymetabolites.org/api/v1/stats`,
+  `/api/v1/repository` and `/api/v1/version`
 - Published JSON schemas, served — `https://meta.secondarymetabolites.org/schemas/mibig/entry.json`
   and its siblings `locus.json`, `genes.json`, `taxonomy.json`; the source is
   `https://github.com/mibig-secmet/schema`
