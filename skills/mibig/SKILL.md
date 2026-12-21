@@ -80,7 +80,7 @@ Split the one comma-separated field and that column holds 2,951 distinct values,
 MIBiG self-references of the form `MIBIG.BGC0001315.1`, and 33 begin with an
 assembly-style prefix (`GCA_`, `GCF_`, `GPC_`, `GPS_`, `ASM`) rather than a
 nucleotide-record one. The count above is of the 2,906 that are. `## Try it` counts each
-class, so the split is measured rather than quoted.
+class and each of the three distinct totals, so the split is measured rather than quoted.
 
 That GBK side has an explicit upstream grant reaching downstream users. NCBI's GenBank page
 states: *"NCBI places no restrictions on the use or distribution of the GenBank data.
@@ -172,14 +172,28 @@ can match whatever extension a future release carries.
 
 **Every release back to 1.0 is retained, but only 4.0 and later are records this page can
 read.** Downloaded and opened all ten on 2026-12-21: releases 1.0 to 1.4 put everything under
-a `general_params` key and carry no accession field at all; 2.0 to 3.1 use `changelog` plus
-`cluster`, with the accession at `cluster.mibig_accession`; 4.0 and 5.0 use the flat layout
-the helper reads, and all 3,013 and 3,234 of their records satisfy its accession guard. Pin
-4.0 or 5.0. Pin an older one and `fetch_release()` will still download, verify and unpack it
-— 3.0's records arrive in a directory named `mibig_json_3.0rc1` and 1.4's at the archive root
-with no directory at all, both handled — and then `entry()` refuses each record by name,
-saying which layout it is. The same `cluster.mibig_accession` layout is what the `mibig-json`
+a `general_params` key, with the accession at `general_params.mibig_accession`; 2.0 to 3.1 use
+`changelog` plus `cluster`, with it at `cluster.mibig_accession`; 4.0 and 5.0 use the flat
+layout the helper reads, and all 3,013 and 3,234 of their records satisfy its accession guard.
+Every pre-4.0 record does carry an accession — what none of them carries is a **top-level**
+`accession`, which is the field the guard reads, and the refusal says so. Pin 4.0 or 5.0. Pin
+an older one and `fetch_release()` will still download, verify and unpack it — 3.0's records
+arrive in a directory named `mibig_json_3.0rc1`, 1.0's in `all_json_120615`, 1.2's in
+`all_json`, and 1.1, 1.3 and 1.4 ship theirs at the archive root with no directory at all,
+all of which it handles by finding the directory that holds the records rather than requiring
+it to be the archive's only entry — and then `entry()` refuses each record by name, saying
+which layout it is. The same `cluster.mibig_accession` layout is what the `mibig-json`
 repository on GitHub serves today, and this page does not read it either.
+
+**The archive's file count is not its record count, and both are printed.** Releases 1.0 to
+1.4 carry AppleDouble resource forks beside *some* of their records, and 1.0 and 1.2 a
+`.DS_Store` as well — the marks of a tree packed on a Mac. Measured 2026-12-21, 1.4's archive
+holds 2,034 files, of which 1,816 are records and 218 are `._BGC*` forks; the five 1.x
+releases carry 123, 142, 148, 159 and 218 of them. `fetch_release()` reports every file the
+archive holds and `load()` indexes only the names matching `BGC\d{7}\.json`, which a `._`
+prefix does not, so pinning 1.4 reads as *2,034 files in archive, 1,816 accessions indexed*.
+The two labels differ for that reason and are printed side by side. Release 5.0 carries no
+such member, and there both figures are 3,234.
 
 **The extension is not a contract, and it has already changed under a stable URL.** Measured
 first bytes on 2026-12-21: `mibig_json_1.0` through `mibig_json_5.0` and
@@ -210,8 +224,8 @@ every API response leaves through `narrow()`.
 
 ```python
 # mibig.py
-import bz2, gzip, hashlib, http.client, json, lzma, os, re, shutil, tarfile, zlib
-import urllib.error, urllib.parse, urllib.request
+import bz2, gzip, hashlib, http.client, json, lzma, os, re, shutil, tarfile
+import tempfile, urllib.error, urllib.parse, urllib.request, zlib
 
 try:                                    # Python 3.14 added zstd and tarfile reads it
     from compression import zstd as _zstd
@@ -240,7 +254,8 @@ CHEM_KEYS = frozenset({"compounds", "products", "structure", "formula", "mass",
 # each. Measured over every release on the download host, 2026-12-21.
 LEGACY_LAYOUTS = {
     "cluster": "2.0 to 3.1, which put the accession at `cluster.mibig_accession`",
-    "general_params": "1.0 to 1.4, which carry no accession field at all",
+    "general_params": "1.0 to 1.4, which put the accession at "
+                      "`general_params.mibig_accession`",
 }
 
 
@@ -308,8 +323,19 @@ def _get(url, timeout=180):
         # length and it passes. The range is the only thing that says whether the whole
         # object arrived, and two bytes of `[]` off the head of a JSON array parse
         # perfectly well as an empty answer. A range covering the whole object is fine.
-        m = re.fullmatch(r"bytes\s+(\d+)-(\d+)/(\d+)", (fragment or "").strip())
-        if not m or int(m.group(1)) != 0 or int(m.group(2)) != int(m.group(3)) - 1:
+        #
+        # BOTH halves of that are checked. A range over the whole object with two bytes
+        # under it is still two bytes: `bytes 0-99/100` carrying `Content-Length: 2` and
+        # a body of `[]` satisfies the range AND the declared length, so the width of the
+        # range is compared against the bytes that arrived. And the range unit is a
+        # token, compared case-insensitively — `Bytes 0-1/2` is a valid whole-object
+        # range, and refusing it refuses a complete answer.
+        m = re.fullmatch(r"bytes\s+(\d+)-(\d+)/(\d+)", (fragment or "").strip(), re.I)
+        whole = False
+        if m:
+            first, last, total = (int(g) for g in m.groups())
+            whole = first == 0 and last == total - 1 and len(body) == last - first + 1
+        if not whole:
             raise MibigError(f"{url} -> HTTP {status} served part of the object "
                              f"(Content-Range {fragment!r}, {len(body)} bytes received); "
                              f"nothing here asked for a range")
@@ -321,9 +347,14 @@ def _get(url, timeout=180):
 
 
 def _json(url):
-    body, _ = _get(url)
+    """Return (narrowed object, the URL the body ARRIVED from).
+
+    The arrival is part of the answer. A caller that checks a body against the path it
+    ASKED for cannot see a same-host redirect, and `entry_live()` has a version to check.
+    """
+    body, final = _get(url)
     try:
-        return narrow(json.loads(body))
+        return narrow(json.loads(body)), final
     except (json.JSONDecodeError, UnicodeDecodeError) as e:
         # Invalid UTF-8 is NOT a JSONDecodeError: json.loads() sniffs the encoding of a
         # bytes payload and raises UnicodeDecodeError before parsing anything, which
@@ -338,7 +369,7 @@ def api(path):
     `narrow()` removes it here, so the index comes back as accession, status, quality,
     completeness, classes and organism.
     """
-    return _json(API + path)
+    return _json(API + path)[0]
 
 
 def releases():
@@ -407,20 +438,33 @@ _STREAM_ERRORS = (OSError, EOFError, zlib.error, lzma.LZMAError,
 def _records_a_checksum(archive, kind):
     """Whether this container carries an integrity check over the DECOMPRESSED bytes.
 
-    gzip (CRC32), xz (CRC64 or SHA-256) and bzip2 (CRC32) always do. A Zstandard frame
-    does not have to: bit 2 of its frame header descriptor is the content-checksum flag,
-    and a frame written without one records nothing to compare against. Measured
-    2026-12-21: one bit flipped in the middle of such a frame was read back by `tarfile`
-    with every member AND decompressed to its end here without complaint, while the same
-    flip in gzip, xz and bzip2 copies of the same tar was refused by this function. So
-    "the stream decompressed" is not everywhere the same claim, and the report says which
-    claim it is.
+    gzip (CRC32) and bzip2 (CRC32) always do. Two containers need not, and the flag is
+    read out of the header in both rather than assumed:
+
+    - a Zstandard frame — bit 2 of its frame header descriptor is the content-checksum
+      flag, and a frame written without one records nothing to compare against;
+    - an xz stream — bytes 6 and 7 are the stream flags and the low nibble of byte 7 is
+      the check ID, of which 0 is `CHECK_NONE`. `xz --check=none` writes one and
+      `lzma.open` reads it to its end without complaint.
+
+    Measured 2026-12-21 on both: one bit flipped in the middle of such a container
+    decompressed to its end here without complaint and came back as DIFFERENT bytes,
+    while the same flip in a gzip, bzip2 or CRC64 xz copy was refused by this function.
+    So "the stream decompressed" is not everywhere the same claim, and the report says
+    which claim it is. Taking every xz stream to carry a check is what made `## Try it`
+    fail a valid `CHECK_NONE` archive for not refusing a flipped bit. The flags of the
+    first stream are what is read; a file concatenating xz streams of different check
+    types is not something this host serves.
     """
-    if kind != "zstd":
-        return True
-    with open(archive, "rb") as fh:
-        head = fh.read(5)
-    return len(head) == 5 and bool(head[4] & 0b100)
+    if kind == "zstd":
+        with open(archive, "rb") as fh:
+            head = fh.read(5)
+        return len(head) == 5 and bool(head[4] & 0b100)
+    if kind == "xz":
+        with open(archive, "rb") as fh:
+            head = fh.read(8)
+        return len(head) == 8 and bool(head[7] & 0x0F)
+    return True
 
 
 def verify_stream(archive, kind):
@@ -435,7 +479,8 @@ def verify_stream(archive, kind):
     An unrecognised container is reported as unverified rather than refused: a plain tar
     has no checksum to check, and refusing one `tarfile` can read is the wrong failure.
     A caller that needs to know whether anything was checked reads the sentence back, and
-    a Zstandard frame with no content-checksum flag says so in the sentence too.
+    a Zstandard frame with no content-checksum flag — or an xz stream written
+    `CHECK_NONE` — says so in the sentence too.
     Corrupt DEFLATE surfaces as `zlib.error`, which is not an `OSError` and would
     otherwise escape this module's contract from inside the decompressor.
     """
@@ -504,11 +549,48 @@ def _read_sidecar(path):
 
 def _write_sidecar(path, payload):
     """Publish the sidecar in one step, so an interrupted run leaves the previous one or
-    none at all, and never a half-written claim about which bytes are good."""
-    part = path + ".part"
-    with open(part, "w") as fh:
-        json.dump(payload, fh)
-    os.replace(part, path)
+    none at all, and never a half-written claim about which bytes are good.
+
+    The temporary name is unique per CALL. A fixed `<path>.part` is shared by every
+    writer: two in one process both open it, the first to finish renames it away, and the
+    second's `os.replace` raises `FileNotFoundError` out of a module whose contract is
+    MibigError. Reproduced 2026-12-21 with two threads.
+    """
+    fd, part = tempfile.mkstemp(dir=os.path.dirname(path) or ".",
+                                prefix=os.path.basename(path) + ".", suffix=".part")
+    try:
+        with os.fdopen(fd, "w") as fh:
+            json.dump(payload, fh)
+        os.replace(part, path)
+    finally:
+        if os.path.exists(part):
+            os.remove(part)
+
+
+def _release_root(staging):
+    """The directory inside an unpacked archive that holds the records.
+
+    Found rather than assumed, and NOT by requiring it to be the archive's only entry.
+    The archive's own top directory is not the version it was asked for — 3.0 ships its
+    records in `mibig_json_3.0rc1/`, 1.2 in `all_json/` and 1.0 in `all_json_120615/` —
+    while 1.1, 1.3 and 1.4 ship them at the archive root with no directory at all.
+    Testing that by "the archive has exactly one entry" is what breaks: a root-level
+    `LICENSE.txt` beside the release directory is an ordinary thing for upstream to ship,
+    and it left the records one level below the tree handed to `load()`, which then
+    reported a valid release as holding no records at all.
+    """
+    if any(re.fullmatch(r"BGC\d{7}\.json", f) for f in os.listdir(staging)):
+        return staging                   # 1.1, 1.3 and 1.4 are laid out this way
+    holding = sorted(d for d, _, files in os.walk(staging)
+                     if any(re.fullmatch(r"BGC\d{7}\.json", f) for f in files))
+    if len(holding) == 1:
+        return holding[0]
+    if not holding:
+        raise MibigError(f"the archive holds no BGC*.json record anywhere; it unpacked "
+                         f"to {sorted(os.listdir(staging))[:10]}")
+    raise MibigError(f"the archive holds BGC*.json records in more than one directory, "
+                     f"so which one is the release is ambiguous: "
+                     f"{[os.path.relpath(d, staging) for d in holding]}")
 
 
 def fetch_release(version, dest):
@@ -553,15 +635,17 @@ def fetch_release(version, dest):
     if digest is None:
         body, _ = _get(url)
         kind = container(body[:6])
-        part = archive + ".part"
-        with open(part, "wb") as fh:
-            fh.write(body)
+        # Unique per CALL, not per process, and removed on every path out: two downloads
+        # sharing one `.part` name verify and remove each other's half-written file.
+        fd, part = tempfile.mkstemp(dir=dest, prefix=name + ".", suffix=".part")
         try:
-            report = verify_stream(part, kind)
-        except MibigError:
-            os.remove(part)
-            raise
-        os.replace(part, archive)
+            with os.fdopen(fd, "wb") as fh:
+                fh.write(body)
+            report = verify_stream(part, kind)    # before any digest is published
+            os.replace(part, archive)
+        finally:
+            if os.path.exists(part):
+                os.remove(part)
         digest = hashlib.sha256(body).hexdigest()
         _write_sidecar(sidecar, {**(now or {}), "sha256": digest, "bytes": len(body),
                                  "container": kind})
@@ -577,30 +661,31 @@ def fetch_release(version, dest):
         with tarfile.open(archive, "r:*") as tar:
             members = [m.name for m in tar.getmembers() if m.isfile()]
             if not os.path.isdir(root):
-                staging = os.path.join(parent, f".unpacking.{os.getpid()}")
-                shutil.rmtree(staging, ignore_errors=True)
-                os.makedirs(staging, exist_ok=True)
-                tar.extractall(staging, filter="data")
-                # The archive's own top directory is not the version it was asked for:
-                # 3.0 ships its records in `mibig_json_3.0rc1/`, 1.0 in
-                # `all_json_120615/`, and 1.4 at the archive root with no directory at
-                # all. Find it rather than assume it, and name the tree for the version
-                # ASKED FOR so a reader who pinned 3.0 is not told they hold a candidate.
-                inside = sorted(os.listdir(staging))
-                inner = staging
-                if len(inside) == 1 and os.path.isdir(os.path.join(staging, inside[0])):
-                    inner = os.path.join(staging, inside[0])
-                    print(f"  the archive's own top directory is {inside[0]}")
+                os.makedirs(parent, exist_ok=True)
+                # Unique per CALL, not per process, and removed on every path out.
+                # `.unpacking.<pid>` is shared by every call in one process: the second
+                # rmtree()s the first one's half-extracted tree, and a failure before the
+                # move left that tree behind for good as soon as the pid changed.
+                staging = tempfile.mkdtemp(dir=parent, prefix=".unpacking.")
                 try:
-                    os.replace(inner, root)
-                except OSError:
-                    # Another process finished the same extraction first. Its tree sits
-                    # under the same digest, so take that one rather than let a bare
-                    # OSError out of a module whose contract is MibigError; if the move
-                    # failed for any other reason, root is absent and the check below
-                    # says so by name.
-                    pass
-                shutil.rmtree(staging, ignore_errors=True)
+                    tar.extractall(staging, filter="data")
+                    # Name the tree for the version ASKED FOR, so a reader who pinned 3.0
+                    # is not told they hold a candidate.
+                    inner = _release_root(staging)
+                    if inner != staging:
+                        print("  the archive's own records are under "
+                              f"{os.path.relpath(inner, staging)}")
+                    try:
+                        os.replace(inner, root)
+                    except OSError:
+                        # Another process finished the same extraction first. Its tree
+                        # sits under the same digest, so take that one rather than let a
+                        # bare OSError out of a module whose contract is MibigError; if
+                        # the move failed for any other reason, root is absent and the
+                        # check below says so by name.
+                        pass
+                finally:
+                    shutil.rmtree(staging, ignore_errors=True)
     except (tarfile.ReadError, EOFError) as e:
         # A cut transfer raises EOFError, which is NOT a ReadError. Catching only
         # ReadError lets a truncated download escape as a bare EOFError from library code.
@@ -635,9 +720,10 @@ def entry(idx, accession):
 
     **The accession guard is scoped to the release archives from 4.0 on, and it names the
     layout when it refuses an older one.** Measured over all ten releases on the host,
-    2026-12-21: 1.0 to 1.4 hold everything under `general_params` and carry no accession
-    field anywhere; 2.0 to 3.1 use `changelog` + `cluster` with the accession at
-    `cluster.mibig_accession`; 4.0 and 5.0 use the flat layout this module reads, and
+    2026-12-21: 1.0 to 1.4 hold everything under `general_params`, with the accession at
+    `general_params.mibig_accession`; 2.0 to 3.1 use `changelog` + `cluster` with it at
+    `cluster.mibig_accession`. Neither carries a TOP-LEVEL `accession`, which is the
+    field this guard reads, and the refusal says so. 4.0 and 5.0 use the flat layout, and
     every one of their 3,013 and 3,234 records satisfies the guard. The `mibig-json`
     repository on GitHub serves the 2.0-to-3.1 layout as well. Those records are refused
     one at a time, by name, rather than coming back as entries with no loci, no genes and
@@ -659,7 +745,7 @@ def entry(idx, accession):
             if key in rec:
                 raise MibigError(
                     f"{idx[accession]} is a MIBiG record in the layout of releases "
-                    f"{which}, which this module does not read — it has no top-level "
+                    f"{which}. This module does not read it: there is no top-level "
                     f"`accession`. Pin release 4.0 or later.")
         raise MibigError(f"{idx[accession]} does not hold {accession}: its accession "
                          f"field reads {rec.get('accession')!r}")
@@ -675,24 +761,33 @@ def entry_live(accession):
     against 1,136,536 for the whole release. The version is part of the path, so the
     redirect is what resolves it — guessing a version gives a 404.
 
-    The version is read back out of the BODY. Taking it from the path reports whatever
-    the route served as the version that was asked for: a `.7` route answering with a
-    version-6 record of the same accession came back labelled 7.
+    The version is read back out of the BODY and compared against the directory the body
+    ARRIVED from. Taking it from the path reports whatever the route served as the version
+    that was asked for: a `.7` route answering with a version-6 record of the same
+    accession came back labelled 7. Comparing it against the path REQUESTED is the same
+    mistake one step along — when the annotation request redirects on the same host from
+    `.6` to `.7`, both sides of that comparison still read `.6`, so it refuses a valid
+    version-7 body and passes a stale version-6 one. `_get` refuses a cross-host redirect
+    already; this is the same-host one, and the version it returns is the one served.
     """
     _, final = _get(SITE + "go/" + accession)
     m = re.search(r"/repository/(BGC\d{7})\.(\d+)/", final)
     if not m or m.group(1) != accession:
         raise MibigError(f"{SITE}go/{accession} resolved to {final}, which is not a "
                          f"repository directory for {accession}")
-    version = m.group(2)
-    url = f"{SITE}repository/{accession}.{version}/annotations.json"
-    rec = _json(url)
+    url = f"{SITE}repository/{accession}.{m.group(2)}/annotations.json"
+    rec, arrived = _json(url)
+    served = re.search(r"/repository/(BGC\d{7})\.(\d+)/", arrived)
+    if not served or served.group(1) != accession:
+        raise MibigError(f"{url} was served from {arrived}, which is not a repository "
+                         f"directory for {accession}")
+    version = served.group(2)
     if not isinstance(rec, dict) or rec.get("accession") != accession:
-        raise MibigError(f"{url} holds "
+        raise MibigError(f"{arrived} holds "
                          f"{rec.get('accession') if isinstance(rec, dict) else type(rec).__name__}")
     if str(rec.get("version")) != version:
-        raise MibigError(f"{url} holds version {rec.get('version')!r}, not the "
-                         f"{version} its own path names")
+        raise MibigError(f"{arrived} holds version {rec.get('version')!r}, not the "
+                         f"{version} the directory it was served from names")
     return rec, version
 
 
@@ -925,10 +1020,20 @@ instead. Two other measured limits of this function, both on 2026-12-21:
 - **A Zstandard frame need not record one either.** Its content-checksum flag is optional,
   and a frame written without it carries nothing to compare against: one bit flipped in the
   middle of such a frame was read back by `tarfile` with every member *and* decompressed to
-  its end without complaint, while the same flip in gzip, xz and bzip2 copies of the same tar
-  was refused. `verify_stream()` reads that flag and says so in its sentence, so "the stream
-  verified" is never a stronger claim than the container supports. The real 5.0 archive is
-  gzip and does carry a CRC32.
+  its end without complaint, while the same flip in gzip, bzip2 and CRC64 xz copies of the
+  same tar was refused.
+- **Nor does every xz stream.** Bytes 6 and 7 of an xz file are its stream flags and the low
+  nibble of byte 7 is the check ID, of which `0` is `CHECK_NONE`; `xz --check=none` writes
+  one and `lzma.open` reads it to its end without complaint. Measured 2026-12-21 on a
+  400,000-byte `CHECK_NONE` stream of incompressible bytes — so LZMA2 stores them raw — one
+  bit flipped at its midpoint decompressed to the end without complaint and came back as
+  different bytes, while the same flip in a CRC64 copy was refused. Assuming xz always
+  carries a check is not a conservative assumption: it makes `## Try it` **fail a valid
+  `CHECK_NONE` archive** for not refusing a flipped bit.
+
+  `verify_stream()` reads both flags out of the header and says so in its sentence, so "the
+  stream verified" is never a stronger claim than the container supports. The real 5.0
+  archive is gzip and does carry a CRC32.
 
 A digest that is printed and never compared is a label; the container's own checksum is a
 check, where the container has one.
@@ -1327,7 +1432,8 @@ covers it. Hand each other half off rather than re-deriving it here.
 - Treating "the archive opened" as "the download was complete and the bytes are intact". It
   opens with the last 57 bytes missing, and it opens with a bit flipped anywhere in the
   compressed data. Decompress the whole stream — that is what checks the checksum, *where the
-  container has one*: a plain tar has none and a Zstandard frame need not carry one.
+  container has one*: a plain tar has none, a Zstandard frame need not carry one, and nor
+  need an xz stream — `CHECK_NONE` is a valid check ID. Read the flag; do not assume it.
 - Printing a sha256 and never comparing it. A digest is a label until something reads it
   back; here it is the cache key and the sidecar is what it is compared against.
 - **Recording that digest before the stream has verified.** This is the cache turning one bad
@@ -1348,7 +1454,12 @@ covers it. Hand each other half off rather than re-deriving it here.
   2026-12-20, so a name-keyed cache answers out of the superseded release for ever, and a
   new archive unpacked over an old tree leaves removed records answering.
 - Assuming the archive's top directory is named for the version. 3.0 ships its records in
-  `mibig_json_3.0rc1/` and 1.4 ships them at the archive root with no directory at all.
+  `mibig_json_3.0rc1/`, 1.2's are in `all_json/`, and 1.1, 1.3 and 1.4 ship theirs at the
+  archive root with no directory at all.
+- **Testing for that directory by "the archive has exactly one entry".** A root-level
+  `LICENSE.txt` beside the release directory is an ordinary thing for upstream to ship, and
+  it leaves the records one level below the tree the loader is handed — a valid release read
+  back as holding no records. Find the directory that holds the records.
 - Catching only `tarfile.ReadError` around `tarfile.open`. A truncated transfer raises
   `EOFError`, which is not a `ReadError` and will escape an archive-reading guard that only
   names the latter.
@@ -1373,6 +1484,12 @@ covers it. Hand each other half off rather than re-deriving it here.
   fragment's length and it passes: a 206 carrying `Content-Length: 2`, a `Content-Range` over
   an interior slice and a body of `[]` comes back as an empty answer. The range is what says
   whether the whole object arrived.
+- Checking that range's bounds and not its width. `bytes 0-99/100` covers the whole object
+  and a body of two bytes under it is still two bytes, with `Content-Length: 2` agreeing with
+  both. Compare `last - first + 1` against the bytes received as well as the bounds.
+- Matching the range unit case-sensitively. It is a token and compared case-insensitively, so
+  `Bytes 0-1/2` is a valid whole-object range; a `bytes`-only pattern refuses a complete
+  answer.
 - Catching only `json.JSONDecodeError` around `json.loads(body)`. Invalid UTF-8 raises
   `UnicodeDecodeError` from the encoding sniff before any parsing, and a record file read in
   text mode does the same. Neither is a `JSONDecodeError`.
@@ -1382,12 +1499,23 @@ covers it. Hand each other half off rather than re-deriving it here.
   puts the version in the URL, so trusting it reports whatever the route served as the version
   you asked for. Read `version` back out of the body; measured 2026-12-21, every record
   reached this way reported the version in its own path, which is the point of checking.
+- Comparing that body's version against the path you **requested** rather than the one it
+  **arrived from**. When the annotation request redirects on the same host from `.6` to `.7`,
+  both sides of that comparison still read `.6`: it refuses a valid version-7 body and passes
+  a stale version-6 one. Carry the final URL back out of the fetch and compare against the
+  directory that served the body — which is also the version to report.
 - Asserting that `evidence[].references` is never present-and-empty. It is not, in 5.0, and
   it is legitimate; the fallback handles it and an assertion would turn an ordinary upstream
   edit into a failure.
-- Pinning a release before 4.0 and expecting these accessors to read it. 1.0 to 1.4 use
-  `general_params` and 2.0 to 3.1 use `cluster.mibig_accession`; `entry()` names the layout
+- Pinning a release before 4.0 and expecting these accessors to read it. 1.0 to 1.4 put the
+  accession at `general_params.mibig_accession` and 2.0 to 3.1 at `cluster.mibig_accession`;
+  neither is the top-level `accession` these accessors read, so `entry()` names the layout
   and refuses rather than returning an entry with no loci, genes or taxonomy.
+- A temporary path that is unique per **process**. `.unpacking.<pid>` and `<file>.part` are
+  shared by every call in one process: the second extraction removes the first one's
+  half-written tree, and the loser of two sidecar writes gets `FileNotFoundError` from
+  `os.replace`. Reproduced here 2026-12-21 with two threads. Make it unique per call, and
+  remove it on every path out so a failure mid-extraction leaves nothing behind.
 
 ## Try it
 
@@ -1414,23 +1542,40 @@ inventory at the end, so a helper that is missing, renamed, or replaced by one t
 invocation fails here. The process exit code is the test's own — one Python process, no
 pipeline — and a non-zero exit is a real failure.
 
-Every assertion is on an **answer**, not on a call. Counting calls is how a check passes while
-the thing under it is broken: `coordinates()` returning `1-2` for every locus and
+Every assertion is on an **answer compared against the record or the response it came from**,
+not on a call and not on another part of the same answer. Counting calls is how a check passes
+while the thing under it is broken: `coordinates()` returning `1-2` for every locus and
 `locus_accessions()` handing back the thirteen-accession field unsplit both used to pass here,
 because nothing compared the return value to the record it came from. Each is now checked per
 locus against the raw bounds and the raw string, and `entry()`'s accession guard is tested by
 feeding it a well-formed record of the wrong accession rather than by restating what the guard
-already enforces. Drift and failure are kept apart in the same spirit: a retired entry with no
-reason, an entry the live index has delisted, a new status in `/api/v1/stats` and a container
-with no checksum are all things upstream may legitimately do, so each is reported with its
+already enforces.
+
+Reading the ground truth back out of the helper's own answer is the same defect one step
+along, and two checks here did it. A `retirement()` that answered `("active", [], [])` for
+every record left both of its drift counters at zero and passed, and a `by_locus()` that
+rewrote a stored `.1` to `.99` labelled its own rewrite `version as asked` and passed. Both
+now read the record on disk: `retirement()`'s three fields are compared against it per entry,
+and each locus hit's stored accession and status must be ones that record actually holds.
+Checks that cannot fail are removed rather than kept for decoration — `entry_live()` raises
+unless the body's version matches the directory it was served from, so restating that equality
+here would be ornament, and the independent figure, the version the live index publishes, is
+reported as drift instead. Likewise `/api/v1/stats` is measured against `/api/v1/repository`
+rather than against itself: `sum(statuses) <= total` is satisfied by an inflated total and by
+an all-zero reply, and an all-zero reply is not a passing state.
+
+Drift and failure are kept apart in the same spirit: a retired entry with no reason, an entry
+the live index has delisted or lists ahead of the release, a new status in `/api/v1/stats`,
+an embargoed entry counted but unlisted, and a container with no checksum over its
+decompressed bytes are all things upstream may legitimately do, so each is reported with its
 figure and none of them fails the run.
 
 ```bash
 d=$(mktemp -d) || exit 1; cd "$d" || exit 1
 cat > mibig.py <<'PYEOF'
 # mibig.py
-import bz2, gzip, hashlib, http.client, json, lzma, os, re, shutil, tarfile, zlib
-import urllib.error, urllib.parse, urllib.request
+import bz2, gzip, hashlib, http.client, json, lzma, os, re, shutil, tarfile
+import tempfile, urllib.error, urllib.parse, urllib.request, zlib
 
 try:                                    # Python 3.14 added zstd and tarfile reads it
     from compression import zstd as _zstd
@@ -1459,7 +1604,8 @@ CHEM_KEYS = frozenset({"compounds", "products", "structure", "formula", "mass",
 # each. Measured over every release on the download host, 2026-12-21.
 LEGACY_LAYOUTS = {
     "cluster": "2.0 to 3.1, which put the accession at `cluster.mibig_accession`",
-    "general_params": "1.0 to 1.4, which carry no accession field at all",
+    "general_params": "1.0 to 1.4, which put the accession at "
+                      "`general_params.mibig_accession`",
 }
 
 
@@ -1527,8 +1673,19 @@ def _get(url, timeout=180):
         # length and it passes. The range is the only thing that says whether the whole
         # object arrived, and two bytes of `[]` off the head of a JSON array parse
         # perfectly well as an empty answer. A range covering the whole object is fine.
-        m = re.fullmatch(r"bytes\s+(\d+)-(\d+)/(\d+)", (fragment or "").strip())
-        if not m or int(m.group(1)) != 0 or int(m.group(2)) != int(m.group(3)) - 1:
+        #
+        # BOTH halves of that are checked. A range over the whole object with two bytes
+        # under it is still two bytes: `bytes 0-99/100` carrying `Content-Length: 2` and
+        # a body of `[]` satisfies the range AND the declared length, so the width of the
+        # range is compared against the bytes that arrived. And the range unit is a
+        # token, compared case-insensitively — `Bytes 0-1/2` is a valid whole-object
+        # range, and refusing it refuses a complete answer.
+        m = re.fullmatch(r"bytes\s+(\d+)-(\d+)/(\d+)", (fragment or "").strip(), re.I)
+        whole = False
+        if m:
+            first, last, total = (int(g) for g in m.groups())
+            whole = first == 0 and last == total - 1 and len(body) == last - first + 1
+        if not whole:
             raise MibigError(f"{url} -> HTTP {status} served part of the object "
                              f"(Content-Range {fragment!r}, {len(body)} bytes received); "
                              f"nothing here asked for a range")
@@ -1540,9 +1697,14 @@ def _get(url, timeout=180):
 
 
 def _json(url):
-    body, _ = _get(url)
+    """Return (narrowed object, the URL the body ARRIVED from).
+
+    The arrival is part of the answer. A caller that checks a body against the path it
+    ASKED for cannot see a same-host redirect, and `entry_live()` has a version to check.
+    """
+    body, final = _get(url)
     try:
-        return narrow(json.loads(body))
+        return narrow(json.loads(body)), final
     except (json.JSONDecodeError, UnicodeDecodeError) as e:
         # Invalid UTF-8 is NOT a JSONDecodeError: json.loads() sniffs the encoding of a
         # bytes payload and raises UnicodeDecodeError before parsing anything, which
@@ -1557,7 +1719,7 @@ def api(path):
     `narrow()` removes it here, so the index comes back as accession, status, quality,
     completeness, classes and organism.
     """
-    return _json(API + path)
+    return _json(API + path)[0]
 
 
 def releases():
@@ -1626,20 +1788,33 @@ _STREAM_ERRORS = (OSError, EOFError, zlib.error, lzma.LZMAError,
 def _records_a_checksum(archive, kind):
     """Whether this container carries an integrity check over the DECOMPRESSED bytes.
 
-    gzip (CRC32), xz (CRC64 or SHA-256) and bzip2 (CRC32) always do. A Zstandard frame
-    does not have to: bit 2 of its frame header descriptor is the content-checksum flag,
-    and a frame written without one records nothing to compare against. Measured
-    2026-12-21: one bit flipped in the middle of such a frame was read back by `tarfile`
-    with every member AND decompressed to its end here without complaint, while the same
-    flip in gzip, xz and bzip2 copies of the same tar was refused by this function. So
-    "the stream decompressed" is not everywhere the same claim, and the report says which
-    claim it is.
+    gzip (CRC32) and bzip2 (CRC32) always do. Two containers need not, and the flag is
+    read out of the header in both rather than assumed:
+
+    - a Zstandard frame — bit 2 of its frame header descriptor is the content-checksum
+      flag, and a frame written without one records nothing to compare against;
+    - an xz stream — bytes 6 and 7 are the stream flags and the low nibble of byte 7 is
+      the check ID, of which 0 is `CHECK_NONE`. `xz --check=none` writes one and
+      `lzma.open` reads it to its end without complaint.
+
+    Measured 2026-12-21 on both: one bit flipped in the middle of such a container
+    decompressed to its end here without complaint and came back as DIFFERENT bytes,
+    while the same flip in a gzip, bzip2 or CRC64 xz copy was refused by this function.
+    So "the stream decompressed" is not everywhere the same claim, and the report says
+    which claim it is. Taking every xz stream to carry a check is what made `## Try it`
+    fail a valid `CHECK_NONE` archive for not refusing a flipped bit. The flags of the
+    first stream are what is read; a file concatenating xz streams of different check
+    types is not something this host serves.
     """
-    if kind != "zstd":
-        return True
-    with open(archive, "rb") as fh:
-        head = fh.read(5)
-    return len(head) == 5 and bool(head[4] & 0b100)
+    if kind == "zstd":
+        with open(archive, "rb") as fh:
+            head = fh.read(5)
+        return len(head) == 5 and bool(head[4] & 0b100)
+    if kind == "xz":
+        with open(archive, "rb") as fh:
+            head = fh.read(8)
+        return len(head) == 8 and bool(head[7] & 0x0F)
+    return True
 
 
 def verify_stream(archive, kind):
@@ -1654,7 +1829,8 @@ def verify_stream(archive, kind):
     An unrecognised container is reported as unverified rather than refused: a plain tar
     has no checksum to check, and refusing one `tarfile` can read is the wrong failure.
     A caller that needs to know whether anything was checked reads the sentence back, and
-    a Zstandard frame with no content-checksum flag says so in the sentence too.
+    a Zstandard frame with no content-checksum flag — or an xz stream written
+    `CHECK_NONE` — says so in the sentence too.
     Corrupt DEFLATE surfaces as `zlib.error`, which is not an `OSError` and would
     otherwise escape this module's contract from inside the decompressor.
     """
@@ -1723,11 +1899,48 @@ def _read_sidecar(path):
 
 def _write_sidecar(path, payload):
     """Publish the sidecar in one step, so an interrupted run leaves the previous one or
-    none at all, and never a half-written claim about which bytes are good."""
-    part = path + ".part"
-    with open(part, "w") as fh:
-        json.dump(payload, fh)
-    os.replace(part, path)
+    none at all, and never a half-written claim about which bytes are good.
+
+    The temporary name is unique per CALL. A fixed `<path>.part` is shared by every
+    writer: two in one process both open it, the first to finish renames it away, and the
+    second's `os.replace` raises `FileNotFoundError` out of a module whose contract is
+    MibigError. Reproduced 2026-12-21 with two threads.
+    """
+    fd, part = tempfile.mkstemp(dir=os.path.dirname(path) or ".",
+                                prefix=os.path.basename(path) + ".", suffix=".part")
+    try:
+        with os.fdopen(fd, "w") as fh:
+            json.dump(payload, fh)
+        os.replace(part, path)
+    finally:
+        if os.path.exists(part):
+            os.remove(part)
+
+
+def _release_root(staging):
+    """The directory inside an unpacked archive that holds the records.
+
+    Found rather than assumed, and NOT by requiring it to be the archive's only entry.
+    The archive's own top directory is not the version it was asked for — 3.0 ships its
+    records in `mibig_json_3.0rc1/`, 1.2 in `all_json/` and 1.0 in `all_json_120615/` —
+    while 1.1, 1.3 and 1.4 ship them at the archive root with no directory at all.
+    Testing that by "the archive has exactly one entry" is what breaks: a root-level
+    `LICENSE.txt` beside the release directory is an ordinary thing for upstream to ship,
+    and it left the records one level below the tree handed to `load()`, which then
+    reported a valid release as holding no records at all.
+    """
+    if any(re.fullmatch(r"BGC\d{7}\.json", f) for f in os.listdir(staging)):
+        return staging                   # 1.1, 1.3 and 1.4 are laid out this way
+    holding = sorted(d for d, _, files in os.walk(staging)
+                     if any(re.fullmatch(r"BGC\d{7}\.json", f) for f in files))
+    if len(holding) == 1:
+        return holding[0]
+    if not holding:
+        raise MibigError(f"the archive holds no BGC*.json record anywhere; it unpacked "
+                         f"to {sorted(os.listdir(staging))[:10]}")
+    raise MibigError(f"the archive holds BGC*.json records in more than one directory, "
+                     f"so which one is the release is ambiguous: "
+                     f"{[os.path.relpath(d, staging) for d in holding]}")
 
 
 def fetch_release(version, dest):
@@ -1772,15 +1985,17 @@ def fetch_release(version, dest):
     if digest is None:
         body, _ = _get(url)
         kind = container(body[:6])
-        part = archive + ".part"
-        with open(part, "wb") as fh:
-            fh.write(body)
+        # Unique per CALL, not per process, and removed on every path out: two downloads
+        # sharing one `.part` name verify and remove each other's half-written file.
+        fd, part = tempfile.mkstemp(dir=dest, prefix=name + ".", suffix=".part")
         try:
-            report = verify_stream(part, kind)
-        except MibigError:
-            os.remove(part)
-            raise
-        os.replace(part, archive)
+            with os.fdopen(fd, "wb") as fh:
+                fh.write(body)
+            report = verify_stream(part, kind)    # before any digest is published
+            os.replace(part, archive)
+        finally:
+            if os.path.exists(part):
+                os.remove(part)
         digest = hashlib.sha256(body).hexdigest()
         _write_sidecar(sidecar, {**(now or {}), "sha256": digest, "bytes": len(body),
                                  "container": kind})
@@ -1796,30 +2011,31 @@ def fetch_release(version, dest):
         with tarfile.open(archive, "r:*") as tar:
             members = [m.name for m in tar.getmembers() if m.isfile()]
             if not os.path.isdir(root):
-                staging = os.path.join(parent, f".unpacking.{os.getpid()}")
-                shutil.rmtree(staging, ignore_errors=True)
-                os.makedirs(staging, exist_ok=True)
-                tar.extractall(staging, filter="data")
-                # The archive's own top directory is not the version it was asked for:
-                # 3.0 ships its records in `mibig_json_3.0rc1/`, 1.0 in
-                # `all_json_120615/`, and 1.4 at the archive root with no directory at
-                # all. Find it rather than assume it, and name the tree for the version
-                # ASKED FOR so a reader who pinned 3.0 is not told they hold a candidate.
-                inside = sorted(os.listdir(staging))
-                inner = staging
-                if len(inside) == 1 and os.path.isdir(os.path.join(staging, inside[0])):
-                    inner = os.path.join(staging, inside[0])
-                    print(f"  the archive's own top directory is {inside[0]}")
+                os.makedirs(parent, exist_ok=True)
+                # Unique per CALL, not per process, and removed on every path out.
+                # `.unpacking.<pid>` is shared by every call in one process: the second
+                # rmtree()s the first one's half-extracted tree, and a failure before the
+                # move left that tree behind for good as soon as the pid changed.
+                staging = tempfile.mkdtemp(dir=parent, prefix=".unpacking.")
                 try:
-                    os.replace(inner, root)
-                except OSError:
-                    # Another process finished the same extraction first. Its tree sits
-                    # under the same digest, so take that one rather than let a bare
-                    # OSError out of a module whose contract is MibigError; if the move
-                    # failed for any other reason, root is absent and the check below
-                    # says so by name.
-                    pass
-                shutil.rmtree(staging, ignore_errors=True)
+                    tar.extractall(staging, filter="data")
+                    # Name the tree for the version ASKED FOR, so a reader who pinned 3.0
+                    # is not told they hold a candidate.
+                    inner = _release_root(staging)
+                    if inner != staging:
+                        print("  the archive's own records are under "
+                              f"{os.path.relpath(inner, staging)}")
+                    try:
+                        os.replace(inner, root)
+                    except OSError:
+                        # Another process finished the same extraction first. Its tree
+                        # sits under the same digest, so take that one rather than let a
+                        # bare OSError out of a module whose contract is MibigError; if
+                        # the move failed for any other reason, root is absent and the
+                        # check below says so by name.
+                        pass
+                finally:
+                    shutil.rmtree(staging, ignore_errors=True)
     except (tarfile.ReadError, EOFError) as e:
         # A cut transfer raises EOFError, which is NOT a ReadError. Catching only
         # ReadError lets a truncated download escape as a bare EOFError from library code.
@@ -1854,9 +2070,10 @@ def entry(idx, accession):
 
     **The accession guard is scoped to the release archives from 4.0 on, and it names the
     layout when it refuses an older one.** Measured over all ten releases on the host,
-    2026-12-21: 1.0 to 1.4 hold everything under `general_params` and carry no accession
-    field anywhere; 2.0 to 3.1 use `changelog` + `cluster` with the accession at
-    `cluster.mibig_accession`; 4.0 and 5.0 use the flat layout this module reads, and
+    2026-12-21: 1.0 to 1.4 hold everything under `general_params`, with the accession at
+    `general_params.mibig_accession`; 2.0 to 3.1 use `changelog` + `cluster` with it at
+    `cluster.mibig_accession`. Neither carries a TOP-LEVEL `accession`, which is the
+    field this guard reads, and the refusal says so. 4.0 and 5.0 use the flat layout, and
     every one of their 3,013 and 3,234 records satisfies the guard. The `mibig-json`
     repository on GitHub serves the 2.0-to-3.1 layout as well. Those records are refused
     one at a time, by name, rather than coming back as entries with no loci, no genes and
@@ -1878,7 +2095,7 @@ def entry(idx, accession):
             if key in rec:
                 raise MibigError(
                     f"{idx[accession]} is a MIBiG record in the layout of releases "
-                    f"{which}, which this module does not read — it has no top-level "
+                    f"{which}. This module does not read it: there is no top-level "
                     f"`accession`. Pin release 4.0 or later.")
         raise MibigError(f"{idx[accession]} does not hold {accession}: its accession "
                          f"field reads {rec.get('accession')!r}")
@@ -1894,24 +2111,33 @@ def entry_live(accession):
     against 1,136,536 for the whole release. The version is part of the path, so the
     redirect is what resolves it — guessing a version gives a 404.
 
-    The version is read back out of the BODY. Taking it from the path reports whatever
-    the route served as the version that was asked for: a `.7` route answering with a
-    version-6 record of the same accession came back labelled 7.
+    The version is read back out of the BODY and compared against the directory the body
+    ARRIVED from. Taking it from the path reports whatever the route served as the version
+    that was asked for: a `.7` route answering with a version-6 record of the same
+    accession came back labelled 7. Comparing it against the path REQUESTED is the same
+    mistake one step along — when the annotation request redirects on the same host from
+    `.6` to `.7`, both sides of that comparison still read `.6`, so it refuses a valid
+    version-7 body and passes a stale version-6 one. `_get` refuses a cross-host redirect
+    already; this is the same-host one, and the version it returns is the one served.
     """
     _, final = _get(SITE + "go/" + accession)
     m = re.search(r"/repository/(BGC\d{7})\.(\d+)/", final)
     if not m or m.group(1) != accession:
         raise MibigError(f"{SITE}go/{accession} resolved to {final}, which is not a "
                          f"repository directory for {accession}")
-    version = m.group(2)
-    url = f"{SITE}repository/{accession}.{version}/annotations.json"
-    rec = _json(url)
+    url = f"{SITE}repository/{accession}.{m.group(2)}/annotations.json"
+    rec, arrived = _json(url)
+    served = re.search(r"/repository/(BGC\d{7})\.(\d+)/", arrived)
+    if not served or served.group(1) != accession:
+        raise MibigError(f"{url} was served from {arrived}, which is not a repository "
+                         f"directory for {accession}")
+    version = served.group(2)
     if not isinstance(rec, dict) or rec.get("accession") != accession:
-        raise MibigError(f"{url} holds "
+        raise MibigError(f"{arrived} holds "
                          f"{rec.get('accession') if isinstance(rec, dict) else type(rec).__name__}")
     if str(rec.get("version")) != version:
-        raise MibigError(f"{url} holds version {rec.get('version')!r}, not the "
-                         f"{version} its own path names")
+        raise MibigError(f"{arrived} holds version {rec.get('version')!r}, not the "
+                         f"{version} the directory it was served from names")
     return rec, version
 
 
@@ -2139,11 +2365,13 @@ FREE_TEXT = {"N/A", "TBD", "XXX"}
 absent = no_genes = zero_loc = no_refs = empty_refs = no_method = loci_total = 0
 uncited = uncited_method = comma_fields = widest_field = 0
 uncited_elsewhere = uncited_elsewhere_method = 0
+uncited_compounds = uncited_nowhere = 0
 self_ref = self_ref_active = assembly = assembly_active = free_text = 0
 retired_silent = reasons_elsewhere = 0
 tiers, prod = collections.Counter(), collections.Counter()
 raw_class, folded_class = 0, 0
 stems = collections.defaultdict(set)
+split_values = set()
 
 
 def references_anywhere(obj, out):
@@ -2206,6 +2434,7 @@ for acc in sorted(idx):
         widest_field = max(widest_field, len(stored))
         for s in stored:
             head_, _, ver = s.partition(".")
+            split_values.add(s)
             if s in FREE_TEXT:
                 free_text += 1
             elif head_ == "MIBIG":
@@ -2239,14 +2468,35 @@ for acc in sorted(idx):
         if references_anywhere(rec, set()):
             uncited_elsewhere += 1
             uncited_elsewhere_method += has_method
+        else:
+            # The narrowed record cannot show a citation sitting under a chemical key,
+            # which is the door's whole point — so this one reads the file. Without it
+            # the page's figure for entries whose only citation is inside `compounds` is
+            # a claim no block measures.
+            if references_anywhere(json.load(open(idx[acc])).get("compounds") or [],
+                                   set()):
+                uncited_compounds += 1
+            else:
+                uncited_nowhere += 1
+    # The ANSWER against the RECORD. Both counters below read retirement()'s own return
+    # value, so a retirement() that answered ("active", [], []) for every record left both
+    # at zero and passed. This catches a helper that fabricates. It does not catch
+    # `retirement_reasons` being the wrong field name on both sides: `status` is checked
+    # against the live index row below, that one is read from nowhere else.
     status, reasons, successors = use(M.retirement, rec)
+    held = (rec.get("status"), list(rec.get("retirement_reasons") or []),
+            list(rec.get("see_also") or []))
+    need((status, reasons, successors) == held,
+         f"{acc}: retirement() said {(status, reasons, successors)!r} for a record "
+         f"holding {held!r}")
+    true_status, true_reasons, _ = held
     # Both directions. Only one of these was checked, so removing the reasons from a
     # retired entry — the case retirement() exists for — produced no drift at all.
-    reasons_elsewhere += bool(reasons) and status != "retired"
-    retired_silent += status == "retired" and not reasons
-    if reasons and status != "retired":
-        DRIFT.append(f"{acc}: retirement reasons on a {status} entry")
-    if status == "retired" and not reasons:
+    reasons_elsewhere += bool(true_reasons) and true_status != "retired"
+    retired_silent += true_status == "retired" and not true_reasons
+    if true_reasons and true_status != "retired":
+        DRIFT.append(f"{acc}: retirement reasons on a {true_status} entry")
+    if true_status == "retired" and not true_reasons:
         DRIFT.append(f"{acc}: retired with no reason recorded")
 need(absent == 0, f"a required key is absent from some entry ({absent} absences)")
 
@@ -2283,8 +2533,12 @@ need(len(shared) >= 0.9 * len(idx),
      f"the live index lists only {len(shared)} of the release's {len(idx)} accessions")
 behind = sorted(set(idx) - set(live))
 ahead = sorted(set(live) - set(idx))
-for acc in behind[:20]:
+# Both directions, named per accession, which is what the prose promises. Naming the
+# first 20 of one direction and counting the other is not that.
+for acc in behind:
     DRIFT.append(f"{acc}: in the pinned release, no longer in the live index")
+for acc in ahead:
+    DRIFT.append(f"{acc}: in the live index, not in the pinned release")
 for acc in sorted(shared):
     rec = use(M.entry, idx, acc)
     row = live[acc]
@@ -2300,22 +2554,48 @@ for acc in sorted(shared):
          row.get("organism")))
 counts = use(M.api, "stats")["counts"]
 # `counts` holds TWO partitions of the same 3,234 entries — status and completeness — so
-# summing every key in it is wrong by construction. The status vocabulary is named, and
-# it includes the `embargoed` the schema permits and no entry carries, so the day
-# upstream starts counting one the sum still holds. The assertion is the direction a new
-# key cannot reach: a total below the statuses it is made of. An exact mismatch is
-# reported with the unrecognised keys named rather than failed, because a status this
-# vocabulary has not heard of is upstream's to add.
+# summing every key in it is wrong by construction. Both vocabularies are named: the
+# completeness keys are excluded by name and the statuses are summed, `embargoed`
+# included, so the day upstream starts counting one the sum still holds.
+#
+# The figures are then measured against /api/v1/repository, which serves the same live
+# catalogue row by row. `sum(...) <= total` compares the reply against ITSELF: it is
+# satisfied by an INFLATED total, and it is satisfied by a reply whose every figure is
+# zero — all-zero stats passed beside a populated index and the run still reported that
+# every invariant held. An all-zero reply is not a passing state.
 STATUSES = ("active", "retired", "pending", "embargoed")
-need(all(k in counts for k in ("active", "retired", "pending")),
+COMPLETENESS = ("complete", "partial", "unknown")
+need(all(k in counts for k in ("active", "retired", "pending", "total")),
      f"/api/v1/stats lost a status count: {sorted(counts)}")
 status_counts = {k: counts[k] for k in STATUSES if k in counts}
-need(sum(status_counts.values()) <= counts["total"],
-     f"/api/v1/stats totals {counts['total']} over status counts {status_counts}")
-if sum(status_counts.values()) != counts["total"]:
-    DRIFT.append(f"the status counts {status_counts} do not sum to the total "
-                 f"{counts['total']}; `counts` also carries "
-                 f"{sorted(set(counts) - set(STATUSES) - {'total'})}")
+# `>=`, not `==`. The schema permits an `embargoed` status, and an embargoed entry is
+# exactly the kind upstream would count in the total and leave out of the public index,
+# so equality here would fail a legitimate state. The direction a broken reply cannot
+# satisfy is a total BELOW the rows the index actually serves; an inflated total is
+# caught by the exact sum below instead.
+need(counts["total"] >= len(rows),
+     f"/api/v1/stats totals {counts['total']} while /api/v1/repository serves "
+     f"{len(rows)} rows of the same catalogue")
+if counts["total"] != len(rows):
+    DRIFT.append(f"/api/v1/stats totals {counts['total']} and /api/v1/repository serves "
+                 f"{len(rows)} rows")
+index_statuses = collections.Counter(r.get("status") for r in rows)
+for k, n in sorted(status_counts.items()):
+    # Per status the two endpoints are refreshed separately, so a disagreement here is
+    # upstream's to reconcile; the total above is what a broken reply fails on.
+    if n != index_statuses[k]:
+        DRIFT.append(f"/api/v1/stats counts {n} {k} entries where /api/v1/repository "
+                     f"serves {index_statuses[k]} rows with that status")
+unknown = sorted(set(counts) - set(STATUSES) - set(COMPLETENESS) - {"total"})
+if unknown:
+    # A key this vocabulary has not heard of may be a new status, and a new status is
+    # upstream's to add, so the sum relaxes to the direction a new status cannot reach.
+    DRIFT.append(f"/api/v1/stats carries counts this page does not name: {unknown}")
+    need(sum(status_counts.values()) <= counts["total"],
+         f"/api/v1/stats totals {counts['total']} over status counts {status_counts}")
+else:
+    need(sum(status_counts.values()) == counts["total"],
+         f"/api/v1/stats totals {counts['total']} over status counts {status_counts}")
 
 # ------------------------------------------------------------ searches, per-entry
 ery = use(M.by_organism, idx, "Saccharopolyspora erythraea")
@@ -2330,12 +2610,25 @@ need(use(M.by_locus, idx, "ZZ999999") == [],
 
 
 def labelled(hit, want):
-    """The label must describe the version MIBiG actually STORED, whichever that is.
+    """The label must describe the version the RECORD stores, whichever that is.
     Requiring the `asked .99,` wording instead hard-codes that MIBiG does not store .99,
     so on the day it does, `by_locus()` is right to answer `version as asked` and this
-    check is the thing that is wrong."""
-    _, stored, _, _, how = hit
+    check is the thing that is wrong.
+
+    The stored accession and the status are read back out of the record on disk, not out
+    of the hit. Reading them out of the hit grounds the check in the helper's own answer:
+    a by_locus() that rewrote a stored `.1` to `.99` labelled its own rewrite
+    `version as asked` and passed.
+    """
+    acc, stored, _, status, how = hit
+    raw = json.load(open(idx[acc]))
+    recorded = {q.strip() for l in raw.get("loci") or []
+                for q in (l.get("accession") or "").split(",") if q.strip()}
+    if stored not in recorded or status != raw.get("status"):
+        return False
     have = stored.partition(".")[2]
+    if not want:
+        return how == "no version asked for"
     if have == want:
         return how == "version as asked"
     if have:
@@ -2344,15 +2637,23 @@ def labelled(hit, want):
 
 
 need(bumped and all(labelled(h, "99") for h in bumped),
-     f"a versioned query came back labelled against the wrong stored version: {bumped[:2]}")
-need(all(h[4] == "no version asked for" for h in am),
-     f"a bare accession query came back version-labelled: {am[:2]}")
+     f"a versioned query came back labelled against the wrong stored version, or named "
+     f"an accession or status its record does not hold: {bumped[:2]}")
+need(am and all(labelled(h, "") for h in am),
+     f"a bare accession query came back version-labelled, or named an accession or "
+     f"status its record does not hold: {am[:2]}")
 rec_live, entry_version = use(M.entry_live, "BGC0000001")
 need(rec_live["accession"] == "BGC0000001",
      "the per-entry route returned another entry")
-need(str(rec_live.get("version")) == entry_version,
-     f"the per-entry route reported version {entry_version} for a body that says "
-     f"{rec_live.get('version')!r}")
+# entry_live() raises unless the body's version equals the directory it was SERVED from,
+# so restating that equality here cannot fail. The independent figure is the version the
+# live index publishes for the same accession; the two are refreshed separately, so a
+# disagreement is drift rather than a failure.
+if "BGC0000001" in live:
+    listed = live["BGC0000001"]["accession"].split(".")[1]
+    if listed != entry_version:
+        DRIFT.append(f"the per-entry route serves BGC0000001 at version {entry_version} "
+                     f"and the live index lists version {listed}")
 need("compounds" not in rec_live, "the per-entry door handed back compound fields")
 if rec_live["status"] != use(M.entry, idx, "BGC0000001")["status"]:
     DRIFT.append("the live record and the pinned release disagree on BGC0000001's status")
@@ -2412,6 +2713,24 @@ def must_not_appear(raw):
     return {s for s in chem - rest if len(s) >= 3 and not CITATION.match(s)}
 
 
+def chem_outside(obj, out):
+    """Chemical keys sitting OUTSIDE a `compounds` subtree, by name. `bearing` below
+    counts a chemical key ANYWHERE and structure_paths() counts `structure` outside
+    `compounds`; neither measures the page's figure for entries carrying SOME chemical
+    key outside it, which is the figure the eleven-key door rests on."""
+    if isinstance(obj, dict):
+        for k, v in obj.items():
+            if k == "compounds":
+                continue
+            if k in CHEMICAL:
+                out.add(k)
+            chem_outside(v, out)
+    elif isinstance(obj, list):
+        for v in obj:
+            chem_outside(v, out)
+    return out
+
+
 def structure_paths(obj, trail, out):
     """Where a `structure` key sits OUTSIDE `compounds`, by path and count. Paths only —
     the values are the thing this page does not hand over, and nothing here prints one.
@@ -2439,8 +2758,8 @@ SURFACE = ["BGC0000001", "BGC0000034", "BGC0000038", "BGC0000079",
            "BGC0003200", "BGC0003231", "BGC0000101", "BGC0002875"]
 order = [a for a in SURFACE if a in idx]
 order += [a for a in sorted(idx) if a not in set(order)]
-leaked, bearing, struct_entries = [], 0, 0
-struct_paths = collections.Counter()
+leaked, bearing, struct_entries, chem_entries = [], 0, 0, 0
+struct_paths, chem_keys_outside = collections.Counter(), collections.Counter()
 for acc in order:
     raw = json.load(open(idx[acc]))
     rec = use(M.entry, idx, acc)
@@ -2457,6 +2776,10 @@ for acc in order:
     if hit_k or hit_v:
         leaked.append((acc, hit_k, hit_v[:3]))
     bearing += bool(keys_of(raw, set()) & CHEMICAL)
+    outside = chem_outside(raw, set())
+    if outside:
+        chem_entries += 1
+        chem_keys_outside.update(outside)
     mine = structure_paths(raw, [], collections.Counter())
     if mine:
         struct_entries += 1
@@ -2490,16 +2813,46 @@ while opens(cut + 1) is not None:
     cut += 1
 need(opens(cut) == members,
      "tarfile stopped reporting every member before it stopped opening the archive")
-# Only a container that records a checksum has anything to refuse. `verify_stream()`
-# answers "no checksum verified" for a plain tar, which is the honest answer and not a
-# failure — refusing a container tarfile can read is the wrong failure, and an assertion
-# here that ignored the answer rejected a valid plain tar.
-refused_at = None
-if " stream verified to its end," not in report:
-    print(f"  the {kind} container records no checksum, so the stream check has nothing "
-          f"to refuse; tarfile alone opens this archive {cut} bytes short")
-    DRIFT.append(f"release {newest} arrived as a {kind} container with no checksum")
+# Whether this container has anything to refuse is read out of ITS OWN HEADER, not out
+# of verify_stream()'s sentence. Gating on the sentence let a verifier that answered
+# "no checksum verified" for a gzip archive skip both corruption checks below and report
+# upstream drift instead, so the claim that the stream check is stronger than tarfile
+# held vacuously. gzip and bzip2 always carry a CRC32 over the decompressed bytes; an xz
+# stream carries one unless its stream flags say CHECK_NONE; a Zstandard frame carries
+# one only if the content-checksum bit of its frame header descriptor is set; a plain tar
+# carries none.
+hdr = open(archive, "rb").read(8)
+# The container name is checked against the magic bytes too. Everything below is keyed on
+# `kind`, so a container() that answered "unknown" for a gzip archive would send the whole
+# block down the no-checksum branch and skip every assertion in it. The signatures are
+# written out here rather than read from the module, for the reason CHEMICAL is.
+MAGIC = ((b"\x1f\x8b", "gzip"), (b"\xfd7zXZ\x00", "xz"), (b"BZh", "bzip2"),
+         (b"\x28\xb5\x2f\xfd", "zstd"))
+need(kind == next((k for sig, k in MAGIC if hdr.startswith(sig)), "unknown"),
+     f"container() said {kind!r} for an archive beginning {hdr[:6].hex()}")
+if kind in ("gzip", "bzip2"):
+    carries = True
+elif kind == "xz":
+    carries = len(hdr) == 8 and bool(hdr[7] & 0x0F)   # the check ID; 0 is CHECK_NONE
+elif kind == "zstd":
+    carries = len(hdr) == 8 and bool(hdr[4] & 0b100)  # frame header descriptor, bit 2
 else:
+    carries = False
+if kind in ("gzip", "xz", "bzip2", "zstd"):
+    need(carries != ("no content checksum" in report),
+         f"verify_stream() said {report!r} for a {kind} archive whose own header says "
+         f"it {'carries' if carries else 'carries no'} integrity check")
+refused_at = None
+if not carries:
+    print(f"  the {kind} container records no checksum over its decompressed bytes, so "
+          f"the stream check has nothing to refuse; tarfile alone opens this archive "
+          f"{cut} bytes short")
+    DRIFT.append(f"release {newest} arrived as a {kind} container with no checksum over "
+                 f"its decompressed bytes")
+else:
+    need(" stream verified to its end," in report,
+         f"this {kind} archive carries an integrity check over its decompressed bytes, "
+         f"and verify_stream() reported {report!r} for the intact file")
     # Cut by one byte at a time until the checksum refuses it. Asserting that -1 byte is
     # always refused assumes nothing follows the compressed stream, and zero padding
     # after it is legitimate — removing padding leaves a valid archive, which that
@@ -2512,28 +2865,42 @@ else:
         except M.MibigError:
             refused_at = n
             break
-    need(refused_at is not None and refused_at <= cut + 1,
-         f"tarfile opens this archive {cut} bytes short with every member, and the "
-         f"stream check accepted every cut up to {cut + 1}")
+    # The refusal must land INSIDE tarfile's own tolerance. A cut tarfile opens with
+    # every member and the stream check refuses IS the claim, and `refused_at <= cut + 1`
+    # is satisfied where the two refuse at the same byte: on a fixture tarfile tolerated
+    # to -18 and both refused at -19, a verifier that merely enumerated tar members
+    # satisfied it.
+    if cut == 0:
+        DRIFT.append(f"tarfile refuses release {newest} one byte short, so this archive "
+                     f"has no tolerated cut for the stream check to be stronger than")
+        need(refused_at is not None,
+             f"the stream check accepted every cut down to {cut + 1} bytes short")
+    else:
+        need(refused_at is not None and refused_at <= cut,
+             f"tarfile opens this archive {cut} bytes short with every one of its "
+             f"{members} members, and the stream check refused no cut inside that "
+             f"window (first refusal: {refused_at}), so it is no stronger than tarfile")
     # Present and wrong, not merely absent: one bit flipped in the middle of the
-    # compressed data, same length, same members. Asserted only where the container
-    # records an integrity check over the decompressed bytes — a Zstandard frame need
-    # not, and measured on 2026-12-21 a flip inside one without the flag was read back
-    # by tarfile with every member and decompressed to its end without complaint. That
-    # is the container's property, so it is reported rather than failed.
-    mid = len(blob) // 2
-    with open(tmp, "wb") as fh:
-        fh.write(blob[:mid] + bytes([blob[mid] ^ 0x01]) + blob[mid + 1:])
-    try:
-        said = use(M.verify_stream, tmp, kind)
-        if "no content checksum" in report:
-            DRIFT.append(f"release {newest} arrived as a {kind} container whose frame "
-                         f"records no content checksum: a flipped bit passed as {said}")
-        else:
+    # compressed data, same length, same members. The flip has to land in the compressed
+    # payload — a bit flipped in a gzip member's stored FILENAME leaves the decompressed
+    # bytes identical, so that copy is a valid archive and refusing it is the wrong
+    # failure. Measured 2026-12-21 on a 65-byte gzip whose midpoint sat inside its stored
+    # name. A release archive's midpoint is hundreds of kilobytes past any header, and
+    # the size is checked here rather than assumed.
+    MAX_HEADER = 66061          # gzip, the widest of the four: 10 + FEXTRA 65537 + two
+    mid = len(blob) // 2        # 256-byte strings + FHCRC 2
+    if mid <= MAX_HEADER:
+        DRIFT.append(f"release {newest} is {len(blob)} bytes, too small to put a "
+                     f"midpoint bit flip in compressed data rather than in a header")
+    else:
+        with open(tmp, "wb") as fh:
+            fh.write(blob[:mid] + bytes([blob[mid] ^ 0x01]) + blob[mid + 1:])
+        try:
+            use(M.verify_stream, tmp, kind)
             need(False, "the stream check accepted an archive with a bit flipped in the "
                         "middle of its compressed data")
-    except M.MibigError:
-        pass
+        except M.MibigError:
+            pass
 if os.path.exists(tmp):
     os.remove(tmp)
 
@@ -2562,6 +2929,10 @@ drift("locus evidence with references present and empty", empty_refs, 0)
 drift("locus evidence with no method key", no_method, 0)
 drift("locus accession fields holding more than one accession", comma_fields, 1)
 drift("accessions in the widest such field", widest_field, 13)
+drift("distinct values in the split locus accession column", len(split_values), 2951)
+drift("  of those that are nucleotide accessions",
+      sum(len(v) for v in stems.values()), 2906)
+drift("  distinct nucleotide accessions once versions are folded", len(stems), 2886)
 drift("locus accessions that are free text", free_text, 3)
 drift("locus accessions naming MIBiG itself", self_ref, 9)
 drift("  of those on active entries", self_ref_active, 5)
@@ -2576,12 +2947,17 @@ drift("entries citing nothing in either field evidence() reads", uncited, 51)
 drift("  of those asserting a locus method", uncited_method, 21)
 drift("  of those citing references elsewhere in the record", uncited_elsewhere, 9)
 drift("    and asserting a locus method as well", uncited_elsewhere_method, 3)
+drift("  of those citing references only inside `compounds`", uncited_compounds, 34)
+drift("  of those citing nothing anywhere in the record", uncited_nowhere, 8)
 drift("retired entries recording no reason", retired_silent, 0)
 drift("retirement reasons on an entry that is not retired", reasons_elsewhere, 0)
 drift("entries carrying a structure outside `compounds`", struct_entries, 685)
 drift("structure fields outside `compounds`", sum(struct_paths.values()), 3504)
 for p, n in struct_paths.most_common():
     print(f"      {n:6d}  {p}")
+drift("entries carrying any chemical key outside `compounds`", chem_entries, 721)
+for k, n in chem_keys_outside.most_common():
+    print(f"      {n:6d}  entries with `{k}` outside `compounds`")
 drift("clusters on AM420293", len(am), 5)
 drift("entries whose class tuple differs from the index case-sensitively", raw_class, 1386)
 drift("entries differing from the index once class names are case-folded", folded_class, 0)
@@ -2601,13 +2977,17 @@ need(not public - EXERCISED,
 print(f"\nhelper functions exercised: {len(EXERCISED)} of {len(public)} in mibig.py")
 
 if DRIFT:
-    print("\nDRIFT — upstream moved, which is not a failure:")
-    for d in DRIFT[:20]:
+    print(f"\nDRIFT — upstream moved, which is not a failure ({len(DRIFT)} lines):")
+    for d in DRIFT[:40]:
         print("  -", d)
+    if len(DRIFT) > 40:
+        print(f"  ... and {len(DRIFT) - 40} more")
 if FAIL:
-    print("\nFAILED:")
-    for f in FAIL[:20]:
+    print(f"\nFAILED ({len(FAIL)}):")
+    for f in FAIL[:40]:
         print("  -", f)
+    if len(FAIL) > 40:
+        print(f"  ... and {len(FAIL) - 40} more")
     raise SystemExit(1)
 print("all invariants hold")
 PYEOF
@@ -2637,28 +3017,51 @@ python3 mibig_check.py
   `location` and absent bounds each have their own sentence, and anything else is `from-to`;
 - **`locus_accessions()` returns exactly the non-empty comma-separated pieces of the field**,
   trimmed, with no comma or padding left in any of them, for every locus;
-- `/api/v1/stats` totals at least `active + retired + pending`. The exact sum over the status
-  vocabulary — `embargoed` included — is printed, and a mismatch is drift, because `counts`
-  also carries completeness keys and a new status is upstream's to add;
+- **`/api/v1/stats` is measured against `/api/v1/repository`, not against itself.** Its total
+  must be at least the number of rows the live index serves — `>=`, because an `embargoed`
+  entry is one the schema permits and upstream would plausibly count without listing — and
+  the status counts must sum to that total exactly, unless `counts` carries a key this page
+  does not name, in which case the sum relaxes to `<=` because a new status is upstream's to
+  add. `sum(...) <= total` on its own is satisfied by an inflated total and by a reply whose
+  every figure is zero, and an all-zero reply is not a passing state;
 - the nine genomic keys in `REQUIRED` are present on every entry; a missing one is reported
   by name rather than surfacing as a `KeyError` from a later line, the leak loop included;
 - every entry carries at least one locus, asserted per entry rather than as a pooled total —
   a floor over 3,234 entries stays satisfied when one of them loses its loci;
 - the live index covers at least 90% of the release's accessions. Full subset coverage is
   *not* asserted: a pinned release is historical and the index is current, so an entry the
-  index has delisted is drift in one direction and curation lag is drift in the other;
-- the per-entry route resolves `BGC0000001`, returns that accession's record with no chemical
-  field in it, and **the record's own `version` equals the one in the path it came from**;
-- an organism and an INSDC record MIBiG does not hold come back as `[]`; a bare query is
-  labelled `no version asked for`; and **each versioned hit's label matches the version the
-  record actually stores** — so a hit for a version MIBiG does hold reads `version as asked`
-  and passes, rather than being required to say it was not found;
+  index has delisted is drift in one direction and curation lag is drift in the other. Both
+  directions are named per accession, not one of them capped at twenty and the other counted;
+- the per-entry route resolves `BGC0000001` and returns that accession's record with no
+  chemical field in it. **That the record's own `version` equals the directory it was served
+  from is enforced inside `entry_live()`**, which raises otherwise, so it is not restated
+  here — a restatement of a guard the value already passed cannot fail. The independent
+  figure is the version the live index publishes for the same accession, reported as drift;
+- an organism and an INSDC record MIBiG does not hold come back as `[]`; and **each hit's
+  label matches the version the record actually stores, with the stored accession and status
+  read back out of that record rather than out of the hit** — so a hit for a version MIBiG
+  does hold reads `version as asked` and passes, rather than being required to say it was not
+  found, while a helper that rewrites a stored version and labels its own rewrite fails;
 - **`verify_stream()` refuses a cut `tarfile` tolerates.** The tolerated cut is measured, then
   the archive is cut one byte at a time until the checksum refuses it, and the refusal must
-  land no later than one byte past `tarfile`'s own limit. A bit flipped in the middle of the
-  compressed data must be refused too — unless the container records no integrity check over
-  the decompressed bytes, which a plain tar and a Zstandard frame without the content-checksum
-  flag do not, and which is reported rather than failed;
+  land **inside** `tarfile`'s own window, not one byte past it: a refusal at the same byte as
+  `tarfile`'s makes the check no stronger than `tarfile`, which a verifier that merely
+  enumerated tar members satisfied. A bit flipped in the middle of the compressed data must be
+  refused too, where the archive is large enough for its midpoint to be past any container
+  header — a bit flipped in a gzip member's stored filename leaves the decompressed bytes
+  identical, so refusing that copy would be the wrong failure. Both are asserted only where
+  the container records an integrity check over its decompressed bytes, and **which containers
+  do is read out of the archive's own header** rather than out of `verify_stream()`'s
+  sentence: a plain tar carries none, a Zstandard frame carries one only with the
+  content-checksum bit set, and an xz stream carries one unless its check ID is `CHECK_NONE`.
+  Gating on the sentence let a verifier that answered "no checksum verified" for a gzip
+  archive skip both of these and report drift instead;
+- **`retirement()`'s three fields are compared against the record, per entry.** Both of its
+  drift counters used to read its own return value, so a `retirement()` that answered
+  `("active", [], [])` for every record left both at zero and passed;
+- **the release directory inside the archive is found, not assumed to be its only entry.** A
+  root-level `LICENSE.txt` beside it is ordinary, and requiring a single entry read that
+  valid release back as holding no records;
 - a miss raises `KeyError` naming the release and never `MibigError`;
 - the resolved version never goes backwards — old releases are retained, so the floor holds;
 - `bgc0000001` and `BGC000001` are misses. Structural: `load()` indexes `BGC\d{7}\.json`;
@@ -2670,14 +3073,15 @@ python3 mibig_check.py
 now beside the figure measured then, and a mismatch is reported under `DRIFT` and **does not
 fail the run**. Upstream issuing `BGC0000015`, adding a citation to `BGC0000001`, filling an
 empty `references` list, retiring an entry without a reason, delisting one from the live
-index, shipping a `LICENSE.txt` or changing container are all ordinary things for it to do.
+index, listing one the release does not hold, shipping a `LICENSE.txt` beside the release
+directory or changing container are all ordinary things for it to do.
 
 ```
 newest final JSON release: 5.0
 final releases on the host: ['1.0 (gz)', '1.1 (gz)', '1.2 (gz)', '1.3 (gz)', '1.4 (gz)', '2.0 (gz)', '3.0 (gz)', '3.1 (gz)', '4.0 (gz)', '5.0 (gz)']
   mibig_json_5.0.tar.gz: 1136536 bytes, container gzip, sha256 8f68b0b179e7b1d0
   gzip stream verified to its end, 11499520 bytes
-  the archive's own top directory is mibig_json_5.0
+  the archive's own records are under mibig_json_5.0
 bytes: 1136536  first 6: 1f8b08000000  container: gzip  sha256 8f68b0b179e7b1d0
   gzip stream verified to its end, 11499520 bytes
   host validators: {'etag': '"6b27cc53-115798"', 'last_modified': 'Sun, 20 Dec 2026 12:38:43 GMT', 'length': '1136536'}
@@ -2696,6 +3100,9 @@ measured now, against 2026-12-21 release 5.0:
   locus evidence with no method key: 0
   locus accession fields holding more than one accession: 1
   accessions in the widest such field: 13
+  distinct values in the split locus accession column: 2951
+    of those that are nucleotide accessions: 2906
+    distinct nucleotide accessions once versions are folded: 2886
   locus accessions that are free text: 3
   locus accessions naming MIBiG itself: 9
     of those on active entries: 5
@@ -2708,6 +3115,8 @@ measured now, against 2026-12-21 release 5.0:
     of those asserting a locus method: 21
     of those citing references elsewhere in the record: 9
       and asserting a locus method as well: 3
+    of those citing references only inside `compounds`: 34
+    of those citing nothing anywhere in the record: 8
   retired entries recording no reason: 0
   retirement reasons on an entry that is not retired: 0
   entries carrying a structure outside `compounds`: 685
@@ -2717,6 +3126,9 @@ measured now, against 2026-12-21 release 5.0:
           36  genes.annotations[].domains[].substrates[].structure
           23  biosynthesis.modules[].integrated_monomers[].structure
            1  biosynthesis.modules[].at_domain.substrates[].structure
+  entries carrying any chemical key outside `compounds`: 721
+         685  entries with `structure` outside `compounds`
+         107  entries with `products` outside `compounds`
   clusters on AM420293: 5
   entries whose class tuple differs from the index case-sensitively: 1386
   entries differing from the index once class names are case-folded: 0
