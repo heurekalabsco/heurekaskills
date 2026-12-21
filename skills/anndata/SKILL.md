@@ -2,10 +2,10 @@
 name: anndata
 description: Work with AnnData annotated matrices and .h5ad files — layers, obs/var metadata, sparse backing, on-disk access, and format conversion. The data-format layer under the single-cell ecosystem.
 category: utility
-license: MIT
+license: BSD-3-Clause
 author: K-Dense Inc. (adapted by Heureka Labs)
 attribution: https://github.com/K-Dense-AI/scientific-agent-skills
-version: 1.4.1
+version: 1.5.0
 tags: [h5ad, single-cell, data-format, scverse]
 datasets: []
 allowed-tools: Read, Write, Edit, Bash

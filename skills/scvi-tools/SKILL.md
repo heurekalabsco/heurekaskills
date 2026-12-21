@@ -2,10 +2,10 @@
 name: scvi-tools
 description: Deep generative models for single-cell omics with scvi-tools — probabilistic batch correction (scVI), transfer learning, differential expression with uncertainty, and multi-modal integration (totalVI, MultiVI).
 category: models
-license: MIT
+license: BSD-3-Clause
 author: K-Dense Inc. (adapted by Heureka Labs)
 attribution: https://github.com/K-Dense-AI/scientific-agent-skills
-version: 1.6.1
+version: 1.7.0
 tags: [single-cell, batch-correction, generative-models, scvi, multimodal]
 datasets: []
 allowed-tools: Read, Write, Edit, Bash
