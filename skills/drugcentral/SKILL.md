@@ -398,6 +398,9 @@ LOOKUP_KEYS = ("id", "name", "struct_id", "accession", "snomed_conceptid")
 SAFE_DETAIL = frozenset(["Not Found"] + [f"{k} not found" for k in LOOKUP_KEYS])
 
 DEFAULT_PORT = {"http": 80, "https": 443}
+# A port that will not parse, and a URL that will not parse: both stand in the
+# port slot of origin() and compare equal to no real place. See origin().
+BAD_PORT = object()
 
 class DrugCentralError(RuntimeError):
     """The instrument failed. Never raised to mean 'the answer is empty'."""
@@ -406,33 +409,57 @@ class DrugCentralTruncated(DrugCentralError):
     """The body was cut off. Retryable; never a short answer."""
 
 def origin(url):
-    """(scheme, host) -- what "the same place" means for an arrival check.
+    """(scheme, host, port) -- what "the same place" means for an arrival check.
+
+    Three separate values, not a joined string: `f"{host}:{port}"` gives
+    `https://[2001:db8::1]:8443/` and `https://[2001:db8::1:8443]/` the same text
+    and so makes them the same place, which they are not.
 
     The scheme and host are case-folded and an explicit default port is dropped,
     because `https://API.drugcentral.org:443/x` is the same place as
     `https://api.drugcentral.org/x` and a relocation that spells it either way is
     an ordinary relocation. Nothing else is normalised: a non-default port is
-    part of the identity of the place, and `http` is not `https`.
+    part of the identity of the place, and `http` is not `https`. The host comes
+    from `p.hostname`, which drops any userinfo -- `user:secret@host` -- so a
+    credential is gone before the value is either compared or shown.
+
+    A port that will not parse, and a URL that will not parse at all, are not
+    places: BAD_PORT compares equal to no real port, so such an arrival never
+    matches the URL that was requested. Two arrivals that both carry an
+    unparseable port do compare equal to each other; that is the bound of a
+    single sentinel, and it costs nothing here, because every URL this page
+    requests is a literal with no port at all.
     """
-    p = urllib.parse.urlsplit(url)
     try:
-        host, port = (p.hostname or "").lower(), p.port
+        p = urllib.parse.urlsplit(url)
+    except ValueError:                      # e.g. a malformed IPv6 literal
+        return ("", "", BAD_PORT)
+    scheme, host = p.scheme.lower(), (p.hostname or "").lower()
+    try:
+        port = p.port
     except ValueError:                      # an unparseable port is not a place
-        return (p.scheme.lower(), p.netloc.lower())
-    if port == DEFAULT_PORT.get(p.scheme.lower()):
-        port = None
-    return (p.scheme.lower(), host if port is None else f"{host}:{port}")
+        return (scheme, host, BAD_PORT)
+    return (scheme, host, None if port == DEFAULT_PORT.get(scheme) else port)
 
 def where(url):
-    """An arrival's origin as text -- scheme and host, never path or query.
+    """An arrival's origin as text -- scheme, host and port, never path or query.
 
     A redirect URL can carry anything in its path, query or fragment, a condition
-    name included, so an exception that quotes the whole arrival is a disclosure
-    path in the same way an echoed body is. The origin is the part the arrival
-    check actually turns on, so it is the part that goes in the message.
+    name included, and its authority can carry userinfo, so an exception that
+    quotes the whole arrival is a disclosure path in the same way an echoed body
+    is. This is built from `origin`'s own three values and nothing else, so the
+    part that is shown is exactly the part the arrival check turned on: the
+    userinfo is already gone with `p.hostname`, and an unparseable port is shown
+    as `:?` rather than quoted, including when the URL that carried it also
+    carried a credential.
     """
-    scheme, host = origin(url)
-    return f"{scheme}://{host}" if host else f"{scheme or 'no scheme'}://?"
+    scheme, host, port = origin(url)
+    if not host:
+        return f"{scheme or 'no scheme'}://?"
+    shown = f"[{host}]" if ":" in host else host     # an IPv6 literal keeps its brackets
+    if port is BAD_PORT:
+        return f"{scheme}://{shown}:?"
+    return f"{scheme}://{shown}" if port is None else f"{scheme}://{shown}:{port}"
 
 def media_type(ctype):
     """The bare media type, lower-cased: `text/csv; charset=utf-8` -> `text/csv`.
@@ -469,6 +496,41 @@ def describe(raw, ctype):
         return f"{shape}, detail {detail!r}"
     return f"{shape}, detail withheld ({len(detail)} chars)"
 
+def cut_inside_quotes(text):
+    """True when `text` ends inside a quoted field that was never closed.
+
+    `csv.reader` does not report this. It ends the record at end of input and
+    hands back the partial field, so `1,good\\n2,"name\\ncontinues\\n` parses as
+    two clean two-column records -- which is a truncated approval export reading
+    as an answer, and a drug reading as not approved.
+
+    This is the reader's own quoting rule, not a count of quote characters: a
+    quote opens a field only when it is that field's first character, so
+    `5" nail` is a literal field and not an unterminated quote, and `""` inside a
+    quoted field is one escaped quote rather than a close. Validated against
+    80,000 generated valid files, every one accepted, and against every byte
+    position of a file carrying a quoted comma and a quoted line break, flagged
+    at exactly the positions inside the quotes.
+    """
+    start, quoted, closing = True, False, False
+    for ch in text:
+        if quoted:
+            if closing:
+                closing = False
+                if ch == '"':                       # "" -- an escaped quote, still inside
+                    pass
+                elif ch == "," or ch in "\r\n":     # the field, or the record, ended
+                    start, quoted = True, False
+                else:                               # junk after the closing quote
+                    start, quoted = False, False
+            elif ch == '"':
+                closing = True
+        elif ch == "," or ch in "\r\n":
+            start = True
+        elif start:
+            quoted, start = ch == '"', False
+    return quoted and not closing
+
 def dc_check(url, status, final, ctype, declared, nbytes, accept_ctypes, min_bytes=0):
     """Everything that decides whether a response IS the answer, as one predicate.
 
@@ -483,6 +545,10 @@ def dc_check(url, status, final, ctype, declared, nbytes, accept_ctypes, min_byt
     if status != 200:
         raise DrugCentralError(
             f"HTTP {status} from {url}: only 200 is a whole answer, and 206 is not")
+    # The response's type is normalised; the caller's tuple is taken as written.
+    # Both callers on this page pass bare lower-case types, which is what this
+    # compares against, so a `("Text/CSV",)` or `("text/csv; charset=UTF-8",)`
+    # written by a later caller would refuse the very type it asked for.
     if media_type(ctype) not in accept_ctypes:
         raise DrugCentralError(
             f"{url} returned {media_type(ctype)!r}, none of {accept_ctypes}")
@@ -727,13 +793,19 @@ body escaped as a bare `IncompleteRead`, past this door and past anything wrappi
 `_read_error_body` is why an error body that is itself truncated raises `DrugCentralTruncated`
 rather than leaking out of the except clause.
 
-`origin()` compares scheme and host of the URL **arrived at** against the one sent, so a redirect
-off the host, or a downgrade to `http`, raises instead of returning somebody else's JSON. It
-case-folds the scheme and host and drops an explicit default port, because
+`origin()` compares the scheme, host and port of the URL **arrived at** against the one sent, so a
+redirect off the host, or a downgrade to `http`, raises instead of returning somebody else's JSON.
+It case-folds the scheme and host and drops an explicit default port, because
 `https://API.drugcentral.org:443/moved` is the same place: comparing `p.netloc` raw refused both
 of those ordinary relocations. A non-default port is not normalised away — that is a different
-place. `where()` is what goes into the message: an arrival's path, query and fragment can carry
-anything, a condition name included, and only the origin was tested.
+place. **The three are returned as three values, not joined into one string**, because
+`f"{host}:{port}"` makes `https://[2001:db8::1]:8443/` and `https://[2001:db8::1:8443]/` the same
+text and therefore the same place, which they are not; a port that will not parse goes to a
+sentinel that equals no real port. `where()` is what goes into the message: an arrival's path,
+query and fragment can carry anything, a condition name included, and only the origin was tested.
+It is built from `origin()`'s own values, so the userinfo `p.hostname` already dropped cannot come
+back in a message — a `302` to `sftp://user:secret@other.invalid:bad/x` reports
+`sftp://other.invalid:?` and quotes neither the credential nor the port.
 
 `media_type()` compares the media type whole and case-insensitively. `c in ctype` was a substring
 test, and it got both ends wrong: it refused `Application/Octet-Stream`, which is exactly how a
@@ -1009,7 +1081,7 @@ Approval lives in four static CSVs and in the `approval` table of the dump. The 
 
 ```python
 import csv, io
-from dc import dc_text, DrugCentralError, DrugCentralTruncated
+from dc import cut_inside_quotes, dc_text, DrugCentralError, DrugCentralTruncated
 
 # struct_id -> set of agencies. The byte floors are ~60% of the sizes measured on
 # 2026-12-21 (42482 / 8099 / 7716). What they refuse is an error page or a
@@ -1026,6 +1098,12 @@ ALL_THREE = ("https://drugcentral.org/static/FDA+EMA+PMDA_Approved.csv", 1700)
 def _approval_csv(url, floor):
     """One headerless two-column approval CSV -> {struct_id: name}."""
     text = dc_text(url, CSV_CTYPES, floor)
+    # A file cut inside a quoted name parses as clean records -- csv.reader ends
+    # the record at end of input instead of complaining -- and the cut row is a
+    # drug that then reads as not approved. The parser cannot see it; this can.
+    if cut_inside_quotes(text):
+        raise DrugCentralTruncated(
+            f"{url} ends inside a quoted field: the file was cut mid-record")
     # A blank line is not a record (RFC 4180), so an extra line break at the end
     # of the file is not a malformed row; an all-blank file still leaves nothing.
     rows = [r for r in csv.reader(io.StringIO(text)) if r]
@@ -1078,7 +1156,7 @@ def approval_lists():
     return out
 ```
 
-Three guards, each for a different failure. The **first-column digit check** runs on every row,
+Four guards, each for a different failure. The **first-column digit check** runs on every row,
 not just the first: skip a header that is not there and you lose a drug, and an HTML page that
 arrives with a plausible content type has no row whose first field is a bare number. The
 `isascii()` beside `isdigit()` is not decoration — `"٢"` is a digit to Python and not a struct id.
@@ -1088,12 +1166,23 @@ and no line break at all after the last one — all three valid, and all three r
 line-shape `grep` this page used to run beside this helper. A blank line is dropped first, since a
 blank line is not a record; an all-blank file still leaves nothing and is refused.
 
-Going through `dc_text` rather than a
-bare `urlopen` is the second — **an approval list is the one place where a failed fetch read as an
+**And the parser alone does not catch a file cut inside a quoted field, which is why
+`cut_inside_quotes` runs before it.** `csv.reader` ends the record at end of input rather than
+complaining, so `1,good\n2,"name\ncontinues\n` — no closing quote — comes back as two clean
+two-column records, and every drug past the cut reads as not approved. That is the same failure
+the line-shape `grep` happened to catch, and losing it was the cost of accepting valid CSV; this
+keeps both. The scan is the reader's own rule rather than a count of quote characters, so
+`5" nail` stays a valid literal field and `""` inside a quoted name stays an escaped quote.
+Checked both ways: the cut fixture is refused, and a quoted id, an embedded CRLF, a missing final
+newline and a literal quote all still parse — 80,000 generated valid files were accepted and no
+truncation point inside a quoted field went unflagged.
+
+That quote scan is the second. Going through `dc_text` rather than a
+bare `urlopen` is the third — **an approval list is the one place where a failed fetch read as an
 empty answer says a drug is not approved** — and it brings the arrival check, the 206 refusal, the
 `Content-Length` comparison and the byte floor with it.
 
-**The cross-file equation is the third, and it is the only one that sees a clean row-boundary
+**The cross-file equation is the fourth, and it is the only one that sees a clean row-boundary
 cut.** It fails in both directions, and both were measured on 2026-12-21 rather than reasoned
 about, because a guard stated in one direction only is half a guard.
 
@@ -1102,8 +1191,14 @@ and the check fires as soon as the lost run contains one of the 168 intersection
 file's own row order the last intersection member sits **19 rows from the end of the FDA list**
 (343 bytes of 42,482), **6 rows from the end of EMA**, and **0 rows from the end of PMDA**. So a
 cut that removes at most the last 19 FDA rows, served with a matching `Content-Length`, is
-invisible to all four guards, and at most 19 of 2,331 drugs could read as "not on the FDA list"
-when they are on it. A cut of 20 or more is caught.
+invisible to every guard here, and at most 19 of 2,331 drugs could read as "not on the FDA list"
+when they are on it. A cut of 20 or more is caught. The quote scan does not narrow that window
+today, and the reason is worth stating rather than assuming: the FDA list's only four quoted names
+sit at rows 942, 951, 1,215 and 1,297 of 2,331 (measured 2026-12-21), so a cut inside the last 19
+rows cannot land inside a quoted field. The scan fires on a cut that lands inside one of those four
+names — 129 of the FDA list's 42,482 byte positions, counted by cutting it at every one of them —
+and nowhere else in this file. It is not a second row-boundary check;
+it is what stops the parser accepting a file whose last record is half a name.
 
 **What it refuses wrongly.** A complete export that is genuinely smaller looks exactly like a
 prefix of a larger one, and both guards treat it as one. Cutting the FDA list to a complete
@@ -1583,21 +1678,57 @@ echo "drug-target rows: $rows"
 #    line break inside a quoted field, and no line break after the last record,
 #    and `grep -c '^[0-9][0-9]*,..*$'` refuses all three -- measured, on files
 #    both Python parsers accept. So the files are parsed with the same `csv`
-#    module the Python blocks use, and the intersection is compared in BOTH
-#    directions: a short agency list makes the computed set fall short of the
-#    published one, a short fourth file makes it overshoot, and a check that
+#    module the Python blocks use, plus the one check that module does not make:
+#    a file cut inside a quoted name parses as clean records, so the quoting is
+#    scanned for a field that was never closed. The intersection is compared in
+#    BOTH directions: a short agency list makes the computed set fall short of
+#    the published one, a short fourth file makes it overshoot, and a check that
 #    only walks the fourth file sees neither an omitted id nor an empty file.
 for a in FDA EMA PMDA; do
   curl -fsSL -o "${a}_Approved.csv" "https://drugcentral.org/static/${a}_Approved.csv"
 done
 curl -fsSL -o ALL3_Approved.csv "https://drugcentral.org/static/FDA+EMA+PMDA_Approved.csv"
 python3 - <<'PY'
-import csv, sys
+import csv, io, sys
+
+def cut_inside_quotes(text):
+    """True when the text ends inside a quoted field that was never closed.
+
+    csv.reader ends the record at end of input instead of complaining, so a file
+    cut mid-name parses as clean records. This is the reader's own quoting rule,
+    not a quote count: `5" nail` is a literal field, `""` is an escaped quote.
+    """
+    start, quoted, closing = True, False, False
+    for ch in text:
+        if quoted:
+            if closing:
+                closing = False
+                if ch == '"':
+                    pass                            # "" -- still inside
+                elif ch == "," or ch in "\r\n":
+                    start, quoted = True, False
+                else:
+                    start, quoted = False, False    # junk after the closing quote
+            elif ch == '"':
+                closing = True
+        elif ch == "," or ch in "\r\n":
+            start = True
+        elif start:
+            quoted, start = ch == '"', False
+    return quoted and not closing
+
 def ids(path):
+    """One approval CSV as a set of struct ids. An empty file gives an empty set:
+    whether that is an answer depends on which file it is, and only the set
+    comparison below can tell -- an empty fourth file is the right answer when
+    the three lists do not overlap, and the wrong one when they do."""
     with open(path, newline="", encoding="utf-8-sig") as fh:
-        # A blank line is not a record, so a trailing line break is not a bad row.
-        rows = [r for r in csv.reader(fh) if r]
-    if not rows or any(len(r) != 2 for r in rows):
+        text = fh.read()
+    if cut_inside_quotes(text):
+        sys.exit(f"FAIL: {path} ends inside a quoted field -- cut mid-record")
+    # A blank line is not a record, so a trailing line break is not a bad row.
+    rows = [r for r in csv.reader(io.StringIO(text)) if r]
+    if any(len(r) != 2 for r in rows):
         sys.exit(f"FAIL: {path}: {len(rows)} records, widths "
                  f"{sorted({len(r) for r in rows})}, not a two-column CSV")
     if not all(r[0].isascii() and r[0].isdigit() for r in rows):
@@ -1605,6 +1736,14 @@ def ids(path):
                  f"an HTML page served at 200")
     return {int(r[0]) for r in rows}
 lists = {a: ids(f"{a}_Approved.csv") for a in ("FDA", "EMA", "PMDA")}
+for a, s in lists.items():
+    # An agency list is thousands of rows, so an empty one is a failed download,
+    # not an answer. The Python block says this with a byte floor; there is no
+    # floor here, so it is said directly -- and it is said per file, before the
+    # intersection, because an empty FDA list would otherwise make the computed
+    # intersection empty and agree with an empty fourth file.
+    if not s:
+        sys.exit(f"FAIL: {a}_Approved.csv holds no records at all")
 published = ids("ALL3_Approved.csv")
 computed = lists["FDA"] & lists["EMA"] & lists["PMDA"]
 if computed != published:
@@ -1628,10 +1767,19 @@ the row-count floor is what stops a truncated download passing as a short table.
 files get a parser rather than a floor, and for two reasons: `wc -l` counts the lines of an HTML
 interstitial just as happily as rows, and a line-shape `grep` refuses valid CSV — a quoted id, a
 line break inside a quoted name, and a last record with no trailing line break were all refused by
-the `^[0-9][0-9]*,..*$` pattern that stood here, on files `csv.reader` accepts. The same block
-compares the published intersection against the computed one **in both directions**: the
-one-directional walk that stood here passed a combined file that omitted an id present on all
-three lists, and passed an empty combined file. Note what `-f`
+the `^[0-9][0-9]*,..*$` pattern that stood here, on files `csv.reader` accepts. What the `grep`
+did catch and `csv.reader` does not is a file **cut inside a quoted field**, which parses as clean
+records with the cut row's name simply shorter — so the quoting is scanned for a field that was
+never closed, and the fixture `1,good\n2,"name\ncontinues\n` fails here as it did under the `grep`.
+The same block compares the published intersection against the computed one **in both
+directions**: the one-directional walk that stood here passed a combined file that omitted an id
+present on all three lists, and passed an empty combined file. **An empty combined file is now
+judged by the comparison rather than by its own emptiness**, because three agency lists that do
+not overlap have an empty intersection and that is the right answer — the shape check exited on
+`0 records` before the comparison ran and reported that answer as a failure. What is still refused
+outright is an empty *agency* list, per file and before the comparison: thousands of rows are
+expected there, and an empty FDA list would otherwise make the computed intersection empty and
+agree with an empty fourth file. Note what `-f`
 does **not** cover: the download page's dump link points at `https://drugcentral.org/ActiveDownload`,
 which answers **200 with an 8,792-byte HTML interstitial page, not the dump**. A 200 passes `-f`,
 so saving it to a `.pgdump` file succeeds and the failure surfaces later, inside `pg_restore`, on
@@ -1738,13 +1886,18 @@ five indication rows carry no SNOMED code between them; and the 17-digit conditi
 
 `get()` and `check()` below are **a second implementation of `dc_get` and `dc_check`**, not an
 import of them, because this block has to run in a directory with nothing in it. Two
-implementations of one door drift, and this pair has drifted twice: the first draft accepted a
-`206 Partial Content` the shipped one refused and reported zero conditions from it, and the second
+implementations of one door drift, and this pair has drifted three times: the first draft accepted
+a `206 Partial Content` the shipped one refused and reported zero conditions from it; the second
 sent no `Accept` header where the shipped CSV helper sent one too narrow for the type the server
 actually serves — identical predicates, different fetches, which is the failure a second
-implementation exists to avoid and instead produced. The `Accept` header is now built from the
-same tuple `check()` compares against, in both copies, so the request cannot be narrower than the
-check. The guards are the same five in the same order, `check()` is split out as the same pure
+implementation exists to avoid and instead produced; and the third caught only an
+`IncompleteRead` around the error-body read, so an `OSError` on a same-origin 404 body left this
+copy raw while the shipped one raised. The `Accept` header is now built from the same tuple
+`check()` compares against, in both copies, so the request cannot be narrower than the check, and
+the error body goes through `read_error_body` here as it goes through `_read_error_body` there —
+same two clauses, same order.
+
+The guards are the same five in the same order, `check()` is split out as the same pure
 predicate for the same reason, and **the block exercises its own copy of the guards against
 made-up responses before it makes a single request** — if an edit disables one of them, the first
 thing the reader sees is a failed assertion rather than a plausible table.
@@ -1758,25 +1911,66 @@ from urllib.parse import quote, urlsplit
 API = "https://api.drugcentral.org"
 WITHHELD = ("concept_name", "snomed_full_name")
 DEFAULT_PORT = {"http": 80, "https": 443}
+BAD_PORT = object()          # an unparseable port is not a port: it matches no place
 class DCError(RuntimeError): pass
 class DCTruncated(DCError): pass
 
 def origin(url):
-    """Scheme and host, case-folded, with an explicit default port dropped."""
-    p = urlsplit(url)
+    """(scheme, host, port), case-folded, with an explicit default port dropped.
+
+    Three values, not `f"{host}:{port}"`, which would make
+    `https://[2001:db8::1]:8443/` and `https://[2001:db8::1:8443]/` one place.
+    The host comes from p.hostname, so any `user:secret@` is gone before the
+    value is compared or shown."""
     try:
-        host, port = (p.hostname or "").lower(), p.port
+        p = urlsplit(url)
+    except ValueError:                      # e.g. a malformed IPv6 literal
+        return ("", "", BAD_PORT)
+    scheme, host = p.scheme.lower(), (p.hostname or "").lower()
+    try:
+        port = p.port
     except ValueError:
-        return (p.scheme.lower(), p.netloc.lower())
-    if port == DEFAULT_PORT.get(p.scheme.lower()):
-        port = None
-    return (p.scheme.lower(), host if port is None else f"{host}:{port}")
+        return (scheme, host, BAD_PORT)
+    return (scheme, host, None if port == DEFAULT_PORT.get(scheme) else port)
 
 def where(url):
     """An arrival's origin as text. Never its path or query -- those can carry
-    anything, a condition name included, and only the origin was tested."""
-    scheme, host = origin(url)
-    return f"{scheme}://{host}" if host else f"{scheme or 'no scheme'}://?"
+    anything, a condition name included, and only the origin was tested. Built
+    from origin()'s own values, so userinfo cannot reappear in a message and an
+    unparseable port is shown as `:?` rather than quoted."""
+    scheme, host, port = origin(url)
+    if not host:
+        return f"{scheme or 'no scheme'}://?"
+    shown = f"[{host}]" if ":" in host else host
+    if port is BAD_PORT:
+        return f"{scheme}://{shown}:?"
+    return f"{scheme}://{shown}" if port is None else f"{scheme}://{shown}:{port}"
+
+def cut_inside_quotes(text):
+    """True when the text ends inside a quoted field that was never closed.
+
+    csv.reader ends the record at end of input instead of complaining, so a file
+    cut mid-name parses as clean records and a drug past the cut reads as not
+    approved. This is the reader's own quoting rule, not a quote count: `5" nail`
+    is a literal field, `""` inside a quoted field is one escaped quote."""
+    start, quoted, closing = True, False, False
+    for ch in text:
+        if quoted:
+            if closing:
+                closing = False
+                if ch == '"':
+                    pass                            # "" -- still inside
+                elif ch == "," or ch in "\r\n":
+                    start, quoted = True, False
+                else:
+                    start, quoted = False, False    # junk after the closing quote
+            elif ch == '"':
+                closing = True
+        elif ch == "," or ch in "\r\n":
+            start = True
+        elif start:
+            quoted, start = ch == '"', False
+    return quoted and not closing
 
 def media_type(ctype):
     """`text/csv; charset=utf-8` -> `text/csv`. Compared whole, case-folded, so
@@ -1790,6 +1984,9 @@ def check(url, status, final, ctype, declared, nbytes, accept, min_bytes=0):
         raise DCError(f"{url} ended at {where(final)}")
     if status != 200:
         raise DCError(f"HTTP {status} from {url}: only 200 is a whole answer")
+    # The response's type is normalised, the caller's tuple is not: both callers
+    # here pass bare lower-case types, so a later `("Text/CSV",)` would refuse
+    # the type it asked for.
     if media_type(ctype) not in accept:
         raise DCError(f"{url} returned {media_type(ctype)!r}, none of {accept}")
     if declared is not None and nbytes != int(declared):
@@ -1803,6 +2000,20 @@ def withhold(row):
         if f in out:
             out[f"has_{f}"] = out.pop(f) is not None
     return out
+
+def read_error_body(e, url):
+    """The body of an HTTPError, or a raised failure -- never a partial read.
+    The same clauses as dc.py's _read_error_body: an error body can fail in
+    flight exactly as a 200 body can, and catching only IncompleteRead here let
+    an OSError out of this door raw while the shipped copy raised DCError."""
+    try:
+        return e.read()
+    except http.client.IncompleteRead as cut:
+        raise DCTruncated(f"the HTTP {e.code} body from {url} cut off after "
+                          f"{len(cut.partial)} bytes, {cut.expected} expected") from None
+    except (http.client.HTTPException, OSError) as cut:
+        raise DCError(f"the HTTP {e.code} body from {url} could not be read: "
+                      f"{type(cut).__name__}") from None
 
 def get(path, missing_key=None):
     """Rows, or None for the documented named 404. Never [] for a 404."""
@@ -1828,11 +2039,7 @@ def get(path, missing_key=None):
         if origin(arrived) != origin(url):      # settled BEFORE the body is read:
             raise DCError(f"{url} ended at {where(arrived)} "   # reading first lets a
                           f"with HTTP {e.code}") from None      # cut-off body escape
-        try:
-            body = e.read()
-        except http.client.IncompleteRead as cut:
-            raise DCTruncated(f"the HTTP {e.code} body from {url} cut off after "
-                              f"{len(cut.partial)} bytes, {cut.expected} expected") from None
+        body = read_error_body(e, url)
         if e.code == 404 and missing_key is not None:
             try: doc = json.loads(body)
             except Exception: doc = None
@@ -1881,6 +2088,12 @@ for label, args, kind in [
                               10, CSV_CT), DCError),
     ("a short body",         (U, 200, U, "application/json", "99", 10, JSON_OK), DCTruncated),
     ("a body under a floor", (U, 200, U, "application/json", "10", 10, JSON_OK, 25000), DCTruncated),
+    # The port folded into the host: one string makes these two places the same.
+    ("a port moved into an IPv6 host",
+                             ("https://[2001:db8::1]:8443/x", 200, "https://[2001:db8::1:8443]/x",
+                              "application/json", None, 10, JSON_OK), DCError),
+    ("an unparseable port",  (U, 200, "https://api.drugcentral.org:bad/x",
+                              "application/json", None, 10, JSON_OK), DCError),
 ]:
     try:
         check(*args)
@@ -1895,10 +2108,38 @@ check(U, 200, U, "application/json; charset=utf-8", None, 10, JSON_OK)
 for served in ("application/octet-stream", "Application/Octet-Stream", "text/csv"):
     check(CSVU, 200, "https://drugcentral.org/static/approved/FDA_Approved.csv",
           served, "42482", 42482, CSV_CT, 25000)
+check("https://[2001:db8::1]/x", 200, "https://[2001:db8::1]:443/x",      # same IPv6 place,
+      "application/json", None, 10, JSON_OK)                              # spelt with :443
+
+# What a refusal is allowed to say about where the response came from. A redirect
+# can carry userinfo and a malformed port, and the message must carry neither it
+# nor the path and query beside it.
+LEAKY = "sftp://user:SECRET@other.invalid:bad/private?condition=hidden"
+assert where(LEAKY) == "sftp://other.invalid:?", where(LEAKY)
+try:
+    check(U, 200, LEAKY, "application/json", None, 10, JSON_OK)
+    raise AssertionError("check() accepted an sftp arrival")
+except DCError as e:
+    for leak in ("SECRET", "user", "private", "hidden", "bad"):
+        assert leak not in str(e), f"{leak!r} reached the message: {e}"
+    assert "other.invalid" in str(e), str(e)
+
+# The CSV parser's own two directions. csv.reader ends the record at end of input
+# rather than complaining, so the cut fixtures parse as clean two-column records.
+for cut in ['1,good\n2,"name\ncontinues\n', '1,good\n2,"name', '1,"a ""b']:
+    assert cut_inside_quotes(cut), f"a file cut inside a quoted field passed: {cut!r}"
+    assert all(len(r) == 2 for r in csv.reader(io.StringIO(cut)) if r)   # why it is needed
+for ok in ['"123",Sample\n', '1,"na\r\nme"\r\n2,b\r\n', '1,a\n2,b', '1,5" nail\n',
+           '1,"a ""b"" c"\n', '1,a\n\n2,b\n\n']:
+    assert not cut_inside_quotes(ok), f"valid RFC 4180 refused: {ok!r}"
+    assert all(len(r) == 2 for r in csv.reader(io.StringIO(ok)) if r), ok
+
 assert withhold({"snomed_conceptid": 1, "concept_name": "x", "snomed_full_name": None}) == \
     {"snomed_conceptid": 1, "has_concept_name": True, "has_snomed_full_name": False}
 assert "has_snomed_full_name" not in withhold({"snomed_conceptid": 1})   # absent != null
-print("guard check: the five response guards fire on bad input and pass the good cases")
+print("guard check: the five response guards fire on bad input and pass the good cases; "
+      "a credential-bearing arrival is reported by origin alone; a CSV cut inside a "
+      "quoted field is refused and six valid RFC 4180 shapes are not")
 
 def conditions(sid):
     """Condition codes, never names. Uncoded rows are kept and counted.
@@ -1970,9 +2211,13 @@ def approval_csv(name, floor):
         ctype, declared = r.headers.get("Content-Type", ""), r.headers.get("Content-Length")
         blob = r.read()
     check(url, status, final, ctype, declared, len(blob), CSV_CT, floor)
+    text = blob.decode("utf-8-sig")
+    # csv.reader cannot see a file cut inside a quoted name: it ends the record
+    # at end of input, and the cut row's drug then reads as not approved.
+    assert not cut_inside_quotes(text), f"{url} ends inside a quoted field -- cut mid-record"
     # A blank line is not a record (RFC 4180), so a trailing line break is not a
     # malformed row; an all-blank file still leaves nothing to check.
-    rows = [r for r in csv.reader(io.StringIO(blob.decode("utf-8-sig"))) if r]
+    rows = [r for r in csv.reader(io.StringIO(text)) if r]
     assert rows and all(len(r) == 2 for r in rows), f"{url}: not two columns"
     assert all(r[0].isascii() and r[0].isdigit() for r in rows), \
         f"{url}: a first column is not a struct id -- a header, or not a CSV"
@@ -2015,7 +2260,10 @@ for q in ["penicillin", "sodium chloride", "efinaconazole", "flucytosine"]:
                 # and the count of them is a measurement, not a licence to refuse
                 # one. The ceiling is 20 -- nothing binds at 1e-20 M -- not 14,
                 # which refused a pKd of 15 that a tight binder can really have.
-                assert 0.0 <= a["act_value"] <= 20.0, \
+                # 20 itself is excluded, on both readings: as a p-value it is the
+                # 1e-20 M the ceiling exists to refuse, and as a raw nanomolar
+                # number it is the weakest one this bound can still catch.
+                assert 0.0 <= a["act_value"] < 20.0, \
                     f"{q}: act_value {a['act_value']} cannot be a negative log"
     c = conditions(sid)
     atc = sorted({r["atc_code"] for r in
@@ -2088,17 +2336,20 @@ Invariants — a failure here means this page is wrong, not that upstream moved:
 - `resolve("penicillin")` returns exactly one struct id even though `/structures/name/penicillin`
   returns several rows and none of them is named `penicillin`.
 - `act_unit` is null on every row returned, and every non-null `act_value` satisfies
-  `0 <= v <= 20`. The ceiling is what cannot be a negative log of a molar concentration at all:
+  `0 <= v < 20`. The ceiling is what cannot be a negative log of a molar concentration at all:
   nothing binds at 1e-20 M. It is deliberately not tight against today's observed 0.44–13.0 —
   **a pKd of 15 is a real affinity**, a femtomolar binder, and a ceiling of 14 refused it, which
-  is a guard refusing valid data. Be clear about what this bound cannot do: it does **not**
-  reliably catch a raw nanomolar number, because a concentration under 20 nM is numerically
-  indistinguishable from a p-scale value. What it catches is a value too large to be a negative
-  log — a raw Ki in nM for anything weaker than 20 nM, which is most of the table if the field
-  ever changes meaning. **Zero is inside the bound.** A present `0.0` is a valid negative
-  log — 1 M, a weak binder — and the measurement that none of the 20,752 values is zero today is
-  a count, not grounds for refusing one tomorrow. The absent case is `None` and is tested by
-  `is not None`, which is a different question and a different branch.
+  is a guard refusing valid data. **20 is outside the bound, not on it.** The two readings of a
+  bare `20.0` are a p-value of 1e-20 M, which the ceiling exists to refuse, and a raw 20 nM; an
+  inclusive `<= 20.0` admitted both, so the bound stops below 20 and the page says so once.
+  Be clear about what it cannot do: it does **not** reliably catch a raw nanomolar number,
+  because a concentration **below** 20 nM is numerically indistinguishable from a p-scale value.
+  What it catches is a value too large to be a negative log — a raw Ki in nM of **20 nM or
+  weaker**, which is most of the table if the field ever changes meaning. **Zero is inside the
+  bound.** A present `0.0` is a valid negative log — 1 M, a weak binder — and the measurement
+  that none of the 20,752 values is zero today is a count, not grounds for refusing one
+  tomorrow. The absent case is `None` and is tested by `is not None`, which is a different
+  question and a different branch.
 - A 404 is only read as "empty" when its body is **exactly** `{"detail": "<the key looked up>
   not found"}`, served as `application/json`, **and the response arrived from
   `api.drugcentral.org`**. Mutating the detail test to accept any 404 makes a typo'd endpoint —
@@ -2138,11 +2389,22 @@ Invariants — a failure here means this page is wrong, not that upstream moved:
   `has_*` boolean.
 - `check()` — this block's copy of `dc_check` — refuses a cross-host arrival, an `http`
   downgrade, a 206, HTML at 200, `text/html` that merely names `text/csv` in a parameter, a body
-  short of its declared length and a body under a floor; and it accepts a same-host redirect, the
-  same host spelt with capitals and an explicit `:443`, a `charset` parameter, an exact length,
-  and `text/csv`, `application/octet-stream` and `Application/Octet-Stream` at a floor they clear.
-  All fourteen cases run before the first request. `withhold` is checked there too, including that
-  an **absent** optional column leaves no flag, which is not the same as a null one.
+  short of its declared length, a body under a floor, an arrival whose port has moved inside an
+  IPv6 host — `https://[2001:db8::1]:8443/` to `https://[2001:db8::1:8443]/`, two places that one
+  joined `host:port` string made the same — and an arrival whose port will not parse at all. It
+  accepts a same-host redirect, the same host spelt with capitals and an explicit `:443`, the same
+  IPv6 host with and without its default port, a `charset` parameter, an exact length, and
+  `text/csv`, `application/octet-stream` and `Application/Octet-Stream` at a floor they clear.
+  Seventeen cases run before the first request, and one of them asserts the **text** of a refusal:
+  a relocation to `sftp://user:SECRET@other.invalid:bad/private?condition=hidden` must be reported
+  as `sftp://other.invalid:?`, carrying neither the credential, the path nor the query.
+  `withhold` is checked there too, including that an **absent** optional column leaves no flag,
+  which is not the same as a null one.
+- **`cut_inside_quotes` is fired both ways, before any request.** Three files cut inside a quoted
+  field are refused — and the same three are asserted to parse as clean two-column records, which
+  is why the check exists — while six valid RFC 4180 shapes pass: a quoted id, an embedded CRLF
+  inside a quoted name, a last record with no trailing line break, a literal `"` inside an
+  unquoted field, a doubled `""` inside a quoted one, and blank lines between records.
 - **An uncoded row is counted, not dropped.** Flucytosine must report 5 indication rows of which 5
   are uncoded; if a later build codes them, the assertion fires and this page's claim needs
   restating — that is the point of asserting it. There is no `coded + uncoded == len(rows)`
@@ -2159,7 +2421,7 @@ Observed on 2026-12-21, against dbversion 56 built 2026-09-02 — a mismatch is 
 not a bug:
 
 ```
-guard check: the five response guards fire on bad input and pass the good cases
+guard check: the five response guards fire on bad input and pass the good cases; a credential-bearing arrival is reported by origin alone; a CSV cut inside a quoted field is refused and six valid RFC 4180 shapes are not
 dbversion 56 built 2026-09-02
 FDA list: 2331 struct ids; EMA 456, PMDA 435, all three 168 and the four files agree
 query            sid   name                   sub FDA act moa  conditions (ind / of those uncoded)  state
