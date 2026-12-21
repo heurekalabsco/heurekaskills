@@ -6,15 +6,15 @@ license: CC-BY-4.0
 author: Heureka Labs
 version: 1.0.0
 tags: [public-data, drug-discovery, cheminformatics, licensing]
-covers: [drugcentral, approved drugs, drug approval, fda, ema, pmda, mechanism of action, moa, drug target, action type, inhibitor, agonist, antagonist, pharmacologic class, indication, contraindication, off-label, inn, international nonproprietary name, struct id, chembl id, pubchem cid, unii, cas registry number, identifier mapping, drug repurposing, target to drug, tclin, postgres dump]
+covers: [drugcentral, approved drugs, drug approval, fda, ema, pmda, mechanism of action, moa, drug target, action type, inhibitor, agonist, antagonist, indication, contraindication, off-label, snomed ct, snomed concept id, omop, umls cui, atc code, inn, struct id, chembl id, pubchem cid, unii, cas registry number, identifier mapping, drug repurposing, target to drug]
 papers: [PMID:43107689, PMID:36484092, PMID:33151287, PMID:27789690]
 access: [open]
-datasets: ["https://api.drugcentral.org/dbversion", "https://api.drugcentral.org/structures/name/efinaconazole", "https://api.drugcentral.org/act_table_full/struct_id/4874", "https://api.drugcentral.org/omop_relationship/struct_id/4874", "https://api.drugcentral.org/structures/name/penicillin", "https://drugcentral.org/static/FDA_Approved.csv", "https://unmtid-dbs.net/download/DrugCentral/2027/drug.target.interaction.tsv.gz"]
+datasets: ["https://api.drugcentral.org/dbversion", "https://api.drugcentral.org/structures/name/efinaconazole", "https://api.drugcentral.org/act_table_full/struct_id/4874", "https://api.drugcentral.org/omop_relationship/struct_id/4874", "https://api.drugcentral.org/omop_relationship/snomed_conceptid/10692761000119107", "https://api.drugcentral.org/struct2atc/struct_id/4874", "https://api.drugcentral.org/structures/name/penicillin", "https://drugcentral.org/static/FDA_Approved.csv", "https://unmtid-dbs.net/download/DrugCentral/2027/drug.target.interaction.tsv.gz"]
 allowed-tools: Read, Write, Edit, Bash
 verified:
-  date: 2026-12-19
-  against: DrugCentral DRS API 2.0.0 live at api.drugcentral.org, dbversion 56 built 2026-09-02, and the 2027 download tree on unmtid-dbs.net / Python 3.14.6 standard library only / curl 8.7.1 / macOS 27.2, no key or account
-  executed: 11
+  date: 2026-12-21
+  against: DrugCentral DRS API 2.0.0 live at api.drugcentral.org, dbversion 56 built 2026-09-02, and the 2027 download tree on unmtid-dbs.net / Python 3.14.6 standard library only / curl 8.7.1 / jq 1.7.1 / macOS 27.2, no key or account
+  executed: 13
   unverified: 1
   unverified_reason: The pg_restore block in Get the files was not run. The custom-format dump is 1378106682 bytes and needs a PostgreSQL 16 server plus the RDKit cartridge to load, and this host has neither. Its URL, byte length, Last-Modified date and PGDMP magic bytes were read with a range request, and the block's magic-byte guard was tested both ways. Re-run from a host with PostgreSQL 16 and about 20 GB free.
 ---
@@ -24,14 +24,21 @@ verified:
 DrugCentral, from the University of New Mexico's Division of Translational Informatics, is a
 compendium of drug **active ingredients**: one row per chemical entity, with a structure, the
 regulators that have approved it, the targets it acts on, which of those targets is the
-curated **mechanism of action**, what it is indicated and contraindicated for, and a sheaf of
+curated **mechanism of action**, coded indications and contraindications, and a sheaf of
 cross-references to other chemistry and terminology resources.
+
+**Condition lookups here return codes, not names.** On 90.8% of the condition rows the
+human-readable name is SNOMED CT text arriving through the OMOP vocabulary, and SNOMED CT is
+affiliate-licensed — free in Member countries, licensed elsewhere. The code is a reference;
+the name is SNOMED's text. So `conditions()` below returns the `snomed_conceptid` and the
+relationship type and omits the name, and *Resolving a code to a name* tells you where to
+resolve it yourself and what decides whether you may.
 
 The useful thing here is the mechanism-of-action call. A bioactivity table tells you a drug
 binds forty proteins; it does not tell you which one the drug works through. DrugCentral marks
 one or more rows per drug with `moa = 1`, attaches an **action type** — 24 named ones across the
 table, led by `INHIBITOR`, `AGONIST` and `ANTAGONIST` — and records where that judgement came
-from. On the build read on 2026-12-19 that is 3,030 marked rows over 2,037 distinct drugs,
+from. On the build read on 2026-12-21 that is 3,030 marked rows over 2,037 distinct drugs,
 inside a table of 22,364 drug–target rows over 2,897 drugs.
 
 That judgement is a **curated call, not a measurement**, and the distinction is load-bearing.
@@ -51,7 +58,7 @@ standard library or `curl`.
 
 ## Licence — CC BY-SA 4.0, and the sentence does not say so
 
-Read at source on 2026-12-19. The licence is at **<https://drugcentral.org/privacy>**, which is
+Read at source on 2026-12-21. The licence is at **<https://drugcentral.org/privacy>**, which is
 where the site footer's link labelled `License` points. The page's own heading is
 `DrugCentral License`; the URL says privacy, and that is the first thing to get past.
 
@@ -68,7 +75,7 @@ license* and again around the badge image below them:
 https://creativecommons.org/licenses/by-sa/4.0/legalcode
 ```
 
-That URL was followed on 2026-12-19 and returns the legal code titled *Attribution-ShareAlike
+That URL was followed on 2026-12-21 and returns the legal code titled *Attribution-ShareAlike
 4.0 International*. The badge at `drugcentral.org/static/images/privacy.png` is the CC **BY-SA**
 mark, which corroborates the elements but carries no version. So: **CC BY-SA 4.0**, identified
 by the link rather than by the prose. A reader who only reads the sentence cannot tell which
@@ -83,14 +90,23 @@ attaches to distribution. Whether a model trained on it is an adaptation is not 
 licence text and this page does not decide it.
 
 **This page is original text, CC-BY-4.0, by Heureka Labs.** It reproduces no DrugCentral prose,
-field documentation or worked examples. Every count in it was measured here on 2026-12-19 from
+field documentation or worked examples. Every count in it was measured here on 2026-12-21 from
 the live API and the published files; where a field's meaning is stated, it is stated from what
 was measured, and where it was not measurable it is left unexplained rather than guessed.
+
+It also reproduces **no SNOMED CT term and no MedDRA term**, and **no row of the `atc` table**, so
+no ATC level name. Checked rather than asserted on 2026-12-21: of the 4,274 distinct values in
+`omop_relationship.concept_name` and `snomed_full_name`, none appears anywhere in this file, and
+of the 184 `faers.meddra_name` values sampled, none does either. Every condition here is named by
+a code, and `concept_name` and `snomed_full_name` appear only as the names of columns being
+declined. Where a *drug* is named it comes from `structures.name`, DrugCentral's own INN-based
+naming, which is DrugCentral's to license — and a few drug names coincide with ATC level-4 labels
+(`Lithium`, `Sodium`) without being taken from there.
 
 ## Third-party rows inside DrugCentral, counted
 
 DrugCentral's own grant does not extend to content it carries from elsewhere, so the sources
-were counted rather than assumed. All counts are from the 2026-12-19 build.
+were counted rather than assumed. All counts are from the 2026-12-21 build.
 
 **The drug–target table** (`act_table_full`, 22,364 rows) attributes every row:
 
@@ -120,24 +136,50 @@ spelling** — `DRUGBANK`, uppercase, in `act_source`/`moa_source`, and `DRUGBAN
 The 4,447 `DRUGBANK_ID` rows in the `identifier` table are accession strings (`DB09040`), which
 is a pointer rather than content.
 
-**The indication table carries SNOMED CT and UMLS content.** Of 42,515 `omop_relationship` rows,
-38,602 (90.8%) carry a `snomed_conceptid` and 38,634 carry both `snomed_full_name` and a
-`umls_cui`. `concept_name` is populated on all 42,515 and matches `snomed_full_name` wherever
-both exist except on 615 rows. So on roughly nine rows in ten the condition **name** is SNOMED
-CT's own text, reached through the OMOP vocabulary. Both terminologies have licensors of their
-own, and a grant DrugCentral does not hold is not one it can pass on: its CC BY-SA 4.0 covers
-DrugCentral. Treat the **codes** (`concept_id`, `snomed_conceptid`, `umls_cui`) as identifiers
-and settle your own position with those licensors before republishing the names.
+**The condition table carries SNOMED CT and UMLS content, and that is why this page returns
+codes.** Counted field by field over all 42,515 `omop_relationship` rows on 2026-12-21:
 
-**Deliberately left out of this page**, each because the content is attributed to a third party
-and a grant covering downstream users would have to be established first:
+| field | rows non-null | |
+|---|---:|---|
+| `concept_id` (OMOP) | 42,515 | every row |
+| `concept_name` | 42,515 | every row |
+| `snomed_conceptid` | 38,602 | 90.8% |
+| `snomed_full_name` | 38,634 | 32 more than the code |
+| `umls_cui` | 38,636 | |
+| `snomed_full_name` **and** `umls_cui` | 38,630 | |
 
-- `atc` and `struct2atc` — ATC codes with their level names, 5,678 and 5,430 rows.
-- `drug_class` — 3,855 rows, 48 of which carry `source = LEXICOMP`.
-- `faers`, `faers_male`, `faers_female` — adverse-event signals keyed on MedDRA terms, which
-  these endpoints expose as `meddra_name` and `meddra_code`.
+`concept_name` differs from `snomed_full_name` on 615 of the rows that carry both. So on nine
+rows in ten the condition **name** is SNOMED CT's own text reached through the OMOP vocabulary,
+and both terminologies have licensors of their own. A grant DrugCentral does not hold is not one
+it can pass on: its CC BY-SA 4.0 covers DrugCentral. The **codes** are references to those
+terminologies rather than text out of them, so the codes are what this page returns and the
+names are what it leaves behind — structurally, in the function, not as advice in a paragraph.
+
+**32 rows carry a SNOMED name and no SNOMED code**, and **0 carry a code and no name**. That
+asymmetry is the one place where dropping the name loses something the code cannot replace, and
+it is 0.08% of the table.
+
+**The same rule, applied to the other vendor terminologies in the database.** Each line below
+separates the codes from the text, because that is the distinction that decides what a page may
+reproduce:
+
+- **ATC — codes in, level names out.** `struct2atc` carries three columns and nothing else
+  (`id`, `atc_code`, `struct_id`): 5,430 rows, 3,423 drugs, 4,954 distinct codes, every one in
+  the seven-character level-5 form. There is no WHO text in it, so the codes are in — see *ATC
+  codes* below. The `atc` table (5,678 rows) adds `l1_name` … `l4_name`, which is the WHO
+  Collaborating Centre's own ATC index text, and that stays out for the same reason the SNOMED
+  names do. `atc` also carries `chemical_substance`, the WHO substance name, which is text on
+  the same footing.
+- `drug_class` — 3,855 rows, `source` `DRUGDB` on 3,807 and `LEXICOMP` on 48. Out: the class
+  name *is* the row, and there is no code beside it to keep instead.
+- `faers`, `faers_male`, `faers_female` — adverse-event signals, which these endpoints expose
+  as both `meddra_name` and `meddra_code` alongside the signal columns (`llr`, `drug_ae`,
+  `no_drug_ae`). Out in full. MedDRA has its own licensor and its own terms, which this page
+  has not read, and the code-not-name split does not rescue it here: a likelihood ratio with
+  the term stripped off is a number with no subject.
 - `pk_az` — pharmacokinetic values the 2027 paper's title calls predicted; every row carries a
-  `similarity` and a `confidence` column, so they are model output rather than observation.
+  `similarity` and a `confidence` column, so they are model output rather than observation. Out
+  on quality grounds, not licensing.
 
 ## Which neighbour owns what
 
@@ -145,6 +187,8 @@ and a grant covering downstream users would have to be established first:
 |---|---|
 | is this drug approved, by which agency, and what is its curated mechanistic target | this skill |
 | a drug's own identifier set in one call — ChEMBL, PubChem CID, UNII, CAS, ChEBI, RxNorm | this skill |
+| which condition **codes** a drug is indicated or contraindicated against | this skill |
+| what a SNOMED CT code *means* — its term, synonyms, parents and children | SNOMED International or UMLS, not a skill; see *Resolving a code to a name* |
 | measured potencies with assay type, confidence and the paper they came from | `chembl` |
 | Ki/Kd/IC50 with the experimental conditions behind each measurement | `bindingdb` |
 | a CID, parent compound, computed properties, similarity or substructure search | `pubchem` |
@@ -166,7 +210,7 @@ curl -s https://api.drugcentral.org/health
 curl -s https://api.drugcentral.org/dbversion
 ```
 
-On 2026-12-19 these returned `{"status":"ok","database":"ok","dbversion":56}` and
+On 2026-12-21 these returned `{"status":"ok","database":"ok","dbversion":56}` and
 `{"version":56,"dtime":"2026-09-02T00:55:33.731000"}`. Record `version` and `dtime` with any
 result you keep; the API carries no other build stamp, and the download tree is versioned
 independently under a `2027/` directory whose files are dated September and October 2026.
@@ -174,13 +218,26 @@ independently under a `2027/` directory whose files are dated September and Octo
 ## How the API behaves
 
 `https://api.drugcentral.org`, FastAPI, OpenAPI 3.1 at `/openapi.json`, 152 paths on
-2026-12-19, every one a GET. Four behaviours decide whether code against it is correct.
+2026-12-21, every one a GET. Five behaviours decide whether code against it is correct.
 
 **The default `limit` is 10.** Every table endpoint takes `skip` and `limit`; `limit` defaults
 to 10 and is capped at 1,000,000, `skip` at 100,000,000. An unparameterised `GET /act_table_full`
-returns ten rows and says nothing about the other 22,354. This is the truncation that shape
-inspection cannot catch — the ten rows are complete, well-formed and wrong as an answer. Always
-pass `limit`, and prove the end of the table by asking for one row past the last one you got.
+returns ten rows and says nothing about the other 22,354 — re-checked on 2026-12-21, it returns
+exactly 10. This is the truncation that shape inspection cannot catch: the ten rows are
+complete, well-formed and wrong as an answer. Always pass `limit`, and prove the end of the
+table by asking for one row past the last one you got.
+
+**A big response gets cut off mid-transfer, and it is not rare.** `?limit=1000000` on
+`/omop_relationship` declares `Content-Length: 10480768` and answers 200. One read of it
+completed in 16 s on 2026-12-21; an earlier attempt died with
+`IncompleteRead(8708218 bytes read, 1772550 more expected)` — and 8,708,218 + 1,772,550 is
+exactly 10,480,768, so that was the same full body cut short in flight rather than a server-side
+limit. Paging does not immunise you: pulling `/structures` at `limit=10000` on 2026-12-21 raised
+`IncompleteRead(15164189 bytes read, 1104704 more expected)`, and the same pull at `limit=2000`
+went through. So the handling is two-part — **compare the delivered length against the declared
+`Content-Length`, and halve the page when a read is cut off.** `dc_all` below does both. A
+truncated read must never surface as a short table, because a short table is indistinguishable
+from the end of one.
 
 **404 means two different things and the body is identical.** A row lookup that matches nothing
 answers `404 {"detail":"<key> not found"}`. So does a lookup on an id that does not exist:
@@ -231,6 +288,9 @@ API = "https://api.drugcentral.org"
 class DrugCentralError(RuntimeError):
     """The instrument failed. Never raised to mean 'the answer is empty'."""
 
+class DrugCentralTruncated(DrugCentralError):
+    """The body was cut off. Retryable; never a short answer."""
+
 def dc_get(path, missing_key=None, **params):
     """GET one DrugCentral path.
 
@@ -245,10 +305,15 @@ def dc_get(path, missing_key=None, **params):
         url += "?" + urllib.parse.urlencode(params)
     req = urllib.request.Request(url, headers={"Accept": "application/json"})
     try:
-        with urllib.request.urlopen(req, timeout=60) as r:
+        with urllib.request.urlopen(req, timeout=120) as r:
             status, final = r.status, r.geturl()
             ctype = r.headers.get("Content-Type", "")
+            declared = r.headers.get("Content-Length")
             body = r.read()
+    except http.client.IncompleteRead as e:
+        raise DrugCentralTruncated(
+            f"{url} was cut off after {len(e.partial)} bytes with "
+            f"{e.expected} still expected") from None
     except urllib.error.HTTPError as e:
         raw = e.read()
         if e.code == 404 and missing_key is not None:
@@ -262,6 +327,9 @@ def dc_get(path, missing_key=None, **params):
     except (urllib.error.URLError, http.client.HTTPException, TimeoutError) as e:
         raise DrugCentralError(f"{url} failed mid-request: {type(e).__name__}: {e}") from None
 
+    if declared is not None and len(body) != int(declared):
+        raise DrugCentralTruncated(
+            f"{url} declared {declared} bytes and delivered {len(body)}")
     if not final.startswith(API + "/"):
         raise DrugCentralError(f"request for {url} ended at {final}")
     if status != 200:
@@ -276,20 +344,75 @@ def dc_get(path, missing_key=None, **params):
         raise DrugCentralError(f"{url} returned {type(rows).__name__}, not a list")
     return rows
 
-def dc_all(path, page=10000):
+def dc_text(url, accept_ctypes, min_bytes):
+    """Fetch a non-JSON artefact (a CSV, a TSV) through the same guards.
+
+    The approval CSVs are not JSON, so they cannot go through dc_get -- but
+    they need every one of its checks, because a failed CSV fetch read as an
+    empty list is a drug reported as unapproved.
+
+    accept_ctypes is a tuple, not one string, and that is deliberate.
+    drugcentral.org serves these CSVs as application/octet-stream, not
+    text/csv -- measured 2026-12-21 -- so a single expected value written from
+    the file extension would refuse every valid fetch. What the check is for is
+    refusing an HTML interstitial served at 200, so it lists what a CSV may
+    plausibly arrive as and refuses the rest.
+    """
+    req = urllib.request.Request(url, headers={"Accept": "text/csv, text/plain"})
+    try:
+        with urllib.request.urlopen(req, timeout=120) as r:
+            status, final = r.status, r.geturl()
+            ctype = r.headers.get("Content-Type", "")
+            declared = r.headers.get("Content-Length")
+            body = r.read()
+    except http.client.IncompleteRead as e:
+        raise DrugCentralTruncated(
+            f"{url} was cut off after {len(e.partial)} bytes with "
+            f"{e.expected} still expected") from None
+    except urllib.error.HTTPError as e:
+        raise DrugCentralError(f"HTTP {e.code} from {url}: {e.read()[:200]!r}") from None
+    except (urllib.error.URLError, http.client.HTTPException, TimeoutError) as e:
+        raise DrugCentralError(f"{url} failed mid-request: {type(e).__name__}: {e}") from None
+
+    if declared is not None and len(body) != int(declared):
+        raise DrugCentralTruncated(
+            f"{url} declared {declared} bytes and delivered {len(body)}")
+    if urllib.parse.urlsplit(final).netloc != urllib.parse.urlsplit(url).netloc:
+        raise DrugCentralError(f"request for {url} ended at {final}")
+    if status != 200:
+        raise DrugCentralError(f"HTTP {status} from {url}")
+    if not any(c in ctype for c in accept_ctypes):
+        raise DrugCentralError(
+            f"{url} returned {ctype!r}, none of {accept_ctypes}: {body[:200]!r}")
+    if len(body) < min_bytes:
+        raise DrugCentralTruncated(
+            f"{url} returned {len(body)} bytes, under the {min_bytes}-byte floor")
+    return body.decode("utf-8-sig")
+
+def dc_all(path, page=10000, floor=500):
     """Every row of a table endpoint, with the end of the table proved.
 
-    The default limit is 10, so an unparameterised call returns a truncated
-    page and says nothing about it. After paging, this asks for one more row
-    past the end: a short final page is only trustworthy if the table stops.
+    Two truncations, handled separately. The default limit is 10, so an
+    unparameterised call returns a short page and says nothing about it:
+    after paging, this asks for one more row past the end, because a short
+    final page is only trustworthy if the table really stops. And a large
+    page can be cut off in flight: that raises DrugCentralTruncated, and the
+    page size is halved and the same page retried, down to `floor`.
     """
-    out, skip = [], 0
+    out, skip, size = [], 0, page
     while True:
-        rows = dc_get(path, skip=skip, limit=page)
+        try:
+            rows = dc_get(path, skip=skip, limit=size)
+        except DrugCentralTruncated as e:
+            if size // 2 < floor:
+                raise DrugCentralError(
+                    f"{path} still truncates at limit={size}, floor {floor}: {e}") from None
+            size //= 2
+            continue
         out += rows
-        if len(rows) < page:
+        if len(rows) < size:
             break
-        skip += page
+        skip += len(rows)
     past = dc_get(path, skip=len(out), limit=1)
     if past:
         raise DrugCentralError(
@@ -297,12 +420,19 @@ def dc_all(path, page=10000):
     return out
 ```
 
-Four things that look like belt and braces and are not. The `missing_key` argument means a
+Six things that look like belt and braces and are not. The `missing_key` argument means a
 404 can only be read as *empty* for the key you actually looked up — a typo'd endpoint, whose
 detail is `Not Found`, raises. `final.startswith(API)` compares the URL **arrived at**, not the
 one sent, so a redirect off the host raises instead of returning somebody else's JSON. The
-`isinstance(rows, list)` check catches an error object that parses as JSON. And `dc_all`'s
-probe past the end is what makes a short page evidence rather than a hope.
+`isinstance(rows, list)` check catches an error object that parses as JSON. The
+`Content-Length` comparison catches a body that arrived short *without* raising, which the
+`IncompleteRead` branch cannot see. `DrugCentralTruncated` is a subclass of `DrugCentralError`,
+so a caller that only knows the base class still fails loudly rather than retrying blindly. And
+`dc_all`'s probe past the end is what makes a short page evidence rather than a hope.
+
+Note the ordering: `http.client.IncompleteRead` is caught **before** the general
+`http.client.HTTPException` clause, which is its own base class — swap the two and the retryable
+case disappears into the generic one and `dc_all` stops halving.
 
 ## Resolve a name to a struct id
 
@@ -358,7 +488,7 @@ def resolve(query):
     return []
 ```
 
-Run across a panel on 2026-12-19:
+Run across a panel on 2026-12-21:
 
 | query | result | why |
 |---|---|---|
@@ -373,7 +503,10 @@ Run across a panel on 2026-12-19:
 
 Three things that panel settled. **133 of 23,875 synonym rows carry `id: null` and a
 `parent_id` instead** — these name a parent molecule with no structure row, and feeding that
-null into `/structures/id/` returns a 422. **`preferred_name` takes three values**: `1` on 5,143
+null into `/structures/id/` returns a 422. `parent_id` is in the **parent-molecule** id space,
+not the struct id space, and the two overlap numerically: `lithium`'s `parent_id` is 107, while
+struct id 107 is alclofenac, the drug used as the mechanism example below. Never cross them.
+**`preferred_name` takes three values**: `1` on 5,143
 rows, `0` on 13, null on 18,719. `0` means explicitly *not* preferred — `sotatercept` is marked
 `0` because the structure is `sotatercept-csrk` — so a filter written `preferred_name is not
 None` selects 13 rows DrugCentral marked against. Use `== 1`.
@@ -442,7 +575,7 @@ print(len(mechanism(107, exclude=set())["moa"]),
       mechanism(107, exclude=set())["dropped"])                           # -> 1 0
 ```
 
-Run on 2026-12-19 it prints `0 1` then `1 0`. The default drops the row and says it dropped one;
+Run on 2026-12-21 it prints `0 1` then `1 0`. The default drops the row and says it dropped one;
 passing `exclude=set()` keeps it. Whichever you choose, the count is reported rather than
 silently applied — a filter that never says what it removed is indistinguishable from a filter
 that never fires.
@@ -474,21 +607,22 @@ on 20,479 rows, null on 1,864, and `~`, `>` or `-` on 21.
 Approval lives in four static CSVs and in the `approval` table of the dump. The CSVs have **no header row** and two columns, struct id and name:
 
 ```python
-import csv, io, urllib.request
-from dc import DrugCentralError
+import csv, io
+from dc import dc_text, DrugCentralError
 
-AGENCIES = {"FDA":  "https://drugcentral.org/static/FDA_Approved.csv",
-            "EMA":  "https://drugcentral.org/static/EMA_Approved.csv",
-            "PMDA": "https://drugcentral.org/static/PMDA_Approved.csv"}
+# struct_id -> set of agencies. The floors are ~60% of the byte sizes measured
+# on 2026-12-21 (42482 / 8099 / 7716), low enough to absorb a year of growth or
+# shrinkage and high enough to refuse an error page or a half-written file.
+CSV_CTYPES = ("text/csv", "text/plain", "application/octet-stream")
+AGENCIES = {"FDA":  ("https://drugcentral.org/static/FDA_Approved.csv", 25000),
+            "EMA":  ("https://drugcentral.org/static/EMA_Approved.csv", 4800),
+            "PMDA": ("https://drugcentral.org/static/PMDA_Approved.csv", 4600)}
 
 def approval_lists():
     """struct_id -> set of agencies that have approved it."""
     out = {}
-    for agency, url in AGENCIES.items():
-        with urllib.request.urlopen(url, timeout=120) as r:
-            if r.status != 200:
-                raise DrugCentralError(f"HTTP {r.status} for {url}")
-            text = r.read().decode("utf-8-sig")
+    for agency, (url, floor) in AGENCIES.items():
+        text = dc_text(url, CSV_CTYPES, floor)
         rows = list(csv.reader(io.StringIO(text)))
         if not rows or len(rows[0]) != 2 or not rows[0][0].isdigit():
             raise DrugCentralError(
@@ -498,10 +632,14 @@ def approval_lists():
     return out
 ```
 
-The `rows[0][0].isdigit()` check is the guard that matters: skip a header that is not there and
-you lose a drug, and nothing else in the pipeline would notice.
+The `rows[0][0].isdigit()` check is the guard that matters most: skip a header that is not there
+and you lose a drug, and nothing else in the pipeline would notice. Going through `dc_text`
+rather than a bare `urlopen` is the other half — **an approval list is the one place where a
+failed fetch read as an empty answer says a drug is not approved.** `dc_text` applies the same
+battery `dc_get` does, plus a byte floor, because a CSV has no shape to inspect: every truncation
+of it ends on a complete row.
 
-Counted on 2026-12-19: **FDA 2,331, EMA 456, PMDA 435**, union 2,497 distinct struct ids. All
+Counted on 2026-12-21: **FDA 2,331, EMA 456, PMDA 435**, union 2,497 distinct struct ids. All
 three agencies: 168 — which is exactly the row count of the fourth CSV,
 `FDA+EMA+PMDA_Approved.csv`, so the files are internally consistent. 63 drugs are on the EMA
 list and not the FDA one (agomelatine, idebenone, landiolol among them), 116 on the PMDA list
@@ -525,37 +663,203 @@ evidence, and a write-up should say which list it checked.
 at all. Whatever it encodes, it does not encode approval. This page does not say what it does
 encode, because that was not measurable from the API.
 
-## Indications, contraindications and off-label use
+## Indications, contraindications and off-label use — as codes
 
-One endpoint carries all of them, and the type field is the whole game:
+One endpoint carries all of them, the type field is the whole game, and **the answer is a code**.
+`concept_name` is read off the row and deliberately thrown away: see *The condition table
+carries SNOMED CT and UMLS content* above for why, and *Resolving a code to a name* below for
+what to do instead.
+
+```python
+from dc import dc_get, DrugCentralError
+
+def conditions(struct_id):
+    """Condition CODES for a drug. The condition's name is not returned.
+
+    Each row comes back as the relationship type plus three identifiers:
+      snomed_conceptid  SNOMED CT concept id, or None on 9.2% of rows
+      concept_id        OMOP concept id, present on every row
+      umls_cui          UMLS CUI, or None
+
+    A row whose snomed_conceptid is None is kept, returned and counted. It is
+    a condition DrugCentral records without a SNOMED code -- an answer, not a
+    gap -- so `uncoded` is reported next to `coded` rather than folded into it.
+    Why the code is missing is not something the API says, and this docstring
+    does not guess. Dropping those rows would report flucytosine, an
+    FDA-approved antifungal, as having no indications: all five of its
+    indication rows are uncoded.
+    """
+    rows = dc_get(f"/omop_relationship/struct_id/{struct_id}", missing_key="struct_id")
+    if rows is None:
+        return {"state": "no condition row recorded", "rows": 0,
+                "coded": 0, "uncoded": 0, "by_type": {}}
+
+    by_type, coded, uncoded = {}, 0, 0
+    for r in rows:
+        code = r["snomed_conceptid"]          # test `is None`, never falsiness
+        if code is None:
+            uncoded += 1
+        elif type(code) is int:
+            coded += 1
+        else:
+            raise DrugCentralError(
+                f"struct {struct_id}: snomed_conceptid arrived as "
+                f"{type(code).__name__} {code!r}, not an exact int -- the JSON "
+                f"was parsed by something that cannot hold an 18-digit id")
+        by_type.setdefault(r["relationship_name"], []).append({
+            "snomed_conceptid": code,
+            "concept_id": r["concept_id"],
+            "umls_cui": r["umls_cui"],
+        })
+    if coded + uncoded != len(rows):
+        raise DrugCentralError(
+            f"struct {struct_id}: {len(rows)} rows but {coded} coded + {uncoded} uncoded")
+    return {"state": "ok", "rows": len(rows), "coded": coded, "uncoded": uncoded,
+            "by_type": {k: v for k, v in sorted(by_type.items())}}
+```
+
+Over 42,515 rows on 2026-12-21: **`contraindication` 27,755, `indication` 12,231, `off-label
+use` 2,525**, plus `symptomatic treatment` 2, `reduce risk` 1 and `diagnosis` 1. Contraindications
+outnumber indications better than two to one, so code that reads the rows without filtering
+`relationship_name` reports a drug's contraindications as what it treats. The 12,231 indication
+rows cover 2,845 of the 2,917 drugs that appear in the table at all. The three singleton
+relationship types are real values, not noise, and a `relationship_name == "indication"` filter is
+the only safe default.
+
+**3,913 of the 42,515 rows (9.2%) carry no `snomed_conceptid`** — 2,521 indications, 854
+contraindications, 538 off-label, spread over 1,021 drugs. Within indications alone that is
+2,521 of 12,231, **one indication row in five**. Measured on 2026-12-21, **86 drugs have
+indication rows and not one of them is coded**; flucytosine (struct 1188, FDA-approved, five
+indication rows, none coded) is the example in the docstring. A filter that keeps only coded
+rows reports those 86 drugs as having no indications at all, and reports a number — zero —
+rather than an absence, which is the harder failure to notice. Every one of those rows still
+carries its OMOP `concept_id`, and 34 of them carry a `umls_cui`.
+
+Counted per drug on 2026-12-21:
+
+| drug | struct | indication | contraindication | off-label use |
+|---|---:|---|---|---|
+| warfarin | 2847 | 11, of which **5 uncoded** | 58, of which 5 uncoded | 2, of which 1 uncoded |
+| metformin | 1725 | 4, of which 1 uncoded | 58, of which 4 uncoded | 5, of which 1 uncoded |
+| benzylpenicillin | 2082 | 82, of which **19 uncoded** | 3, all coded | 9, of which 2 uncoded |
+| flucytosine | 1188 | 5, **all uncoded** | 11, all coded | 1, all coded |
+| efinaconazole | 4874 | 3, all coded | none | none |
+| sodium chloride | 4198 | 404 | 404 | 404 |
+
+Flucytosine is the sharp case and it is sharp *because* the rest of its row is healthy: 12 of its
+17 condition rows are coded and all 5 of the uncoded ones are the indications. Coverage is not
+uniform within a drug, so a per-drug "has SNOMED codes" flag says nothing about whether the
+indications do.
+
+Sodium chloride is the fourth state: `/omop_relationship/struct_id/4198` answers 404, so it has
+no condition row of any kind, which `conditions()` reports as
+`state="no condition row recorded"` rather than as three zeros.
+
+**A SNOMED code can be 18 digits, and two common tools change it.** The 38,602 codes run from
+151,004 to 987,840,791,000,119,102 and 2,670 are distinct; 15 rows carry one of 9 codes above
+2^53−1, which a JSON parser backed by a double cannot hold exactly. Measured on 2026-12-21
+against `/omop_relationship/snomed_conceptid/10692761000119107`:
+
+| reader | returns |
+|---|---|
+| Python `json` | `10692761000119107` |
+| `jq` 1.7.1, straight field access | `10692761000119107` |
+| `jq` 1.7.1, after any arithmetic (`+ 0`) | `10692761000119108` |
+| Node `JSON.parse` | `10692761000119108` |
+
+Five rows over five drugs carry a code that a double corrupts. Now that the code **is** the
+answer rather than a label beside a name, an off-by-one in it is a wrong condition rather than a
+rounding artefact, so `conditions()` refuses anything that did not arrive as an exact `int`.
+Carry these as strings anywhere outside Python.
+
+### Resolving a code to a name
+
+**This page does not resolve codes to names and ships no lookup table.** Not because the
+mapping is hard — DrugCentral hands it over in `concept_name` and `snomed_full_name` — but
+because that column is SNOMED CT's text, and shipping it would redistribute SNOMED CT no matter
+how few rows came along.
+
+Resolve it yourself, in one of these places:
+
+| route | what it is | what it needs |
+|---|---|---|
+| SNOMED CT Browser — <https://browser.ihtsdotools.org/> | SNOMED International's own browser; a `snomed_conceptid` is its concept id | a person in a web browser |
+| UMLS Metathesaurus Browser — <https://uts.nlm.nih.gov/uts/> | carries SNOMED CT among its source vocabularies; takes the `umls_cui` directly | a UMLS Terminology Services account; read NLM's own terms there |
+| OHDSI Athena — <https://athena.ohdsi.org/> | where an OMOP `concept_id` is looked up, which is the only identifier present on all 42,515 rows | an account; its SNOMED-bearing vocabularies carry SNOMED's own terms |
+
+**Whether you may do any of this depends on your country's SNOMED CT affiliate status.** SNOMED
+CT is free to use in Member countries and licensed elsewhere, and the Member list and the
+non-Member route are SNOMED International's to state, not this page's: read them at
+<https://www.snomed.org/get-snomed> and settle your own position before you resolve a code, and
+again before you republish a name you resolved. The same question reaches the UMLS and Athena
+routes, because what they are serving is still SNOMED CT.
+
+One measured practicality. Fetched from an automated client on 2026-12-21,
+`browser.ihtsdotools.org` answered **HTTP 200** and served an access-denied page — *"Your IP
+address has been blocked due to our Rate Limiting or Acceptable Usage Policy"* — redirecting to
+`static-web.snomedtools.org/html/denied.html?reason=browser`. Whether that was the user agent or
+the address, it is the browser refusing an automated client, so treat it as a page for a person
+to open rather than an endpoint to call. Note also the shape of the refusal: a 200 with the
+refusal in the body is the same error-as-absence trap the rest of this page is built against,
+arriving from the other direction.
+
+Two things DrugCentral itself will still do with a bare code, no terminology licence involved:
 
 ```python
 from dc import dc_get
 
-def conditions(struct_id):
-    rows = dc_get(f"/omop_relationship/struct_id/{struct_id}", missing_key="struct_id")
+def drugs_with_condition(snomed_conceptid):
+    """Which drugs carry this condition code, and under which relationship.
+
+    Projects the code fields only. The raw rows from this endpoint DO carry
+    concept_name and snomed_full_name; reading them and printing them is the
+    thing this page declines to do, so the projection is here rather than left
+    to the caller.
+    """
+    rows = dc_get(f"/omop_relationship/snomed_conceptid/{snomed_conceptid}",
+                  missing_key="snomed_conceptid")
     if rows is None:
-        return {"state": "no condition row recorded", "by_type": {}}
-    by_type = {}
-    for r in rows:
-        by_type.setdefault(r["relationship_name"], []).append({
-            "concept_id": r["concept_id"],          # OMOP concept id
-            "umls_cui": r["umls_cui"],              # may be null
-            "snomed_conceptid": r["snomed_conceptid"],
-            "name": r["concept_name"],              # SNOMED CT text on ~91% of rows
-        })
-    return {"state": "ok", "by_type": {k: v for k, v in sorted(by_type.items())}}
+        return None                     # DrugCentral holds no row under this code
+    return sorted((r["struct_id"], r["relationship_name"]) for r in rows)
+
+print(drugs_with_condition(10692761000119107))
+print(drugs_with_condition(999999999999))        # -> None, from a named-key 404
 ```
 
-Over 42,515 rows on 2026-12-19: **`contraindication` 27,755, `indication` 12,231, `off-label
-use` 2,525**, plus `symptomatic treatment` 2, `reduce risk` 1 and `diagnosis` 1. Contraindications
-outnumber indications better than two to one, so code that reads `concept_name` without
-filtering `relationship_name` reports a drug's contraindications as what it treats. Warfarin on
-this build has 11 indications and 58 contraindications; metformin has 4 and 58.
+On 2026-12-21 the first printed
+`[(976, 'indication'), (1336, 'off-label use'), (1475, 'off-label use'), (2620, 'indication')]`
+— 4 rows over 4 drugs, 2 indications and 2 off-label — and the second printed `None`, because
+`/omop_relationship/snomed_conceptid/999999999999` answers
+`404 {"detail":"snomed_conceptid not found"}`. That is the code used as a join key, which is what
+a reference is for, and `None` rather than `[]` keeps "DrugCentral does not hold this code" apart
+from "it holds it against no drug".
 
-12,231 indication rows cover 2,845 distinct drugs. The three singleton relationship types are
-real values, not noise, and a `relationship_name == "indication"` filter is the only safe
-default.
+## ATC codes
+
+`struct2atc` is codes and nothing else — three columns, `id`, `atc_code`, `struct_id` — so there
+is no WHO text to carry and the same rule that drops SNOMED names leaves these in.
+
+```python
+from dc import dc_get
+
+def atc_codes(struct_id):
+    """ATC level-5 codes for a drug. Codes only; no WHO level names."""
+    rows = dc_get(f"/struct2atc/struct_id/{struct_id}", missing_key="struct_id")
+    if rows is None:
+        return []                       # DrugCentral records no ATC code for this drug
+    return sorted({r["atc_code"] for r in rows})
+```
+
+Measured on 2026-12-21: 5,430 rows over 3,423 of the 5,116 structures, 4,954 distinct codes, all
+seven characters in the ATC level-5 form, spanning all 14 anatomical main groups. A drug can
+carry many — benzylpenicillin (2082) has `J01CE01` and `S01AA14`, and struct 183 carries 39.
+`/struct2atc/atc_code/{code}` runs the lookup the other way.
+
+The level names — `l1_name` through `l4_name`, and `chemical_substance` — are on the separate
+`atc` table and are the WHO Collaborating Centre's ATC index text, so they are not reproduced
+here. The index is published at <https://atcddd.fhi.no/atc_ddd_index/> (the older
+`whocc.no/atc_ddd_index/` redirects there, confirmed 2026-12-21); read its own terms before
+republishing anything you look up, exactly as with SNOMED.
 
 ## From a target to its approved drugs
 
@@ -586,14 +890,14 @@ no activity at all on that accession, `[]` means it records activity but no cura
 the right answer for an efflux transporter that is nobody's mechanism of action. `ZZZZZZ` is the
 first.
 
-Observed 2026-12-19 with the default exclusion: `P00533` (EGFR) 18, `P11229` (CHRM1) 29,
+Observed 2026-12-21 with the default exclusion: `P00533` (EGFR) 18, `P11229` (CHRM1) 29,
 `Q9UM73` (ALK) 7, `P35354` (PTGS2) 49. Without it, CHRM1 returns 30 and PTGS2 50 — the one extra
 row each is a `moa_source = DRUGBANK` row, so the filter is visible in the answer rather than
 buried in it.
 
 ## Get the files
 
-Four artefacts, measured on 2026-12-19. Resolve the paths from the download page each time: the
+Four artefacts, measured on 2026-12-21. Resolve the paths from the download page each time: the
 directories are **not** consistently versioned, and the page links one file from a 2021
 directory.
 
@@ -623,7 +927,7 @@ echo "sdf records: $(gunzip -c structures.molV3.sdf.gz | grep -c '^\$\$\$\$')"
 `curl -f` fails the command on a 4xx or 5xx instead of writing the error page into the file, and
 the row-count floor is what stops a truncated download passing as a short table. Note what `-f`
 does **not** cover: the download page's dump link points at `https://drugcentral.org/ActiveDownload`,
-which answers **200 with an 8,789-byte HTML interstitial page, not the dump**. A 200 passes `-f`,
+which answers **200 with an 8,792-byte HTML interstitial page, not the dump**. A 200 passes `-f`,
 so saving it to a `.pgdump` file succeeds and the failure surfaces later, inside `pg_restore`, on
 a file that is a web page. The real dump URL is on that page and is spelled out below; the
 magic-byte check is what catches the mistake if you follow the link instead.
@@ -646,7 +950,11 @@ magic-byte check is what catches the mistake if you follow the link instead.
   `DrugCentral/2021_09_01/`. It is dated 2021-11-12, has 4,099 data rows against 5,116
   structures live today, and is the clearest case of the unversioned-directory problem. Use
   `/structures/tsv?limit=100000` instead, which returned all 5,116 rows in 2,536,271 bytes with
-  29 columns and no molfile.
+  29 columns and no molfile. **Count its rows with a TSV parser, not `wc -l`:** the file has
+  5,120 physical lines, because two rows carry an embedded newline inside `mrdef`. A `wc -l`
+  floor on this file is measuring the wrong thing by 3. `drug.target.interaction.tsv` is clean
+  — 22,364 rows parsed and 22,364 by line count — which is why the floor above is safe there and
+  would not be here.
 
 **The full relational dump**, for the tables the API does not expose:
 
@@ -663,12 +971,13 @@ pg_restore -d drugcentral --no-owner --no-privileges "$DUMP"
 
 A plain-SQL alternative, `drugcentral.dump.09022026.sql.gz`, sits beside it at 1,413,944,156
 bytes. Restoring either needs PostgreSQL 16 and, for the structure columns, the RDKit cartridge.
-**Most questions do not need it.** Mechanism, structures, identifiers, synonyms, indications,
-products, ATC and targets are all on the API. What the dump adds is the `approval` table the
-four CSVs are cut from — DrugCentral publishes the join itself, and it keys on `approval.type`
-being `FDA`, `EMA` or `PMDA` — the parent-molecule table those 133 orphan synonyms point at,
-which has no endpoint, and the `faers` and `pk_az` tables this page leaves out on licensing
-grounds.
+**Most questions do not need it.** Mechanism, structures, identifiers, synonyms, coded
+conditions, products, ATC codes and targets are all on the API. What the dump adds is the
+`approval` table the four CSVs are cut from — DrugCentral publishes the join itself, and it keys
+on `approval.type` being `FDA`, `EMA` or `PMDA` — the parent-molecule table those 133 orphan
+synonyms point at, which has no endpoint, and the `faers`, `drug_class` and `pk_az` tables this
+page leaves out. The dump also carries the SNOMED and ATC **names** this page declines to
+return; getting them that way does not change whose text they are.
 
 ### Identifier joins
 
@@ -687,11 +996,18 @@ def xrefs(struct_id):
     return out
 ```
 
-87,135 identifier rows over 5,115 of the 5,116 structures, in 21 types. Coverage on 2026-12-19,
+87,135 identifier rows over 5,115 of the 5,116 structures, in 21 types. Coverage on 2026-12-21,
 for the ones this registry already speaks: `ChEMBL_ID` 6,854, `UNII` 5,235, `PUBCHEM_CID` 5,051,
 `CHEBI` 5,262, `INN_ID` 4,351, `RXNORM` 3,661, `IUPHAR_LIGAND_ID` 2,314, `PDB_CHEM_ID` 1,420.
 The counts exceed the drug count because a drug can carry several ids of a type — always read
 the result as a list.
+
+This table also carries `SNOMEDCT_US` (7,714 rows over 3,420 structures, all numeric) and
+`UMLSCUI` (5,372 rows) **for the drug substance itself**, not for a condition. They come through
+untouched, because they are codes: the question this page answers with a code rather than a name
+is about the *terminology's text*, and an identifier table holds no text. Do not confuse a
+drug's `SNOMEDCT_US` code with a condition's `snomed_conceptid` — different concepts, same
+terminology.
 
 **The primary CAS number is not in this table.** It is `structures.cas_reg_no`, present on 5,063
 of 5,116 structures; `SECONDARY_CAS_RN` (2,329 rows) holds only the secondary assignments. A
@@ -702,30 +1018,43 @@ matches on standard InChIKey across 25 resources.
 ## Try it
 
 **Data.** DrugCentral's live REST API and its FDA approval CSV. CC BY-SA 4.0, no account or key,
-both reachable on 2026-12-19. The example is routed through the two traps that cost the most:
-`penicillin`, whose `/structures/name` lookup returns five rows and no exact match, and
-`sodium chloride`, which is a real FDA-approved drug with no drug–target row at all.
+both reachable on 2026-12-21. The example is routed through the four traps that cost the most:
+`penicillin`, whose `/structures/name` lookup returns five rows and no exact match;
+`sodium chloride`, a real FDA-approved drug with no drug–target row at all; `flucytosine`, whose
+five indication rows carry no SNOMED code between them; and the 18-digit condition code
+`10692761000119107`, which a JSON reader backed by a double returns off by one.
 
 **Run.** In a fresh empty directory, with nothing else set up:
 
 ```bash
 COLD=$(mktemp -d) && cd "$COLD"
 cat > tryit.py <<'PY'
-import csv, io, json, urllib.request, urllib.error
+import csv, io, json, urllib.request, urllib.error, http.client
 from urllib.parse import quote
 
 API = "https://api.drugcentral.org"
 class DCError(RuntimeError): pass
+class DCTruncated(DCError): pass
 
 def get(path, missing_key=None):
     url = API + path
     try:
-        with urllib.request.urlopen(url, timeout=60) as r:
+        with urllib.request.urlopen(url, timeout=120) as r:
             if not r.geturl().startswith(API + "/"):
                 raise DCError(f"{url} ended at {r.geturl()}")
             if "application/json" not in r.headers.get("Content-Type", ""):
                 raise DCError(f"{url} is not JSON")
-            rows = json.loads(r.read())
+            declared = r.headers.get("Content-Length")
+            raw = r.read()
+            if declared is not None and len(raw) != int(declared):
+                raise DCTruncated(f"{url}: declared {declared}, got {len(raw)}")
+            try:
+                rows = json.loads(raw)
+            except json.JSONDecodeError as e:
+                raise DCError(f"{url} returned unparseable JSON: {e}") from None
+    except http.client.IncompleteRead as e:
+        raise DCTruncated(f"{url} cut off after {len(e.partial)} bytes, "
+                          f"{e.expected} expected") from None
     except urllib.error.HTTPError as e:
         body = e.read()
         if e.code == 404 and missing_key is not None:
@@ -737,6 +1066,26 @@ def get(path, missing_key=None):
     if not isinstance(rows, list):
         raise DCError(f"{url} returned {type(rows).__name__}")
     return rows
+
+def conditions(sid):
+    """Condition codes, never names. Uncoded rows are kept and counted."""
+    rows = get(f"/omop_relationship/struct_id/{sid}", "struct_id")
+    if rows is None:
+        return {"rows": 0, "coded": 0, "uncoded": 0, "ind": 0, "ind_uncoded": 0}
+    coded = uncoded = 0
+    for r in rows:
+        code = r["snomed_conceptid"]
+        if code is None:
+            uncoded += 1
+        elif type(code) is int:
+            coded += 1
+        else:
+            raise DCError(f"struct {sid}: snomed_conceptid is {type(code).__name__}")
+    assert coded + uncoded == len(rows), (sid, coded, uncoded, len(rows))
+    ind = [r for r in rows if r["relationship_name"] == "indication"]
+    return {"rows": len(rows), "coded": coded, "uncoded": uncoded,
+            "ind": len(ind),
+            "ind_uncoded": sum(1 for r in ind if r["snomed_conceptid"] is None)}
 
 def resolve(q):
     enc, low = quote(q, safe=""), q.casefold()
@@ -753,14 +1102,27 @@ with urllib.request.urlopen(API + "/dbversion", timeout=60) as r:
     ver = json.loads(r.read())          # this one endpoint returns an object, not a list
 print(f"dbversion {ver['version']} built {ver['dtime'][:10]}")
 
-with urllib.request.urlopen(
-        "https://drugcentral.org/static/FDA_Approved.csv", timeout=120) as r:
-    rows = list(csv.reader(io.StringIO(r.read().decode("utf-8-sig"))))
+FDA_CSV = "https://drugcentral.org/static/FDA_Approved.csv"
+with urllib.request.urlopen(FDA_CSV, timeout=120) as r:
+    assert r.status == 200, f"{FDA_CSV}: HTTP {r.status}"
+    assert r.geturl() == FDA_CSV, f"{FDA_CSV} ended at {r.geturl()}"
+    ctype = r.headers.get("Content-Type", "")
+    declared = r.headers.get("Content-Length")
+    blob = r.read()
+# served as application/octet-stream, measured 2026-12-21; the point of the
+# check is to refuse an HTML interstitial served at 200.
+assert "html" not in ctype.lower(), f"{FDA_CSV} returned {ctype!r}"
+assert declared is None or len(blob) == int(declared), \
+    f"{FDA_CSV}: declared {declared}, got {len(blob)}"
+assert len(blob) >= 25000, f"{FDA_CSV}: {len(blob)} bytes, under the floor"
+rows = list(csv.reader(io.StringIO(blob.decode("utf-8-sig"))))
 assert rows[0][0].isdigit(), f"FDA csv has a header after all: {rows[0]}"
 fda = {int(a) for a, _ in rows}
 print(f"FDA list: {len(fda)} struct ids")
 
-for q in ["penicillin", "sodium chloride", "efinaconazole"]:
+print(f"{'query':16s} {'sid':<5} {'name':<22s} sub FDA act moa  "
+      f"{'conditions (ind / of those uncoded)':36s} state")
+for q in ["penicillin", "sodium chloride", "efinaconazole", "flucytosine"]:
     hits, raw = resolve(q)
     assert len(hits) == 1, f"{q}: expected one exact hit, got {hits}"
     sid, name = hits[0]
@@ -778,14 +1140,35 @@ for q in ["penicillin", "sodium chloride", "efinaconazole"]:
             if a["act_value"] is not None:
                 assert 0.0 < a["act_value"] <= 14.0, \
                     f"{q}: act_value {a['act_value']} is outside the p-scale range"
-    omop = get(f"/omop_relationship/struct_id/{sid}", "struct_id") or []
-    ind = sum(1 for r in omop if r["relationship_name"] == "indication")
-    print(f"{q:16s} -> {sid:<5} {name:<22s} substring_hits={raw} "
-          f"FDA={'yes' if sid in fda else 'no':3s} acts={0 if acts is None else len(acts):<3} "
-          f"moa={len(moa)} ind={ind}  [{state}]")
+    c = conditions(sid)
+    atc = sorted({r["atc_code"] for r in
+                  (get(f"/struct2atc/struct_id/{sid}", "struct_id") or [])})
+    print(f"{q:16s} {sid:<5} {name:<22s} {raw:<3} "
+          f"{'yes' if sid in fda else 'no':<3} {0 if acts is None else len(acts):<3} "
+          f"{len(moa):<4} rows={c['rows']:<3} ind={c['ind']:<3} "
+          f"ind_uncoded={c['ind_uncoded']:<3} atc={','.join(atc) or '-':<16} [{state}]")
     for a in moa:
         print(f"     {a['action_type']:<10} {a['target_name'][:38]:<38} "
               f"{a['accession']}  [{a['organism'][:28]}]  via {a['moa_source']}")
+
+# A drug whose every indication row is uncoded is an answer, not an absence.
+fcy = conditions(1188)
+assert fcy["ind"] == 5 and fcy["ind_uncoded"] == 5, \
+    f"flucytosine: expected 5 indication rows all uncoded, got {fcy}"
+assert 1188 in fda, "flucytosine should be on the FDA list"
+print(f"uncoded check: flucytosine has {fcy['ind']} indication rows and "
+      f"{fcy['ind_uncoded']} carry no SNOMED code -- dropping them would print 0")
+
+# An 18-digit SNOMED code must survive the reader exactly.
+BIG = 10692761000119107
+big = get(f"/omop_relationship/snomed_conceptid/{BIG}", "snomed_conceptid")
+assert big is not None and big, f"code {BIG} returned {big!r}"
+for r in big:
+    assert r["snomed_conceptid"] == BIG and type(r["snomed_conceptid"]) is int, \
+        f"code came back as {r['snomed_conceptid']!r}, not the exact int {BIG}"
+assert get("/omop_relationship/snomed_conceptid/999999999999",
+           "snomed_conceptid") is None, "an unheld code should 404 with its key named"
+print(f"code check: {len(big)} rows carry {BIG} exactly; a double would say {BIG + 1}")
 
 missing = get("/act_table_full/struct_id/999999999", "struct_id")
 real_but_empty = get("/act_table_full/struct_id/22", "struct_id")
@@ -794,6 +1177,10 @@ assert get("/structures/id/22", "id") is not None, "struct 22 should exist"
 assert get("/structures/id/999999999", "id") is None, "struct 999999999 should not exist"
 print("absence check: /act_table_full 404 is identical for an empty drug and a missing one; "
       "/structures/id tells them apart")
+
+# The default limit is 10, and it is silent about it.
+assert len(get("/act_table_full")) == 10, "the default limit is no longer 10"
+print("limit check: an unparameterised /act_table_full still returns exactly 10 rows")
 PY
 python3 tryit.py
 ```
@@ -817,27 +1204,50 @@ Invariants — a failure here means this page is wrong, not that upstream moved:
   404. That asymmetry is the whole reason `mechanism()` resolves the id first.
 - The FDA CSV's first row parses as a struct id. If a header ever appears, the assertion fires
   rather than the count quietly dropping by one.
+- **No condition name appears in the output at all.** The only condition fields read are
+  `snomed_conceptid`, `concept_id`, `umls_cui` and `relationship_name`.
+- **An uncoded row is counted, not dropped.** `coded + uncoded` must equal the row count, and
+  flucytosine must report 5 indication rows of which 5 are uncoded. If a later build codes them,
+  the assertion fires and this page's claim needs restating — that is the point of asserting it.
+- **An 18-digit code arrives exact.** `10692761000119107` must come back as that `int`, not as
+  `10692761000119108`. A reader that holds JSON numbers as doubles fails here, which is the
+  intended outcome.
+- A body shorter than its declared `Content-Length`, or cut off mid-read, raises rather than
+  returning the rows that did arrive.
 
-Observed on 2026-12-19, against dbversion 56 built 2026-09-02 — a mismatch is drift to check,
+Observed on 2026-12-21, against dbversion 56 built 2026-09-02 — a mismatch is drift to check,
 not a bug:
 
 ```
 dbversion 56 built 2026-09-02
 FDA list: 2331 struct ids
-penicillin       -> 2082  benzylpenicillin       substring_hits=5 FDA=yes acts=4   moa=1 ind=82  [curated mechanism]
+query            sid   name                   sub FDA act moa  conditions (ind / of those uncoded)  state
+penicillin       2082  benzylpenicillin       5   yes 4   1    rows=94  ind=82  ind_uncoded=19  atc=J01CE01,S01AA14  [curated mechanism]
      INHIBITOR  Bacterial penicillin-binding protein   P02918|P02919|P08506|P0AD65|P0AD68|P0AEB2|P24228  [Escherichia coli (strain K12]  via CHEMBL
-sodium chloride  -> 4198  sodium chloride        substring_hits=1 FDA=yes acts=0   moa=0 ind=0  [no drug-target row recorded]
-efinaconazole    -> 4874  efinaconazole          substring_hits=1 FDA=yes acts=1   moa=1 ind=3  [curated mechanism]
+sodium chloride  4198  sodium chloride        1   yes 0   0    rows=0   ind=0   ind_uncoded=0   atc=A12CA01,B05CB01,B05XA03,S01XA03 [no drug-target row recorded]
+efinaconazole    4874  efinaconazole          1   yes 1   1    rows=3   ind=3   ind_uncoded=0   atc=D01AC19          [curated mechanism]
      INHIBITOR  Lanosterol 14-alpha demethylase        F2SHH3  [Trichophyton rubrum (strain ]  via CHEMBL
+flucytosine      1188  flucytosine            1   yes 4   1    rows=17  ind=5   ind_uncoded=5   atc=D01AE21,J02AX01  [curated mechanism]
+     INHIBITOR  Thymidylate synthase                   P0CS13  [Cryptococcus neoformans var.]  via CHEMBL
+uncoded check: flucytosine has 5 indication rows and 5 carry no SNOMED code -- dropping them would print 0
+code check: 4 rows carry 10692761000119107 exactly; a double would say 10692761000119108
 absence check: /act_table_full 404 is identical for an empty drug and a missing one; /structures/id tells them apart
+limit check: an unparameterised /act_table_full still returns exactly 10 rows
 ```
 
-Three lines, three things worth looking at. Benzylpenicillin's mechanism row carries **seven
+Four lines, five things worth looking at. Benzylpenicillin's mechanism row carries **seven
 pipe-delimited accessions** in one string — the multi-accession case from *Reading a row*, and a
 join against UniProt on that raw value matches nothing. Sodium chloride is FDA-approved with
-zero drug–target rows, reported as a fact rather than a failure. And neither mechanism target is
-human — `Escherichia coli` for benzylpenicillin, *Trichophyton rubrum* for efinaconazole — which
-is the species point from *Limits* arriving in the first example a reader runs.
+zero drug–target rows and zero condition rows, both reported as facts rather than failures, and
+it still has four ATC codes. Neither of the first two mechanism targets is human — `Escherichia
+coli` for benzylpenicillin, *Trichophyton rubrum* for efinaconazole, *Cryptococcus neoformans*
+for flucytosine — which is the species point from *Limits* arriving in the first example a reader
+runs. **`ind_uncoded=19` on benzylpenicillin and `ind_uncoded=5` on flucytosine are the whole
+argument for this page's shape**: 19 of 82 and 5 of 5 conditions that a code-only answer still
+reports, and that a name-only answer would have reported with SNOMED's words.
+
+What the output does **not** contain is any condition name. The codes are the answer; *Resolving
+a code to a name* says where to take them.
 
 ## Limits worth stating in a write-up
 
@@ -852,10 +1262,17 @@ is the species point from *Limits* arriving in the first example a reader runs.
   803 come from a drug label and 380 from the literature. Cite the `moa_source_url` rather than
   DrugCentral alone, and do not present an action type as a measurement.
 - **Approval is per agency and the non-FDA lists are partial.** See the approval section.
+- **Conditions come back as codes, and 9.2% of the rows have no SNOMED code.** 3,913 of 42,515,
+  including 2,521 of 12,231 indication rows over 1,021 drugs, and 86 drugs whose indication rows
+  are uncoded without exception. Those rows are real conditions; say "uncoded" rather than
+  dropping them, and never report their count as zero indications.
+- **Resolving a code to a name is the reader's to do, and may not be theirs to do.** SNOMED CT
+  affiliate status decides it, country by country. A write-up that quotes condition names should
+  say where it got them and under what licence.
 - **Targets are not all human.** 16,926 of 22,364 rows are *Homo sapiens*; the rest span 276
   other organisms, led by rat (2,159), mouse (643) and cow (315). An unfiltered target list
   mixes species.
-- **The build moves.** `dbversion` was 56 on 2026-12-19, built 2026-09-02; the download tree's
+- **The build moves.** `dbversion` was 56 on 2026-12-21, built 2026-09-02; the download tree's
   `2027/` files are dated 2026-09-27 and 2026-10-22. Record the version with the result.
 
 ## Sources
@@ -867,6 +1284,11 @@ is the species point from *Limits* arriving in the first example a reader runs.
   <https://api.drugcentral.org/openapi.json>
 - Downloads — <https://drugcentral.org/download>,
   <https://unmtid-dbs.net/download/DrugCentral/2027/>
+- SNOMED CT, for resolving a `snomed_conceptid` and for the affiliate question —
+  <https://www.snomed.org/get-snomed>, <https://browser.ihtsdotools.org/>
+- UMLS Metathesaurus Browser, for a `umls_cui` — <https://uts.nlm.nih.gov/uts/>
+- OHDSI Athena, for an OMOP `concept_id` — <https://athena.ohdsi.org/>
+- ATC/DDD Index, for an `atc_code`'s level names — <https://atcddd.fhi.no/atc_ddd_index/>
 - DrugCentral 2027 — PMID:43107689
 - DrugCentral 2023 — PMID:36484092
 - DrugCentral 2021 — PMID:33151287
