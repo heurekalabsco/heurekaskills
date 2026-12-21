@@ -101,16 +101,15 @@ The operative clause is *in a manner requiring permission*. So **filtering rows 
 and re-laying-out the ones you keep, is not by itself an adaptation** — it is the part-sharing
 §2(a)(1) already grants, and of format and technical changes §2(a)(4) says in terms that "simply
 making modifications authorized by this Section 2(a)(4) never produces Adapted Material". An
-earlier version of this page said any filtered, joined or
-reshaped table is an adaptation. That is too broad for the copyright limb, and the correction
-matters in the ordinary direction: it means publishing a selection of DrugCentral rows under your
-own terms is an attribution question, not a licence-inheritance one.
+earlier version of this page said any filtered, joined or reshaped table is an adaptation. That is
+too broad for the copyright limb, and the correction loosens rather than tightens: publishing a
+selection of DrugCentral rows is an attribution question, not a licence-inheritance one.
 
-**The database limb is where share-alike does bite, and it is separate.** §4 applies "Where the
-Licensed Rights include Sui Generis Database Rights" — a right that exists in the EU and the UK
-and not in the US, so whether this paragraph applies to you is a question about where you are.
-Where it does, §4(a) confirms the right "to extract, reuse, reproduce, and Share all or a
-substantial portion of the contents", and §4(b) is the catch:
+**Where share-alike does apply to a database is a separate clause.** §4 applies "Where the
+Licensed Rights include Sui Generis Database Rights" — a right EU and UK law create and US law
+does not, so whether this paragraph reaches you depends on where you are. Where it does, §4(a)
+confirms the right "to extract, reuse, reproduce, and Share all or a substantial portion of the
+contents", and §4(b) is the clause that imposes share-alike:
 
 > if You include all or a substantial portion of the database contents in a database in which
 > You have Sui Generis Database Rights, then the database in which You have Sui Generis Database
@@ -120,8 +119,8 @@ substantial portion of the contents", and §4(b) is the catch:
 So loading a substantial portion of DrugCentral into your own database makes **your database**
 (not the rows) Adapted Material, and §3(b) then requires an Adapter's Licence with the same
 elements, this version or later, or a BY-SA Compatible License. That is the clause most likely to
-reach a working pipeline, and it turns on *substantial portion* and on *your own database right*,
-neither of which this page can settle for you.
+reach a working pipeline, and it turns on *substantial portion* and on whether you hold a database
+right at all, neither of which this page can settle for you.
 
 A private analysis you never hand to anyone does not trigger share-alike at all, because every
 condition above hangs on Sharing. Whether a model trained on the data is Adapted Material is not
@@ -135,13 +134,23 @@ the live API and the published files; where a field's meaning is stated, it is s
 was measured, and where it was not measurable it is left unexplained rather than guessed.
 
 It also reproduces **no SNOMED CT term and no MedDRA term**, and **no row of the `atc` table**, so
-no ATC level name. Checked rather than asserted on 2026-12-21: of the 4,274 distinct values in
-`omop_relationship.concept_name` and `snomed_full_name`, none appears anywhere in this file, and
-of the 184 `faers.meddra_name` values sampled, none does either. Every condition here is named by
-a code, and `concept_name` and `snomed_full_name` appear only as the names of columns being
-declined. Where a *drug* is named it comes from `structures.name`, DrugCentral's own INN-based
-naming, which is DrugCentral's to license — and a few drug names coincide with ATC level-4 labels
-(`Lithium`, `Sodium`) without being taken from there.
+no ATC level name. Checked against the published file rather than asserted, on 2026-12-21:
+
+- `omop_relationship.concept_name` holds 4,082 distinct values and `snomed_full_name` 2,701, with
+  2,508 in common — **4,275 distinct condition names between them**, every one at least four
+  characters. **None appears anywhere in this file** as a whole-token, case-insensitive match.
+  (An earlier version of this line said 4,274. The count was re-measured twice today and is
+  4,275; the claim it carries is unchanged, and it is the claim rather than the count that the
+  check tests.)
+- `faers.meddra_name`: the first 100,000 rows of the table carry **1,995 distinct terms**, again
+  all four characters or longer, and **none appears in this file** either. That is a defined
+  slice of the table rather than all of it, and the bound is stated rather than rounded up to
+  "no MedDRA term exists in the page".
+
+Every condition here is named by a code, and `concept_name` and `snomed_full_name` appear only as
+the names of columns being declined. Where a *drug* is named it comes from `structures.name`,
+DrugCentral's own INN-based naming, which is DrugCentral's to license — and a few drug names
+coincide with ATC level-4 labels (`Lithium`, `Sodium`) without being taken from there.
 
 **Two places in this skill do touch name-bearing rows, and both are a choice rather than an
 oversight.** The distinction being drawn throughout is between *fetching* a row and *returning or
@@ -158,7 +167,7 @@ printing* a name out of it, so the two have to be named rather than left for a r
   and the API ignores the range, so the whole row set arrives, 824 bytes for the first URL and
   1,342 for the second. The probe reads the status and discards the body; nothing in the registry
   prints, stores or indexes it. So: a name-bearing row is fetched, and no name is returned,
-  printed or republished. That is the line this page draws everywhere else, drawn here too.
+  printed or republished — which is the same distinction the rest of this page runs on.
 - **The `pg_restore` block in *Get the files* puts the names on your disk.** The dump contains
   `omop_relationship` and `atc` whole, so restoring it gives you `concept_name`,
   `snomed_full_name` and the ATC level names. That block is marked optional and nothing else on
