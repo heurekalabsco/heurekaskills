@@ -576,6 +576,19 @@ repo's default for original content — claiming a licence we do not hold create
 the problem the gate exists to prevent. Every adapted skill also needs an entry in
 `NOTICE`.
 
+**And a `LICENSE.txt` inside the skill.** `NOTICE` credits the repository; nobody
+installs a repository. A skill is copied, and fetched, one directory at a time, and
+`NOTICE` does not travel with it — so MIT's and BSD's "include this permission notice"
+condition is not met by `NOTICE` alone (#545). Every skill whose frontmatter names an
+`attribution` carries `skills/<slug>/LICENSE.txt` holding the upstream licence **text**
+and its **copyright line**, copied from the upstream project's own `LICENSE`/`COPYING`
+file — not a template, because MIT and BSD name the holder inside the text, and not a
+URL, because a pointer is what `NOTICE` already is. `scripts/validate.js` requires the
+file and requires the licence it carries to be the one `license` claims, so a notice
+cannot quietly name different terms from the frontmatter. Where the upstream publishes
+a partition statement rather than one licence (its content under one, its code under
+another), reproduce the statement and then the full text of each licence it names.
+
 These four rejections are about text we would republish. None of them is a reason to
 refuse to *document* a tool — that question is the next one.
 

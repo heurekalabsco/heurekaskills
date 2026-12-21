@@ -53,20 +53,69 @@ const LICENCES = [
 // under MIT and must not be rejected, while `MIT AND GPL-3.0` imposes both and must be.
 // SPDX identifiers are case-insensitive, so `mit` is the same licence as `MIT` — a
 // contributor should not be blocked over capitalisation.
-const licencePermitted = (lic) => {
-  const id = lic.replace(/\s+WITH\s+.*$/i, '').replace(/\+$/, '').trim().toLowerCase();
-  return LICENCES.some((l) => l.toLowerCase() === id);
+const licenceId = (lic) =>
+  lic.replace(/\s+WITH\s+.*$/i, '').replace(/\+$/, '').trim().toLowerCase();
+
+const licencePermitted = (lic) => LICENCES.some((l) => l.toLowerCase() === licenceId(lic));
+
+// The or-branch a skill is actually redistributed under: the first whose every conjunct is
+// permitted, as a list of SPDX identifiers, or null when no branch qualifies. One function
+// serves both the permit check and the per-skill notice check in §8, so the two cannot
+// disagree about which licence governs — `MIT OR GPL-3.0` is taken under MIT, and §8 asks
+// for MIT's text rather than the GPL's.
+const permittedBranch = (expr) => {
+  for (const branch of String(expr).replace(/[()]/g, ' ').split(/\s+OR\s+/i)) {
+    const ids = branch.split(/\s+AND\s+/i).map((s) => s.trim()).filter(Boolean);
+    if (ids.length && ids.every(licencePermitted)) return ids.map(licenceId);
+  }
+  return null;
 };
 
-const licenceAcceptable = (expr) =>
-  expr.replace(/[()]/g, ' ').split(/\s+OR\s+/i)
-    .some((branch) => branch.split(/\s+AND\s+/i).map((s) => s.trim()).filter(Boolean).every(licencePermitted));
+// An expression with no identifier at all (`license:` empty) has no permitted branch here;
+// the empty case is reported as "license is required" at §3b, before this is consulted.
+const licenceAcceptable = (expr) => permittedBranch(expr) !== null;
+
+// A phrase that appears in each permitted licence's own text, for §8. Matched against the
+// LICENSE.txt a skill ships, so each is taken from the canonical text's own wording: "MIT
+// License" and "BSD 2-Clause License" head those texts, "Apache License, Version 2.0"
+// appears in Apache-2.0's title and again in its appendix, and the Unlicense names no
+// licence at all, so its opening sentence stands in.
+const LICENCE_TEXT_MARKERS = {
+  'mit': /\bMIT License\b/i,
+  'bsd-2-clause': /\bBSD 2-Clause License\b/i,
+  'bsd-3-clause': /\bBSD 3-Clause License\b/i,
+  'apache-2.0': /Apache License,?\s+Version 2\.0/i,
+  'cc-by-4.0': /Creative Commons Attribution 4\.0 International/i,
+  'cc0-1.0': /\bCC0 1\.0 Universal\b/i,
+  'isc': /\bISC License\b/i,
+  'unlicense': /unencumbered software released into the public domain/i,
+};
+
+// CC0 and the Unlicense waive copyright rather than reserving it, so their texts carry no
+// holder line and §8 must not demand one. Every other permitted licence names its holder
+// inside the text, which is the whole reason the notice has to be the upstream's own file
+// and not a template.
+const NO_COPYRIGHT_HOLDER = new Set(['cc0-1.0', 'unlicense']);
+
+// The marker table is keyed off LICENCES, and a licence added to one and not the other
+// would make §8 either crash or wave the skill through. Checked here, at load, so the gap
+// is a loud failure on the next run rather than a silent exemption for one skill.
+for (const l of LICENCES) {
+  if (!LICENCE_TEXT_MARKERS[l.toLowerCase()]) {
+    throw new Error(`validate.js: LICENCES names ${l} but LICENCE_TEXT_MARKERS has no phrase `
+                  + 'for it — add one, or §8 cannot check a skill carrying that licence');
+  }
+}
 
 const errors = [];
 const err = (slug, msg) => errors.push(`${slug}: ${msg}`);
 
 const slugs = listSkillDirs(SKILLS);
 const attributed = new Set();
+// slug -> the frontmatter `license` expression, for the per-skill notice check in §8. Read
+// from the same parse §3b judged, so the notice is checked against the value that shipped
+// rather than a second read of the file.
+const licenceExpr = new Map();
 const tagUses = new Map();
 const coversUses = new Map();
 // Declared-vs-actual verification counts, one row per skill that declares a numeric
@@ -81,6 +130,22 @@ const coverage = [];
 // floor on every skill (CHANGED = ALL) rather than none. Paths are read NUL-delimited, so git
 // does not quote non-ASCII names past the slug matcher, and with --no-renames, so a file moved
 // out of a skill still counts against the skill it left.
+//
+// "Touches" means a MARKDOWN file under the skill changed in something other than its
+// `version:` line. Both readers of this set judge SKILL.md against itself — the #388 floor
+// compares the declared block count with the fences in SKILL.md, and the `pending` guard
+// compares SKILL.md now with SKILL.md at the base — so neither side can move unless markdown
+// moved, and a `version:` line cannot move either side at all. It is the same definition of
+// "content changed" that check-versions.js applies when it decides whether a bump was owed:
+// every file under the skill, with SKILL.md's version line stripped so a pure bump is not
+// itself a change. The two scripts run on the same PR and must not disagree about whether a
+// skill was edited.
+//
+// This is not an escape hatch. What the floor tests is a property of SKILL.md alone, so a
+// skill whose SKILL.md did not really change is still under the floor afterwards and still
+// printed in the queue at the end of this run. #545 found it: adding the upstream licence
+// file to 18 adapted skills, plus the patch bump that addition owes, made four skills
+// already under the floor fail a PR that neither created their debt nor could pay it.
 const ALL = { has: () => true };
 const BASE_SHA = (() => {
   try {
@@ -88,25 +153,41 @@ const BASE_SHA = (() => {
       { cwd: ROOT, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim() || null;
   } catch { return null; }
 })();
+// Any tracked file's content at the merge base, '' when it did not exist there. An absent
+// path and a deleted one both read as '', which is what the comparisons below want: either
+// way the file's content differs from whatever is on disk now.
+const fileAtBase = (file) => {
+  if (!BASE_SHA) return '';
+  try {
+    return execFileSync('git', ['show', `${BASE_SHA}:${file}`],
+      { cwd: ROOT, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
+  } catch { return ''; }
+};
 const CHANGED = (() => {
   if (!BASE_SHA) return null;
   const run = (...a) => execFileSync('git', a, { cwd: ROOT, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
   try {
     const files = [...run('diff', '--name-only', '-z', '--no-renames', BASE_SHA).split('\0'),
       ...run('ls-files', '-z', '--others', '--exclude-standard', 'skills').split('\0')];
-    return new Set(files.map((f) => /^skills\/([^/]+)\//.exec(f)?.[1]).filter(Boolean));
+    const out = new Set();
+    for (const f of files) {
+      if (!f.toLowerCase().endsWith('.md')) continue;
+      const slug = /^skills\/([^/]+)\//.exec(f)?.[1];
+      if (!slug || out.has(slug)) continue;
+      // Stripped for SKILL.md only, because that is the one file whose version line this
+      // repo moves; a `version:` at column 0 of a reference page would be its own content.
+      const strip = (s) => (f === `skills/${slug}/SKILL.md` ? s.replace(/^version:.*$/m, '') : s);
+      let now = '';
+      try { now = fs.readFileSync(path.join(ROOT, f), 'utf8'); } catch { now = ''; }
+      if (strip(fileAtBase(f)) !== strip(now)) out.add(slug);
+    }
+    return out;
   } catch {
     return ALL;
   }
 })();
 // The SKILL.md a skill had at the base, for refusing a verification record replaced by `pending`.
-const atBase = (slug) => {
-  if (!BASE_SHA) return '';
-  try {
-    return execFileSync('git', ['show', `${BASE_SHA}:skills/${slug}/SKILL.md`],
-      { cwd: ROOT, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
-  } catch { return ''; }
-};
+const atBase = (slug) => fileAtBase(`skills/${slug}/SKILL.md`);
 const uncountedQueue = [];
 const uncountedUnknown = [];
 // Skills whose frontmatter could not be read at all. They already reported a real
@@ -206,6 +287,7 @@ for (const slug of slugs) {
 
   // 3b. Licence. Permissive and positively identified, or it does not ship.
   const licence = String(fm.license ?? '').trim();
+  licenceExpr.set(slug, licence);
   if (!licence) {
     err(slug, 'license is required');
   } else if (!licenceAcceptable(licence)) {
@@ -930,6 +1012,60 @@ if (!fs.existsSync(noticePath)) {
   }
 }
 
+// 8. Attribution ⇄ a licence notice INSIDE the skill. NOTICE above is a repository file,
+//    and a repository is not what people install: copying skills/<slug>/ into a skills
+//    folder, or fetching that one skill through its manifest, takes the adapted text and
+//    leaves the credit behind. MIT and BSD both condition redistribution on the permission
+//    notice travelling WITH the copy, so §7 passing says nothing about them (#545). Every
+//    adapted skill therefore carries LICENSE.txt holding the upstream licence TEXT and its
+//    copyright line — not a pointer to either, which is what §7 already is. The shape is
+//    the one citation-checker set when its audit found this.
+//
+//    Checked against the same or-branch §3b took the skill under, via permittedBranch, so
+//    the gate and this check cannot disagree about which licence governs. Checked both
+//    ways, like §7: a missing file ships uncredited, and a file on a skill with no
+//    attribution either marks an adapted skill whose frontmatter forgot to say so, or
+//    claims someone else's licence over text we wrote.
+const SKILL_LICENCE_FILE = 'LICENSE.txt';
+for (const slug of [...attributed].sort()) {
+  const rel = `skills/${slug}/${SKILL_LICENCE_FILE}`;
+  const abs = path.join(SKILLS, slug, SKILL_LICENCE_FILE);
+  if (!fs.existsSync(abs)) {
+    err(slug, `has an attribution: field but no ${SKILL_LICENCE_FILE} — NOTICE is not part of an `
+             + 'installed skill, so the upstream licence text has to travel inside the skill');
+    continue;
+  }
+  const text = fs.readFileSync(abs, 'utf8');
+  if (!text.trim()) { err(slug, `${rel} is empty — it must carry the upstream licence text`); continue; }
+
+  // The licence the file carries must be the licence the frontmatter claims. A notice
+  // naming a different licence is worse than none: it is a false statement of the terms a
+  // reader receives the text under.
+  const branch = permittedBranch(licenceExpr.get(slug) ?? '');
+  if (!branch) continue;                            // §3b already reported it; nothing true to add
+  for (const id of branch) {
+    if (!LICENCE_TEXT_MARKERS[id].test(text)) {
+      err(slug, `${rel} does not contain the text of ${id} — frontmatter says `
+               + `license: ${licenceExpr.get(slug)}, so the file must carry that licence's own `
+               + `wording (looked for ${LICENCE_TEXT_MARKERS[id]})`);
+    }
+  }
+  // MIT's and BSD's condition is "the above copyright notice AND this permission notice",
+  // so the holder line is half of what has to travel. A template without it satisfies
+  // neither. CC0 and the Unlicense waive copyright and carry no holder, hence the exemption.
+  if (!branch.every((id) => NO_COPYRIGHT_HOLDER.has(id)) && !/copyright\s*(\(c\)|©|\d{4})/i.test(text)) {
+    err(slug, `${rel} carries no copyright line — the upstream holder's name is half of the `
+             + 'notice these licences require, and it is why the file has to be the upstream\'s own');
+  }
+}
+for (const slug of slugs) {
+  if (attributed.has(slug) || unreadable.has(slug)) continue;
+  if (fs.existsSync(path.join(SKILLS, slug, SKILL_LICENCE_FILE))) {
+    err(slug, `ships ${SKILL_LICENCE_FILE} but has no attribution: field — either the skill is `
+             + 'adapted and must say so, or the file claims a licence over text written here');
+  }
+}
+
 // Repo hygiene, over the whole tracked tree rather than just skills/.
 //
 // `skills/` already refused symlinks. That rule was right and its scope was wrong: the
@@ -1001,7 +1137,8 @@ if (errors.length) {
   for (const e of errors) console.error('  - ' + e);
   process.exit(1);
 }
-console.log(`✓ ${slugs.length} skill(s) valid (${attributed.size} adapted, all credited in NOTICE)`);
+console.log(`✓ ${slugs.length} skill(s) valid (${attributed.size} adapted, all credited in NOTICE `
+            + `and each shipping ${SKILL_LICENCE_FILE})`);
 
 // Not a failure. A tag only one skill uses renders as a filter chip that returns that
 // one skill, so vocabulary growth is worth seeing at review time rather than a year on.
