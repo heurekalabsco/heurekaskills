@@ -5,7 +5,7 @@ category: models
 license: MIT
 author: K-Dense Inc. (adapted by Heureka Labs)
 attribution: https://github.com/K-Dense-AI/scientific-agent-skills
-version: 1.5.0
+version: 1.5.1
 tags: [protein-language-model, esm3, esmc, embeddings, structure-prediction]
 datasets: [https://huggingface.co/api/models/biohub/ESMFold2, https://huggingface.co/api/models/biohub/ESMFold2-Fast, https://huggingface.co/api/models/biohub/ESMC-6B]
 allowed-tools: Read, Write, Edit, Bash

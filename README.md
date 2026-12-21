@@ -110,6 +110,11 @@ is named in each skill's `license` frontmatter field and shown on its page; the 
 is in `attribution`; the full list is in [NOTICE](NOTICE). Do not assume a skill is
 CC-BY-4.0 — check the skill.
 
+Each adapted skill also ships the upstream licence text and copyright line as
+`skills/<slug>/LICENSE.txt`, so the notice travels with the skill when it is installed
+on its own. `NOTICE` credits the repository as a distribution; that file credits the
+skill as one.
+
 Skills are documentation describing how to use third-party tools and data sources.
 They are provided **as is, without warranty of any kind**, and naming a tool here is
 not an endorsement of it or a claim of affiliation with it. Verify results before

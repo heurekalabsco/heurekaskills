@@ -13,6 +13,15 @@ is redistributed under the licence that governs it, named in that skill's
 `license` frontmatter field, with its source in `attribution`. Those skills
 and their licences are listed below.
 
+This file credits them for the repository as a distribution. A skill is also
+a distribution on its own — it is copied, and fetched, one directory at a
+time, and this file does not travel with it — so every adapted skill listed
+below additionally carries its upstream licence TEXT and copyright line in
+`skills/<slug>/LICENSE.txt`, taken from the upstream project's own licence
+file. `scripts/validate.js` requires that file of every skill whose
+frontmatter names an `attribution`, and requires the licence it carries to
+be the one that skill's `license` field claims.
+
 =======================================================================
 THIRD-PARTY ATTRIBUTION
 =======================================================================
@@ -89,6 +98,14 @@ the submission-file format, and the autofill roles is derived from that
 project:
 
   skills/paperpush
+
+On 2026-12-03, after this skill was published, the project relicensed to
+GPL-3.0-only and moved the BSD 2-Clause terms into a file named
+NOTICE-BSD-2-Clause, which its README says "preserves the terms for
+previously released code". This skill was adapted from the BSD 2-Clause
+release and stays under those terms, which is the text it ships; the newer
+GPL-3.0-only grant covers neither this skill nor anything adapted from the
+project since that date.
 
   paperpush
   Copyright (c) 2024, Pachter Lab
