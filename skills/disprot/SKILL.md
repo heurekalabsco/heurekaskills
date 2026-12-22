@@ -797,10 +797,14 @@ including the known region `DP00086r090`, SHANK3 (`DP02376`) for its author-stat
 APEX1 (`P27695` / `DP00007`), an accession DisProt does not curate (`P99999`), a canonical
 accession whose entry is filed under an isoform (`P04370` / `P04370-5`), a malformed identifier,
 the flag matrix on five entries, and both declared TSV routes — the per-entry search TSV and the
-whole-release v2 download. **Run:** the block provisions everything it needs in a fresh
-directory; about sixty requests plus a 5.5 MB download, allow two or three minutes. **Expect:**
-the `INVARIANT` lines hold across releases. The `OBSERVED` lines are release-stamped and move
-when DisProt rebuilds, which is drift to investigate, not a failure.
+whole-release v2 download. The declared search TSV deliberately carries `show_obsolete=true`, so
+that one of the two routes returns a mix of withdrawn and current rows on a single protein and
+the check can prove they are distinguishable per row; the bulk default view is all
+`Obsolete=false`, which proves the other half. **Run:** the block
+provisions everything it needs in a fresh directory; 59 requests, one of them the 5.5 MB bulk
+download, so allow two or three minutes. **Expect:** the `INVARIANT` lines hold across releases.
+The `OBSERVED` lines are release-stamped and move when DisProt rebuilds, which is drift to
+investigate, not a failure.
 
 ```bash
 d=$(mktemp -d) || exit 1; cd "$d" || exit 1
