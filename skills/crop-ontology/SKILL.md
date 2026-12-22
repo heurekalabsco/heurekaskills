@@ -14,8 +14,8 @@ datasets: ["https://cropontology.org/brapi/v1/calls", "https://cropontology.org/
 allowed-tools: Read, Write, Edit, Bash
 verified:
   date: 2026-12-22
-  against: Crop Ontology BrAPI v1 at cropontology.org (live 2026-12-22; 40 ontology records, 38 in ontos_stats; CO_321 version 2019-02-15, CO_334 version 2016-02-08) / Python 3.14 standard library only / macOS arm64, no key
-  executed: 9
+  against: Crop Ontology BrAPI v1 at cropontology.org (live 2026-12-22; 40 ontology records, 38 in ontos_stats; all 40 RDF documents downloaded and read; CO_321 version 2019-02-15, CO_334 version 2016-02-08) / Python standard library only, run on 3.14 and the guard suite re-run on 3.9.6 / macOS arm64, no key
+  executed: 10
   unverified: 0
 ---
 
@@ -62,7 +62,7 @@ the version it names. All read 2026-12-22.
 | the site footer, on every page of `cropontology.org` | "Crop Ontology", the service as a whole | "licensed under a Creative Commons Attribution 4.0 International License", linking `creativecommons.org/licenses/by/4.0/` |
 | the About page | "the crop ontologies" | "The CO provides the crop ontologies under a CC BY 4.0 license" |
 | the `licence` field on each BrAPI ontology record — all 40 read | that one ontology record | `CC BY-SA 4.0`, on all 40, as a bare string with no URL |
-| `dcterms:license` inside the RDF of CO_334, CO_369, CO_370 and CO_374 — four of forty read | the `owl:Ontology` header in that file | `https://creativecommons.org/licenses/by/4.0/` |
+| `dcterms:license` inside the RDF — **all 40 files downloaded and read** | the `owl:Ontology` header in that file | `https://creativecommons.org/licenses/by/4.0/`, on all 40, and on no other subject in any of them |
 
 Read the fourth row carefully. The licence in the RDF does **not** sit on the ontology's
 own IRI. It sits on an `owl:Ontology` element whose `rdf:about` is the shared namespace
@@ -70,16 +70,30 @@ root `https://cropontology.org/rdf/` — the same subject in every ontology's fi
 what identifies the crop is that element's `rdfs:label` ("Cassava ontology"). A reader
 collecting every `dcterms:license` element in the document regardless of subject cannot
 tell that statement from a licence sitting on some unrelated resource, so the helper
-returns the header's licence separately from every other one it finds. Four files were
-read, and the row covers those four. Nothing here says what the other thirty-six RDF
-documents declare.
+returns the header's licence separately from every other one it finds. All forty files
+were downloaded on 2026-12-22: every one carries exactly one header `dcterms:license`,
+all forty give the same CC BY 4.0 URL, and not one carries a `dcterms:license` on any
+other subject.
+
+**The header label does not reliably name the crop, so do not identify a file by it.**
+37 of the 40 headers carry an `rdfs:label` and 3 carry none, and six of the 37 carry
+*two*: CO_325's are "Plantain ontology" and "Banana ontology", CO_337's are "ontology"
+and "Groundnut ontology", CO_333's are "Fodder_beet ontology" and "Sugar_beet ontology".
+Nor does a label contain the `ontologyName` the BrAPI record gives: that fails for six of
+the 37 (Banana → "Plantain ontology", Castor bean → "Castorbean ontology", Fababean →
+"Faba bean ontology", Groundnut → "ontology", Sugar Kelp trait → "Sugar Kelp ontology",
+Woody Plant Ontology → "WoodyPlant ontology"). The reverse rule is no better: "Bambara
+groundnut ontology" contains Groundnut's name and "Sweet potato ontology" contains
+Potato's. So the helper reports every header label it finds and decides nothing from it.
 
 CO_369 is worth naming: `/ontos_stats` credits it with 0 traits, and its RDF is 1,251
 bytes holding the six schema properties and the licensed ontology header and no terms at
-all. The licence statement is there; the ontology is not. A download check that demands
-the file contain terms of the ontology it asked for refuses exactly that file, which is
-why the one here refuses a file carrying terms of a *different* ontology and accepts a
-file carrying none.
+all. The licence statement is there; the ontology is not. `SP` and `POLAPGEN_BARLEY` are
+the same, and those three are exactly the three headers with no `rdfs:label` — so a
+download check that demands the file contain terms of the ontology it asked for refuses
+three real files, and a check that falls back to the label has nothing to read. What the
+helper refuses is a file carrying terms of a *different* ontology and none of its own; a
+file carrying no terms is accepted, with the term count and the labels reported.
 
 The share-alike is the material difference: CC BY asks for attribution, CC BY-SA
 additionally requires that an adaptation you distribute carry the same licence. Nothing on
@@ -101,9 +115,10 @@ What follows from that:
   somebody else wrote.
 - **The service has a field for the contributor's terms and leaves it empty.** Every
   ontology record carries a `copyright` key and an `auhtors` key (spelled that way in the
-  payload), and both are `null` on all 40. So the absence of a per-contributor statement in
-  BrAPI is an empty field, not evidence that none exists — the slot is there and unfilled,
-  which is the opposite of a positive answer.
+  payload), and both are `null` on all 40 — `licence_fields()` returns both keys and
+  `## Try it` asserts their presence and their null value on every record. So the absence
+  of a per-contributor statement in BrAPI is an empty field, not evidence that none
+  exists — the slot is there and unfilled, which is the opposite of a positive answer.
 - **Assert that the `licence` field is there, not what it says.** The value is curated data
   on a mutable record and can change without the ontology's `version` string moving. The
   helper checks the field is **present** and reports the value it read, dated. Treat a
@@ -158,18 +173,24 @@ and `Date`.
    variables. The service tells a collection from a record by whether the id carries a
    colon: `result` is a bare list for `/variables/CO_334` and the record object itself for
    `/variables/CO_334:0000019`. Code that treats the two the same breaks on whichever it
-   did not expect. The helper here does not build on this route — only the first page of it
-   was read — so what is stated about it is one request, dated.
+   did not expect. **The 379 is a declared total, not what arrives**: that request returned
+   ten records, so reading `result` and reporting its length gives 10 of 379 and no error.
+   The helper here does not build on this route — only its first page was read — so what is
+   stated about it is one request, dated.
 
 3. **The pagination block contradicts itself, so none of its arithmetic can be used.**
    `/calls` answers with
    `{"pageSize": 1, "currentPage": 0, "totalCount": 6, "totalPages": 1}` — six items at a
    page size of one, in a single page — and delivers all six. `/variables/datatypes` does
-   the same with seven. `currentPage` merely echoes whatever you asked for: `page=7` on a
-   six-page collection comes back as `currentPage: 7`. **Only `totalCount` is worth
-   anything here, and only by checking it against the rows that actually arrived.** Every
-   collection in the helper does exactly that, and refuses an answer with no `totalCount`
-   at all rather than treating a short page as the end.
+   the same with seven. `currentPage` merely echoes whatever you asked for: `page=9` on
+   a six-page collection of cassava traits comes back as `currentPage: 9`, carrying the
+   last window's 35 rows. **Only `totalCount` is worth anything here, and only by checking
+   it against the rows that actually arrived.** Every collection in the helper does
+   exactly that, and refuses a *first* page with no `totalCount` at all rather than
+   treating a short page as the end. It checks `currentPage` nowhere: a field that echoes
+   the request cannot tell a right window from a wrong one, and a host that normalised
+   page 0 to 1 would be refused for being more correct. What catches a wrong window here
+   is row identity.
 
 4. **Paging is off by one, and silently loses records.** `page=0` and `page=1` return the
    *same* first window; from `page=2` on the offset is `(page - 1) * pageSize`. But
@@ -177,8 +198,17 @@ and `Date`.
    `page=totalPages`, one past where a normal client stops, and a page beyond that repeats
    the last window rather than coming back empty. Walking cassava's 285 traits as
    `page=0..totalPages-1` returns 300 rows holding only **250 distinct traits — 35
-   missing, 12% of the ontology — with no error anywhere**. Skipping `page=1` and running
-   to `page=totalPages` returns all 285.
+   missing, 12% of the ontology — with no error anywhere**.
+
+   The fix is not to skip `page=1`. A walk that asks 0, 2, 3, 4 … drops the second window
+   the day this service starts paging the ordinary way, and a paging helper that silently
+   drops a window is worse than the defect it works around. The walk here asks for **every
+   page in turn** and tolerates exactly one thing: page 1 arriving as page 0's window
+   again, identical row for identical row. Any other repeat is refused. That returns all
+   285 here and all of them on a server that pages normally, and a row count cannot tell
+   the two apart. The walk stops on `totalCount` rather than on a guess at how many pages
+   there ought to be, so a server that caps `pageSize` below what you asked for is
+   followed through however many pages it chooses to use.
 
 5. **`result` arrives in four different shapes.** A bare list (`/traits/{id}`,
    `/variables/{ontologyDbId}`); an object whose `data` is a flat list (`/calls`,
@@ -227,13 +257,13 @@ and `Date`.
     blank-node ids are regenerated per request, statement order moves, and the number of
     schema declarations in the document varies, so the file differs between two fetches of
     the same ontology — in its SHA-256 **and in its length**. Measured on 2026-12-22, two
-    fetches each of three ontologies:
+    fetches each of three ontologies, which is what `## Try it` section 8 does and prints:
 
     | ontology | bytes | top-level subjects | terms of that ontology | content digest |
     |---|---|---|---|---|
-    | CO_334 Cassava | 1,254,224 then 1,254,174 | 1,994 then 1,992 | 1,985 both | same |
-    | CO_370 Apple | 155,125 then 155,079 | 196 then 194 | 187 both | same |
-    | CO_374 Red clover | 79,649 then 79,668 | 101 then 102 | 94 both | same |
+    | CO_334 Cassava | 1,254,198 then 1,254,199 | 1,993 both | 1,985 both | same |
+    | CO_370 Apple | 155,098 then 155,079 | 195 then 194 | 187 both | same |
+    | CO_374 Red clover | 79,674 then 79,649 | 102 then 101 | 94 both | same |
 
     So checksumming the file to detect recuration reports a change that did not happen, and
     "the same byte count with a different hash" is not what this is — the byte count is one
@@ -256,6 +286,22 @@ and `Date`.
     in the walk. The statistics endpoint is a second instrument, not a check on the first.
     Name which one a figure came from.
 
+    These registry-wide numbers come from that one walk, not from any block on this page:
+    `count_terms()` with no argument makes it, and at the 30-to-45 seconds a page this
+    route was answering in on 2026-12-22 it runs to roughly an hour and a half over about
+    170 requests. "Count what the service holds" ships three of the forty instead — one
+    that agrees, one that does not, and one that answers 500 — and `## Try it` shows the
+    same thing on a pair. Nothing on this page asserts the registry-wide figures, and a
+    reader who needs them should re-measure rather than quote these.
+15. **Three ontologies' RDF carries another namespace's terms, and that is correct.**
+    `CO_333` Beet, `CO_348` Brassica and `CO_356` Vitis hold 11, 7 and 2 top-level
+    subjects under `https://cropontology.org/rdf/UO:…` — the Units Ontology — beside
+    1,565, 453 and 482 subjects of their own. All 40 files were downloaded on 2026-12-22
+    and those are the only three. A download check that refuses any file carrying a term
+    outside the ontology it asked for therefore refuses three real ontology files; this
+    page's earlier version did exactly that, and measuring all forty is what found it.
+    What the check here refuses is a file carrying foreign terms and **none** of its own.
+
 ## Setup
 
 Writes `cropont.py` into the current directory: standard library only, Python 3.9 or
@@ -276,6 +322,10 @@ UA = "crop-ontology-skill/1.0 (heurekaskills)"
 # An observation variable, trait, method or scale id: an ontology prefix, a colon, digits.
 ID_RE = re.compile(r"^[A-Za-z0-9_]+:[0-9]+$")
 ONT_RE = re.compile(r"^[A-Za-z0-9_]+$")
+JSON_TYPES = ("json",)
+# RDF/XML as this service labels it, plus the two generic XML types. An allowlist, not a
+# substring: `application/xhtml+xml` contains "xml" and is an HTML error page.
+XML_TYPES = ("application/rdf+xml", "text/xml", "application/xml")
 
 
 class CropOntError(Exception):
@@ -306,6 +356,27 @@ class NotFound(Exception):
         self.var_id = var_id
 
 
+def _same_origin(url):
+    """Is `url` this service's own origin? Scheme, host and port, not the netloc string.
+
+    `https://cropontology.org:443/x` is the same origin as `https://cropontology.org/x`
+    written out in full, and a comparison against the netloc refuses it. The port is
+    compared against its scheme's default, and a hostname that merely ends in the host
+    (`cropontology.org.example.net`) is a different host.
+    """
+    s = urllib.parse.urlsplit(url)
+    scheme = s.scheme.lower()
+    if scheme not in ("http", "https"):
+        return False
+    if (s.hostname or "").lower() != HOST:
+        return False
+    try:
+        port = s.port
+    except ValueError:
+        return False
+    return port in (None, {"http": 80, "https": 443}[scheme])
+
+
 class _SameHost(urllib.request.HTTPRedirectHandler):
     """Refuse a redirect that leaves cropontology.org.
 
@@ -313,7 +384,7 @@ class _SameHost(urllib.request.HTTPRedirectHandler):
     """
 
     def redirect_request(self, req, fp, code, msg, headers, newurl):
-        if urllib.parse.urlsplit(newurl).netloc.lower() != HOST:
+        if not _same_origin(newurl):
             raise CropOntError(f"redirected off {HOST} to {newurl} — refused; whatever "
                                "that host returns is not this service's answer",
                                status=code, path=req.full_url)
@@ -329,19 +400,25 @@ def _read(req, timeout, expect, label):
     Five ways a failure reads as "no data" unless you look for it: a status other
     than 200 (urllib hands 2xx to the caller, so a 206 partial arrives looking like
     success); a body that stops short of what the host framed; an empty body; an
-    HTML error page served with status 200; and a redirect to another host.
+    error page served with status 200; and a redirect to another host.
 
-    Truncation is caught where it is actually detected. urllib compares the body
-    against the host's Content-Length (and against the chunk framing) itself and
-    raises IncompleteRead, which is an HTTPException and so escapes a handler that
-    only catches URLError — a short body otherwise surfaces as an unhandled
-    exception rather than as this service's own failure. Measured: a stub declaring
-    40 bytes and sending 5 raises IncompleteRead(5 bytes read, 35 more expected).
+    The status and the Content-Type are captured before the body is read and are
+    attached to every error raised here, including the ones raised while reading, so
+    a truncated partial answer still says which status and type it arrived with. A
+    non-200 is refused without reading the body at all.
+
+    `expect` is a tuple of acceptable Content-Type substrings, compared case-folded.
+    A substring test for "xml" alone accepts `application/xhtml+xml`, which is an
+    HTML error page.
     """
+    status = ctype = None
+    body = None
     try:
         with _OPENER.open(req, timeout=timeout) as r:
-            status, ctype = r.status, r.headers.get("Content-Type", "") or ""
-            body = r.read()
+            status = r.status
+            ctype = r.headers.get("Content-Type", "") or ""
+            if status == 200:
+                body = r.read()
     except urllib.error.HTTPError as e:
         try:
             head = e.read(600).decode("utf-8", "replace")
@@ -357,11 +434,14 @@ def _read(req, timeout, expect, label):
                            "empty answer", path=label) from None
     except http.client.IncompleteRead as e:
         raise CropOntError(f"{label}: the body stopped short — {len(e.partial)} bytes "
-                           f"arrived, {e.expected} more were framed; a truncated answer "
-                           "is not a short one", path=label) from None
+                           f"arrived at HTTP {status} with Content-Type {ctype!r}, "
+                           f"{e.expected} more were framed; a truncated answer is not a "
+                           "short one", status=status, path=label,
+                           content_type=ctype or "") from None
     except (http.client.HTTPException, ConnectionError, TimeoutError) as e:
         raise CropOntError(f"{label}: the connection failed part-way through the answer "
-                           f"({type(e).__name__}: {e})", path=label) from None
+                           f"at HTTP {status} ({type(e).__name__}: {e})", status=status,
+                           path=label, content_type=ctype or "") from None
     if status != 200:
         raise CropOntError(f"HTTP {status} for {label}; only 200 is a whole answer, and "
                            "206 is by definition a partial body",
@@ -369,10 +449,11 @@ def _read(req, timeout, expect, label):
     if not body:
         raise CropOntError(f"{label}: HTTP 200 with an empty body",
                            status=status, path=label, content_type=ctype)
-    if expect not in ctype.lower():
-        raise CropOntError(f"{label}: HTTP 200 with Content-Type {ctype!r}, expected "
-                           f"{expect!r} — an error page served as a success is the "
-                           "commonest way a fault reads as no data",
+    low = ctype.lower()
+    if not any(t in low for t in expect):
+        raise CropOntError(f"{label}: HTTP 200 with Content-Type {ctype!r}, which is none "
+                           f"of {', '.join(expect)} — an error page served as a success "
+                           "is the commonest way a fault reads as no data",
                            status=status, path=label, content_type=ctype,
                            body_head=body[:600].decode("utf-8", "replace"))
     return body, status, ctype
@@ -399,7 +480,7 @@ def _json(url, label, timeout=180):
     req = urllib.request.Request(url, headers={"User-Agent": UA,
                                                "Accept": "application/json"})
     try:
-        body, status, ctype = _read(req, timeout, "json", label)
+        body, status, ctype = _read(req, timeout, JSON_TYPES, label)
     except CropOntError as e:
         raise _advise(e, label) from None
     try:
@@ -432,21 +513,34 @@ def stats(timeout=120):
     terms" column sums to 25,278 — the two do not close, so say which you used. And
     it is a second instrument, not a check on the first: for CO_325 it reports 331
     traits where a walk of /traits/CO_325 returns 302.
+
+    The declared count is checked against the ROWS, counted before they are keyed by
+    ontology id, and a repeated id is refused: `len()` of a dict built from the rows
+    would report two for `[A, A, B]` and discard one A without a word.
     """
     d = _json(STATS, "/ontos_stats", timeout)
     if not isinstance(d, dict) or "summary CO crops" not in d:
         raise CropOntError("/ontos_stats did not return the summary object it documents",
                            status=200, path="/ontos_stats")
     overall = d["summary CO crops"]
-    per = {r["Ontology ID"]: r for r in d.get("summary per crop", [])
-           if isinstance(r, dict) and r.get("Ontology ID")}
+    rows = [r for r in d.get("summary per crop", [])
+            if isinstance(r, dict) and r.get("Ontology ID")]
+    per = {}
+    for r in rows:
+        oid = r["Ontology ID"]
+        if oid in per:
+            raise CropOntError(f"/ontos_stats lists {oid} twice under 'summary per crop' "
+                               "— keying the rows by ontology id would discard one of "
+                               "them and still count the right number")
+        per[oid] = r
     for key in ("Total number of terms", "Total number of variables",
                 "Total number of traits", "Number of ontologies"):
         if key not in overall:
             raise CropOntError(f"/ontos_stats has no {key!r}")
-    if len(per) != overall["Number of ontologies"]:
-        raise CropOntError(f"/ontos_stats: {len(per)} per-crop rows against a declared "
-                           f"{overall['Number of ontologies']} ontologies")
+    if len(rows) != overall["Number of ontologies"]:
+        raise CropOntError(f"/ontos_stats: {len(rows)} per-crop rows carrying an ontology "
+                           f"id against a declared {overall['Number of ontologies']} "
+                           "ontologies")
     return {"overall": overall, "per_ontology": per}
 
 
@@ -544,23 +638,66 @@ def _record(env, var_id):
     return r
 
 
-def _walk(path_for_page, id_key, label, cap_hint):
+def _by_field(field):
+    """Identify a record row by its own id field."""
+    def key(rec):
+        if not isinstance(rec, dict):
+            raise ValueError(f"a row is a {type(rec).__name__}, not a record")
+        v = rec.get(field)
+        if not v:
+            raise ValueError(f"a record carries no {field}")
+        return str(v)
+    return key
+
+
+def _by_value(rec):
+    """Identify a row that is a bare value: /variables/datatypes returns strings."""
+    if not isinstance(rec, str):
+        raise ValueError(f"a row is a {type(rec).__name__}, not the string this route "
+                         "returns")
+    if not rec:
+        raise ValueError("a row is an empty string")
+    return rec
+
+
+def _walk(path_for_page, key_of, label):
     """Every record of a paged route here, walked around the off-by-one.
 
-    `page=0` and `page=1` return the same first window; from `page=2` the offset is
-    `(page - 1) * pageSize`; `totalPages` is computed as if paging were ordinary, so
-    the last window sits at `page=totalPages`, one past where an ordinary client
-    stops, and a page beyond that repeats the last window rather than coming back
-    empty.
+    At this service `page=0` and `page=1` return the same first window; from `page=2`
+    the offset is `(page - 1) * pageSize`; `totalPages` is computed as if paging were
+    ordinary, so the last window sits at `page=totalPages`, one past where an
+    ordinary client stops, and a page beyond that repeats the last window rather than
+    coming back empty.
 
-    So the walk asks for page 0 and then 2, 3, 4 … and stops on `totalCount` from
-    the first page — never on `totalPages`, whose arithmetic does not hold here
-    (see _check_count). Page 1 is never requested, so the off-by-one duplicate never
-    enters, and any OTHER repeated id is therefore a real defect and is refused: a
-    collection of n rows holding n-1 distinct ids passes every count and is still
-    wrong. A later page must also agree with page 0's total and echo the page index
-    it was asked for, and an empty page before the total is reached stops the walk
-    rather than letting it run on.
+    The walk asks for every page in turn — 0, 1, 2, 3 … — and tolerates exactly one
+    thing: page 1 arriving as page 0's window again, identical row for identical row.
+    That is the off-by-one, and skipping page 1 instead would drop the second window
+    the day the service starts paging normally. Any OTHER repeated row is a real
+    defect and is refused: a collection of n rows holding n-1 distinct ids passes
+    every count and is still wrong.
+
+    It stops on `totalCount` from the first page, never on `totalPages`, whose
+    arithmetic does not hold here (see _check_count). There is no cap on the page
+    index, so a server that caps `pageSize` below what was asked for is followed
+    through however many pages it chooses to use — an earlier version of this walk
+    stopped at 32 of 40 rows against a server that answered valid four-row pages.
+    What ends the loop instead is an invariant: every page after the tolerated repeat
+    either adds at least one row that no earlier page carried, or raises — a repeated
+    id raises, and a page that adds nothing new raises. So `out` grows by at least one
+    on every iteration and the walk makes at most `totalCount` + 1 requests. A cap on
+    the page index on top of that could not fire, which is why there is not one.
+
+    A LATER page that carries no pagination block at all is accepted if its rows
+    complete the first page's total, because the bound comes from page 0 and the
+    final count check still has to pass. Measured 2026-12-22: every page of
+    /traits/CO_334 and /ontologies carries the block, the last partial window
+    included, so nothing observed here needs that tolerance — it is there so a host
+    that drops the block on a final window is not read as a truncated answer.
+    `currentPage` is not checked at all: this host echoes whatever index you ask for
+    (`page=9` on a six-page collection answers `currentPage: 9`), so the field cannot
+    tell a right window from a wrong one, and a host that normalised page 0 to 1
+    would be refused for being more correct. What detects a wrong window here is row
+    identity.
     """
     first = _get(path_for_page(0))
     total = _pagination(first)["totalCount"]
@@ -569,62 +706,68 @@ def _walk(path_for_page, id_key, label, cap_hint):
                            "cannot know when it has finished")
     if total < 0:
         raise CropOntError(f"{label}: totalCount is {total}")
-    seen, out = set(), []
+    seen, out, first_keys = set(), [], None
 
-    def take(env, page):
+    def take(env, page, may_repeat_first=False):
+        nonlocal first_keys
         pag = _pagination(env)
-        if pag["totalCount"] != total:
+        if pag["totalCount"] is not None and pag["totalCount"] != total:
             raise CropOntError(f"{label}: page {page} reports totalCount "
                                f"{pag['totalCount']}, page 0 reported {total} — the "
                                "collection moved under the walk")
-        if pag["currentPage"] is not None and pag["currentPage"] != page:
-            raise CropOntError(f"{label}: asked for page {page}, the answer says "
-                               f"currentPage {pag['currentPage']}")
-        added = 0
-        for rec in _rows(env, label):
-            if not isinstance(rec, dict):
-                raise CropOntError(f"{label}: page {page} holds a {type(rec).__name__}, "
-                                   "not a record")
-            rid = rec.get(id_key)
-            if not rid:
-                raise CropOntError(f"{label}: a record on page {page} has no {id_key}")
+        rows = _rows(env, label)
+        keys = []
+        for rec in rows:
+            try:
+                keys.append(key_of(rec))
+            except ValueError as e:
+                raise CropOntError(f"{label}: page {page}: {e}") from None
+        if may_repeat_first and keys and keys == first_keys:
+            return 0, True
+        for rec, rid in zip(rows, keys):
             if rid in seen:
                 raise CropOntError(f"{label}: page {page} repeats {rid}, which an earlier "
                                    "row already carried — a repeated id is not a record, "
                                    "and a row count cannot see this")
             seen.add(rid)
             out.append(rec)
-            added += 1
-        return added
+        if first_keys is None:
+            first_keys = keys
+        return len(keys), False
 
-    take(first, 0)
-    page = 2
+    added, _ = take(first, 0)
+    if added == 0 and total > 0:
+        raise CropOntError(f"{label}: the first page arrived empty while totalCount says "
+                           f"{total} — an empty page is not an empty collection")
+    page = 1
     while len(out) < total:
-        if page > cap_hint + 4:
-            raise CropOntError(f"{label}: {len(out)} of {total} after {page} pages; "
-                               "stopping rather than paging without end")
-        if take(_get(path_for_page(page)), page) == 0:
+        added, repeated = take(_get(path_for_page(page)), page,
+                               may_repeat_first=(page == 1))
+        if not repeated and added == 0:
             raise CropOntError(f"{label}: page {page} added nothing new and the walk is "
                                f"at {len(out)} of {total} — the collection is shorter "
                                "than the service says it is")
         page += 1
-    if len(out) != total:
-        raise CropOntError(f"{label}: walked {len(out)} distinct records, the service "
-                           f"reports {total}")
-    return out
+    return _check_count(out, {"totalCount": total}, label)
 
 
 def calls():
-    """The routes this service advertises, checked against its own totalCount."""
-    env = _get("/calls")
-    return _check_count(_rows(env, "/calls"), _pagination(env), "/calls")
+    """The routes this service advertises, checked against its own totalCount.
+
+    Paged through _walk rather than demanded in one response: this host declares
+    `pageSize: 1` and delivers all six rows anyway, but a host that honoured its own
+    page size would be serving an honest first page and refusing it would be wrong.
+    """
+    return _walk(lambda p: f"/calls?page={p}", _by_field("call"), "/calls")
 
 
 def datatypes():
-    """The scale data types in use: Code, Duration, Nominal, Numerical, Ordinal, Text, Date."""
-    env = _get("/variables/datatypes")
-    return _check_count(_rows(env, "/variables/datatypes"), _pagination(env),
-                        "/variables/datatypes")
+    """The scale data types in use: Code, Duration, Nominal, Numerical, Ordinal, Text, Date.
+
+    The rows of this route are bare strings, not records.
+    """
+    return _walk(lambda p: f"/variables/datatypes?page={p}", _by_value,
+                 "/variables/datatypes")
 
 
 def ontologies(page_size=100):
@@ -635,8 +778,8 @@ def ontologies(page_size=100):
     rather than refusing the answer. A repeated ontology id is refused by the walk
     even when the row count matches.
     """
-    return _walk(lambda p: f"/ontologies?page={p}&pageSize={page_size}", "ontologyDbId",
-                 "/ontologies", max(1, 4000 // max(page_size, 1)))
+    return _walk(lambda p: f"/ontologies?page={p}&pageSize={page_size}",
+                 _by_field("ontologyDbId"), "/ontologies")
 
 
 def variable(var_id):
@@ -670,7 +813,7 @@ def traits(ontology_id, page_size=50):
     if not ONT_RE.match(ontology_id):
         raise ValueError(f"{ontology_id!r} is not an ontology id such as CO_334")
     rows = _walk(lambda p: f"/traits/{ontology_id}?page={p}&pageSize={page_size}",
-                 "traitDbId", f"/traits/{ontology_id}", max(1, 20000 // max(page_size, 1)))
+                 _by_field("traitDbId"), f"/traits/{ontology_id}")
     for t in rows:
         prefix = str(t["traitDbId"]).split(":")[0]
         if prefix != ontology_id:
@@ -707,10 +850,12 @@ def licence_fields():
     Assert the fields exist; record what they said and when. The values are curated
     data and can change under a stable version string.
 
-    `copyright` is reported beside `licence` because it is the field a contributing
-    centre's own terms would live in, and it is present and null on every record — so
-    "BrAPI carries no per-contributor statement" is an empty field rather than an
-    answer. `has_copyright_field` and `copyright` are kept apart for that reason.
+    `copyright` and `auhtors` (spelled that way in the payload) are reported beside
+    `licence` because they are the fields a contributing centre's own terms and
+    credit would live in, and both are present and null on every record — so "BrAPI
+    carries no per-contributor statement" is an empty field rather than an answer.
+    The `has_*_field` flags and the values are kept apart for that reason: a missing
+    key and a null are different answers and `.get()` returns None for both.
     """
     out = []
     for o in ontologies():
@@ -720,7 +865,9 @@ def licence_fields():
                     "has_licence_field": "licence" in o,
                     "licence": o.get("licence"),
                     "has_copyright_field": "copyright" in o,
-                    "copyright": o.get("copyright")})
+                    "copyright": o.get("copyright"),
+                    "has_auhtors_field": "auhtors" in o,
+                    "auhtors": o.get("auhtors")})
     return out
 
 
@@ -732,15 +879,28 @@ def count_terms(ontology_ids=None, note=None):
     `len(observationVariables)` counts links between traits and variables, not
     variables — which is a different number and usually a larger one.
 
+    An ontology whose traits route fails is RECORDED, not fatal, and not counted as
+    empty: `failed` maps that ontology id to the status it answered with. Three of
+    the 40 listed ontologies answer HTTP 500 on /traits (`SP`, `POLAPGEN_BARLEY`,
+    `CO_369`), so aborting at the first one returns nothing for the other 37, and
+    silently skipping it would make a broken route read as a crop with no traits.
+    `walked` is the number that answered, and every total here is over those.
+
     What this does NOT count: methods and scales, which have no collection route
     here, so the service's own term total cannot be reproduced from BrAPI. What it
     counts is stated in the keys it returns.
     """
     ids = [o["ontologyDbId"] for o in ontologies()] if ontology_ids is None \
         else list(ontology_ids)
-    per, all_vars = {}, set()
+    per, failed, all_vars = {}, {}, set()
     for oid in ids:
-        rows = traits(oid)
+        try:
+            rows = traits(oid)
+        except CropOntError as e:
+            failed[oid] = {"status": e.status, "message": str(e)}
+            if note:
+                note(oid, None, failed[oid])
+            continue
         vs = set()
         for t in rows:
             vs.update(v for v in t["observationVariables"] if v)
@@ -749,8 +909,9 @@ def count_terms(ontology_ids=None, note=None):
                                           for t in rows)}
         all_vars |= vs
         if note:
-            note(oid, per[oid])
-    return {"ontologies": len(ids), "traits": sum(p["traits"] for p in per.values()),
+            note(oid, per[oid], None)
+    return {"ontologies": len(ids), "walked": len(per), "failed": failed,
+            "traits": sum(p["traits"] for p in per.values()),
             "distinct_variable_ids": len(all_vars),
             "variable_links": sum(p["variable_links"] for p in per.values()),
             "per_ontology": per}
@@ -774,7 +935,12 @@ def scale_categories(var_id_or_record):
 
 
 def _cell(value):
-    """One TSV cell. 0, 0.0 and False are values, and only None is absent."""
+    """One TSV cell. 0, 0.0 and False are values, and only None is absent.
+
+    A None and an empty string both come out as an empty cell, because TSV has no
+    way to write the difference. Where that distinction matters, read the record
+    rather than the table.
+    """
     if value is None:
         return ""
     return str(value).replace("\t", " ").replace("\n", " ").replace("\r", " ")
@@ -851,18 +1017,53 @@ def _owner(iri):
     return m.group(1) if m else None
 
 
+def _header_labels(root):
+    """Every rdfs:label on the first owl:Ontology element, in document order.
+
+    A list, not one value: six of the forty files carry TWO header labels, and which
+    of them a `next()` picks is arbitrary. CO_325's are "Plantain ontology" and
+    "Banana ontology"; CO_337's are "ontology" and "Groundnut ontology". An empty
+    list means the header carries no rdfs:label at all, which is what `SP`,
+    `POLAPGEN_BARLEY` and CO_369 look like. Measured 2026-12-22 over all 40.
+    """
+    for el in root:
+        if el.tag == f"{{{OWL}}}Ontology":
+            return [(c.text or "").strip() for c in el if c.tag == f"{{{RDFS}}}label"]
+    return []
+
+
 def download_rdf(ontology_id, path):
     """Download one whole ontology as RDF/XML; publish the file only once it is valid.
 
     This route is outside /brapi/v1 and returns text/xml. Everything is checked
     before `os.replace` puts it where a reader will trust it: the status, the
-    Content-Type, the completeness of the body, that it parses as XML, and that no
-    term in it belongs to a DIFFERENT ontology. An HTML error page is a valid file,
-    and overwriting a real ontology with one is how an outage becomes an empty
-    result.
+    Content-Type against an allowlist of XML types, the completeness of the body,
+    that it parses with `rdf:RDF` as its root element, and that it is this
+    ontology's file. An error page is a valid file, and overwriting a real ontology
+    with one is how an outage becomes an empty result — and a well-formed
+    `application/xhtml+xml` error page passes both a substring test for "xml" and an
+    XML parse, which is why the root element is checked too.
 
-    A document with no terms at all is accepted and reported as such, because that is
-    what an ontology with no traits looks like here rather than a fault.
+    Terms of ANOTHER namespace are reported, not refused, when this ontology's own
+    terms are there as well. Measured over all 40 files on 2026-12-22: CO_333, CO_348
+    and CO_356 carry 11, 7 and 2 `UO:` (Units Ontology) subjects beside 1,565, 453 and
+    482 of their own, so refusing on any foreign subject refuses three real ontology
+    files. What is refused is a document carrying terms of another ontology and NONE
+    of this one.
+
+    A document with no terms at all is accepted: that is what CO_369 looks like here,
+    1,251 valid bytes holding six schema properties and a licensed ontology header
+    and nothing else. The header's `rdfs:label` is NOT used to decide, and the
+    measurement is why. 37 of the 40 files carry a label and 3 carry none, and those
+    3 — `SP`, `POLAPGEN_BARLEY`, `CO_369` — are exactly the 3 with no terms, so a
+    label rule would never fire on a real file. Worse, it would be wrong when it did:
+    a rule reading "the label must name this ontology" fails on 6 of the 37 (Banana's
+    file is labelled "Plantain ontology", Groundnut's just "ontology", Fababean's
+    "Faba bean ontology"), and a rule reading "the label must not name another
+    ontology" fails on 2 ("Bambara groundnut ontology" contains Groundnut, "Sweet
+    potato ontology" contains Potato). `subjects_of_this_ontology` and
+    `header_labels` are returned instead, so a caller that wants to insist on terms
+    can see there are none.
     """
     import hashlib
     import xml.etree.ElementTree as ET
@@ -871,7 +1072,7 @@ def download_rdf(ontology_id, path):
     url = RDF.format(urllib.parse.quote(ontology_id, safe=""))
     req = urllib.request.Request(url, headers={"User-Agent": UA,
                                                "Accept": "application/rdf+xml, text/xml"})
-    body, status, ctype = _read(req, 300, "xml", f"{ontology_id} RDF")
+    body, status, ctype = _read(req, 300, XML_TYPES, f"{ontology_id} RDF")
     tmp = tempfile.NamedTemporaryFile("wb", delete=False,
                                       dir=os.path.dirname(os.path.abspath(path)) or ".")
     try:
@@ -883,17 +1084,20 @@ def download_rdf(ontology_id, path):
             raise CropOntError(f"{ontology_id}: {len(body)} bytes of {ctype} that do not "
                                f"parse as XML ({e})", status=status,
                                content_type=ctype) from None
+        if root.tag != f"{{{RDFNS}}}RDF":
+            raise CropOntError(f"{ontology_id}: {len(body)} bytes of {ctype} whose root "
+                               f"element is {root.tag} — RDF/XML has rdf:RDF at the root, "
+                               "and an XHTML error page parses perfectly well as XML",
+                               status=status, content_type=ctype,
+                               body_head=body[:600].decode("utf-8", "replace"))
         subjects = _subjects(root)
         mine = [s for s in subjects if _owner(s) == ontology_id]
         foreign = sorted({o for o in (_owner(s) for s in subjects)
                           if o and o != ontology_id})
-        # Refuse a file carrying ANOTHER ontology's terms. Do not refuse a file with no
-        # terms at all: measured 2026-12-22, CO_369's RDF is 1,251 valid bytes holding
-        # the six schema properties and the licensed ontology header and nothing else,
-        # which is what an ontology with no traits looks like here. An earlier version
-        # of this check refused exactly that.
-        if foreign:
-            raise CropOntError(f"{ontology_id}: the document parses but carries terms of "
+        labels = _header_labels(root)
+        if not mine and foreign:
+            raise CropOntError(f"{ontology_id}: the document parses but carries no "
+                               f"{ontology_id} term and does carry terms of "
                                f"{', '.join(foreign)} — this is another ontology's file",
                                status=status, content_type=ctype)
         os.replace(tmp.name, path)
@@ -905,7 +1109,9 @@ def download_rdf(ontology_id, path):
     return {"ontologyDbId": ontology_id, "path": path, "bytes": len(body),
             "sha256": hashlib.sha256(body).hexdigest(), "content_type": ctype,
             "subjects": len(subjects), "subjects_of_this_ontology": len(mine),
-            "subjects_of_other_ontologies": 0}
+            "subjects_of_other_ontologies": len([s for s in subjects
+                                                 if _owner(s) not in (None, ontology_id)]),
+            "other_ontologies": foreign, "header_labels": labels}
 
 
 def rdf_license(path, ontology_id):
@@ -919,7 +1125,8 @@ def rdf_license(path, ontology_id):
     ontology, and a reader that collects every `dcterms:license` element regardless
     of subject cannot tell those two apart.
 
-    Returns a dict: `header` (the ontology header's subject, label and licences),
+    Returns a dict: `header` (the ontology header's subject, labels and licences —
+    `labels` is a list because six of the forty files carry two),
     `other` (every (subject, licence) pair that is not on the header) and
     `terms_of_this_ontology` (how many term subjects belong to `ontology_id`, so the
     caller can see the file is the one it asked for).
@@ -936,9 +1143,10 @@ def rdf_license(path, ontology_id):
         lics = [x for x in lics if x]
         is_header = el.tag == f"{{{OWL}}}Ontology"
         if is_header and header is None:
-            label = next(((c.text or "").strip() for c in el
-                          if c.tag == f"{{{RDFS}}}label"), "")
-            header = {"subject": subj, "label": label, "licences": sorted(set(lics))}
+            header = {"subject": subj,
+                      "labels": [(c.text or "").strip() for c in el
+                                 if c.tag == f"{{{RDFS}}}label"],
+                      "licences": sorted(set(lics))}
         elif lics:
             other.extend((subj, x) for x in lics)
     return {"header": header, "other": other, "terms_of_this_ontology": mine}
@@ -959,6 +1167,11 @@ def rdf_digest(path, ontology_id):
     not counted. Blank nodes (`rdf:nodeID`), which this service regenerates per
     request, are ignored by construction.
 
+    Each term's row is JSON, not a joined string: joining labels on a separator makes
+    one definition reading `A|B` indistinguishable from two reading `A` and `B`, and
+    a digest that cannot tell those apart cannot detect the recuration that merges
+    them. JSON escaping is what keeps the encoding one-to-one.
+
     What it does not cover: the relationships between terms (`rdfs:subClassOf` and
     the OWL restrictions), the contributor names, and any property outside those two
     sets. A recuration that only rewires relationships does not move this digest.
@@ -976,7 +1189,7 @@ def rdf_digest(path, ontology_id):
             continue
         labels = sorted((c.text or "").strip() for c in el if c.tag in LABELS)
         texts = sorted((c.text or "").strip() for c in el if c.tag in TEXTS)
-        rows.add(about + "\t" + "|".join(labels) + "\t" + "|".join(texts))
+        rows.add(json.dumps([about, labels, texts], ensure_ascii=False))
     h = hashlib.sha256()
     for r in sorted(rows):
         h.update(r.encode("utf-8") + b"\n")
@@ -1065,10 +1278,10 @@ for code, label in cropont.scale_categories("CO_334:0000019"):
 
 ## Walk a whole ontology
 
-Use this rather than your own paging loop. It skips the repeated window, reaches the last
-one, refuses a repeated or foreign id, and checks the count it walked against the count
-the service reports — so a change to the paging rule surfaces as an error instead of as
-quiet loss.
+Use this rather than your own paging loop. It asks for every page, tolerates the one
+repeated window this service produces, reaches the last one, refuses any other repeated id
+and any foreign id, and checks the count it walked against the count the service reports —
+so a change to the paging rule surfaces as an error instead of as quiet loss.
 
 **Count ids, not list lengths.** `sum(len(t["observationVariables"]))` counts *links*
 between traits and variables: two traits naming the same variable count it twice. For
@@ -1094,6 +1307,55 @@ CO_334: 285 distinct traits, 379 distinct variable ids, 379 trait-to-variable li
 CO_325: 302 distinct traits, 361 distinct variable ids, 362 trait-to-variable links
    traits with no variable: 0
 ```
+
+## Count what the service holds
+
+`count_terms()` walks `/traits` for the ontologies you name, counts distinct traits and
+distinct variable ids rather than list lengths, and **records an ontology whose traits
+route fails, with the status it returned, instead of stopping at the first one**. `SP`,
+`POLAPGEN_BARLEY` and `CO_369` all answer HTTP 500 there — all three re-read on
+2026-12-22 — so a version that aborted on the first one returned nothing at all about the
+other thirty-seven, and one that skipped them quietly would turn a broken route into a
+crop with no traits. `walked` says how many answered and every total is over those.
+
+The three ontologies below are one that agrees with `/ontos_stats`, one that does not, and
+one whose route is faulty.
+
+```python
+import cropont
+
+# One ontology that agrees with /ontos_stats, one that does not, and one whose traits
+# route answers 500. Drop the list to walk all 40 — see the note below on what that costs.
+counts = cropont.count_terms(["CO_370", "CO_360", "CO_369"])
+print(counts["walked"], "of", counts["ontologies"], "walked;", len(counts["failed"]),
+      "refused:", {k: v["status"] for k, v in counts["failed"].items()})
+print("over the ones that answered:", counts["traits"], "distinct traits,",
+      counts["distinct_variable_ids"], "distinct variable ids,",
+      counts["variable_links"], "trait-to-variable links")
+
+published = {k: v["Number of traits"] for k, v in cropont.stats()["per_ontology"].items()}
+for oid, p in counts["per_ontology"].items():
+    print(f"  {oid}: walked {p['traits']}, /ontos_stats publishes {published.get(oid)}",
+          "— agree" if published.get(oid) == p["traits"] else "— DISAGREE")
+for oid, f in counts["failed"].items():
+    print(f"  {oid}: HTTP {f['status']} on /traits, and /ontos_stats publishes "
+          f"{published.get(oid)} traits for it — a status, not a count")
+```
+
+```text
+2 of 3 walked; 1 refused: {'CO_369': 500}
+over the ones that answered: 120 distinct traits, 133 distinct variable ids, 133 trait-to-variable links
+  CO_370: walked 53, /ontos_stats publishes 53 — agree
+  CO_360: walked 67, /ontos_stats publishes 68 — DISAGREE
+  CO_369: HTTP 500 on /traits, and /ontos_stats publishes 0 traits for it — a status, not a count
+```
+
+**Leave the list out and it walks all forty — that is the figure in trap 14, and it is an
+hour's work.** Forty ontologies paged through the off-by-one is about 170 requests, and on
+2026-12-22 `/traits` was answering a 50-row page in 30 to 45 seconds. Trap 14's registry
+figures come from that walk run once over all forty, not from a block on this page: no
+example here reproduces them inside the budget of `## Try it`, and the three cases above
+are what is shipped in their place.
 
 ## What the service says it holds
 
@@ -1140,19 +1402,23 @@ import cropont
 rows = cropont.licence_fields()
 print(len(rows), "ontology records;", sum(r["has_licence_field"] for r in rows),
       "carry a licence field;", sum(r["has_copyright_field"] for r in rows),
-      "carry a copyright field")
+      "a copyright field;", sum(r["has_auhtors_field"] for r in rows),
+      "an auhtors field (spelled that way)")
 print("distinct licence values:", sorted({r["licence"] for r in rows}))
 print("records whose copyright field has a value:",
       sum(1 for r in rows if r["copyright"] is not None))
+print("records whose auhtors field has a value:",
+      sum(1 for r in rows if r["auhtors"] is not None))
 for r in rows[:3]:
     print(" ", r["ontologyDbId"], r["ontologyName"], "| version", r["version"], "|",
           r["licence"])
 ```
 
 ```text
-40 ontology records; 40 carry a licence field; 40 carry a copyright field
+40 ontology records; 40 carry a licence field; 40 a copyright field; 40 an auhtors field (spelled that way)
 distinct licence values: ['CC BY-SA 4.0']
 records whose copyright field has a value: 0
+records whose auhtors field has a value: 0
   CO_370 Apple | version 2022-08-23 13:13:10.167000 | CC BY-SA 4.0
   CO_366 Bambara groundnut | version 2019-12-20 08:42:44.417000 | CC BY-SA 4.0
   CO_325 Banana | version 2019-04-18 10:45:39.767000 | CC BY-SA 4.0
@@ -1169,9 +1435,13 @@ per variable with its trait, method, scale, categories, scale bounds and decimal
 growth stage, curating institution and the ontology's version and licence field, written
 atomically. The RDF download is the whole ontology, including the `dcterms:license` triple
 the table cannot carry — and it is published to its path only after the response has been
-checked for status, content type, completeness, XML well-formedness and whether its
-subjects belong to the ontology that was asked for. An HTML error page is a perfectly good
-file, and overwriting a real ontology with one is how an outage becomes an empty result.
+checked for status, content type against an allowlist of XML types, completeness, XML
+well-formedness, that `rdf:RDF` is its root element, and that it is not another ontology's
+file. An error page is a perfectly good file, and overwriting a real ontology with one is
+how an outage becomes an empty result — and an `application/xhtml+xml` error page passes
+both a substring test for "xml" and an XML parse, which is why the root element is checked
+too. Terms of another namespace are reported rather than refused when the ontology's own
+terms are there as well (trap 15).
 
 ```python
 import cropont
@@ -1184,10 +1454,11 @@ print(open("variables.tsv").read().split("\n")[1][:110])
 meta = cropont.download_rdf("CO_334", "CO_334.rdf")
 print("CO_334.rdf:", meta["bytes"], "bytes,", meta["content_type"])
 print("  subjects:", meta["subjects"], "of which CO_334 terms:",
-      meta["subjects_of_this_ontology"])
+      meta["subjects_of_this_ontology"], "| subjects of another namespace:",
+      meta["subjects_of_other_ontologies"], meta["other_ontologies"])
 lic = cropont.rdf_license("CO_334.rdf", "CO_334")
 print("  licence on the ontology header:", lic["header"]["licences"],
-      "| header label:", repr(lic["header"]["label"]))
+      "| header labels:", lic["header"]["labels"])
 print("  dcterms:license on any other subject:", lic["other"])
 terms, digest = cropont.rdf_digest("CO_334.rdf", "CO_334")
 print("  terms digested:", terms)
@@ -1197,12 +1468,12 @@ print("  content digest:", digest)
 ```text
 3 rows
 CO_321:0001199	GN_Calc_Grnm2	CO_321	Wheat	2019-02-15 09:19:11.054000	CC BY-SA 4.0	CO_321:0000017	Grain number	
-CO_334.rdf: 1254174 bytes, text/xml; charset=utf-8
-  subjects: 1992 of which CO_334 terms: 1985
-  licence on the ontology header: ['https://creativecommons.org/licenses/by/4.0/'] | header label: 'Cassava ontology'
+CO_334.rdf: 1254199 bytes, text/xml; charset=utf-8
+  subjects: 1993 of which CO_334 terms: 1985 | subjects of another namespace: 0 []
+  licence on the ontology header: ['https://creativecommons.org/licenses/by/4.0/'] | header labels: ['Cassava ontology']
   dcterms:license on any other subject: []
   terms digested: 1985
-  content digest: 6f1f5b05107f47e143ab0fa6849dd212559a17b53b3c6150a35b880d8a8d3c29
+  content digest: aa9ff31e97e086d08135542f4bde224eb969b378c83ae19c59f41feb86b43440
 ```
 
 Use the content digest rather than a checksum of the file: a second download of the same
@@ -1211,7 +1482,9 @@ different byte count and a different SHA-256, so a file hash cannot tell recurat
 serialisation churn or from a different snapshot (trap 13). Record the digest and the
 ontology's `version` string with any answer you want to be reproducible — and read
 `rdf_digest`'s own docstring for exactly which properties it covers, because a digest over
-ids and labels alone is unmoved by a rewritten definition.
+ids and labels alone is unmoved by a rewritten definition. The digest is this helper's own
+construction, not a standard: record this skill's `version` beside it, because a change to
+what the digest covers or how it is encoded changes every value it produces.
 
 **And expect the content itself to move, and the service to disagree with itself about
 what it holds.** This is a live curation tool: the figures it publishes at `/ontos_stats`
@@ -1225,45 +1498,66 @@ from it.
 **Data.** The live Crop Ontology BrAPI v1 service at `cropontology.org`: 40 ontology
 records, open, no key. The data's terms are stated inconsistently by the service — CC BY
 4.0 in the site footer and on the About page, CC BY-SA 4.0 on every BrAPI ontology record,
-CC BY 4.0 inside the four RDF files that were read — which is itself one of the things
-this block checks. Confirmed reachable on 2026-12-22. The block writes the helper, reads a
-variable and pins every component of the composition by value, walks a whole ontology
-through the paging defect, reproduces the defect to show what it costs, parses an ordinal
-scale, reads the licence and copyright fields on every record, reads the service's own
-statistics, downloads one ontology and checks the file before trusting it, and drives each
-documented error path while asserting the status each one actually returns.
+CC BY 4.0 inside all 40 RDF files — which is itself one of the things this block checks.
+Confirmed reachable on 2026-12-22. The block writes the helper, reads a variable and pins
+every id of the composition, walks a whole ontology through the paging defect, reproduces
+the defect to show what it costs, parses an ordinal scale, reads the licence, copyright
+and `auhtors` fields on every record, reads the service's own statistics, counts an
+ontology that answers and one that fails in the same call, writes the export and reads it
+back off the disk, downloads three ontologies twice each and checks every file before
+trusting it, and drives each documented error path while reporting the status each one
+actually returns. Two of its downloads are 1.25 MB each; on 2026-12-22 it ran in 402
+seconds against a service answering a 50-row page in 30 to 45 seconds.
 
 **Invariants** (a failure means the skill is wrong): a variable record carries `trait`,
-`method` and `scale` objects, each with its own id, and every one of those ids and names
-is the one named here — a record for another crop, trait, method or scale fails, not just
-a record with another top-level id. Walking an ontology returns as many distinct traits as
-the service reports, all of them carrying that ontology's prefix, and naive paging returns
-a subset of the walk — strictly smaller wherever the service declares more than one page,
-and not asserted to be smaller where it declares one, because there the defect cannot
-arise. The unfiltered `/variables` route raises with **status 500 and an HTML
-Content-Type**; an id the service does not hold raises `NotFound` **naming that id**; a
-malformed id raises `ValueError`; an unknown ontology and a listed-but-unserved ontology
-both raise with **status 500**. A search matching no trait returns an empty list, and a
-declared `totalCount` of 0 with no rows is accepted rather than refused. Every ontology
-record carries a `licence` field and a `copyright` field. Ordinal categories parse to one pair per point, blanks
-included. `0`, `0.0` and `False` reach the export as values and only `None` is blank. The
-downloaded RDF parses, its subjects belong to the ontology asked for, its `dcterms:license`
-sits on the ontology header and nowhere else, and its content digest is unchanged by
-rewriting every blank-node id and changed by editing one label.
+`method` and `scale` objects, and the **ids** of all three, the ontology id and the scale's
+`dataType` are the ones named here — a record for another crop, trait, method or scale
+fails, not just a record with another top-level id. The **names** are printed and not
+asserted: a curator renaming "GN Computation" while keeping `CO_321:0000391` is an upstream
+edit, and a check that fails on it is reporting someone else's housekeeping as a defect in
+this page. Walking an ontology returns as many distinct traits as the service reports, all
+of them carrying that ontology's prefix, and naive paging returns a subset of the walk —
+strictly smaller wherever the service declares more than one page, and not asserted to be
+smaller where it declares one, because there the defect cannot arise. An id the service
+does not hold raises `NotFound` **naming that id**; a malformed id raises `ValueError`; an
+ontology id the service does not list raises with a **status of 404 or 500 attached**,
+never an empty list. A search matching no trait returns an empty list, and a declared `totalCount` of 0
+with no rows is accepted rather than refused. Counting two ontologies where one answers 500
+records that status and still returns the other's traits. Every ontology record carries a
+`licence`, a `copyright` and an `auhtors` field, and the last two are null on every one.
+Ordinal categories parse to one pair per point with the unlabelled points still blank.
+`0`, `0.0` and `False` reach the export as values; `None` and `""` are both a blank cell,
+which TSV cannot tell apart. `export_variables` writes the file and the ids read back off
+it are the record's own. Each of the three downloaded RDF files parses with `rdf:RDF` at
+its root, carries the same non-zero number of its own terms in both fetches — counted the
+same way by the downloader, the digest and the licence reader — and has its
+`dcterms:license` on the ontology header and nowhere else. CO_334's content digest is
+unchanged by rewriting every blank-node id and by a round trip through the parser, and
+changed by editing one term label, by rewording one term definition, and by splitting one
+definition reading `A|B` into two reading `A` and `B`.
+
+**Three things the service does today are reported rather than required**, because a fault
+that gets fixed must read as drift and not as a failure of this page. The unfiltered
+`/variables` route answers HTTP 500 with an HTML body: the block prints that status and
+content type if it raises, and if the route starts working it asserts instead that the
+answer is a readable collection with a `totalCount`. `POLAPGEN_BARLEY` and `CO_369` answer
+500 on `/traits`: if either starts returning traits, the block asserts the prefix on every
+row it returns. And the statistics endpoint's ontology count is never compared against
+BrAPI's — the two id sets are printed with their difference, because a new ontology
+reaching one endpoint before the other is both of them being internally complete (trap 14).
 
 **Observed values** (dated; a mismatch is drift to investigate): 40 ontology records
 against `/ontos_stats`'s 38; 285 distinct traits in CO_334, of which naive paging finds
-250; `CO_321:0001199` is `GN_Calc_Grnm2`, trait `CO_321:0000017` "Grain number", method
-`CO_321:0000391` "GN Computation", scale `CO_321:0000392` "grain/m2", curated by CIMMYT;
-every `licence` field reads `CC BY-SA 4.0` and every `copyright` field is null; CO_334's
-RDF carries exactly one `dcterms:license`, `creativecommons.org/licenses/by/4.0/`, on a
-header labelled "Cassava ontology", in about 1.25 MB over 1,985 CO_334 terms; on
-2026-12-22. The byte count and the SHA-256 of an RDF fetch move between two fetches of the
-same ontology and the block asserts neither — it prints both fetches side by side instead,
-because two fetches disagreeing on bytes is a fact about the serialiser, not a test the
-skill can pass (trap 13). The term count and the content digest were stable across six
-fetches of three ontologies and are still printed rather than asserted, because one
-session is not a guarantee.
+250; `CO_321:0001199` is `GN_Calc_Grnm2`, trait "Grain number", method "GN Computation",
+scale "grain/m2", curated by CIMMYT; every `licence` field reads `CC BY-SA 4.0` and every
+`copyright` and `auhtors` field is null; CO_334's RDF carries exactly one
+`dcterms:license`, `creativecommons.org/licenses/by/4.0/`, on a header labelled "Cassava
+ontology", in about 1.25 MB over 1,985 CO_334 terms; on 2026-12-22. The byte count and the
+SHA-256 of an RDF fetch move between two fetches of the same ontology and the block asserts
+neither — it prints both fetches of all three ontologies side by side instead, because two
+fetches disagreeing on bytes is a fact about the serialiser, not a test the skill can pass
+(trap 13). The term count and the content digest were stable across those six fetches and
+are still printed rather than asserted, because one session is not a guarantee.
 
 **Run.** In an empty directory:
 
@@ -1282,6 +1576,10 @@ UA = "crop-ontology-skill/1.0 (heurekaskills)"
 # An observation variable, trait, method or scale id: an ontology prefix, a colon, digits.
 ID_RE = re.compile(r"^[A-Za-z0-9_]+:[0-9]+$")
 ONT_RE = re.compile(r"^[A-Za-z0-9_]+$")
+JSON_TYPES = ("json",)
+# RDF/XML as this service labels it, plus the two generic XML types. An allowlist, not a
+# substring: `application/xhtml+xml` contains "xml" and is an HTML error page.
+XML_TYPES = ("application/rdf+xml", "text/xml", "application/xml")
 
 
 class CropOntError(Exception):
@@ -1312,6 +1610,27 @@ class NotFound(Exception):
         self.var_id = var_id
 
 
+def _same_origin(url):
+    """Is `url` this service's own origin? Scheme, host and port, not the netloc string.
+
+    `https://cropontology.org:443/x` is the same origin as `https://cropontology.org/x`
+    written out in full, and a comparison against the netloc refuses it. The port is
+    compared against its scheme's default, and a hostname that merely ends in the host
+    (`cropontology.org.example.net`) is a different host.
+    """
+    s = urllib.parse.urlsplit(url)
+    scheme = s.scheme.lower()
+    if scheme not in ("http", "https"):
+        return False
+    if (s.hostname or "").lower() != HOST:
+        return False
+    try:
+        port = s.port
+    except ValueError:
+        return False
+    return port in (None, {"http": 80, "https": 443}[scheme])
+
+
 class _SameHost(urllib.request.HTTPRedirectHandler):
     """Refuse a redirect that leaves cropontology.org.
 
@@ -1319,7 +1638,7 @@ class _SameHost(urllib.request.HTTPRedirectHandler):
     """
 
     def redirect_request(self, req, fp, code, msg, headers, newurl):
-        if urllib.parse.urlsplit(newurl).netloc.lower() != HOST:
+        if not _same_origin(newurl):
             raise CropOntError(f"redirected off {HOST} to {newurl} — refused; whatever "
                                "that host returns is not this service's answer",
                                status=code, path=req.full_url)
@@ -1335,19 +1654,25 @@ def _read(req, timeout, expect, label):
     Five ways a failure reads as "no data" unless you look for it: a status other
     than 200 (urllib hands 2xx to the caller, so a 206 partial arrives looking like
     success); a body that stops short of what the host framed; an empty body; an
-    HTML error page served with status 200; and a redirect to another host.
+    error page served with status 200; and a redirect to another host.
 
-    Truncation is caught where it is actually detected. urllib compares the body
-    against the host's Content-Length (and against the chunk framing) itself and
-    raises IncompleteRead, which is an HTTPException and so escapes a handler that
-    only catches URLError — a short body otherwise surfaces as an unhandled
-    exception rather than as this service's own failure. Measured: a stub declaring
-    40 bytes and sending 5 raises IncompleteRead(5 bytes read, 35 more expected).
+    The status and the Content-Type are captured before the body is read and are
+    attached to every error raised here, including the ones raised while reading, so
+    a truncated partial answer still says which status and type it arrived with. A
+    non-200 is refused without reading the body at all.
+
+    `expect` is a tuple of acceptable Content-Type substrings, compared case-folded.
+    A substring test for "xml" alone accepts `application/xhtml+xml`, which is an
+    HTML error page.
     """
+    status = ctype = None
+    body = None
     try:
         with _OPENER.open(req, timeout=timeout) as r:
-            status, ctype = r.status, r.headers.get("Content-Type", "") or ""
-            body = r.read()
+            status = r.status
+            ctype = r.headers.get("Content-Type", "") or ""
+            if status == 200:
+                body = r.read()
     except urllib.error.HTTPError as e:
         try:
             head = e.read(600).decode("utf-8", "replace")
@@ -1363,11 +1688,14 @@ def _read(req, timeout, expect, label):
                            "empty answer", path=label) from None
     except http.client.IncompleteRead as e:
         raise CropOntError(f"{label}: the body stopped short — {len(e.partial)} bytes "
-                           f"arrived, {e.expected} more were framed; a truncated answer "
-                           "is not a short one", path=label) from None
+                           f"arrived at HTTP {status} with Content-Type {ctype!r}, "
+                           f"{e.expected} more were framed; a truncated answer is not a "
+                           "short one", status=status, path=label,
+                           content_type=ctype or "") from None
     except (http.client.HTTPException, ConnectionError, TimeoutError) as e:
         raise CropOntError(f"{label}: the connection failed part-way through the answer "
-                           f"({type(e).__name__}: {e})", path=label) from None
+                           f"at HTTP {status} ({type(e).__name__}: {e})", status=status,
+                           path=label, content_type=ctype or "") from None
     if status != 200:
         raise CropOntError(f"HTTP {status} for {label}; only 200 is a whole answer, and "
                            "206 is by definition a partial body",
@@ -1375,10 +1703,11 @@ def _read(req, timeout, expect, label):
     if not body:
         raise CropOntError(f"{label}: HTTP 200 with an empty body",
                            status=status, path=label, content_type=ctype)
-    if expect not in ctype.lower():
-        raise CropOntError(f"{label}: HTTP 200 with Content-Type {ctype!r}, expected "
-                           f"{expect!r} — an error page served as a success is the "
-                           "commonest way a fault reads as no data",
+    low = ctype.lower()
+    if not any(t in low for t in expect):
+        raise CropOntError(f"{label}: HTTP 200 with Content-Type {ctype!r}, which is none "
+                           f"of {', '.join(expect)} — an error page served as a success "
+                           "is the commonest way a fault reads as no data",
                            status=status, path=label, content_type=ctype,
                            body_head=body[:600].decode("utf-8", "replace"))
     return body, status, ctype
@@ -1405,7 +1734,7 @@ def _json(url, label, timeout=180):
     req = urllib.request.Request(url, headers={"User-Agent": UA,
                                                "Accept": "application/json"})
     try:
-        body, status, ctype = _read(req, timeout, "json", label)
+        body, status, ctype = _read(req, timeout, JSON_TYPES, label)
     except CropOntError as e:
         raise _advise(e, label) from None
     try:
@@ -1438,21 +1767,34 @@ def stats(timeout=120):
     terms" column sums to 25,278 — the two do not close, so say which you used. And
     it is a second instrument, not a check on the first: for CO_325 it reports 331
     traits where a walk of /traits/CO_325 returns 302.
+
+    The declared count is checked against the ROWS, counted before they are keyed by
+    ontology id, and a repeated id is refused: `len()` of a dict built from the rows
+    would report two for `[A, A, B]` and discard one A without a word.
     """
     d = _json(STATS, "/ontos_stats", timeout)
     if not isinstance(d, dict) or "summary CO crops" not in d:
         raise CropOntError("/ontos_stats did not return the summary object it documents",
                            status=200, path="/ontos_stats")
     overall = d["summary CO crops"]
-    per = {r["Ontology ID"]: r for r in d.get("summary per crop", [])
-           if isinstance(r, dict) and r.get("Ontology ID")}
+    rows = [r for r in d.get("summary per crop", [])
+            if isinstance(r, dict) and r.get("Ontology ID")]
+    per = {}
+    for r in rows:
+        oid = r["Ontology ID"]
+        if oid in per:
+            raise CropOntError(f"/ontos_stats lists {oid} twice under 'summary per crop' "
+                               "— keying the rows by ontology id would discard one of "
+                               "them and still count the right number")
+        per[oid] = r
     for key in ("Total number of terms", "Total number of variables",
                 "Total number of traits", "Number of ontologies"):
         if key not in overall:
             raise CropOntError(f"/ontos_stats has no {key!r}")
-    if len(per) != overall["Number of ontologies"]:
-        raise CropOntError(f"/ontos_stats: {len(per)} per-crop rows against a declared "
-                           f"{overall['Number of ontologies']} ontologies")
+    if len(rows) != overall["Number of ontologies"]:
+        raise CropOntError(f"/ontos_stats: {len(rows)} per-crop rows carrying an ontology "
+                           f"id against a declared {overall['Number of ontologies']} "
+                           "ontologies")
     return {"overall": overall, "per_ontology": per}
 
 
@@ -1550,23 +1892,66 @@ def _record(env, var_id):
     return r
 
 
-def _walk(path_for_page, id_key, label, cap_hint):
+def _by_field(field):
+    """Identify a record row by its own id field."""
+    def key(rec):
+        if not isinstance(rec, dict):
+            raise ValueError(f"a row is a {type(rec).__name__}, not a record")
+        v = rec.get(field)
+        if not v:
+            raise ValueError(f"a record carries no {field}")
+        return str(v)
+    return key
+
+
+def _by_value(rec):
+    """Identify a row that is a bare value: /variables/datatypes returns strings."""
+    if not isinstance(rec, str):
+        raise ValueError(f"a row is a {type(rec).__name__}, not the string this route "
+                         "returns")
+    if not rec:
+        raise ValueError("a row is an empty string")
+    return rec
+
+
+def _walk(path_for_page, key_of, label):
     """Every record of a paged route here, walked around the off-by-one.
 
-    `page=0` and `page=1` return the same first window; from `page=2` the offset is
-    `(page - 1) * pageSize`; `totalPages` is computed as if paging were ordinary, so
-    the last window sits at `page=totalPages`, one past where an ordinary client
-    stops, and a page beyond that repeats the last window rather than coming back
-    empty.
+    At this service `page=0` and `page=1` return the same first window; from `page=2`
+    the offset is `(page - 1) * pageSize`; `totalPages` is computed as if paging were
+    ordinary, so the last window sits at `page=totalPages`, one past where an
+    ordinary client stops, and a page beyond that repeats the last window rather than
+    coming back empty.
 
-    So the walk asks for page 0 and then 2, 3, 4 … and stops on `totalCount` from
-    the first page — never on `totalPages`, whose arithmetic does not hold here
-    (see _check_count). Page 1 is never requested, so the off-by-one duplicate never
-    enters, and any OTHER repeated id is therefore a real defect and is refused: a
-    collection of n rows holding n-1 distinct ids passes every count and is still
-    wrong. A later page must also agree with page 0's total and echo the page index
-    it was asked for, and an empty page before the total is reached stops the walk
-    rather than letting it run on.
+    The walk asks for every page in turn — 0, 1, 2, 3 … — and tolerates exactly one
+    thing: page 1 arriving as page 0's window again, identical row for identical row.
+    That is the off-by-one, and skipping page 1 instead would drop the second window
+    the day the service starts paging normally. Any OTHER repeated row is a real
+    defect and is refused: a collection of n rows holding n-1 distinct ids passes
+    every count and is still wrong.
+
+    It stops on `totalCount` from the first page, never on `totalPages`, whose
+    arithmetic does not hold here (see _check_count). There is no cap on the page
+    index, so a server that caps `pageSize` below what was asked for is followed
+    through however many pages it chooses to use — an earlier version of this walk
+    stopped at 32 of 40 rows against a server that answered valid four-row pages.
+    What ends the loop instead is an invariant: every page after the tolerated repeat
+    either adds at least one row that no earlier page carried, or raises — a repeated
+    id raises, and a page that adds nothing new raises. So `out` grows by at least one
+    on every iteration and the walk makes at most `totalCount` + 1 requests. A cap on
+    the page index on top of that could not fire, which is why there is not one.
+
+    A LATER page that carries no pagination block at all is accepted if its rows
+    complete the first page's total, because the bound comes from page 0 and the
+    final count check still has to pass. Measured 2026-12-22: every page of
+    /traits/CO_334 and /ontologies carries the block, the last partial window
+    included, so nothing observed here needs that tolerance — it is there so a host
+    that drops the block on a final window is not read as a truncated answer.
+    `currentPage` is not checked at all: this host echoes whatever index you ask for
+    (`page=9` on a six-page collection answers `currentPage: 9`), so the field cannot
+    tell a right window from a wrong one, and a host that normalised page 0 to 1
+    would be refused for being more correct. What detects a wrong window here is row
+    identity.
     """
     first = _get(path_for_page(0))
     total = _pagination(first)["totalCount"]
@@ -1575,62 +1960,68 @@ def _walk(path_for_page, id_key, label, cap_hint):
                            "cannot know when it has finished")
     if total < 0:
         raise CropOntError(f"{label}: totalCount is {total}")
-    seen, out = set(), []
+    seen, out, first_keys = set(), [], None
 
-    def take(env, page):
+    def take(env, page, may_repeat_first=False):
+        nonlocal first_keys
         pag = _pagination(env)
-        if pag["totalCount"] != total:
+        if pag["totalCount"] is not None and pag["totalCount"] != total:
             raise CropOntError(f"{label}: page {page} reports totalCount "
                                f"{pag['totalCount']}, page 0 reported {total} — the "
                                "collection moved under the walk")
-        if pag["currentPage"] is not None and pag["currentPage"] != page:
-            raise CropOntError(f"{label}: asked for page {page}, the answer says "
-                               f"currentPage {pag['currentPage']}")
-        added = 0
-        for rec in _rows(env, label):
-            if not isinstance(rec, dict):
-                raise CropOntError(f"{label}: page {page} holds a {type(rec).__name__}, "
-                                   "not a record")
-            rid = rec.get(id_key)
-            if not rid:
-                raise CropOntError(f"{label}: a record on page {page} has no {id_key}")
+        rows = _rows(env, label)
+        keys = []
+        for rec in rows:
+            try:
+                keys.append(key_of(rec))
+            except ValueError as e:
+                raise CropOntError(f"{label}: page {page}: {e}") from None
+        if may_repeat_first and keys and keys == first_keys:
+            return 0, True
+        for rec, rid in zip(rows, keys):
             if rid in seen:
                 raise CropOntError(f"{label}: page {page} repeats {rid}, which an earlier "
                                    "row already carried — a repeated id is not a record, "
                                    "and a row count cannot see this")
             seen.add(rid)
             out.append(rec)
-            added += 1
-        return added
+        if first_keys is None:
+            first_keys = keys
+        return len(keys), False
 
-    take(first, 0)
-    page = 2
+    added, _ = take(first, 0)
+    if added == 0 and total > 0:
+        raise CropOntError(f"{label}: the first page arrived empty while totalCount says "
+                           f"{total} — an empty page is not an empty collection")
+    page = 1
     while len(out) < total:
-        if page > cap_hint + 4:
-            raise CropOntError(f"{label}: {len(out)} of {total} after {page} pages; "
-                               "stopping rather than paging without end")
-        if take(_get(path_for_page(page)), page) == 0:
+        added, repeated = take(_get(path_for_page(page)), page,
+                               may_repeat_first=(page == 1))
+        if not repeated and added == 0:
             raise CropOntError(f"{label}: page {page} added nothing new and the walk is "
                                f"at {len(out)} of {total} — the collection is shorter "
                                "than the service says it is")
         page += 1
-    if len(out) != total:
-        raise CropOntError(f"{label}: walked {len(out)} distinct records, the service "
-                           f"reports {total}")
-    return out
+    return _check_count(out, {"totalCount": total}, label)
 
 
 def calls():
-    """The routes this service advertises, checked against its own totalCount."""
-    env = _get("/calls")
-    return _check_count(_rows(env, "/calls"), _pagination(env), "/calls")
+    """The routes this service advertises, checked against its own totalCount.
+
+    Paged through _walk rather than demanded in one response: this host declares
+    `pageSize: 1` and delivers all six rows anyway, but a host that honoured its own
+    page size would be serving an honest first page and refusing it would be wrong.
+    """
+    return _walk(lambda p: f"/calls?page={p}", _by_field("call"), "/calls")
 
 
 def datatypes():
-    """The scale data types in use: Code, Duration, Nominal, Numerical, Ordinal, Text, Date."""
-    env = _get("/variables/datatypes")
-    return _check_count(_rows(env, "/variables/datatypes"), _pagination(env),
-                        "/variables/datatypes")
+    """The scale data types in use: Code, Duration, Nominal, Numerical, Ordinal, Text, Date.
+
+    The rows of this route are bare strings, not records.
+    """
+    return _walk(lambda p: f"/variables/datatypes?page={p}", _by_value,
+                 "/variables/datatypes")
 
 
 def ontologies(page_size=100):
@@ -1641,8 +2032,8 @@ def ontologies(page_size=100):
     rather than refusing the answer. A repeated ontology id is refused by the walk
     even when the row count matches.
     """
-    return _walk(lambda p: f"/ontologies?page={p}&pageSize={page_size}", "ontologyDbId",
-                 "/ontologies", max(1, 4000 // max(page_size, 1)))
+    return _walk(lambda p: f"/ontologies?page={p}&pageSize={page_size}",
+                 _by_field("ontologyDbId"), "/ontologies")
 
 
 def variable(var_id):
@@ -1676,7 +2067,7 @@ def traits(ontology_id, page_size=50):
     if not ONT_RE.match(ontology_id):
         raise ValueError(f"{ontology_id!r} is not an ontology id such as CO_334")
     rows = _walk(lambda p: f"/traits/{ontology_id}?page={p}&pageSize={page_size}",
-                 "traitDbId", f"/traits/{ontology_id}", max(1, 20000 // max(page_size, 1)))
+                 _by_field("traitDbId"), f"/traits/{ontology_id}")
     for t in rows:
         prefix = str(t["traitDbId"]).split(":")[0]
         if prefix != ontology_id:
@@ -1713,10 +2104,12 @@ def licence_fields():
     Assert the fields exist; record what they said and when. The values are curated
     data and can change under a stable version string.
 
-    `copyright` is reported beside `licence` because it is the field a contributing
-    centre's own terms would live in, and it is present and null on every record — so
-    "BrAPI carries no per-contributor statement" is an empty field rather than an
-    answer. `has_copyright_field` and `copyright` are kept apart for that reason.
+    `copyright` and `auhtors` (spelled that way in the payload) are reported beside
+    `licence` because they are the fields a contributing centre's own terms and
+    credit would live in, and both are present and null on every record — so "BrAPI
+    carries no per-contributor statement" is an empty field rather than an answer.
+    The `has_*_field` flags and the values are kept apart for that reason: a missing
+    key and a null are different answers and `.get()` returns None for both.
     """
     out = []
     for o in ontologies():
@@ -1726,7 +2119,9 @@ def licence_fields():
                     "has_licence_field": "licence" in o,
                     "licence": o.get("licence"),
                     "has_copyright_field": "copyright" in o,
-                    "copyright": o.get("copyright")})
+                    "copyright": o.get("copyright"),
+                    "has_auhtors_field": "auhtors" in o,
+                    "auhtors": o.get("auhtors")})
     return out
 
 
@@ -1738,15 +2133,28 @@ def count_terms(ontology_ids=None, note=None):
     `len(observationVariables)` counts links between traits and variables, not
     variables — which is a different number and usually a larger one.
 
+    An ontology whose traits route fails is RECORDED, not fatal, and not counted as
+    empty: `failed` maps that ontology id to the status it answered with. Three of
+    the 40 listed ontologies answer HTTP 500 on /traits (`SP`, `POLAPGEN_BARLEY`,
+    `CO_369`), so aborting at the first one returns nothing for the other 37, and
+    silently skipping it would make a broken route read as a crop with no traits.
+    `walked` is the number that answered, and every total here is over those.
+
     What this does NOT count: methods and scales, which have no collection route
     here, so the service's own term total cannot be reproduced from BrAPI. What it
     counts is stated in the keys it returns.
     """
     ids = [o["ontologyDbId"] for o in ontologies()] if ontology_ids is None \
         else list(ontology_ids)
-    per, all_vars = {}, set()
+    per, failed, all_vars = {}, {}, set()
     for oid in ids:
-        rows = traits(oid)
+        try:
+            rows = traits(oid)
+        except CropOntError as e:
+            failed[oid] = {"status": e.status, "message": str(e)}
+            if note:
+                note(oid, None, failed[oid])
+            continue
         vs = set()
         for t in rows:
             vs.update(v for v in t["observationVariables"] if v)
@@ -1755,8 +2163,9 @@ def count_terms(ontology_ids=None, note=None):
                                           for t in rows)}
         all_vars |= vs
         if note:
-            note(oid, per[oid])
-    return {"ontologies": len(ids), "traits": sum(p["traits"] for p in per.values()),
+            note(oid, per[oid], None)
+    return {"ontologies": len(ids), "walked": len(per), "failed": failed,
+            "traits": sum(p["traits"] for p in per.values()),
             "distinct_variable_ids": len(all_vars),
             "variable_links": sum(p["variable_links"] for p in per.values()),
             "per_ontology": per}
@@ -1780,7 +2189,12 @@ def scale_categories(var_id_or_record):
 
 
 def _cell(value):
-    """One TSV cell. 0, 0.0 and False are values, and only None is absent."""
+    """One TSV cell. 0, 0.0 and False are values, and only None is absent.
+
+    A None and an empty string both come out as an empty cell, because TSV has no
+    way to write the difference. Where that distinction matters, read the record
+    rather than the table.
+    """
     if value is None:
         return ""
     return str(value).replace("\t", " ").replace("\n", " ").replace("\r", " ")
@@ -1857,18 +2271,53 @@ def _owner(iri):
     return m.group(1) if m else None
 
 
+def _header_labels(root):
+    """Every rdfs:label on the first owl:Ontology element, in document order.
+
+    A list, not one value: six of the forty files carry TWO header labels, and which
+    of them a `next()` picks is arbitrary. CO_325's are "Plantain ontology" and
+    "Banana ontology"; CO_337's are "ontology" and "Groundnut ontology". An empty
+    list means the header carries no rdfs:label at all, which is what `SP`,
+    `POLAPGEN_BARLEY` and CO_369 look like. Measured 2026-12-22 over all 40.
+    """
+    for el in root:
+        if el.tag == f"{{{OWL}}}Ontology":
+            return [(c.text or "").strip() for c in el if c.tag == f"{{{RDFS}}}label"]
+    return []
+
+
 def download_rdf(ontology_id, path):
     """Download one whole ontology as RDF/XML; publish the file only once it is valid.
 
     This route is outside /brapi/v1 and returns text/xml. Everything is checked
     before `os.replace` puts it where a reader will trust it: the status, the
-    Content-Type, the completeness of the body, that it parses as XML, and that no
-    term in it belongs to a DIFFERENT ontology. An HTML error page is a valid file,
-    and overwriting a real ontology with one is how an outage becomes an empty
-    result.
+    Content-Type against an allowlist of XML types, the completeness of the body,
+    that it parses with `rdf:RDF` as its root element, and that it is this
+    ontology's file. An error page is a valid file, and overwriting a real ontology
+    with one is how an outage becomes an empty result — and a well-formed
+    `application/xhtml+xml` error page passes both a substring test for "xml" and an
+    XML parse, which is why the root element is checked too.
 
-    A document with no terms at all is accepted and reported as such, because that is
-    what an ontology with no traits looks like here rather than a fault.
+    Terms of ANOTHER namespace are reported, not refused, when this ontology's own
+    terms are there as well. Measured over all 40 files on 2026-12-22: CO_333, CO_348
+    and CO_356 carry 11, 7 and 2 `UO:` (Units Ontology) subjects beside 1,565, 453 and
+    482 of their own, so refusing on any foreign subject refuses three real ontology
+    files. What is refused is a document carrying terms of another ontology and NONE
+    of this one.
+
+    A document with no terms at all is accepted: that is what CO_369 looks like here,
+    1,251 valid bytes holding six schema properties and a licensed ontology header
+    and nothing else. The header's `rdfs:label` is NOT used to decide, and the
+    measurement is why. 37 of the 40 files carry a label and 3 carry none, and those
+    3 — `SP`, `POLAPGEN_BARLEY`, `CO_369` — are exactly the 3 with no terms, so a
+    label rule would never fire on a real file. Worse, it would be wrong when it did:
+    a rule reading "the label must name this ontology" fails on 6 of the 37 (Banana's
+    file is labelled "Plantain ontology", Groundnut's just "ontology", Fababean's
+    "Faba bean ontology"), and a rule reading "the label must not name another
+    ontology" fails on 2 ("Bambara groundnut ontology" contains Groundnut, "Sweet
+    potato ontology" contains Potato). `subjects_of_this_ontology` and
+    `header_labels` are returned instead, so a caller that wants to insist on terms
+    can see there are none.
     """
     import hashlib
     import xml.etree.ElementTree as ET
@@ -1877,7 +2326,7 @@ def download_rdf(ontology_id, path):
     url = RDF.format(urllib.parse.quote(ontology_id, safe=""))
     req = urllib.request.Request(url, headers={"User-Agent": UA,
                                                "Accept": "application/rdf+xml, text/xml"})
-    body, status, ctype = _read(req, 300, "xml", f"{ontology_id} RDF")
+    body, status, ctype = _read(req, 300, XML_TYPES, f"{ontology_id} RDF")
     tmp = tempfile.NamedTemporaryFile("wb", delete=False,
                                       dir=os.path.dirname(os.path.abspath(path)) or ".")
     try:
@@ -1889,17 +2338,20 @@ def download_rdf(ontology_id, path):
             raise CropOntError(f"{ontology_id}: {len(body)} bytes of {ctype} that do not "
                                f"parse as XML ({e})", status=status,
                                content_type=ctype) from None
+        if root.tag != f"{{{RDFNS}}}RDF":
+            raise CropOntError(f"{ontology_id}: {len(body)} bytes of {ctype} whose root "
+                               f"element is {root.tag} — RDF/XML has rdf:RDF at the root, "
+                               "and an XHTML error page parses perfectly well as XML",
+                               status=status, content_type=ctype,
+                               body_head=body[:600].decode("utf-8", "replace"))
         subjects = _subjects(root)
         mine = [s for s in subjects if _owner(s) == ontology_id]
         foreign = sorted({o for o in (_owner(s) for s in subjects)
                           if o and o != ontology_id})
-        # Refuse a file carrying ANOTHER ontology's terms. Do not refuse a file with no
-        # terms at all: measured 2026-12-22, CO_369's RDF is 1,251 valid bytes holding
-        # the six schema properties and the licensed ontology header and nothing else,
-        # which is what an ontology with no traits looks like here. An earlier version
-        # of this check refused exactly that.
-        if foreign:
-            raise CropOntError(f"{ontology_id}: the document parses but carries terms of "
+        labels = _header_labels(root)
+        if not mine and foreign:
+            raise CropOntError(f"{ontology_id}: the document parses but carries no "
+                               f"{ontology_id} term and does carry terms of "
                                f"{', '.join(foreign)} — this is another ontology's file",
                                status=status, content_type=ctype)
         os.replace(tmp.name, path)
@@ -1911,7 +2363,9 @@ def download_rdf(ontology_id, path):
     return {"ontologyDbId": ontology_id, "path": path, "bytes": len(body),
             "sha256": hashlib.sha256(body).hexdigest(), "content_type": ctype,
             "subjects": len(subjects), "subjects_of_this_ontology": len(mine),
-            "subjects_of_other_ontologies": 0}
+            "subjects_of_other_ontologies": len([s for s in subjects
+                                                 if _owner(s) not in (None, ontology_id)]),
+            "other_ontologies": foreign, "header_labels": labels}
 
 
 def rdf_license(path, ontology_id):
@@ -1925,7 +2379,8 @@ def rdf_license(path, ontology_id):
     ontology, and a reader that collects every `dcterms:license` element regardless
     of subject cannot tell those two apart.
 
-    Returns a dict: `header` (the ontology header's subject, label and licences),
+    Returns a dict: `header` (the ontology header's subject, labels and licences —
+    `labels` is a list because six of the forty files carry two),
     `other` (every (subject, licence) pair that is not on the header) and
     `terms_of_this_ontology` (how many term subjects belong to `ontology_id`, so the
     caller can see the file is the one it asked for).
@@ -1942,9 +2397,10 @@ def rdf_license(path, ontology_id):
         lics = [x for x in lics if x]
         is_header = el.tag == f"{{{OWL}}}Ontology"
         if is_header and header is None:
-            label = next(((c.text or "").strip() for c in el
-                          if c.tag == f"{{{RDFS}}}label"), "")
-            header = {"subject": subj, "label": label, "licences": sorted(set(lics))}
+            header = {"subject": subj,
+                      "labels": [(c.text or "").strip() for c in el
+                                 if c.tag == f"{{{RDFS}}}label"],
+                      "licences": sorted(set(lics))}
         elif lics:
             other.extend((subj, x) for x in lics)
     return {"header": header, "other": other, "terms_of_this_ontology": mine}
@@ -1965,6 +2421,11 @@ def rdf_digest(path, ontology_id):
     not counted. Blank nodes (`rdf:nodeID`), which this service regenerates per
     request, are ignored by construction.
 
+    Each term's row is JSON, not a joined string: joining labels on a separator makes
+    one definition reading `A|B` indistinguishable from two reading `A` and `B`, and
+    a digest that cannot tell those apart cannot detect the recuration that merges
+    them. JSON escaping is what keeps the encoding one-to-one.
+
     What it does not cover: the relationships between terms (`rdfs:subClassOf` and
     the OWL restrictions), the contributor names, and any property outside those two
     sets. A recuration that only rewires relationships does not move this digest.
@@ -1982,14 +2443,14 @@ def rdf_digest(path, ontology_id):
             continue
         labels = sorted((c.text or "").strip() for c in el if c.tag in LABELS)
         texts = sorted((c.text or "").strip() for c in el if c.tag in TEXTS)
-        rows.add(about + "\t" + "|".join(labels) + "\t" + "|".join(texts))
+        rows.add(json.dumps([about, labels, texts], ensure_ascii=False))
     h = hashlib.sha256()
     for r in sorted(rows):
         h.update(r.encode("utf-8") + b"\n")
     return len(rows), h.hexdigest()
 PY
 python3 - <<'CHECK'
-import hashlib, re, cropont
+import hashlib, re, xml.etree.ElementTree as ET, cropont
 
 fails = []
 def ok(cond, what):
@@ -2003,24 +2464,21 @@ def raised(fn):
         return e
     return None
 
-print("1. a variable is a composition, and the values are the test")
+print("1. a variable is a composition, and the ids are the assertion")
 v = cropont.variable("CO_321:0001199")
 ok(v["observationVariableDbId"] == "CO_321:0001199", "echoes the id asked for")
 ok(all(isinstance(v.get(k), dict) for k in ("trait", "method", "scale")),
    "carries trait, method and scale objects")
-ok((v["name"], v["ontologyDbId"], v["ontologyName"], v["crop"], v["institution"])
-   == ("GN_Calc_Grnm2", "CO_321", "Wheat", "Wheat", "CIMMYT"),
-   f'{v["name"]} in {v["ontologyDbId"]}/{v["crop"]}, curated by {v["institution"]}')
-ok((v["trait"]["traitDbId"], v["trait"]["name"]) == ("CO_321:0000017", "Grain number"),
-   f'trait {v["trait"]["traitDbId"]} {v["trait"]["name"]!r}')
-ok((v["method"]["methodDbId"], v["method"]["name"])
-   == ("CO_321:0000391", "GN Computation"),
-   f'method {v["method"]["methodDbId"]} {v["method"]["name"]!r}')
-ok((v["scale"]["scaleDbId"], v["scale"]["name"], v["scale"]["dataType"])
-   == ("CO_321:0000392", "grain/m2", "Numerical"),
-   f'scale {v["scale"]["scaleDbId"]} {v["scale"]["name"]!r} ({v["scale"]["dataType"]})')
-ok(v["growthStage"] == "After physiological maturity (DS87)",
-   f'growth stage {v["growthStage"]!r}')
+ok((v["ontologyDbId"], v["trait"]["traitDbId"], v["method"]["methodDbId"],
+    v["scale"]["scaleDbId"], v["scale"]["dataType"])
+   == ("CO_321", "CO_321:0000017", "CO_321:0000391", "CO_321:0000392", "Numerical"),
+   f'composed of trait {v["trait"]["traitDbId"]}, method {v["method"]["methodDbId"]} and '
+   f'scale {v["scale"]["scaleDbId"]} ({v["scale"]["dataType"]}) in {v["ontologyDbId"]}')
+print("     the names are printed, not asserted — a rename under a stable id is an "
+      "upstream edit, not a defect in this skill:")
+print("    ", {"variable": v["name"], "crop": v["crop"], "trait": v["trait"]["name"],
+               "method": v["method"]["name"], "scale": v["scale"]["name"],
+               "growthStage": v["growthStage"], "institution": v["institution"]})
 
 print("2. paging — the fix, and what the defect costs")
 walked = cropont.traits("CO_334")
@@ -2042,42 +2500,53 @@ else:
     print(f"     the service declares {pages} page, so the off-by-one cannot arise "
           f"here and nothing is asserted about it")
 
-print("3. an ordinal scale parses to one pair per point, on the scale named")
+print("3. an ordinal scale parses to one pair per point, blanks kept")
 rec = cropont.variable("CO_334:0000019")
-ok((rec["trait"]["traitDbId"], rec["trait"]["name"])
-   == ("CO_334:0000492", "Storage Root Size"),
-   f'trait {rec["trait"]["traitDbId"]} {rec["trait"]["name"]!r}')
-ok((rec["scale"]["scaleDbId"], rec["scale"]["dataType"])
-   == ("CO_334:0100494", "Ordinal"),
-   f'scale {rec["scale"]["scaleDbId"]} ({rec["scale"]["dataType"]})')
+ok((rec["trait"]["traitDbId"], rec["scale"]["scaleDbId"], rec["scale"]["dataType"])
+   == ("CO_334:0000492", "CO_334:0100494", "Ordinal"),
+   f'trait {rec["trait"]["traitDbId"]} on scale {rec["scale"]["scaleDbId"]} '
+   f'({rec["scale"]["dataType"]})')
 cats = cropont.scale_categories(rec)
 ok([c for c, _ in cats] == list("1234567"), f"7 points: {[c for c, _ in cats]}")
-ok([l for _, l in cats] == ["", "", "Short", "", "Medium", "", "Long"],
-   "blank labels preserved as unlabelled points")
+ok([bool(l) for _, l in cats] == [False, False, True, False, True, False, True],
+   "four of the seven points are deliberately unlabelled, and the blanks survive")
+print("     labels, printed not asserted:", [l for _, l in cats])
 
 print("4. what every ontology record says about its own terms")
 rows = cropont.licence_fields()
 ok(rows and all(r["has_licence_field"] for r in rows),
    f"all {len(rows)} records carry a licence field")
-ok(rows and all(r["has_copyright_field"] for r in rows),
-   "all of them carry a copyright field too")
+ok(rows and all(r["has_copyright_field"] and r["has_auhtors_field"] for r in rows),
+   "all of them carry a copyright field and an auhtors field too (spelled that way)")
+ok(rows and all(r["copyright"] is None and r["auhtors"] is None for r in rows),
+   "and every one of those two is null — the slot for a contributor's own terms is "
+   "there and empty")
 print("     licence values:", sorted({r["licence"] for r in rows}))
-print("     copyright values:", sorted({repr(r["copyright"]) for r in rows}))
 st = cropont.stats()
-ok(st["overall"]["Number of ontologies"] <= len(rows),
-   f'/ontos_stats counts {st["overall"]["Number of ontologies"]} ontologies where BrAPI '
-   f'lists {len(rows)}')
+brapi_ids = {r["ontologyDbId"] for r in rows}
+stats_ids = set(st["per_ontology"])
+print(f'     /ontos_stats counts {st["overall"]["Number of ontologies"]} ontologies and '
+      f'BrAPI lists {len(rows)}; in BrAPI only: {sorted(brapi_ids - stats_ids)}; in '
+      f'/ontos_stats only: {sorted(stats_ids - brapi_ids)} — two instruments (trap 14), '
+      "and neither is asserted against the other")
 print("     /ontos_stats totals:",
       {k: v for k, v in st["overall"].items() if k != "Crops"})
 print("     CO_334 there:", st["per_ontology"]["CO_334"], "| walked:", len(walked),
-      "traits — see trap 14")
+      "traits")
 
 print("5. error paths refuse, and the status is the assertion")
-e = raised(lambda: cropont._get("/variables?pageSize=2"))
-ok(isinstance(e, cropont.CropOntError) and e.status == 500
-   and "html" in (e.content_type or "").lower(),
-   f'advertised /variables: {type(e).__name__} status={getattr(e, "status", None)} '
-   f'type={getattr(e, "content_type", None)!r}')
+try:
+    env = cropont._get("/variables?pageSize=2")
+except cropont.CropOntError as e:
+    ok(e.status == 500 and "html" in (e.content_type or "").lower(),
+       f'the advertised /variables route: status={e.status} '
+       f'type={e.content_type!r} — broken, and reported as broken')
+else:
+    bad = raised(lambda: cropont._rows(env, "/variables"))
+    ok(bad is None and cropont._pagination(env)["totalCount"] is not None,
+       "the advertised /variables route now answers 200 with a readable collection and a "
+       "totalCount — trap 1 is stale and this page needs updating, which is drift in "
+       "the service and not a failure of the skill")
 e = raised(lambda: cropont.variable("CO_321:9999999"))
 ok(isinstance(e, cropont.NotFound) and e.var_id == "CO_321:9999999",
    f'an id the service does not hold: {type(e).__name__} naming '
@@ -2085,50 +2554,107 @@ ok(isinstance(e, cropont.NotFound) and e.var_id == "CO_321:9999999",
 e = raised(lambda: cropont.variable("CO_321_0001199"))
 ok(isinstance(e, ValueError), f"a malformed id: {type(e).__name__}")
 e = raised(lambda: cropont.traits("CO_999"))
-ok(isinstance(e, cropont.CropOntError) and e.status == 500,
-   f'an unknown ontology: {type(e).__name__} status={getattr(e, "status", None)}')
-e = raised(lambda: cropont.traits("POLAPGEN_BARLEY"))
-ok(isinstance(e, cropont.CropOntError) and e.status == 500,
-   f'a LISTED ontology whose traits route is faulty: {type(e).__name__} '
-   f'status={getattr(e, "status", None)}')
+ok(isinstance(e, cropont.CropOntError) and e.status in (404, 500),
+   f'an ontology id the service does not list: {type(e).__name__} '
+   f'status={getattr(e, "status", None)} — a status, never an empty list')
+# CO_369 is credited with 0 traits by /ontos_stats and its traits route answers 500
+# rather than an empty list, so at this service the empty direction cannot be shown on
+# that route at all (trap 7). It is reported as the status it is, never glossed as "no
+# traits" — and if the route is ever repaired, the rows it then returns are checked
+# instead, because a fixed fault is drift and not a failure of this page.
+for oid in ("POLAPGEN_BARLEY", "CO_369"):
+    try:
+        got = cropont.traits(oid)
+    except cropont.CropOntError as e:
+        row = st["per_ontology"].get(oid)
+        credited = (f'credited with {row["Number of traits"]} traits by /ontos_stats'
+                    if row else "absent from /ontos_stats altogether")
+        ok(e.status == 500, f'{oid}, listed by /ontologies and {credited}: '
+                            f'{type(e).__name__} status={e.status}')
+    else:
+        ok(all(str(t["traitDbId"]).startswith(oid + ":") for t in got),
+           f'{oid}, which answered 500 on 2026-12-22, now returns {len(got)} traits, all '
+           "carrying its prefix — an upstream repair, not a failure here")
 ok([cropont._cell(x) for x in (0, 0.0, False, None, "")] == ["0", "0.0", "False", "", ""],
-   "0, 0.0 and False export as values; only None is blank")
+   "0, 0.0 and False export as values; None and an empty string are both a blank cell, "
+   "which TSV cannot tell apart")
 
-print("6. an empty answer is an answer, not a failure")
+print("6. an empty answer is an answer, and a broken one is recorded, not skipped")
 ok(cropont.find_variables("CO_374", "zzqqxx") == [],
    "a search matching no trait in CO_374 returns an empty list")
 ok(cropont._check_count([], {"totalCount": 0, "totalPages": 1, "pageSize": 50,
                              "currentPage": 0}, "a declared empty collection") == [],
    "a declared totalCount of 0 with no rows is accepted, not refused")
+ct = cropont.count_terms(["CO_369", "CO_374"])
+ok(ct["ontologies"] == 2 and ct["walked"] == 1
+   and ct["failed"].get("CO_369", {}).get("status") == 500
+   and ct["per_ontology"].get("CO_374", {}).get("traits", 0) > 0,
+   f'counting CO_369 and CO_374 together: CO_369 recorded as status '
+   f'{ct["failed"].get("CO_369", {}).get("status")} and CO_374 walked to '
+   f'{ct["per_ontology"].get("CO_374", {}).get("traits")} traits — a failing ontology '
+   "stops neither the walk nor the count, and is never counted as a crop with no traits")
 print("     cassava traits with an empty observationVariables list:",
       sum(1 for t in walked if t["observationVariables"] == []),
       "of", len(walked), "— an empty list is a value, and traits() has already refused "
       "the case where the key is missing")
-# CO_369 is credited with 0 traits by /ontos_stats, and its traits route answers 500
-# rather than an empty list, so at this service the empty direction cannot be shown on
-# that route at all. That is the same defect from the other side, and it is asserted as
-# the status it is, not glossed as "no traits".
-e = raised(lambda: cropont.traits("CO_369"))
-ok(isinstance(e, cropont.CropOntError) and e.status == 500,
-   f'CO_369, which /ontos_stats credits with 0 traits, answers '
-   f'{getattr(e, "status", None)} rather than an empty list')
 
-print("7. the RDF file is checked before it is trusted")
-a = cropont.download_rdf("CO_334", "a.rdf")
-ok("xml" in a["content_type"], f'{a["bytes"]} bytes of {a["content_type"]}')
+print("7. the export writes what the record said, read back off the disk")
+n = cropont.export_variables(["CO_321:0001199", "CO_334:0000019"], "variables.tsv")
+lines = open("variables.tsv", encoding="utf-8").read().rstrip("\n").split("\n")
+head = lines[0].split("\t")
+tsv = {r.split("\t")[0]: dict(zip(head, r.split("\t"))) for r in lines[1:]}
+ok(n == 2 and len(lines) == 3 and set(tsv) == {"CO_321:0001199", "CO_334:0000019"},
+   f"export_variables returned {n} and the file holds {len(lines) - 1} rows: "
+   f"{sorted(tsv)}")
+ok(all(c in head for c in ("scale_min", "scale_max", "scale_decimal_places")),
+   "the three scale columns a zero would live in are in the header")
+w = tsv.get("CO_321:0001199", {})
+ok((w.get("trait_id"), w.get("method_id"), w.get("scale_id"), w.get("scale_datatype"),
+    w.get("ontologyDbId"))
+   == ("CO_321:0000017", "CO_321:0000391", "CO_321:0000392", "Numerical", "CO_321"),
+   f'the wheat row carries the composed ids: {w.get("trait_id")} / '
+   f'{w.get("method_id")} / {w.get("scale_id")}')
+c = tsv.get("CO_334:0000019", {})
+ok(c.get("scale_categories", "").split("; ") == [f"{a}={b}" for a, b in cats],
+   f'the cassava row reproduces all seven scale points: '
+   f'{c.get("scale_categories")!r}')
+ok(c.get("ontology_licence_field") == [r for r in rows
+                                       if r["ontologyDbId"] == "CO_334"][0]["licence"],
+   f'the ontology licence field travels into the table: '
+   f'{c.get("ontology_licence_field")!r}')
+
+print("8. the RDF files are checked before they are trusted, and compared across fetches")
+meta = {}
+for oid in ("CO_334", "CO_370", "CO_374"):
+    a = cropont.download_rdf(oid, f"{oid}.a.rdf")
+    b = cropont.download_rdf(oid, f"{oid}.b.rdf")
+    na, da = cropont.rdf_digest(f"{oid}.a.rdf", oid)
+    nb, db = cropont.rdf_digest(f"{oid}.b.rdf", oid)
+    meta[oid] = (a, b, na, da, nb, db)
+    lic = cropont.rdf_license(f"{oid}.a.rdf", oid)
+    ok(lic["header"]["licences"] == ["https://creativecommons.org/licenses/by/4.0/"],
+       f'{oid}: dcterms:license on the ontology header is '
+       f'{lic["header"]["licences"]}')
+    ok(lic["other"] == [], f'{oid}: dcterms:license on any other subject: {lic["other"]}')
+    ok(na > 0 and na == nb and a["subjects_of_this_ontology"] == na
+       and lic["terms_of_this_ontology"] == na,
+       f'{oid}: both fetches carry {na} terms of {oid}, counted the same way by the '
+       f'downloader, the digest and the licence reader')
+    print(f"     {oid}: {a['bytes']} then {b['bytes']} bytes, SHA-256 "
+          f"{'same' if a['sha256'] == b['sha256'] else 'DIFFERENT'}, "
+          f"{a['subjects']} then {b['subjects']} top-level subjects, {na} then {nb} terms "
+          f"of {oid}, content digest {'same' if da == db else 'DIFFERENT'}, header "
+          f"labels {a['header_labels']}, other namespaces "
+          f"{a['other_ontologies'] or 'none'} — trap 13, nothing asserted")
+a, b, n, dg, nb, db = meta["CO_334"]
+ok(any(t in a["content_type"].lower() for t in cropont.XML_TYPES),
+   f'{a["bytes"]} bytes of {a["content_type"]}, which is one of the types the downloader '
+   f'accepts — tested against XML_TYPES itself, not a second spelling of it')
 ok(a["subjects_of_this_ontology"] > 1000,
    f'{a["subjects_of_this_ontology"]} of {a["subjects"]} subjects are CO_334 terms')
-lic = cropont.rdf_license("a.rdf", "CO_334")
-ok(lic["header"]["licences"] == ["https://creativecommons.org/licenses/by/4.0/"],
-   f'dcterms:license on the ontology header: {lic["header"]["licences"]}')
-ok("cassava" in (lic["header"]["label"] or "").lower(),
-   f'that header is labelled {lic["header"]["label"]!r}')
-ok(lic["other"] == [],
-   f'dcterms:license on any other subject: {lic["other"]}')
-n, dg = cropont.rdf_digest("a.rdf", "CO_334")
-ok((n, dg) == cropont.rdf_digest("a.rdf", "CO_334"),
+ok(cropont.rdf_digest("CO_334.a.rdf", "CO_334") == (n, dg),
    f"the digest is deterministic for a file ({n} terms)")
-raw = open("a.rdf", encoding="utf-8").read()
+raw = open("CO_334.a.rdf", encoding="utf-8").read()
 churn = re.sub(r'rdf:nodeID="(N[0-9a-f]+)"',
                lambda m: 'rdf:nodeID="N%s"' % hashlib.md5(m.group(1).encode()).hexdigest(),
                raw)
@@ -2136,16 +2662,50 @@ ok(churn != raw, "every blank-node id in a local copy was rewritten")
 open("churn.rdf", "w", encoding="utf-8").write(churn)
 ok(cropont.rdf_digest("churn.rdf", "CO_334") == (n, dg),
    "rewriting every blank-node id leaves the digest alone")
-edited = raw.replace("</rdfs:label>", "-EDIT</rdfs:label>", 1)
-ok(edited != raw, "one label in a local copy was edited")
-open("edited.rdf", "w", encoding="utf-8").write(edited)
-ok(cropont.rdf_digest("edited.rdf", "CO_334")[1] != dg,
-   "one changed label changes the digest — a constant digest cannot pass this")
-b = cropont.download_rdf("CO_334", "b.rdf")
-nb, db = cropont.rdf_digest("b.rdf", "CO_334")
-print(f"     two fetches: {a['bytes']} vs {b['bytes']} bytes, SHA-256 "
-      f"{'same' if a['sha256'] == b['sha256'] else 'DIFFERENT'}, {n} vs {nb} terms, "
-      f"content digest {'same' if dg == db else 'DIFFERENT'} — trap 13, nothing asserted")
+
+# Edit one label and one definition on a TERM, through the parse tree rather than by
+# replacing the first occurrence in the text: the ontology header carries labels of
+# its own and is excluded from the digest, so a textual replace can edit a string the
+# digest never reads and report a pass for a digest that never moved.
+tree = ET.parse("CO_334.a.rdf")
+root = tree.getroot()
+RDFNS, RDFS = cropont.RDFNS, cropont.RDFS
+terms = [el for el in root if cropont._owner(el.get(f"{{{RDFNS}}}about")) == "CO_334"]
+tree.write("roundtrip.rdf", encoding="utf-8", xml_declaration=True)
+ok(cropont.rdf_digest("roundtrip.rdf", "CO_334") == (n, dg),
+   "a round trip through the XML parser alone leaves the digest alone, so the two "
+   "edits below are the only difference")
+hit = next(c for el in terms for c in el if c.tag == f"{{{RDFS}}}label")
+hit.text = (hit.text or "") + "-EDIT"
+tree.write("edited_label.rdf", encoding="utf-8", xml_declaration=True)
+ok(cropont.rdf_digest("edited_label.rdf", "CO_334")[1] != dg,
+   f"editing one term label ({hit.text!r}) changes the digest — a constant digest "
+   "cannot pass this")
+hit.text = hit.text[:-5]
+dfn = next(c for el in terms for c in el if c.tag in cropont.TEXTS)
+before = dfn.text
+dfn.text = (dfn.text or "") + " (reworded)"
+tree.write("edited_defn.rdf", encoding="utf-8", xml_declaration=True)
+ok(cropont.rdf_digest("edited_defn.rdf", "CO_334")[1] != dg,
+   f"editing one term DEFINITION under an unchanged label changes the digest — "
+   "hashing only ids and labels cannot pass this")
+dfn.text = before
+# A definition reading "A|B" and two definitions reading "A" and "B" must not collide.
+el = terms[0]
+for c in list(el):
+    if c.tag in cropont.TEXTS:
+        el.remove(c)
+one = ET.SubElement(el, f"{{{cropont.SKOS}}}definition")
+one.text = "A|B"
+tree.write("joined_one.rdf", encoding="utf-8", xml_declaration=True)
+one.text = "A"
+two = ET.SubElement(el, f"{{{cropont.SKOS}}}definition")
+two.text = "B"
+tree.write("joined_two.rdf", encoding="utf-8", xml_declaration=True)
+ok(cropont.rdf_digest("joined_one.rdf", "CO_334")[1]
+   != cropont.rdf_digest("joined_two.rdf", "CO_334")[1],
+   "one definition reading 'A|B' and two reading 'A' and 'B' digest differently — "
+   "joining them on a separator cannot pass this")
 
 print()
 print("FAILED: " + "; ".join(fails) if fails else "all checks passed")
@@ -2154,56 +2714,71 @@ CHECK
 ```
 
 ```text
-1. a variable is a composition, and the values are the test
+1. a variable is a composition, and the ids are the assertion
   ok   echoes the id asked for
   ok   carries trait, method and scale objects
-  ok   GN_Calc_Grnm2 in CO_321/Wheat, curated by CIMMYT
-  ok   trait CO_321:0000017 'Grain number'
-  ok   method CO_321:0000391 'GN Computation'
-  ok   scale CO_321:0000392 'grain/m2' (Numerical)
-  ok   growth stage 'After physiological maturity (DS87)'
+  ok   composed of trait CO_321:0000017, method CO_321:0000391 and scale CO_321:0000392 (Numerical) in CO_321
+     the names are printed, not asserted — a rename under a stable id is an upstream edit, not a defect in this skill:
+     {'variable': 'GN_Calc_Grnm2', 'crop': 'Wheat', 'trait': 'Grain number', 'method': 'GN Computation', 'scale': 'grain/m2', 'growthStage': 'After physiological maturity (DS87)', 'institution': 'CIMMYT'}
 2. paging — the fix, and what the defect costs
   ok   walked all 285 distinct traits
   ok   every trait walked carries the CO_334 prefix
   ok   naive page=0..5 finds a subset of the walk
   ok   naive page=0..5 finds 250 of 285
-3. an ordinal scale parses to one pair per point, on the scale named
-  ok   trait CO_334:0000492 'Storage Root Size'
-  ok   scale CO_334:0100494 (Ordinal)
+3. an ordinal scale parses to one pair per point, blanks kept
+  ok   trait CO_334:0000492 on scale CO_334:0100494 (Ordinal)
   ok   7 points: ['1', '2', '3', '4', '5', '6', '7']
-  ok   blank labels preserved as unlabelled points
+  ok   four of the seven points are deliberately unlabelled, and the blanks survive
+     labels, printed not asserted: ['', '', 'Short', '', 'Medium', '', 'Long']
 4. what every ontology record says about its own terms
   ok   all 40 records carry a licence field
-  ok   all of them carry a copyright field too
+  ok   all of them carry a copyright field and an auhtors field too (spelled that way)
+  ok   and every one of those two is null — the slot for a contributor's own terms is there and empty
      licence values: ['CC BY-SA 4.0']
-     copyright values: ['None']
-  ok   /ontos_stats counts 38 ontologies where BrAPI lists 40
+     /ontos_stats counts 38 ontologies and BrAPI lists 40; in BrAPI only: ['POLAPGEN_BARLEY', 'SP']; in /ontos_stats only: [] — two instruments (trap 14), and neither is asserted against the other
      /ontos_stats totals: {'Total number of terms': 24829, 'Total number of variables': 8309, 'Total number of traits': 6102, 'Total number of methods': 6814, 'Total number of scales': 3604, 'Number of ontologies': 38}
-     CO_334 there: {'Ontology ID': 'CO_334', 'Ontology name': 'Cassava', 'Number of terms': 1289, 'Number of variables': 379, 'Number of traits': 285, 'Number of methods': 297, 'Number of scales': 316} | walked: 285 traits — see trap 14
+     CO_334 there: {'Ontology ID': 'CO_334', 'Ontology name': 'Cassava', 'Number of terms': 1289, 'Number of variables': 379, 'Number of traits': 285, 'Number of methods': 297, 'Number of scales': 316} | walked: 285 traits
 5. error paths refuse, and the status is the assertion
-  ok   advertised /variables: CropOntError status=500 type='text/html; charset=UTF-8'
+  ok   the advertised /variables route: status=500 type='text/html; charset=UTF-8' — broken, and reported as broken
   ok   an id the service does not hold: NotFound naming 'CO_321:9999999'
   ok   a malformed id: ValueError
-  ok   an unknown ontology: CropOntError status=500
-  ok   a LISTED ontology whose traits route is faulty: CropOntError status=500
-  ok   0, 0.0 and False export as values; only None is blank
-6. an empty answer is an answer, not a failure
+  ok   an ontology id the service does not list: CropOntError status=500 — a status, never an empty list
+  ok   POLAPGEN_BARLEY, listed by /ontologies and absent from /ontos_stats altogether: CropOntError status=500
+  ok   CO_369, listed by /ontologies and credited with 0 traits by /ontos_stats: CropOntError status=500
+  ok   0, 0.0 and False export as values; None and an empty string are both a blank cell, which TSV cannot tell apart
+6. an empty answer is an answer, and a broken one is recorded, not skipped
   ok   a search matching no trait in CO_374 returns an empty list
   ok   a declared totalCount of 0 with no rows is accepted, not refused
+  ok   counting CO_369 and CO_374 together: CO_369 recorded as status 500 and CO_374 walked to 24 traits — a failing ontology stops neither the walk nor the count, and is never counted as a crop with no traits
      cassava traits with an empty observationVariables list: 0 of 285 — an empty list is a value, and traits() has already refused the case where the key is missing
-  ok   CO_369, which /ontos_stats credits with 0 traits, answers 500 rather than an empty list
-7. the RDF file is checked before it is trusted
-  ok   1254174 bytes of text/xml; charset=utf-8
-  ok   1985 of 1992 subjects are CO_334 terms
-  ok   dcterms:license on the ontology header: ['https://creativecommons.org/licenses/by/4.0/']
-  ok   that header is labelled 'Cassava ontology'
-  ok   dcterms:license on any other subject: []
+7. the export writes what the record said, read back off the disk
+  ok   export_variables returned 2 and the file holds 2 rows: ['CO_321:0001199', 'CO_334:0000019']
+  ok   the three scale columns a zero would live in are in the header
+  ok   the wheat row carries the composed ids: CO_321:0000017 / CO_321:0000391 / CO_321:0000392
+  ok   the cassava row reproduces all seven scale points: '1=; 2=; 3=Short; 4=; 5=Medium; 6=; 7=Long'
+  ok   the ontology licence field travels into the table: 'CC BY-SA 4.0'
+8. the RDF files are checked before they are trusted, and compared across fetches
+  ok   CO_334: dcterms:license on the ontology header is ['https://creativecommons.org/licenses/by/4.0/']
+  ok   CO_334: dcterms:license on any other subject: []
+  ok   CO_334: both fetches carry 1985 terms of CO_334, counted the same way by the downloader, the digest and the licence reader
+     CO_334: 1254198 then 1254199 bytes, SHA-256 DIFFERENT, 1993 then 1993 top-level subjects, 1985 then 1985 terms of CO_334, content digest same, header labels ['Cassava ontology'], other namespaces none — trap 13, nothing asserted
+  ok   CO_370: dcterms:license on the ontology header is ['https://creativecommons.org/licenses/by/4.0/']
+  ok   CO_370: dcterms:license on any other subject: []
+  ok   CO_370: both fetches carry 187 terms of CO_370, counted the same way by the downloader, the digest and the licence reader
+     CO_370: 155098 then 155079 bytes, SHA-256 DIFFERENT, 195 then 194 top-level subjects, 187 then 187 terms of CO_370, content digest same, header labels ['Apple (Malus domestica) ontology'], other namespaces none — trap 13, nothing asserted
+  ok   CO_374: dcterms:license on the ontology header is ['https://creativecommons.org/licenses/by/4.0/']
+  ok   CO_374: dcterms:license on any other subject: []
+  ok   CO_374: both fetches carry 94 terms of CO_374, counted the same way by the downloader, the digest and the licence reader
+     CO_374: 79674 then 79649 bytes, SHA-256 DIFFERENT, 102 then 101 top-level subjects, 94 then 94 terms of CO_374, content digest same, header labels ['Red clover ontology'], other namespaces none — trap 13, nothing asserted
+  ok   1254198 bytes of text/xml; charset=utf-8, which is one of the types the downloader accepts — tested against XML_TYPES itself, not a second spelling of it
+  ok   1985 of 1993 subjects are CO_334 terms
   ok   the digest is deterministic for a file (1985 terms)
   ok   every blank-node id in a local copy was rewritten
   ok   rewriting every blank-node id leaves the digest alone
-  ok   one label in a local copy was edited
-  ok   one changed label changes the digest — a constant digest cannot pass this
-     two fetches: 1254174 vs 1254198 bytes, SHA-256 DIFFERENT, 1985 vs 1985 terms, content digest same — trap 13, nothing asserted
+  ok   a round trip through the XML parser alone leaves the digest alone, so the two edits below are the only difference
+  ok   editing one term label ('Grey-EDIT') changes the digest — a constant digest cannot pass this
+  ok   editing one term DEFINITION under an unchanged label changes the digest — hashing only ids and labels cannot pass this
+  ok   one definition reading 'A|B' and two reading 'A' and 'B' digest differently — joining them on a separator cannot pass this
 
 all checks passed
 ```
