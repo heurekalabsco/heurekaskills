@@ -75,7 +75,7 @@ is covered by DisProt's grant, and all four are CC BY 4.0 or weaker:
 | `sequence`, `length`, `name`, `organism`, `ncbi_taxon_id`, `uniref*` | UniProt | "Distributed under the Creative Commons Attribution (CC BY 4.0) License", in the record's own `CC` lines at `https://rest.uniprot.org/uniprotkb/P04637.txt`, pointing at `https://www.uniprot.org/terms` |
 | `GO:` terms and names | Gene Ontology Consortium | "Gene Ontology Consortium data and data products are licensed under the Creative Commons Attribution 4.0 Unported License", at `https://geneontology.org/docs/go-citation-policy/`, which also asks that the release be cited |
 | `IDPO:` and `ECO:` terms and names | IDPO is BioComputing UP's own ontology | CC BY 4.0, from the `LICENSE` file and README at `https://github.com/BioComputingUP/idpo` |
-| `reference_id` with `reference_source: pmid` | the publisher or authors | a PMID identifies a reference; it grants nothing over the text. NLM states "NLM does not claim the copyright on the abstracts in PubMed; however, journal publishers or authors may", at `https://www.ncbi.nlm.nih.gov/home/about/policies/`. Article full text is governed separately and that page does not speak to it |
+| `reference_id` with `reference_source: pmid` | the publisher or authors | a PMID identifies a reference; it grants nothing over the text. NLM's Web Policies, read 2026-12-22 at `https://www.nlm.nih.gov/web_policies.html`, say of non-government works that "Transmission or reproduction of copyrighted items (beyond that allowed by fair use as defined in the U.S. copyright laws) requires the written permission of the copyright holders". Article full text is governed by its publisher, not by the identifier |
 
 The frontmatter `license:` above is the licence of *this page*. It agrees with DisProt's by
 coincidence, not by inheritance.
@@ -1857,7 +1857,8 @@ those means DisProt rebuilt, and the numbers above want updating with a new date
   `https://disprot.org/release_note`
 - Upstream terms — `https://rest.uniprot.org/uniprotkb/P04637.txt` (UniProt's own copyright
   lines), `https://geneontology.org/docs/go-citation-policy/`,
-  `https://github.com/BioComputingUP/idpo`, `https://www.ncbi.nlm.nih.gov/home/about/policies/`
+  `https://github.com/BioComputingUP/idpo` (its `LICENSE` reads "Attribution 4.0
+  International"), `https://www.nlm.nih.gov/web_policies.html`
 - Current database paper — PMID:41249866, with its correction PMID:42921658
 - Manual-curation protocol — PMID:38507044
 - Earlier database updates — PMID:37904585, PMID:34850135
