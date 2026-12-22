@@ -14,8 +14,8 @@ datasets: ["https://disprot.org/api/DP00086?release=2026_06", "https://disprot.o
 allowed-tools: Read, Write, Edit, Bash
 verified:
   date: 2026-12-22
-  against: DisProt release 2026_06 (3337 entries, 13986 current region rows) / legacy API and v2 download read over plain HTTPS, no key / Python 3.14.6 standard library only, curl 8.7.1 / macOS 27.2.1
-  executed: 6
+  against: DisProt release 2026_06 (3337 entries; 13986 region rows in the bulk download, 13983 regions in the API's current view) / legacy API and v2 download read over plain HTTPS, no key / Python 3.14.6 standard library only, curl 8.7.1 / macOS 27.2.1
+  executed: 7
   unverified: 0
 ---
 
@@ -36,7 +36,9 @@ and what does the disorder do?* That makes it both a lookup and a benchmark set 
 reference set behind the CAID disorder-prediction assessments.
 
 **It is small, and that is the point.** Release 2026_06 holds **3,337 entries** and **13,986
-current region rows**. Those numbers are the whole release, not a page of it. An accession with
+current region rows** in the bulk download — 13,983 if you count the regions the API's default
+view serves, a three-row difference *Get the files* explains. Those numbers are the whole
+release, not a page of it, and both are counted below. An accession with
 no DisProt record is **not curated**; that is not evidence the protein is ordered. A skill that
 reports "no disorder found" for an uncurated protein has given a wrong answer. Say *not curated*
 and route the reader to a proteome-scale predictor instead.
@@ -49,13 +51,16 @@ library.
 
 DisProt's content is licensed **CC BY 4.0**. Read 2026-12-22, and this is where it is readable:
 `https://disprot.org/`, `https://disprot.org/about` and `https://disprot.org/help` all return
-the same 10,495-byte application shell, so the statement is not in the HTML of any of them. It
-is in the Angular bundle the shell loads, which carries a `rel="license"` link to
-`creativecommons.org/licenses/by/4.0/`, the sentence "This work is licensed under a Creative
-Commons Attribution 4.0 International License", a footer reading "BioComputing UP, 2021 -
-University of Padua, Italy", and a schema.org `DataCatalog` object for `https://disprot.org/#DataCatalog`
-whose `license` is `https://creativecommons.org/licenses/by/4.0/` and whose `sourceOrganization`
-is `https://biocomputingup.it/#Organization`. Attribute DisProt and cite the current database
+the same 10,495-byte application shell — byte-identical, same MD5 — so the statement is not in
+the HTML of any of them. It is in the Angular bundle the shell loads, named in its own
+`<script src>` (`main-4K6PS4ST.js` on 2026-12-22, 2,548,205 bytes; read the shell for the
+current name). That bundle carries `["rel","license","href","http://creativecommons.org/licenses/by/4.0/"]`,
+the sentence "This work is licensed under a Creative Commons Attribution 4.0 International
+License", a footer reading "BioComputing UP, 2021 - University of Padua, Italy", and a schema.org
+`DataCatalog` object for `https://disprot.org/#DataCatalog` whose `license` is
+`{"@type":"CreativeWork","@id":"https://creativecommons.org/licenses/by/4.0/"}`, named "Creative
+Commons CC4 Attribution", and whose `sourceOrganization` is
+`https://biocomputingup.it/#Organization`. Attribute DisProt and cite the current database
 paper when you publish anything derived from it.
 
 The four payload shapes this page reads — the record JSON, the search JSON, the search TSV
@@ -87,14 +92,14 @@ A DisProt entry is one protein plus a list of **regions**. Each region carries:
 | `disprot_namespace` | DisProt's **curation facet** — which kind of claim the curator was making |
 | `term_namespace` | the namespace of the **ontology term used**, which is not the same thing |
 | `ec_id`, `ec_name`, `ec_ontology` | the **evidence code** — what kind of evidence this is, as an `ECO:` term |
-| `ec_go` | a coarse evidence class — `EXP`, `IDA`, `IPI`, `IMP`, `IEP`, `IC`. Absent on some regions (316 of 3,811 in a 600-entry sample) |
+| `ec_go` | a coarse evidence class — `EXP`, `IDA`, `IPI`, `IMP`, `IEP`, `IC`. **Absent on 3,210 of the release's 13,983 current regions**, so never key anything off it |
 | `statement` | the curator's quoted support, as a list of `{text, type}` — this is where the experimental context actually lives |
 | `reference_id`, `reference_source` | the cited source. `reference_source` is **not always `pmid`**: `doi` and `mobidb` also occur |
 | `conditions`, `interaction_partner`, `construct_alterations`, `sample` | the experimental context, when recorded. Usually `null` |
 | `curator_name`, `curator_orcid`, `date`, `version` | who asserted it and when |
 | `cross_refs` | supporting entries elsewhere, typically PDB |
 | `obsolete` | **present only on withdrawn regions**, carrying `{text, type}` — the reason and whether a curator or an automatic rule withdrew it. A current region has no such key |
-| `confidence` | present on ambiguous regions, as `[{tag}]` with `AMBLIT` or `AMBSEQ` |
+| `confidence` | present on ambiguous regions, as a list of `{tag}` — `AMBSEQ`, `AMBLIT` or `AMBEXP`, and a region can carry two. Ambiguity is **not** the same thing as withdrawal: 28 of the release's 275 ambiguous regions are current |
 
 Regions are grouped into **namespaces**, and they answer different questions. A region in
 `Structural transition` carrying `IDPO:0000011` *disorder to order* is a claim that the region's
@@ -106,15 +111,18 @@ a GO term, because GO brings its own namespaces with it. Measured on TP53 (`DP00
 2026_06): 36 regions sit in `disprot_namespace: Disorder function`, and 31 of them report
 `term_namespace: Molecular function` because they carry GO terms; only 5 report `Disorder
 function`. On that one protein the facet therefore splits across two namespaces, not three.
-Release-wide it splits across more: over a 600-entry sample (3,811 current regions), the 1,631
-regions in `Disorder function` reported `Molecular function` (1,264), `Disorder function` (242),
-`Biological process` (117) and `Cellular component` (8) — three GO namespaces plus IDPO's own.
-`Structural state` and `Structural transition` regions never diverged in that sample.
+Release-wide it splits across more. Counted over **every** current region of release 2026_06 —
+13,983 of them, by the census block below — the 5,258 regions in `Disorder function` report
+`Molecular function` (3,507), `Disorder function` (1,116), `Biological process` (572) and
+`Cellular component` (63): three GO namespaces plus IDPO's own. `Structural state` (7,718) and
+`Structural transition` (1,007) never diverge at all.
 
-By `Term namespace`, the 13,986 current region rows of release 2026_06 fall out as `Structural
-state` (7,721), `Molecular function` (3,507), `Disorder function` (1,116), `Structural
-transition` (1,007), `Biological process` (572), `Cellular component` (63) — that is the column
-the bulk download exposes, and it is the GO-flavoured view, not the curation facet.
+By `Term namespace` the same regions fall out as `Structural state` (7,718), `Molecular
+function` (3,507), `Disorder function` (1,116), `Structural transition` (1,007), `Biological
+process` (572), `Cellular component` (63) — that is the column the bulk download exposes, and it
+is the GO-flavoured view, not the curation facet. The bulk file reports **7,721** under
+`Structural state` rather than 7,718, for the reason in *Get the files*: it ships three current
+regions the API's default view withholds.
 
 The entry also carries a `disprot_consensus` object, which merges overlapping regions into
 non-overlapping spans per namespace, plus a `full` roll-up. Span `type` is a single letter —
@@ -173,15 +181,18 @@ So the rule for any printed region is: **the `ec_id` travels with the coordinate
 
 `IDPO:0000011` *disorder to order* records that a region's structural state changed. It does
 not name what caused the change, and reading it as "folds on binding" is the common error.
-`DP01101` (an isoform of mouse myelin basic protein) carries three such regions whose
-`statement` describes helix formation in 30% TFE and in DPC micelles versus none in aqueous KCl
-— a solvent effect, with no partner involved.
+`DP01101` (an isoform of mouse myelin basic protein) carries three such regions, none of them
+naming a partner, and two of the three quote the solvent contrast directly: "In aqueous solution
+(pure water, and 100 mm KCl, pH 6.5), the spectra indicated that the polypeptide had little or
+no regular secondary structure. In organic and membrane-mimetic conditions (30% TFE and 20 mm
+DPC, respectively), the spectra clearly indicated an α-helical conformation." That is a solvent
+effect, with no partner involved.
 
-The fields that would name a partner are mostly empty. Over the first 100 of the 644 entries
-that `idpo_id=IDPO:0000011` returns, **0 of 143** such regions carried a non-null
-`interaction_partner` and 4 carried `conditions`. The cause is written only in the free-text
-`statement` and in the cited paper. Read one of those before calling a transition
-coupled folding and binding.
+The fields that would name a partner are empty. Over **all 644** entries that
+`idpo_id=IDPO:0000011` returns, 536 hold a current region with that term — 867 regions in all —
+and of those 867, **none** carries a non-null `interaction_partner` and 17 carry `conditions`.
+The cause is written only in the free-text `statement` and in the cited paper. Read one of those
+before calling a transition coupled folding and binding.
 
 ## Two accession spaces, and four distinct answers
 
@@ -203,6 +214,23 @@ under that string* — not *this protein is not curated*.
 lookup's 404 for the same string. So resolve an accession through `search` and look the record
 up by its `disprot_id`. Reporting *not curated* on a lookup 404 alone will be wrong for some
 canonical accessions.
+
+**Resolving through `search` can also return two entries, and then there is no record to
+return.** Counted over the 2026_06 bulk file, 2026-12-22: **26 base accessions name two DisProt
+entries apiece**, and never more than two. Every one of the 26 involves an isoform-form
+accession, and the two cases behave differently on the lookup route:
+
+| case | entries | `/api/<base>` | `search?acc=<base>` |
+|---|---|---|---|
+| both filed under isoforms — `P30429` | `DP02025` (`P30429-1`), `DP03045` (`P30429-2`) | 404 | `size: 2`, both |
+| one under the base, one under an isoform — `P00519` | `DP03166` (`P00519`), `DP03168` (`P00519-2`) | `DP03166` | `size: 2`, both |
+
+The second row is the dangerous one: the lookup route answers 200 with *one* of the two and
+names nothing else. Five of the 26 are the first kind, 21 the second. So the resolver below
+returns **all** candidates, and `resolve_one` raises `Ambiguous` naming both rather than hand
+back one of two — a caller cannot receive a single entry for `P30429` or `P00519` without
+having chosen it. A single-entry accession such as `P04637` or `P04370` returns one id with
+nothing to catch.
 
 DisProt accessions are **case-sensitive**: `DP00003` resolves, `dp00003` is rejected. The
 outcomes are distinct and collapsing any two of them is the single most common way to get a
@@ -231,12 +259,13 @@ it writes.
 d=$(mktemp -d) || exit 1; cd "$d" || exit 1
 cat > disprot_api.py <<'PYEOF'
 """Read DisProt without turning a failure into an absence. Standard library only."""
-import json, urllib.error, urllib.parse, urllib.request
+import json, re, time, urllib.error, urllib.parse, urllib.request
 
 API = "https://disprot.org/api"
 RELEASE = "2026_06"
 HOST = "disprot.org"
 NOT_CURATED_TEXT = "This identifier does not exist"
+DP_ID = re.compile(r"\ADP[0-9]{5}\Z")
 
 
 class DisProtError(RuntimeError):
@@ -253,6 +282,15 @@ class BadRelease(LookupError):
 
 class NotCurated(LookupError):
     """DisProt answered: it holds no entry for this accession."""
+
+
+class Ambiguous(LookupError):
+    """One accession, more than one DisProt entry. `.candidates` names every one of them."""
+
+    def __init__(self, acc, candidates):
+        super().__init__(f"{acc} matches {len(candidates)} DisProt entries: "
+                         + ", ".join(f"{dp} ({a})" for dp, a in candidates))
+        self.acc, self.candidates = acc, candidates
 
 
 def _body(resp, url, want_type):
@@ -273,11 +311,11 @@ def _body(resp, url, want_type):
     return raw
 
 
-def fetch_json(url, timeout=90):
-    """A parsed JSON payload, or an exception. Absence is never a return value here."""
+def _fetch_once(url, timeout):
+    """One attempt. DisProt's own four answers become exceptions here; nothing else is caught."""
     try:
         with urllib.request.urlopen(url, timeout=timeout) as resp:
-            raw = _body(resp, url, "application/json")
+            return _body(resp, url, "application/json")
     except urllib.error.HTTPError as e:
         err = e.read()
         try:
@@ -293,10 +331,25 @@ def fetch_json(url, timeout=90):
         if e.code == 400 and isinstance(payload, str) and "release" in payload:
             raise BadRelease(payload) from None
         raise DisProtError(f"HTTP {e.code}: {err[:200]!r}: {url}") from None
-    except urllib.error.URLError as e:
-        raise DisProtError(f"transport failure ({e.reason}): {url}") from None
-    except TimeoutError as e:
-        raise DisProtError(f"timed out after {timeout}s ({e}): {url}") from None
+
+
+def fetch_json(url, timeout=90, attempts=3):
+    """A parsed JSON payload, or an exception. Absence is never a return value here.
+
+    A dropped connection is retried, because this host drops some: 8 resets in one 45-request
+    sequence on 2026-12-22, each answered on the next attempt. Only a transport failure is
+    retried — an HTTP answer is never re-sent — and after the last attempt it is still raised,
+    so a reset can no more read as 'no regions' than it did before.
+    """
+    for attempt in range(1, attempts + 1):
+        try:
+            raw = _fetch_once(url, timeout)
+            break
+        except OSError as e:        # a reset, a refused connection, a timeout — never an answer
+            if attempt == attempts:
+                raise DisProtError(
+                    f"transport failure after {attempts} attempts ({e}): {url}") from None
+            time.sleep(2 * attempt)
     try:
         return json.loads(raw)
     except ValueError as e:
@@ -341,14 +394,73 @@ def release_exists(release):
         return False
 
 
+def resolve(acc, release=RELEASE):
+    """Every entry this accession names, as [(disprot_id, acc), ...]; [] when there is none.
+
+    A UniProt accession is answered from the release's search index, which does the isoform
+    fallback the record route does not, and which can return two entries for one base string.
+    A DisProt id names one entry by construction, so it is answered from the record route —
+    which serves entries the release's index does not hold, so use in_release() for membership.
+    """
+    if DP_ID.match(acc):
+        rec = entry(acc, release=release)
+        return [] if rec is None else [(rec["disprot_id"], rec["acc"])]
+    found, page = [], 0
+    while True:
+        env = search(release=release, acc=acc, page=page, page_size=25)
+        found += [(e["disprot_id"], e["acc"]) for e in env["data"]]
+        if len(found) >= env["size"]:
+            return found
+        if not env["data"]:            # a positive size that delivers no rows is a failure
+            raise DisProtError(f"search reports {env['size']} entries for {acc!r} and has "
+                               f"delivered {len(found)}: page {page} came back empty")
+        page += 1
+
+
+def resolve_one(acc, release=RELEASE):
+    """The one entry's DisProt id, or None when DisProt holds none.
+
+    Raises Ambiguous, naming every candidate, rather than hand back one of several: 26 base
+    accessions in release 2026_06 name two entries apiece. A single-entry accession returns
+    that one id with nothing to catch.
+    """
+    found = resolve(acc, release=release)
+    if not found:
+        return None
+    if len(found) > 1:
+        raise Ambiguous(acc, found)
+    return found[0][0]
+
+
+def in_release(rec, release=RELEASE):
+    """True when the release's search index holds this record.
+
+    The record route serves withdrawn entries at any release, so a 200 there is not membership.
+    DP00080 is the counterexample: 19 regions from the record route, absent from the index.
+    """
+    return rec["disprot_id"] in {dp for dp, _ in resolve(rec["acc"], release=release)}
+
+
 def is_obsolete(region):
     """Withdrawn regions carry an 'obsolete' object; current ones have no such key."""
     return "obsolete" in region
 
 
 def source(region):
-    """'pmid:33235361', 'doi:10.1234/x', 'mobidb:https://...' — never a hard-coded PMID."""
-    return f"{region.get('reference_source')}:{region.get('reference_id')}"
+    """'pmid:33235361', 'doi:10.1234/x', 'mobidb:https://...' — never a hard-coded PMID.
+
+    Says so when the record carries no source, instead of printing 'None:None' as if it did.
+    """
+    src, ref = region.get("reference_source"), region.get("reference_id")
+    if src in (None, "") or ref in (None, ""):     # '' is as absent as None for an identifier
+        return f"<no source recorded: {src!r}/{ref!r}>"
+    return f"{src}:{ref}"
+
+
+def code(region):
+    """The evidence code, or a visible marker when the record carries none — never a crash."""
+    ec = region.get("ec_id")
+    return ec if ec not in (None, "") else "<no ECO code>"
 PYEOF
 python3 -c "
 import disprot_api as d
@@ -362,18 +474,26 @@ for acc in ['P04637', 'DP00003', 'P99999', 'P04370', 'P04370-5', 'dp00003']:
         print(f'{acc:>10}  {\"FAILED\":<12} {e}'[:96])
 print('release 2026_06 served:', d.release_exists('2026_06'))
 print('release 2019_06 served:', d.release_exists('2019_06'))
-print('P04370 resolved through search:',
-      [e['disprot_id'] for e in d.search(acc='P04370', page_size=1)['data']])
+for acc in ['P04637', 'P04370', 'P99999', 'DP00086', 'P30429', 'P00519']:
+    try:
+        print(f'{acc:>10}  resolve_one -> {d.resolve_one(acc)}')
+    except d.Ambiguous as e:
+        print(f'{acc:>10}  AMBIGUOUS   {e}')
 "
 echo "working directory: $d"
 ```
 
 Read the `P04370` line against the one below it. The lookup route reports `not-curated` for the
-canonical accession and `DP01101` for `P04370-5`, and the last line shows `search` finding the
-same entry from the canonical string the lookup refused. Absence from the lookup route is a fact
+canonical accession and `DP01101` for `P04370-5`, and `resolve_one` finds the same entry from
+the canonical string the lookup refused. Absence from the lookup route is a fact
 about the string, and the door reports it as a value so you can go and check — which is a
 different thing from a failure, and a different thing again from *this protein has not been
 curated*.
+
+The last two lines are the ambiguous case. `P30429` 404s on the lookup route and `P00519`
+answers it with `DP03166`; `resolve_one` refuses both and names the pair, so neither reads as
+one entry. Catch `Ambiguous`, show the candidates, and let whoever asked choose the isoform
+they meant.
 
 ## Pin the release, on every request
 
@@ -398,7 +518,8 @@ Two things the parameter does not do.
   returns a 19-region record, while `search?release=2026_06&acc=P15337` returns `size: 0` —
   DisProt withdrew that entry and release 2026_06 does not contain it. The record route served
   it anyway. If release membership matters, confirm it through `search`, not through a 200 on
-  the lookup.
+  the lookup; that is what `in_release` does, and **a record printed with a release stamp is
+  making a membership claim**, so check it before you print one.
 - **It does not report its own value usefully.** The record's `released` field is the release
   the *entry* first appeared in, not the view you asked for: `P04637` reports `2016_10` at
   every release above, and `None` when you pin `2016_10`.
@@ -456,15 +577,26 @@ correct over the regions returned and biologically nonsense, because it is count
 DisProt has *withdrawn*. Anyone who sets both flags thinking "more data is better" gets that
 number with no warning attached.
 
-Three facts explain the table:
+The flags act **per region, and independently**: a region is returned when it is not withdrawn
+or `show_obsolete` is on, *and* it is not ambiguous or `show_ambiguous` is on. Everything else
+in the table follows from that, including the part that looks like coupling.
 
-- **`show_ambiguous` does nothing unless `show_obsolete` is also on.** On TP53 the ambiguous
-  regions are a strict subset of the obsolete ones — all 7 of 7, none current. That is why the
-  first two rows are identical, and why a reader who sets only `show_ambiguous` sees no change
-  and concludes the flag is harmless.
-- **The arithmetic is exact**, on five entries measured 2026-12-22 and re-run by `## Try it`:
-  `regions(obsolete=on, ambiguous=on)` equals current + `number_obsolete_regions`, and
-  `regions(obsolete=on, ambiguous=off)` equals current + obsolete − `number_ambiguous_regions`.
+- **`show_ambiguous` looks like a no-op, and that is an artefact of which entry you test.** On
+  TP53 all 7 ambiguous regions are also withdrawn, so turning ambiguity on without obsolescence
+  changes nothing and the first two rows are identical. That is a property of TP53, not of the
+  flag. Release-wide, counted 2026-12-22 over the both-on view, **28 of 275 ambiguous regions
+  are not withdrawn**, spread over 9 entries — 3 of which are in the release's own index
+  (`DP01431`, `DP01618`, `DP01795`, one such region apiece). On `DP01618` (`P03070`, SV40 large
+  T antigen) `show_ambiguous=true` alone takes the record from **6 regions to 7**, on both
+  endpoints. Test the flag on an entry where it can move.
+- **The counters predict the cells only while ambiguity implies withdrawal**, which holds for
+  3,334 of the release's 3,337 entries and not for the other three. Where it holds — the five
+  entries below, re-run by `## Try it` — `regions(obsolete=on, ambiguous=on)` is current +
+  `number_obsolete_regions` and `regions(obsolete=on, ambiguous=off)` is current + obsolete −
+  `number_ambiguous_regions`. Where it does not, both formulas are wrong: `DP01618` reports
+  `number_obsolete_regions: 0` and `number_ambiguous_regions: 1` against 6 current regions, so
+  they predict 6 for the both-on cell, which actually returns 7. The record does not report the
+  overlap, so derive the cells from the regions, not from the counters.
 
   | entry | current | obsolete | ambiguous | off/off | on/on | off/on | on/off |
   |---|---|---|---|---|---|---|---|
@@ -473,7 +605,14 @@ Three facts explain the table:
   | `DP00013` | 4 | 2 | 1 | 4 | 6 | 5 | 4 |
   | `DP00061` | 4 | 4 | 4 | 4 | 8 | 4 | 4 |
   | `DP00073` | 4 | 11 | 2 | 4 | 15 | 13 | 4 |
+  | `DP01618` | 6 | 0 | 1 | 6 | 7 | 7 | 6 |
 
+- **`disorder_content` can disagree with the list you were given.** In the obsolete-on,
+  ambiguous-off cell `DP01618` returns those 6 regions and reports 0.11723 — the figure for 7.
+  Recomputing from the 6 returned coordinates gives 0.07768. The server filtered the ambiguous
+  region out of the list and left it in the coverage. Over the whole release that happens in
+  **2 of 10,108** entry-and-flag-state combinations, both in this one cell; see the next
+  section.
 - **Omitting a flag equals sending it `false`,** on both endpoints. The default is the current
   curated view, which is the one you almost always want.
 
@@ -485,9 +624,14 @@ carries an `obsolete` object and a current one has no such key, so `"obsolete" i
 filter — not a count, and not the parameter you sent. The object says why: on TP53 the reasons
 include "wrong annotation", "Wrong boundaries", "The article is based on MD simulation only."
 and "Region too short", the last with `type: automatic` rather than `reason_curator`. Ambiguity
-is exposed the same way, as `confidence: [{"tag": "AMBLIT"}]` (the literature disagrees) or
-`AMBSEQ` (the sequence assignment is uncertain). Both also appear as columns in the search TSV,
-where `obsolete` is `true` or empty and `confidence` is the bare tag.
+is exposed the same way, as a `confidence` list of tags: over the whole release's both-on view
+the 275 ambiguous regions carry `AMBSEQ` (the sequence assignment is uncertain) 155 times,
+`AMBEXP` (the experiments disagree) 76 and `AMBLIT` (the literature disagrees) 74 — 305 tags on
+275 regions, because some carry two. Every withdrawal marker in that view is a populated
+object — none is `null`, `false` or `{}` — and no region of the current view carries the key at
+all, which is what makes `"obsolete" in region` the right test rather than a truth test on its
+value. Both also appear as columns in the search TSV, where `obsolete` is `true` or empty and
+`confidence` is the bare tag.
 
 `regions_counter` means different things on the two endpoints, so do not use it as a count of
 what you were given. On `/api/<acc>` it tracks the returned list (63, 85 or 92 as the flags
@@ -496,15 +640,23 @@ against 63 regions actually returned. Count the list you have.
 
 ## `disorder_content` is annotation coverage, not a property of the protein
 
-The field is computed from the response, under the flags you sent. Measured rule, and it held
-on **240 of 240** checks — 80 entries drawn from release 2026_06, each at three flag states:
+The field is computed from the response, under the flags you sent:
 
 > `disorder_content` equals the number of distinct residues covered by the entry's regions whose
 > `disprot_namespace` is `Structural state`, divided by `length`.
 
-That is a coverage figure over what has been annotated, so it moves when curation moves and when
-you change the flags, and it says nothing about residues nobody has looked at. Two consequences
-worth knowing before you quote it:
+**That rule is a census result, not a sample.** The block in *The census behind the figures*
+recomputes it for every entry of release 2026_06 at three flag states — 3,337 + 3,383 + 3,388 =
+**10,108 checks** — and it holds on 10,106 of them. Both failures sit in the same cell,
+`show_obsolete=true&show_ambiguous=false`: `DP01618` returns 6 regions and reports 0.11723, the
+coverage of 7, and `DP00524` — an entry the release's index does not hold, which only the
+obsolete view reaches — returns 6 and reports 0.88003 against 0.19547 recomputed. **In that
+one cell the figure can describe a region list you were not given.** Recompute, or stay out of
+the cell. The current view and the both-on view agree on every entry in the release.
+
+That aside, it is a coverage figure over what has been annotated, so it moves when curation
+moves and when you change the flags, and it says nothing about residues nobody has looked at.
+Two consequences worth knowing before you quote it:
 
 - It is computed from the **raw regions**, not from the clipped consensus. `DP00051` with both
   flags on reports 0.19858 where the consensus recomputes to 0.17021, because region
@@ -513,11 +665,13 @@ worth knowing before you quote it:
 
 ```python
 # Recompute disorder_content from coordinates rather than taking the reported figure.
-# Run in the directory the fetch-door block created.
+# Run in the directory the fetch-door block created. DP01618 is the entry that diverges.
 import disprot_api as d
 
-for acc in ["DP00086", "DP02376", "DP00051", "DP01101"]:
-    for flags in ({}, {"show_obsolete": True, "show_ambiguous": True}):
+for acc in ["DP00086", "DP02376", "DP00051", "DP01101", "DP01618"]:
+    for flags in ({},
+                  {"show_obsolete": True, "show_ambiguous": False},
+                  {"show_obsolete": True, "show_ambiguous": True}):
         rec = d.entry(acc, **flags)
         if rec is None:
             print(f"{acc}: not curated")
@@ -529,10 +683,12 @@ for acc in ["DP00086", "DP02376", "DP00051", "DP01101"]:
         length = rec["length"]
         recomputed = len(covered) / length if length else 0.0
         beyond = [r for r in covered if r > length]
-        state = "both flags on" if flags else "current view "
+        state = ("current view  " if not flags
+                 else "both flags on " if flags["show_ambiguous"] else "obsolete only ")
         agree = "agree" if abs(recomputed - rec["disorder_content"]) < 1e-9 else "DIVERGE"
         note = f"  ({len(beyond)} residues past length {length})" if beyond else ""
-        print(f"{acc}  {state}  reported {rec['disorder_content']:.5f}  "
+        print(f"{acc}  {state} {len(rec['regions']):>3} regions  "
+              f"reported {rec['disorder_content']:.5f}  "
               f"recomputed {recomputed:.5f}  {agree}{note}")
 ```
 
@@ -550,16 +706,24 @@ import collections
 import disprot_api as d
 
 ACC = "P04637"
-rec = d.entry(ACC)
-if rec is None:
-    raise SystemExit(f"{ACC} is not curated in DisProt release {d.RELEASE} — "
+try:
+    dp = d.resolve_one(ACC)            # search first: the lookup route has no isoform fallback
+except d.Ambiguous as e:
+    raise SystemExit(f"{e}\nPick the isoform you mean and look it up by its DisProt id.")
+if dp is None:
+    raise SystemExit(f"DisProt holds no entry for {ACC} in release {d.RELEASE} — "
                      "that is not evidence the protein is ordered")
+rec = d.entry(dp)
 
+# The record route serves withdrawn entries at any release, so the stamp is a claim to check.
+member = d.in_release(rec)
+view = f"release {d.RELEASE}" if member else f"NOT IN release {d.RELEASE} — record route only"
 print(f"{rec['disprot_id']}  {rec['acc']}  {rec['name']}  "
-      f"({rec['organism']}, {rec['length']} aa, release {d.RELEASE})")
+      f"({rec['organism']}, {rec['length']} aa, {view})")
 print(f"regions {len(rec['regions'])}  ambiguous {rec['number_ambiguous_regions']}  "
       f"obsolete {rec['number_obsolete_regions']}  "
-      f"annotation coverage {rec['disorder_content']:.4f} (current view)")
+      f"annotation coverage {rec['disorder_content']:.4f} "
+      f"({'current view' if member else 'current view of a withdrawn entry'})")
 
 by_facet = collections.defaultdict(list)
 for reg in rec["regions"]:
@@ -571,7 +735,7 @@ for facet in sorted(by_facet):
         mark = "  WITHDRAWN" if d.is_obsolete(reg) else ""
         print(f"  {reg['region_id']:<12} {reg['start']:>4}-{reg['end']:<5}"
               f" {reg['term_id']:<14} {str(reg['term_name'])[:28]:<28}"
-              f" {reg['ec_id']:<13} {d.source(reg)}{mark}")
+              f" {d.code(reg):<13} {d.source(reg)}{mark}")
         print(f"               evidence: {str(reg['ec_name'])[:88]}")
 
 print("\nconsensus (non-overlapping spans, clipped to the sequence):")
@@ -582,7 +746,18 @@ for span in rec["disprot_consensus"].get("full", []):
 Every printed line carries the `region_id`, the term, the evidence code and the source, because
 each of those changes what the line means. Dropping the code leaves a sentence DisProt does not
 support; dropping `region_id` leaves a claim nobody can re-find; hard-coding `PMID:` mislabels
-the 23 current rows whose source is a DOI or MobiDB.
+the 23 current rows whose source is a DOI (3) or MobiDB (20).
+
+**Those fields are, today, always populated — and the page measured that rather than assuming
+it.** Over the whole release, 2026-12-22: `ec_id`, `ec_name`, `term_id`, `reference_source` and
+`reference_id` are non-null on all 13,983 current regions and on all 17,899 regions of the
+both-on view, and no row of the 13,986-row bulk file has an empty `ECO Term ID`, `Term ID`,
+`Region ID` or `PMID`. So this is a **bound, not a guard**: nothing here refuses a record for a
+missing field, `## Try it` re-counts the file's share of it and reports drift, and `d.code` and
+`d.source` render a missing value as a visible `<no ECO code>` or `<no source recorded: ...>`,
+because `None:None` beside a coordinate pair reads like provenance and a `TypeError` mid-report
+reads like a broken API. `ec_go` is the one evidence field that *is* sparse — absent on 3,210 of
+the 13,983 — so do not key anything off it.
 
 ## Search, and the filters that are not filters
 
@@ -616,10 +791,11 @@ view, for the reason in the next paragraph.
 This is the trap that will quietly spoil a benchmark set. On the first page of 25 entries
 `idpo_id=IDPO:0000011` returns, only 15 carry a *current* region with that term; all 25 carry
 one once `show_obsolete=true&show_ambiguous=true` is added, so for 10 of them the matching
-region is withdrawn. Over the first 300 of the 644 hits, 238 (79%) carry it currently and 62 do
-not, and the shortfall concentrates in the oldest entries. The flags move `size` as well: 644
-without them, 651 with both on. So treat `size` as "entries that have ever carried the term",
-filter the regions client-side with `"obsolete" not in region`, and count what you kept.
+region is withdrawn. Over all 644 hits, counted by the census block, **536 (83%) carry it
+currently and 108 do not**, and the shortfall concentrates in the oldest entries. The flags move
+`size` as well: 644 without them, 651 with both on. So treat `size` as "entries that have ever
+carried the term", filter the regions client-side with `"obsolete" not in region`, and count
+what you kept.
 
 **Pagination is zero-based.** `page=0` is the first page — `page=1` is the second, and a reader
 who starts at 1 silently drops the first `page_size` entries. Pair it with `page_size`, and page
@@ -644,6 +820,10 @@ assert ignored == total, "term_id is being honoured now; re-read the table above
 
 # One obsolete-inclusive page proves the hits really hold the term, in one request.
 history = d.search(idpo_id=TERM, page=0, page_size=25, show_obsolete=True, show_ambiguous=True)
+assert len(history["data"]) == min(25, history["size"]), (
+    f"size says {history['size']} entries and the page delivered {len(history['data'])} — "
+    "a positive count that returns no rows is a failure, and an empty page would pass "
+    "every per-row check below without running one")
 without = [e["disprot_id"] for e in history["data"]
            if not any(r["term_id"] == TERM for r in e["regions"])]
 assert not without, f"{len(without)} returned entries never held {TERM} — the filter was ignored"
@@ -671,11 +851,17 @@ case, not a broken filter, so asserting there would fail on working data.
 ## Get the files
 
 For anything proteome-wide, take the release rather than paging the API. `/api/v2/download`
-serves the whole release — 5,502,976 bytes as TSV and 66,572,283 as JSON, read 2026-12-22, so
-take the TSV unless you need the nested fields the table flattens away. It answers with
-`Transfer-Encoding: chunked` and no `Content-Length`, so a truncated transfer cannot be caught
-by comparing byte counts: check curl's own exit status, require the exact header row, and hold
-the row count to a floor.
+serves the whole release — 5,502,976 bytes as TSV and 66,572,283 as JSON, both counted off the
+wire by the block in *The census behind the figures* below, so take the TSV unless you
+need the nested fields the table flattens away. It answers with `Transfer-Encoding: chunked`
+and no `Content-Length`, so a truncated transfer cannot be caught by comparing byte counts.
+Three checks stand in for the missing length, and none of them is a magic number: curl's own
+exit status (a chunked transfer that stops early fails loudly, which is the primary guard), a
+per-row field count, and **the entry count the release itself declares** — `search?page_size=1`
+reports `size`, and a file holding fewer distinct `DisProt ID`s than that was cut. A hard-coded
+row floor would have called a complete small release truncated: 2018_11 holds 1,391 entries.
+What none of the three can see is a cut that lands inside the final entry, keeping it present
+with fewer regions; that is what curl's exit status is for.
 
 ```bash
 # The 2026_06 release as a region-level table, with the transfer and the shape both checked.
@@ -683,15 +869,23 @@ d=$(mktemp -d) || exit 1; cd "$d" || exit 1
 curl -sS --fail --max-time 600 --retry 2 \
   "https://disprot.org/api/v2/download?format=tsv&release=2026_06" -o release.tsv \
   || { echo "transfer failed — this is not an empty release" >&2; exit 1; }
+# The release's own entry count, to size the file against instead of a hard-coded floor.
+curl -sS --fail --max-time 120 --retry 2 \
+  "https://disprot.org/api/search?release=2026_06&page_size=1&format=json" -o declared.json \
+  || { echo "no declared entry count — do not judge the file without it" >&2; exit 1; }
 python3 - <<'PY' || exit 1
-import collections, csv, sys
+import collections, csv, json, sys
 
-EXPECTED_HEADER = ["UniProt ACC", "DisProt ID", "Protein name", "Gene name", "Sequence length",
-                   "Organism", "NCBI Taxon ID", "Protein Disorder Content", "Region ID",
-                   "Start", "End", "Term namespace", "Term ID", "Term name", "ECO Term ID",
-                   "ECO Term name", "PMID", "Region sequence",
-                   "Alphafold Very Low confidence content", "Obsolete", "Dataset"]
-ROW_FLOOR = 10000          # release 2026_06 served 13,986; a real release is never tiny
+REQUIRED = ["UniProt ACC", "DisProt ID", "Protein name", "Gene name", "Sequence length",
+            "Organism", "NCBI Taxon ID", "Protein Disorder Content", "Region ID",
+            "Start", "End", "Term namespace", "Term ID", "Term name", "ECO Term ID",
+            "ECO Term name", "PMID", "Region sequence",
+            "Alphafold Very Low confidence content", "Obsolete", "Dataset"]
+
+with open("declared.json", encoding="utf-8") as fh:
+    declared = json.load(fh).get("size")
+if not isinstance(declared, int) or declared <= 0:
+    sys.exit(f"the release declares {declared!r} entries — no count to check a file against")
 
 with open("release.tsv", newline="", encoding="utf-8") as fh:
     reader = csv.reader(fh, delimiter="\t")
@@ -699,31 +893,64 @@ with open("release.tsv", newline="", encoding="utf-8") as fh:
         header = next(reader)
     except StopIteration:
         sys.exit("empty file — the transfer failed, the release is not empty")
-    if header != EXPECTED_HEADER:
-        sys.exit(f"unexpected header, {len(header)} columns: {header[:4]} ...")
-    rows = [dict(zip(header, r)) for r in reader if r]
+    repeated = sorted(c for c, n in collections.Counter(header).items() if n > 1)
+    if repeated:                    # a dict would keep one of them and lose the other silently
+        sys.exit(f"the header repeats {repeated} — a row dict cannot represent this file")
+    missing = [c for c in REQUIRED if c not in header]
+    if missing:                     # named columns must be there; extra ones are not a defect
+        sys.exit(f"header is missing {missing} ({len(header)} columns: {header[:4]} ...)")
+    extra = [c for c in header if c not in REQUIRED]
+    rows = []
+    for lineno, r in enumerate(reader, start=2):
+        if not r:
+            continue                # a trailing newline is not a row
+        if len(r) != len(header):   # a short last row is how a cut transfer ends tidily
+            sys.exit(f"line {lineno} carries {len(r)} fields against {len(header)} columns")
+        rows.append(dict(zip(header, r)))
 
-if len(rows) < ROW_FLOOR:
-    sys.exit(f"only {len(rows)} rows, under the {ROW_FLOOR} floor — truncated, not empty")
+entries = {r["DisProt ID"] for r in rows}
+if len(entries) < declared:         # sized by the release itself, so a small release passes
+    sys.exit(f"{len(entries)} distinct entries against the {declared} this release declares — "
+             f"truncated or stale, not empty")
+if len(rows) < len(entries):
+    sys.exit(f"{len(rows)} rows for {len(entries)} entries — every entry holds a region")
 
-obsolete = collections.Counter(r["Obsolete"] for r in rows)
-current = [r for r in rows if r["Obsolete"] == "false"]     # the filter, applied, not just counted
+current = [r for r in rows if r["Obsolete"] == "false"]   # the filter, applied, not just counted
+with open("release_current.tsv", "w", newline="", encoding="utf-8") as out:
+    w = csv.writer(out, delimiter="\t")
+    w.writerow(header)
+    w.writerows([r[c] for c in header] for r in current)
+
+if extra:
+    print("extra columns, kept and ignored", extra)
 print("rows delivered     ", len(rows))
-print("Obsolete column    ", dict(obsolete))
+print("Obsolete column    ", dict(collections.Counter(r["Obsolete"] for r in rows)))
 print("current rows kept  ", len(current))
-print("distinct entries   ", len({r["DisProt ID"] for r in current}))
+print("distinct entries   ", len(entries), f"(the release declares {declared}; "
+      f"{len(entries) - declared} of these are outside its index)")
 print("Term namespace     ", dict(collections.Counter(r["Term namespace"] for r in current)))
-print("reference prefixes ", dict(collections.Counter(
-    r["PMID"].split(":")[0] if ":" in r["PMID"] else "<none>" for r in current)))
-print("inference/statement/prediction rows", sum(
-    1 for r in current
+prefixes = collections.Counter()
+for r in current:
+    name, _, ident = r["PMID"].partition(":")
+    prefixes[name if ident.strip() else f"<bare {name or 'empty'}>"] += 1
+print("reference prefixes ", dict(prefixes))
+print("evidence codes that name an inference, a statement or a prediction")
+codes = collections.Counter(
+    r["ECO Term ID"] for r in current
     if any(w in r["ECO Term name"].lower()
-           for w in ("inference", "author statement", "prediction"))))
+           for w in ("inference", "author statement", "prediction")))
+print("   ", sum(codes.values()), "rows across", len(codes), "codes:", dict(codes.most_common()))
 PY
-echo "written to $d/release.tsv"
+echo "raw download:   $d/release.tsv"
+echo "current rows:   $d/release_current.tsv"
 ```
 
-Four things about this file.
+The file the transfer wrote is **unfiltered** — `release.tsv` is exactly what DisProt served.
+The block writes the rows it kept to `release_current.tsv` and the two differ only when you
+asked for the history view; on the default view every row is already `Obsolete=false`, so the
+two files hold the same 13,986 rows. Read whichever one your claim is about, and say which.
+
+Five things about this file.
 
 - **Its columns are not the search endpoint's columns.** The bulk TSV uses display names —
   `UniProt ACC`, `DisProt ID`, `Region ID`, `Term ID`, `ECO Term ID`, `PMID`, `Obsolete`,
@@ -740,7 +967,20 @@ Four things about this file.
   `show_obsolete=false` — the value that *means* no — and you get 17,899, and `=true` gives the
   same 17,899. So the parameter that reads as a safety measure is the one that turns withdrawn
   annotations on. **Filter on the `Obsolete` column and ignore the parameter**, whichever way
-  you sent it.
+  you sent it — and then, if the parameter was present at all, filter again on release
+  membership, because the `Obsolete` column does not carry it. The next paragraph counts what
+  that second filter removes: 248 rows marked `Obsolete=false` that belong to entries release
+  2026_06 does not contain. The entry-count line the block prints is how you see it — the
+  history view reports 3,387 distinct entries against the 3,337 the release declares, and the
+  only way back to the release view is to intersect `DisProt ID` with the release's own entry
+  list (the default download, or `search?release=2026_06`).
+- **The default view is not the API's default view, and the file cannot tell you so.** It holds
+  13,986 rows where the API's current view serves 13,983 regions for the same 3,337 entries. The
+  three extra rows are `DP01431r001`, `DP01618r004` and `DP01795r003` — the release's three
+  **ambiguous but not withdrawn** regions, every one marked `Obsolete=false` and all three
+  `Structural state`, which is why the file's `Structural state` column reads 7,721 against the
+  API's 7,718. The bulk TSV has no ambiguity column at all, so nothing in the file marks them:
+  if you are reconciling a file count against an API count, that is where the three go.
 - **Pin the release.** `release=current` tracks whatever is newest and is not reproducible.
 
 The two row counts reconcile exactly, and the arithmetic is not the obvious one:
@@ -756,22 +996,201 @@ belong to entries that release 2026_06 does not contain. The obsolete view carri
 distinct DisProt IDs against the default view's 3,337; 49 of those 50 extra entries contribute
 these 248 current-looking rows. `DP00080` / `P15337` is one of them, withdrawn, and
 `search?release=2026_06&acc=P15337` returns `size: 0` while the obsolete view still ships its
-19 rows.
-Ninety-two of the 248 are the same `Region ID` twice, listed under two UniProt accessions
-apiece (`DP04423r001` appears under both `Q89933` and `P0DXN6`), so `Region ID` is not a
-primary key in this file. Sixty-one of the 156 distinct extra regions still carry un-migrated
-identifiers — a bare `00076` where a current row has `IDPO:0000002` — and a `Term namespace` of
-`Interaction partner`, which does not occur in the default view at all.
+19 rows. Both downloads were re-read 2026-12-22, and `show_obsolete=true` and
+`show_obsolete=false` returned byte-identical 7,013,507-byte files.
+
+**In that view the `Region ID` column does not always agree with the `DisProt ID` column.** 132
+of the 17,899 rows carry a `Region ID` whose own prefix names a different entry — 92 of them
+among the 248, the other 40 withdrawn — across 13 entries. `DP04423r001` is one: it appears
+under `DP00640` / `Q89933` and again under `DP04423` / `P0DXN6`, same coordinates, same term.
+The default view has none of these. So in the history view, join on `DisProt ID` **and** `Region
+ID`, and do not read the prefix of a `Region ID` as the entry it belongs to. Of the 248 extra
+rows, 61 also carry un-migrated term identifiers — a bare `00002` where a current row has
+`IDPO:0000002` — and 8 sit in a `Term namespace` of `Interaction partner`, which does not occur
+in the default view at all.
 
 The default view's **3,337 distinct `DisProt ID`** is also the entry count DisProt's own
 homepage reports for `2026_06`, and `search?release=2026_06` returns `size: 3337`. Three
 independent reads agreeing is what makes that number worth quoting; the 13,986 is a row count
 in one file and not an entry count in any of them.
 
+## The census behind the figures
+
+Every release-wide figure on this page comes from the block below, which is a **census, not a
+sample**: it pages the whole release at three flag states and recomputes each entry's coverage
+from its own coordinates. It is slow — 22 JSON requests, the largest 600 entries with their
+regions, plus the two bulk downloads, which it counts byte by byte and keeps none of. Allow
+about twenty minutes; it took eighteen on 2026-12-22. Run it to re-derive a number this page
+states, or when `## Try it` reports drift and you need to see where.
+
+```bash
+# The release-wide counts this page quotes, recomputed from the API.
+d=$(mktemp -d) || exit 1; cd "$d" || exit 1
+cat > census.py <<'PYEOF'
+"""A census of release 2026_06: every entry, at three flag states. Standard library only."""
+import collections, json, sys, time, urllib.error, urllib.parse, urllib.request
+
+API = "https://disprot.org/api"
+RELEASE = "2026_06"
+PAGE = 600
+STATES = {"current": {},
+          "obsolete on, ambiguous off": {"show_obsolete": "true", "show_ambiguous": "false"},
+          "both on": {"show_obsolete": "true", "show_ambiguous": "true"}}
+
+
+def get(path, **query):
+    url = f"{API}/{path}?{urllib.parse.urlencode(query)}"
+    for attempt in range(1, 4):
+        try:
+            with urllib.request.urlopen(url, timeout=900) as resp:
+                if resp.status != 200:
+                    sys.exit(f"HTTP {resp.status} on {url}")
+                return json.loads(resp.read())
+        except urllib.error.HTTPError as e:
+            sys.exit(f"HTTP {e.code} on {url} — a failure, not an empty release")
+        except OSError as e:
+            if attempt == 3:
+                sys.exit(f"transport failure after 3 attempts ({e}) on {url}")
+            time.sleep(2 * attempt)
+
+
+def every_entry(**flags):
+    """Every entry of the release under these flags, with its regions, paged to the declared size."""
+    out, page = [], 0
+    while True:
+        env = get("search", release=RELEASE, format="json", page=page, page_size=PAGE, **flags)
+        out += env["data"]
+        if len(out) >= env["size"]:
+            return out, env["size"]
+        if not env["data"]:
+            sys.exit(f"size says {env['size']} and page {page} delivered none — a failure")
+        page += 1
+
+
+def covered(rec):
+    residues = set()
+    for reg in rec["regions"]:
+        if reg["disprot_namespace"] == "Structural state":
+            residues |= set(range(reg["start"], reg["end"] + 1))
+    return residues
+
+
+views = {}
+for label, flags in STATES.items():
+    entries, size = every_entry(**flags)
+    views[label] = entries
+    print(f"{label:<28} entries {len(entries):>5} (size {size})", flush=True)
+
+current = views["current"]
+regions = [r for e in current for r in e["regions"]]
+print(f"\ncurrent region rows            {len(regions)}")
+print("disprot_namespace             ",
+      dict(collections.Counter(r["disprot_namespace"] for r in regions).most_common()))
+for facet in ("Disorder function", "Structural state", "Structural transition"):
+    print(f"  {facet:<26}",
+          dict(collections.Counter(r["term_namespace"] for r in regions
+                                   if r["disprot_namespace"] == facet).most_common()))
+print("term_namespace                ",
+      dict(collections.Counter(r["term_namespace"] for r in regions).most_common()))
+
+print("\nfields a printed region needs, counted where they are missing")
+for field in ("ec_id", "ec_name", "term_id", "reference_source", "reference_id", "ec_go"):
+    absent = sum(1 for r in regions if r.get(field) in (None, ""))
+    print(f"  {field:<18} absent on {absent:>4} of {len(regions)} current regions")
+print("  reference_source  ",
+      dict(collections.Counter(r.get("reference_source") for r in regions).most_common()))
+
+print("\ndisorder_content recomputed from the coordinates, per flag state")
+divergent = collections.defaultdict(list)
+for label, entries in views.items():
+    agree = 0
+    for rec in entries:
+        got = len(covered(rec)) / rec["length"] if rec["length"] else 0.0
+        if abs(got - rec["disorder_content"]) < 1e-9:
+            agree += 1
+        else:
+            divergent[label].append((rec["disprot_id"], round(got, 5),
+                                     round(rec["disorder_content"], 5)))
+    print(f"  {label:<28} {agree} of {len(entries)} agree")
+for label, rows in divergent.items():
+    print(f"  diverging under {label!r}: {rows}")
+
+print("\nwithdrawn and ambiguous regions, over the both-on view")
+allregs = [r for e in views["both on"] for r in e["regions"]]
+amb = [r for r in allregs if "confidence" in r]
+print(f"  regions {len(allregs)}  withdrawn {sum(1 for r in allregs if 'obsolete' in r)}"
+      f"  ambiguous {len(amb)}")
+print("  ambiguity tags                ",
+      dict(collections.Counter(t["tag"] for r in amb for t in r["confidence"]).most_common()))
+notwithdrawn = [(e["disprot_id"], sum(1 for r in e["regions"]
+                                      if "confidence" in r and "obsolete" not in r))
+                for e in views["both on"]]
+notwithdrawn = [(dp, n) for dp, n in notwithdrawn if n]
+index = {e["disprot_id"] for e in current}
+print(f"  ambiguous but not withdrawn   {sum(n for _, n in notwithdrawn)} regions in "
+      f"{len(notwithdrawn)} entries, of which {sum(1 for dp, _ in notwithdrawn if dp in index)} "
+      f"entries are in the release index: "
+      f"{[(dp, n) for dp, n in notwithdrawn if dp in index]}")
+print("  withdrawn values that are not a dict",
+      sum(1 for r in allregs if "obsolete" in r and not isinstance(r["obsolete"], dict)))
+print("  current-view regions carrying an obsolete key",
+      sum(1 for r in regions if "obsolete" in r))
+
+print("\ndisorder-to-order entries: ever, and currently")
+ever, ever_size = every_entry(idpo_id="IDPO:0000011", show_obsolete="true", show_ambiguous="true")
+now, now_size = every_entry(idpo_id="IDPO:0000011")
+holds_now = sum(1 for e in now
+                if any(r["term_id"] == "IDPO:0000011" for r in e["regions"]))
+t2o = [r for e in now for r in e["regions"] if r["term_id"] == "IDPO:0000011"]
+print(f"  size: {now_size} without the flags, {ever_size} with both on")
+print(f"  of the {len(now)} entries the plain filter returns, {holds_now} hold a current "
+      f"IDPO:0000011 region ({len(t2o)} regions)")
+print(f"  those regions naming a partner  {sum(1 for r in t2o if r.get('interaction_partner'))}")
+print(f"  those regions naming conditions {sum(1 for r in t2o if r.get('conditions'))}")
+
+print("\nbulk download sizes, counted off the wire")
+for fmt in ("tsv", "json"):
+    url = f"{API}/v2/download?format={fmt}&release={RELEASE}"
+    seen = 0
+    with urllib.request.urlopen(url, timeout=1800) as resp:
+        if resp.status != 200:
+            sys.exit(f"HTTP {resp.status} on {url}")
+        while True:
+            chunk = resp.read(1 << 20)
+            if not chunk:
+                break
+            seen += len(chunk)
+    print(f"  {fmt:<4} {seen} bytes")
+PYEOF
+python3 census.py
+```
+
+The figures this page quotes are that block's output, read 2026-12-22. Four of them are worth
+reading twice.
+
+- **The namespace split is a census, not a sample.** Over all 13,983 current regions, the 5,258
+  in `disprot_namespace: Disorder function` report `term_namespace` `Molecular function`
+  (3,507), `Disorder function` (1,116), `Biological process` (572) and `Cellular component`
+  (63), while `Structural state` (7,718) and `Structural transition` (1,007) never diverge.
+- **`ec_go` is absent on 3,210 of those 13,983 regions** — 23%, not the 8% a 600-entry sample
+  showed. A sample is a fine way to find that a field is sparse and a poor way to say how
+  sparse.
+- **Nothing else a printed region needs is missing today.** `ec_id`, `ec_name`, `term_id`,
+  `reference_source` and `reference_id` are populated on every one of the 13,983 current
+  regions and on all 17,899 regions of the both-on view, withdrawn ones included. That is a
+  measurement of this release, not a guarantee, so the helpers render a missing value visibly
+  and `## Try it` re-counts the file's share of it.
+- **The coverage rule has exactly two exceptions, in one flag cell.** See the next section.
+
 ## Reporting a result honestly
 
-Four things belong in any answer built on this database, and leaving them out is how a correct
+Five things belong in any answer built on this database, and leaving them out is how a correct
 query becomes a misleading report:
+
+- **Which entry you read.** A UniProt accession is not a key here: 26 base accessions in release
+  2026_06 name two DisProt entries, and for 21 of them the lookup route answers with one and
+  mentions no other. Report the `disprot_id` and the `acc` DisProt recorded, and if the
+  accession was ambiguous, say which isoform you took and that there was another.
 
 - **The evidence code.** A region is a claim by a named curator from a named source, filed under
   a code that says what kind of evidence it is. "Residues 1-93 are disordered" is both weaker
@@ -782,7 +1201,9 @@ query becomes a misleading report:
   findings. Never merge them into one disorder percentage, and do not read a transition as
   fold-on-binding without reading the `statement`.
 - **The flags and the release.** `disorder_content` is annotation coverage under a flag state at
-  a release. Quote all three or none.
+  a release. Quote all three or none — and remember that naming the release is a claim the
+  release *contains* the entry, which a 200 from the record route does not establish. Check it
+  with `in_release` before you print a release beside a record.
 - **The absence.** A 404 means DisProt holds no entry under the string you sent. Confirm that
   through `search` before calling the protein uncurated — the isoform case above is how that
   goes wrong — and when it is genuinely uncurated, say *not curated* and point at a
@@ -795,27 +1216,37 @@ query becomes a misleading report:
 **Data:** the live DisProt API over release `2026_06` (CC BY 4.0) — TP53 (`P04637` / `DP00086`)
 including the known region `DP00086r090`, SHANK3 (`DP02376`) for its author-statement evidence,
 APEX1 (`P27695` / `DP00007`), an accession DisProt does not curate (`P99999`), a canonical
-accession whose entry is filed under an isoform (`P04370` / `P04370-5`), a malformed identifier,
-the flag matrix on five entries, and both declared TSV routes — the per-entry search TSV and the
-whole-release v2 download. The declared search TSV deliberately carries `show_obsolete=true`, so
-that one of the two routes returns a mix of withdrawn and current rows on a single protein and
-the check can prove they are distinguishable per row; the bulk default view is all
-`Obsolete=false`, which proves the other half. **Run:** the block
-provisions everything it needs in a fresh directory; 59 requests, one of them the 5.5 MB bulk
-download, so allow two or three minutes. **Expect:** the `INVARIANT` lines hold across releases.
-The `OBSERVED` lines are release-stamped and move when DisProt rebuilds, which is drift to
-investigate, not a failure.
+accession whose entry is filed under an isoform (`P04370` / `P04370-5`), two base accessions
+that each name two entries (`P30429`, which the lookup route 404s, and `P00519`, which it
+answers with one of the two), a withdrawn entry the record route still serves (`DP00080`), a
+malformed identifier, four pinned releases of TP53, the full four-cell flag matrix on six
+entries — `DP01618` among them, because it is the one whose cells move with `show_ambiguous`
+alone — and both declared TSV routes, the per-entry search TSV and the whole-release v2
+download. The declared search TSV deliberately carries `show_obsolete=true`, so that one of the
+two routes returns a mix of withdrawn and current rows on a single protein and the check can
+prove they are distinguishable **in both directions**; the bulk default view is all
+`Obsolete=false`, which proves the other half, and the history download proves the two row
+counts reconcile. **Run:** the block provisions everything it needs in a fresh directory; 123
+requests, two of them the 5.5 MB and 7.0 MB downloads. It took 2 minutes 26 seconds on
+2026-12-22, but this host's latency swings — the same block took around twelve minutes earlier
+the same day — so allow for that rather than for the fast case.
+**Expect:** the `INVARIANT` lines hold across releases. The `OBSERVED` lines are
+release-stamped and move when DisProt rebuilds, which is drift to investigate, not a failure.
+Three `INVARIANT` lines pin a defect in DisProt rather than a property of it — the `DP01618`
+coverage cell — so a `FAIL` there may mean DisProt repaired the figure. Check that before
+assuming the page is wrong, then delete the exception from the section above.
 
 ```bash
 d=$(mktemp -d) || exit 1; cd "$d" || exit 1
 cat > disprot_check.py <<'PYEOF'
 """Check what this skill claims about DisProt. Standard library only, nothing preinstalled."""
-import collections, csv, io, json, sys, urllib.error, urllib.parse, urllib.request
+import collections, csv, io, json, re, sys, time, urllib.error, urllib.parse, urllib.request
 
 API = "https://disprot.org/api"
 RELEASE = "2026_06"
 HOST = "disprot.org"
 NOT_CURATED_TEXT = "This identifier does not exist"
+DP_ID = re.compile(r"\ADP[0-9]{5}\Z")
 ok = True
 
 
@@ -835,6 +1266,13 @@ class NotCurated(LookupError):
     pass
 
 
+class Ambiguous(LookupError):
+    def __init__(self, acc, candidates):
+        super().__init__(f"{acc} matches {len(candidates)} DisProt entries: "
+                         + ", ".join(f"{dp} ({a})" for dp, a in candidates))
+        self.acc, self.candidates = acc, candidates
+
+
 def report(label, got, want, dated=False):
     """`want` is positional on purpose: a report with nothing to compare is not a check."""
     global ok
@@ -846,7 +1284,7 @@ def report(label, got, want, dated=False):
         ok = ok and good
 
 
-def fetch(url, want_type, timeout=600):
+def fetch_once(url, want_type, timeout=600):
     try:
         with urllib.request.urlopen(url, timeout=timeout) as resp:
             arrived = urllib.parse.urlsplit(resp.url).hostname
@@ -876,13 +1314,20 @@ def fetch(url, want_type, timeout=600):
         if e.code == 400 and isinstance(payload, str) and "release" in payload:
             raise BadRelease(payload) from None
         raise DisProtError(f"HTTP {e.code}: {err[:120]!r}") from None
-    except urllib.error.URLError as e:
-        raise DisProtError(f"transport failure ({e.reason})") from None
-    except TimeoutError as e:
-        raise DisProtError(f"timed out ({e})") from None
     if not raw:
         raise DisProtError("200 with an empty body")
     return raw
+
+
+def fetch(url, want_type, timeout=600, attempts=3):
+    """Retry a dropped connection — this host drops some — and raise if they all drop."""
+    for attempt in range(1, attempts + 1):
+        try:
+            return fetch_once(url, want_type, timeout)
+        except OSError as e:                     # a reset or a timeout, never an answer
+            if attempt == attempts:
+                raise DisProtError(f"transport failure after {attempts} attempts ({e})") from None
+            time.sleep(2 * attempt)
 
 
 def get_json(url):
@@ -918,8 +1363,44 @@ def search(release=RELEASE, **params):
     return env
 
 
+def resolve(acc, release=RELEASE):
+    if DP_ID.match(acc):
+        rec = entry(acc, release=release)
+        return [] if rec is None else [(rec["disprot_id"], rec["acc"])]
+    found, page = [], 0
+    while True:
+        env = search(release=release, acc=acc, page=page, page_size=25)
+        found += [(e["disprot_id"], e["acc"]) for e in env["data"]]
+        if len(found) >= env["size"]:
+            return found
+        if not env["data"]:
+            raise DisProtError(f"search reports {env['size']} entries for {acc!r} and delivered "
+                               f"{len(found)}")
+        page += 1
+
+
+def resolve_one(acc, release=RELEASE):
+    found = resolve(acc, release=release)
+    if not found:
+        return None
+    if len(found) > 1:
+        raise Ambiguous(acc, found)
+    return found[0][0]
+
+
+def in_release(rec, release=RELEASE):
+    return rec["disprot_id"] in {dp for dp, _ in resolve(rec["acc"], release=release)}
+
+
 def is_obsolete(region):
     return "obsolete" in region
+
+
+def source(region):
+    src, ref = region.get("reference_source"), region.get("reference_id")
+    if src in (None, "") or ref in (None, ""):
+        return f"<no source recorded: {src!r}/{ref!r}>"
+    return f"{src}:{ref}"
 
 
 def coverage(rec):
@@ -952,9 +1433,8 @@ print("INVARIANT  a known region is present with its own tuple")
 r090 = next((r for r in rec_u["regions"] if r["region_id"] == "DP00086r090"), None)
 report("DP00086r090 is in the current view", r090 is not None, True)
 if r090 is not None:
-    report("DP00086r090 tuple",
-           (r090["start"], r090["end"], r090["term_id"], r090["ec_id"],
-            f"{r090['reference_source']}:{r090['reference_id']}"),
+    report("DP00086r090 tuple",                    # source() here, not a second format string
+           (r090["start"], r090["end"], r090["term_id"], r090["ec_id"], source(r090)),
            (1, 93, "IDPO:0000002", "ECO:0006204", "pmid:14499615"))
     report("DP00086r090 is not withdrawn", is_obsolete(r090), False)
 
@@ -998,41 +1478,121 @@ report("and search resolves the same string to that entry",
 report("the isoform form resolves on the lookup route", entry("P04370-5")["disprot_id"],
        "DP01101")
 
+print("INVARIANT  one accession can name two entries, and the resolver never picks for you")
+report("a single-entry accession resolves to one id, with nothing to catch",
+       resolve_one("P04637"), "DP00086")
+report("so does the canonical string the lookup route 404s on", resolve_one("P04370"), "DP01101")
+report("a DisProt id resolves to itself", resolve_one("DP00086"), "DP00086")
+report("an uncurated accession resolves to nothing at all", resolve("P99999"), [])
+report("P30429 names two entries", resolve("P30429"),
+       [("DP02025", "P30429-1"), ("DP03045", "P30429-2")])
+report("and the lookup route 404s on it, hiding both", entry("P30429") is None, True)
+report("P00519 also names two", resolve("P00519"),
+       [("DP03166", "P00519"), ("DP03168", "P00519-2")])
+report("while the lookup route answers with one of them and says nothing about the other",
+       entry("P00519")["disprot_id"], "DP03166")
+for ambiguous_acc, want in (("P30429", ["DP02025", "DP03045"]),
+                            ("P00519", ["DP03166", "DP03168"])):
+    try:
+        got = resolve_one(ambiguous_acc)
+        report(f"resolve_one refuses {ambiguous_acc}", f"returned {got}", "Ambiguous")
+    except Ambiguous as e:
+        # the refusal has to name them: a bare exception leaves the caller nothing to choose from
+        report(f"resolve_one refuses {ambiguous_acc} and names both",
+               [dp for dp, _ in e.candidates], want)
+        report("and says so in its message", str(e).startswith(
+            f"{ambiguous_acc} matches 2 DisProt entries: "), True)
+
 print("INVARIANT  an empty search is an answer, not a failure")
 withdrawn = search(acc="P15337", page_size=1)
 report("withdrawn accession, size", withdrawn["size"], 0)
 report("withdrawn accession, data", withdrawn["data"], [])
 
-print("INVARIANT  flag arithmetic, on five entries and both endpoints")
-for acc in ("DP00086", "DP00007", "DP00013", "DP00061", "DP00073"):
-    base = entry(acc)
+print("INVARIANT  the flag matrix, all four cells, on both endpoints")
+# DP01618 is in the list because its ambiguous region is NOT withdrawn: it is the one entry here
+# whose cells move with show_ambiguous alone, so a route that ignored that flag would pass the
+# other five. Cells are (show_obsolete, show_ambiguous) -> regions, measured 2026-12-22.
+CELLS = {"DP00086": {(0, 0): 63, (0, 1): 63, (1, 0): 85, (1, 1): 92},
+         "DP00007": {(0, 0): 4, (0, 1): 4, (1, 0): 7, (1, 1): 8},
+         "DP00013": {(0, 0): 4, (0, 1): 4, (1, 0): 5, (1, 1): 6},
+         "DP00061": {(0, 0): 4, (0, 1): 4, (1, 0): 4, (1, 1): 8},
+         "DP00073": {(0, 0): 4, (0, 1): 4, (1, 0): 13, (1, 1): 15},
+         "DP01618": {(0, 0): 6, (0, 1): 7, (1, 0): 6, (1, 1): 7}}
+defaults = {}
+for acc, cells in CELLS.items():
+    defaults[acc] = base = entry(acc)                   # the flags omitted altogether
     cur, obs, amb = (len(base["regions"]), base["number_obsolete_regions"],
                      base["number_ambiguous_regions"])
-    rec_on = entry(acc, show_obsolete=True, show_ambiguous=True)
-    rec_mid = entry(acc, show_obsolete=True, show_ambiguous=False)
-    rec_amb = entry(acc, show_obsolete=False, show_ambiguous=True)
-    s_on = search(acc=base["acc"], page_size=1, show_obsolete=True, show_ambiguous=True)
-    report(f"{acc}  record  + obsolete", len(rec_on["regions"]), cur + obs)
-    report(f"{acc}  record  + obsolete - ambiguous", len(rec_mid["regions"]), cur + obs - amb)
-    report(f"{acc}  record  ambiguous alone is a no-op", len(rec_amb["regions"]), cur)
-    # size before [0]: an empty envelope is a real answer, and must report rather than crash
-    report(f"{acc}  search  returns the one entry asked for", s_on["size"], 1)
-    report(f"{acc}  search  returned that entry and not another",
-           [e["disprot_id"] for e in s_on["data"]], [acc])
-    report(f"{acc}  search  agrees with record",
-           len(s_on["data"][0]["regions"]) if s_on["data"] else None, cur + obs)
+    served = {}
+    for (so, sa), want in cells.items():
+        served[(so, sa)] = rec = entry(acc, show_obsolete=bool(so), show_ambiguous=bool(sa))
+        # size before [0]: an empty envelope is a real answer, and must report rather than crash
+        env = search(acc=base["acc"], page_size=25,
+                     show_obsolete=bool(so), show_ambiguous=bool(sa))
+        mine = [e for e in env["data"] if e["disprot_id"] == acc]
+        report(f"{acc}  record  obsolete={so} ambiguous={sa}", len(rec["regions"]), want)
+        report(f"{acc}  search  obsolete={so} ambiguous={sa}",
+               len(mine[0]["regions"]) if mine else None, want)
+    report(f"{acc}  omitting the flags equals sending them false", cur, cells[(0, 0)])
+    rec_on = served[(1, 1)]
     report(f"{acc}  withdrawn regions carry an obsolete marker",
            sum(1 for r in rec_on["regions"] if is_obsolete(r)), obs)
+    report(f"{acc}  every withdrawal marker is a populated object",
+           all(isinstance(r["obsolete"], dict) and r["obsolete"]
+               for r in rec_on["regions"] if is_obsolete(r)), True)
     report(f"{acc}  current regions carry none",
            any(is_obsolete(r) for r in base["regions"]), False)
+    report(f"{acc}  the counters predict the cells only while ambiguity implies withdrawal",
+           cells[(1, 1)] == cur + obs and cells[(1, 0)] == cur + obs - amb,
+           acc != "DP01618")
 
-print("INVARIANT  disorder_content is recomputable from the coordinates")
-for acc in ("DP00086", "DP02376", "DP00051", "DP01101"):
-    for flags in ({}, {"show_obsolete": True, "show_ambiguous": True}):
-        rec = entry(acc, **flags)
-        label = "both on " if flags else "current "
-        report(f"{acc} {label}recomputes", round(coverage(rec), 9),
+print("INVARIANT  disorder_content is recomputable from the coordinates, with one named cell")
+STATES = (("current ", {}),
+          ("obsolete", {"show_obsolete": True, "show_ambiguous": False}),
+          ("both on ", {"show_obsolete": True, "show_ambiguous": True}))
+for acc in ("DP00086", "DP02376", "DP00051", "DP01101", "DP01618"):
+    served = {label: entry(acc, **flags) for label, flags in STATES}
+    for label, rec in served.items():
+        # DP01618 is the shape the census found: in the obsolete-on, ambiguous-off cell the
+        # entry reports the coverage of a region it withheld. Asserted structurally, so a
+        # repair upstream shows up as a FAIL here rather than as a silently wrong page.
+        if acc == "DP01618" and label == "obsolete":
+            report(f"{acc} {label} returns fewer regions than the both-on view",
+                   len(rec["regions"]) < len(served["both on "]["regions"]), True)
+            report(f"{acc} {label} yet reports the both-on coverage figure",
+                   rec["disorder_content"] == served["both on "]["disorder_content"], True)
+            report(f"{acc} {label} so its own coordinates disagree with it",
+                   abs(coverage(rec) - rec["disorder_content"]) > 1e-9, True)
+            continue
+        report(f"{acc} {label} recomputes", round(coverage(rec), 9),
                round(rec["disorder_content"], 9))
+
+print("INVARIANT  the release parameter serves different annotations, not just a checked string")
+# An API that validated the string and always served the latest annotations would pass a check
+# that only asked whether the request succeeded. Compare what two served releases contain.
+by_release = {r: entry("P04637", release=r) for r in ("2016_10", "2020_12", "2024_06", RELEASE)}
+report("pinning an old release does not return the current region set",
+       {r["region_id"] for r in by_release["2016_10"]["regions"]}
+       == {r["region_id"] for r in rec_u["regions"]}, False)
+# The old regions are NOT a subset of today's current view — 16 of the 19 have left it since.
+# They are a subset of today's history view, which is the honest version of that claim.
+tp53_history = entry("P04637", show_obsolete=True, show_ambiguous=True)
+report("every region the old release served still exists in today's history view",
+       {r["region_id"] for r in by_release["2016_10"]["regions"]}
+       <= {r["region_id"] for r in tp53_history["regions"]}, True)
+report("but not in today's current view — curation withdraws regions too",
+       {r["region_id"] for r in by_release["2016_10"]["regions"]}
+       <= {r["region_id"] for r in rec_u["regions"]}, False)
+# Not all four need differ — a release that added no TP53 region would repeat a count honestly.
+report("the four releases do not all serve the same regions",
+       len({len(v["regions"]) for v in by_release.values()}) > 1, True)
+
+print("INVARIANT  a 200 on the record route is not release membership")
+dp80 = entry("DP00080")
+report("the record route serves a withdrawn entry at a pinned release",
+       dp80 is not None and len(dp80["regions"]) > 0, True)
+report("while the release's index does not hold it", in_release(dp80), False)
+report("a current entry is in the index", in_release(rec_u), True)
 
 print("INVARIANT  unknown search parameters are ignored, idpo_id is not")
 report("term_id= returns the whole release", search(term_id="IDPO:0000011", page_size=1)["size"],
@@ -1052,9 +1612,13 @@ report("entries returned", len(history["data"]), 10)
 report("every returned entry holds the term once withdrawn regions are included",
        sum(1 for e in history["data"]
            if any(r["term_id"] == "IDPO:0000011" for r in e["regions"])), 10)
-report("the two views list the same entries",
+report("the history view holds at least as many entries as the current one",
+       history["size"] >= page["size"], True)
+# Not an invariant: the flags add entries, so the first ten can legitimately differ between the
+# two views. Release 2026_06 happens to list the same ten; a change there is drift to look at.
+report("the two views list the same first ten entries",
        [e["disprot_id"] for e in page["data"]] == [e["disprot_id"] for e in history["data"]],
-       True)
+       True, dated=True)
 current_holders = sum(1 for e in page["data"]
                       if any(r["term_id"] == "IDPO:0000011" for r in e["regions"]))
 
@@ -1064,57 +1628,168 @@ narrow = ([e["disprot_id"] for e in search(page_size=3, page=0)["data"]]
           + [e["disprot_id"] for e in search(page_size=3, page=1)["data"]])
 report("page 0 of 6 equals pages 0 and 1 of 3", wide, narrow)
 report("no entry repeats across the two pages", len(set(narrow)), 6)
+# A result small enough to page exhaustively: the two checks above agree with each other even if
+# every page started one entry late, so count a whole result set out one entry at a time.
+small = search(name="p53", page_size=1)
+# Without this line an empty result would satisfy every check below by having nothing to check.
+report("the fixture for that has entries to page", small["size"] > 0, True)
+by_page, pageno = [], 0
+while len(by_page) < small["size"] + 1 and pageno < small["size"] + 2:
+    by_page += [e["disprot_id"] for e in search(name="p53", page_size=1, page=pageno)["data"]]
+    pageno += 1
+report("paging a 4-entry result one at a time yields every entry", len(set(by_page)),
+       small["size"])
+report("and the page past the end is empty, not a wrap-around",
+       search(name="p53", page_size=1, page=small["size"])["data"], [])
+wide_first = search(name="p53", page_size=25, page=0)["data"]
+report("the first single-entry page is the first entry of the wide page",
+       by_page[0] if by_page else None,
+       wide_first[0]["disprot_id"] if wide_first else None)
 
 print("INVARIANT  both declared TSV routes answer, with their own column sets")
+
+
+def tsv(text, label):
+    """Header and rows from a raw reader, so a repeated column name is still visible."""
+    reader = csv.reader(io.StringIO(text), delimiter="\t")
+    header = next(reader, None)
+    if header is None:
+        raise DisProtError(f"{label}: not even a header row")
+    repeated = sorted(c for c, n in collections.Counter(header).items() if n > 1)
+    if repeated:
+        raise DisProtError(f"{label}: header repeats {repeated}, a row dict would lose a column")
+    body = []
+    for lineno, r in enumerate(reader, start=2):
+        if not r:
+            continue
+        if len(r) != len(header):
+            raise DisProtError(f"{label}: line {lineno} has {len(r)} of {len(header)} fields")
+        body.append(dict(zip(header, r)))
+    if not body:
+        raise DisProtError(f"{label}: a header and no rows — the route answered with nothing")
+    return header, body
+
+
 per_entry = fetch(f"{API}/search?release={RELEASE}&acc=P04637&show_obsolete=true"
                   "&format=tsv&page_size=1", "application/octet-stream").decode("utf-8")
-rows = list(csv.DictReader(io.StringIO(per_entry), delimiter="\t"))
-report("search TSV header", sorted(rows[0].keys()),
-       ["acc", "confidence", "disorder_content", "disprot_id", "ec", "ec_name", "end", "name",
-        "ncbi_taxon_id", "obsolete", "organism", "reference", "region_id", "region_sequence",
-        "start", "term", "term_name", "term_namespace"])
-report("search TSV marks obsolescence per row",
-       collections.Counter(r.get("obsolete") for r in rows)["true"] > 0, True)
-report("search TSV reference carries its prefix",
-       str(rows[0].get("reference")).split(":")[0], "pmid")
+sheader, rows = tsv(per_entry, "search TSV")
+report("search TSV header, in the order served", sheader,
+       ["acc", "name", "disorder_content", "organism", "ncbi_taxon_id", "disprot_id",
+        "region_id", "start", "end", "term_namespace", "term", "term_name", "ec", "ec_name",
+        "reference", "region_sequence", "confidence", "obsolete"])
+withdrawn_rows = collections.Counter(r["obsolete"] for r in rows)
+report("search TSV marks obsolescence per row, in both directions",
+       (withdrawn_rows["true"] > 0, sum(n for v, n in withdrawn_rows.items() if v != "true") > 0),
+       (True, True))
+
+
+def prefixed(value):
+    """('pmid', True) only for 'pmid:<something>' — a bare prefix is not a citation."""
+    parts = value.split(":", 1)
+    return parts[0], len(parts) == 2 and bool(parts[1].strip())
+
+
+report("every search TSV row carries a prefixed, non-empty source",
+       sorted({prefixed(r["reference"]) for r in rows}), [("pmid", True)])
+# By region_id, not by position: the server's row order is not something this page claims.
+r001 = next((r for r in rows if r["region_id"] == "DP00086r001"), None)
+report("the search TSV row for DP00086r001 carries that region's own source",
+       r001 and r001["reference"], "pmid:7559631")
 
 bulk = fetch(f"{API}/v2/download?format=tsv&release={RELEASE}",
              "text/tab-separated-values").decode("utf-8")
-breader = csv.reader(io.StringIO(bulk), delimiter="\t")
-bheader = next(breader)
-brows = [dict(zip(bheader, r)) for r in breader if r]
+bheader, brows = tsv(bulk, "bulk TSV")
 report("bulk TSV header", bheader,
        ["UniProt ACC", "DisProt ID", "Protein name", "Gene name", "Sequence length", "Organism",
         "NCBI Taxon ID", "Protein Disorder Content", "Region ID", "Start", "End",
         "Term namespace", "Term ID", "Term name", "ECO Term ID", "ECO Term name", "PMID",
         "Region sequence", "Alphafold Very Low confidence content", "Obsolete", "Dataset"])
-report("the two TSV routes do not share a column name",
-       set(bheader) & set(rows[0].keys()), set())
+report("the two TSV routes do not share a column name", set(bheader) & set(sheader), set())
 report("bulk default view is all current", set(r["Obsolete"] for r in brows), {"false"})
-report("bulk row count clears the floor", len(brows) > 10000, True)
-report("bulk entry count equals the search size", len({r["DisProt ID"] for r in brows}), total)
+report("bulk entry count equals the size the release declares",
+       len({r["DisProt ID"] for r in brows}), total)
+report("no Region ID appears twice in the default view",
+       len({(r["DisProt ID"], r["Region ID"]) for r in brows}), len(brows))
+# The file is a wider view than the API's default: it ships the release's three ambiguous
+# current regions, unmarked, which is where a file-against-API row count goes astray.
+bulk_regions = {(r["DisProt ID"], r["Region ID"]) for r in brows}
+report("the bulk default view ships DP01618's ambiguous current region",
+       ("DP01618", "DP01618r004") in bulk_regions, True)
+report("while the record route's default view withholds it",
+       "DP01618r004" in {r["region_id"] for r in defaults["DP01618"]["regions"]}, False)
+report("and the record route serves it once ambiguity is asked for",
+       "DP01618r004" in {r["region_id"] for r in
+                         entry("DP01618", show_obsolete=False, show_ambiguous=True)["regions"]},
+       True)
+report("every bulk row carries its identifiers and its evidence code",
+       [c for c in ("DisProt ID", "Region ID", "Term ID", "ECO Term ID", "ECO Term name", "PMID")
+        if any(not r[c].strip() for r in brows)], [])
+
+print("INVARIANT  the history download is a wider file, and its two row counts reconcile")
+hist = fetch(f"{API}/v2/download?format=tsv&release={RELEASE}&show_obsolete=true",
+             "text/tab-separated-values").decode("utf-8")
+hheader, hrows = tsv(hist, "history TSV")
+hstatus = collections.Counter(r["Obsolete"] for r in hrows)
+report("the history download carries the same columns as the default one", hheader, bheader)
+report("history view marks rows both ways",
+       (hstatus["true"] > 0, hstatus["false"] > 0), (True, True))
+report("its Obsolete=false rows outnumber the whole default view",
+       hstatus["false"] > len(brows), True)
+outside = {r["DisProt ID"] for r in hrows} - {r["DisProt ID"] for r in brows}
+report("and the surplus comes from entries the release does not contain",
+       hstatus["false"] - len(brows),
+       sum(1 for r in hrows if r["Obsolete"] == "false" and r["DisProt ID"] in outside))
+report("a Region ID in that file can name an entry other than its row's",
+       sum(1 for r in hrows if not r["Region ID"].startswith(r["DisProt ID"])) > 0, True)
+report("while the default view has no such row",
+       sum(1 for r in brows if not r["Region ID"].startswith(r["DisProt ID"])), 0)
 
 print(f"OBSERVED   release {RELEASE}, read {rec_u['acc']} ({rec_u['disprot_id']})")
 report("entries in release", total, 3337, dated=True)
+report("entries matching name=p53", small["size"], 4, dated=True)
 report("current region rows in the bulk default view", len(brows), 13986, dated=True)
 report("TP53 current regions", len(rec_u["regions"]), 63, dated=True)
 report("TP53 obsolete regions", rec_u["number_obsolete_regions"], 29, dated=True)
 report("TP53 ambiguous regions", rec_u["number_ambiguous_regions"], 7, dated=True)
 report("TP53 coverage, current view", round(rec_u["disorder_content"], 4), 0.3766, dated=True)
-report("TP53 coverage, both flags on",
-       round(entry("P04637", show_obsolete=True, show_ambiguous=True)["disorder_content"], 4),
+report("TP53 coverage, both flags on", round(tp53_history["disorder_content"], 4),
        0.9822, dated=True)
+report("TP53 regions at four pinned releases",
+       [len(by_release[r]["regions"]) for r in ("2016_10", "2020_12", "2024_06", RELEASE)],
+       [19, 54, 59, 63], dated=True)
+report("DP00080, served by the record route and absent from the index",
+       len(dp80["regions"]), 19, dated=True)
 report("TP53 coverage, obsolete on and ambiguous off",
        round(entry("P04637", show_obsolete=True, show_ambiguous=False)["disorder_content"], 4),
        0.5140, dated=True)
 report("entries holding a disorder-to-order region", hits, 644, dated=True)
 report("of the first 10 of those, how many hold it currently", current_holders, 6, dated=True)
-report("current rows whose code names an inference, a statement or a prediction", sum(
-    1 for r in brows if any(w in r["ECO Term name"].lower()
-                            for w in ("inference", "author statement", "prediction"))),
-    241, dated=True)
-report("current rows whose source is not a PMID",
-       sum(1 for r in brows if not r["PMID"].startswith("pmid:")), 23, dated=True)
+# The page's evidence table is a per-code breakdown, so check the breakdown, not the total: 241
+# rows under one code would substantiate nothing, and would pass a check on the sum.
+weak = collections.Counter(
+    r["ECO Term ID"] for r in brows
+    if any(w in r["ECO Term name"].lower()
+           for w in ("inference", "author statement", "prediction")))
+report("current rows whose code names an inference, a statement or a prediction",
+       sum(weak.values()), 241, dated=True)
+report("and the codes they fall under, row by row", dict(sorted(weak.items())),
+       {"ECO:0000302": 34, "ECO:0000305": 16, "ECO:0006216": 9, "ECO:0006218": 91,
+        "ECO:0007013": 15, "ECO:0007014": 29, "ECO:0007759": 21, "ECO:0008031": 2,
+        "ECO:0008032": 1, "ECO:0008033": 3, "ECO:0008035": 18, "ECO:0008037": 2}, dated=True)
+report("how many distinct codes that is", len(weak), 12, dated=True)
+prefixes = collections.Counter()
+for r in brows:                                  # the same predicate as the search TSV above
+    name, has_id = prefixed(r["PMID"])
+    prefixes[name if has_id else f"<bare {name or 'empty'}>"] += 1
+report("current rows by source prefix", dict(sorted(prefixes.items())),
+       {"doi": 3, "mobidb": 20, "pmid": 13963}, dated=True)
+report("history view rows, by Obsolete", dict(sorted(hstatus.items())),
+       {"false": 14234, "true": 3665}, dated=True)
+report("entries in the history view the release does not contain", len(outside), 50, dated=True)
+report("current-looking rows those entries contribute",
+       hstatus["false"] - len(brows), 248, dated=True)
+report("rows whose Region ID names another entry",
+       sum(1 for r in hrows if not r["Region ID"].startswith(r["DisProt ID"])), 132, dated=True)
 
 print("PASS" if ok else "FAIL")
 sys.exit(0 if ok else 1)
@@ -1122,29 +1797,51 @@ PYEOF
 python3 disprot_check.py
 ```
 
-Expected tail, with release `2026_06` current. The two header assertions above this point print
-their whole column lists, so the excerpt starts just after them:
+Expected tail, with release `2026_06` current. The three header assertions above this point
+print their whole column lists, so the excerpt starts just after the last of them and elides the
+one in the middle:
 
 ```text
-  ok  the two TSV routes do not share a column name: set() (expected set())
   ok  bulk default view is all current: {'false'} (expected {'false'})
-  ok  bulk row count clears the floor: True (expected True)
-  ok  bulk entry count equals the search size: 3337 (expected 3337)
+  ok  bulk entry count equals the size the release declares: 3337 (expected 3337)
+  ok  no Region ID appears twice in the default view: 13986 (expected 13986)
+  ok  the bulk default view ships DP01618's ambiguous current region: True (expected True)
+  ok  while the record route's default view withholds it: False (expected False)
+  ok  and the record route serves it once ambiguity is asked for: True (expected True)
+  ok  every bulk row carries its identifiers and its evidence code: [] (expected [])
+INVARIANT  the history download is a wider file, and its two row counts reconcile
+  ok  the history download carries the same columns as the default one: [...] (expected [...])
+  ok  history view marks rows both ways: (True, True) (expected (True, True))
+  ok  its Obsolete=false rows outnumber the whole default view: True (expected True)
+  ok  and the surplus comes from entries the release does not contain: 248 (expected 248)
+  ok  a Region ID in that file can name an entry other than its row's: True (expected True)
+  ok  while the default view has no such row: 0 (expected 0)
 OBSERVED   release 2026_06, read P04637 (DP00086)
   ok  entries in release: 3337 (observed 3337)
+  ok  entries matching name=p53: 4 (observed 4)
   ok  current region rows in the bulk default view: 13986 (observed 13986)
   ok  TP53 current regions: 63 (observed 63)
   ok  TP53 obsolete regions: 29 (observed 29)
   ok  TP53 ambiguous regions: 7 (observed 7)
   ok  TP53 coverage, current view: 0.3766 (observed 0.3766)
   ok  TP53 coverage, both flags on: 0.9822 (observed 0.9822)
+  ok  TP53 regions at four pinned releases: [19, 54, 59, 63] (observed [19, 54, 59, 63])
+  ok  DP00080, served by the record route and absent from the index: 19 (observed 19)
   ok  TP53 coverage, obsolete on and ambiguous off: 0.514 (observed 0.514)
   ok  entries holding a disorder-to-order region: 644 (observed 644)
   ok  of the first 10 of those, how many hold it currently: 6 (observed 6)
   ok  current rows whose code names an inference, a statement or a prediction: 241 (observed 241)
-  ok  current rows whose source is not a PMID: 23 (observed 23)
+  ok  and the codes they fall under, row by row: {'ECO:0000302': 34, ... 'ECO:0008037': 2}
+  ok  how many distinct codes that is: 12 (observed 12)
+  ok  current rows by source prefix: {'doi': 3, 'mobidb': 20, 'pmid': 13963} (observed ...)
+  ok  history view rows, by Obsolete: {'false': 14234, 'true': 3665} (observed ...)
+  ok  entries in the history view the release does not contain: 50 (observed 50)
+  ok  current-looking rows those entries contribute: 248 (observed 248)
+  ok  rows whose Region ID names another entry: 132 (observed 132)
 PASS
 ```
+
+That run printed 194 `ok` lines and no `FAIL` or `DRIFT`.
 
 The `INVARIANT` lines are this page's correctness claims — a `FAIL` there means the page is
 wrong and needs fixing. The `OBSERVED` lines are release-stamped counts; `DRIFT` on one of
