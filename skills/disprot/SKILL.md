@@ -1100,6 +1100,9 @@ report("TP53 coverage, current view", round(rec_u["disorder_content"], 4), 0.376
 report("TP53 coverage, both flags on",
        round(entry("P04637", show_obsolete=True, show_ambiguous=True)["disorder_content"], 4),
        0.9822, dated=True)
+report("TP53 coverage, obsolete on and ambiguous off",
+       round(entry("P04637", show_obsolete=True, show_ambiguous=False)["disorder_content"], 4),
+       0.5140, dated=True)
 report("entries holding a disorder-to-order region", hits, 644, dated=True)
 report("of the first 10 of those, how many hold it currently", current_holders, 6, dated=True)
 report("current rows whose code names an inference, a statement or a prediction", sum(
@@ -1131,6 +1134,7 @@ OBSERVED   release 2026_06, read P04637 (DP00086)
   ok  TP53 ambiguous regions: 7 (observed 7)
   ok  TP53 coverage, current view: 0.3766 (observed 0.3766)
   ok  TP53 coverage, both flags on: 0.9822 (observed 0.9822)
+  ok  TP53 coverage, obsolete on and ambiguous off: 0.514 (observed 0.514)
   ok  entries holding a disorder-to-order region: 644 (observed 644)
   ok  of the first 10 of those, how many hold it currently: 6 (observed 6)
   ok  current rows whose code names an inference, a statement or a prediction: 241 (observed 241)
