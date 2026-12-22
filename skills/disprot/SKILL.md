@@ -215,9 +215,10 @@ wrong answer out of this API:
 | malformed identifier | 400 | `{"text":"‹‹dp00003›› is not valid DisProt or UniProt identifier, please check API documentation.","status":"not-valid-id"}` |
 | release string DisProt does not serve | 400 | a bare JSON **string**: `"‹‹9999_99›› is not valid release identifier, please check under disprot.org/release_note ."` |
 
-Only the second is an absence. A 400 means you sent something wrong, and **everything else — a
-429, a 500, an HTML page served with status 200, a truncated body, a DNS failure, a redirect off
-the host — is the instrument failing, which must never be reported as "not curated" or as "no
+Only the second is an absence, and by the paragraph above it is an absence of that *string*
+rather than of curation. A 400 means you sent something wrong, and **everything else — a 429, a
+500, an HTML page served with status 200, a truncated body, a DNS failure, a redirect off the
+host — is the instrument failing, which must never be reported as "not curated" or as "no
 disordered regions".** The invalid-release case is the one that bites silently: the body is a
 JSON string, so `payload["data"]` raises `TypeError` instead of telling you the release was bad.
 
