@@ -99,7 +99,7 @@ A DisProt entry is one protein plus a list of **regions**. Each region carries:
 | `curator_name`, `curator_orcid`, `date`, `version` | who asserted it and when |
 | `cross_refs` | supporting entries elsewhere, typically PDB |
 | `obsolete` | **present only on withdrawn regions**, carrying `{text, type}` — the reason and whether a curator or an automatic rule withdrew it. A current region has no such key |
-| `confidence` | present on ambiguous regions, as a list of `{tag}` — `AMBSEQ`, `AMBLIT` or `AMBEXP`, and a region can carry two. Ambiguity is **not** the same thing as withdrawal: 28 of the release's 275 ambiguous regions are current |
+| `confidence` | present on ambiguous regions, as a list of `{tag}` — `AMBSEQ`, `AMBLIT` or `AMBEXP`, and a region can carry two. Ambiguity is **not** the same thing as withdrawal: of the 275 ambiguous regions in the release's history view, 28 are current |
 
 Regions are grouped into **namespaces**, and they answer different questions. A region in
 `Structural transition` carrying `IDPO:0000011` *disorder to order* is a claim that the region's
@@ -127,9 +127,10 @@ regions the API's default view withholds.
 The entry also carries a `disprot_consensus` object, which merges overlapping regions into
 non-overlapping spans per namespace, plus a `full` roll-up. Span `type` is a single letter —
 `D` disorder, `T` transition, `F` a folded or ordered call, and `S` on a few legacy entries.
-**The consensus clips to the sequence; the raw regions do not.** On `DP00051` with the obsolete
-flag on, region `DP00051r004` runs 412–435 against a 423-residue sequence, and the consensus
-reports 410–423. Use the consensus for a coverage picture and the raw `regions` list for
+**The consensus clips to the sequence; the raw regions do not.** On `DP00051` with **both**
+flags on — its five extra regions are withdrawn *and* ambiguous, so the obsolete flag alone does
+not reach them — region `DP00051r004` runs 412–435 against a 423-residue sequence, and the
+consensus reports 410–423. Use the consensus for a coverage picture and the raw `regions` list for
 evidence; *`disorder_content` is annotation coverage* below says which of the two that figure is
 computed from.
 
