@@ -14,7 +14,7 @@ datasets: ["https://disprot.org/api/DP00086?release=2026_06", "https://disprot.o
 allowed-tools: Read, Write, Edit, Bash
 verified:
   date: 2026-12-22
-  against: DisProt release 2026_06 (3337 entries, 13986 current region rows) / legacy API and v2 download read over plain HTTPS, no key / Python 3.13 standard library only / macOS
+  against: DisProt release 2026_06 (3337 entries, 13986 current region rows) / legacy API and v2 download read over plain HTTPS, no key / Python 3.14.6 standard library only, curl 8.7.1 / macOS 27.2.1
   executed: 6
   unverified: 0
 ---
