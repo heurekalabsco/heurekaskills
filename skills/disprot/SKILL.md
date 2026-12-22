@@ -1149,6 +1149,15 @@ these 248 current-looking rows. `DP00080` / `P15337` is one of them, withdrawn, 
 2026-12-22 `show_obsolete=true` and `show_obsolete=false` each returned 7,013,507 bytes under
 the same MD5, against the default view's 5,502,976.
 
+**A region-level file cannot hold an entry that has no regions, and one entry has none.** The
+census pages the both-on view and finds **3,388** entries where this file holds 3,387 distinct
+`DisProt ID`s. The extra one is `DP04223` / `A0A1D5PL70`, and it is not a transfer defect: the
+search envelope returns it with `regions: []`, and `/api/DP04223` with both flags on returns the
+same empty list, so it contributes no row to any download and nothing to the 17,899. Read that
+pair of numbers as two populations — entries, and entries that have a region — rather than as a
+file one short. It is also why the download block *reports* a declared entry with no region row
+instead of refusing the file: that state exists here.
+
 **In that view the `Region ID` column does not always agree with the `DisProt ID` column.** 132
 of the 17,899 rows carry a `Region ID` whose own prefix names a different entry — 92 of them
 among the 248, the other 40 withdrawn — across 13 entries. `DP04423r001` is one: it appears
