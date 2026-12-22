@@ -205,8 +205,10 @@ DP00086. Resolve first and carry both identifiers.
 is a real filter rather than one of the parameters this API silently ignores: it answers
 `size: 1` for `DP00086`, `size: 0` for the withdrawn `DP00080` and `size: 0` — not the whole
 release — for a string no entry carries. Every one of the release's 3,337 indexed ids was sent
-to the record route on 2026-12-22, and all 3,337 answered 200 with at least one region, so
-the record route holds every entry the index names. The disagreement runs the other way only:
+to the record route on 2026-12-22: all 3,337 answered 200, and **every one reported the same
+number of regions as the index's own listing holds for it** — nought entries out of 3,337
+disagree, which is a per-entry comparison and not a total that could cancel out. So the record
+route holds every entry the index names. The disagreement runs the other way only:
 the record route serves 50 entries this release's index does not contain. That asymmetry is
 why membership is a separate question from existence, answered by `in_release` below.
 
@@ -427,9 +429,10 @@ def resolve(acc, release=RELEASE):
     before [] is returned. Neither answer is membership; that is what in_release() is for.
 
     The second route changes no answer today, and the measurement is the point: all 3,337 ids
-    in the 2026_06 index were sent to the record route on 2026-12-22 and every one answered 200
-    with at least one region. The two routes disagree only the other way round, which
-    in_release() is for. So this is a fallback for a state this release does not contain, kept
+    in the 2026_06 index were sent to the record route on 2026-12-22, every one answered 200,
+    and every one served the same number of regions as the index lists for it. The two routes
+    disagree only the other way round, which in_release() is for. So this is a fallback for a
+    state this release does not contain, kept
     because a miss on one route read as an absence is the defect this whole door exists to
     prevent — not a path any current id exercises.
     """
