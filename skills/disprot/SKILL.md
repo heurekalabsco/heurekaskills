@@ -432,9 +432,8 @@ def resolve(acc, release=RELEASE):
     in the 2026_06 index were sent to the record route on 2026-12-22, every one answered 200,
     and every one served the same number of regions as the index lists for it. The two routes
     disagree only the other way round, which in_release() is for. So this is a fallback for a
-    state this release does not contain, kept
-    because a miss on one route read as an absence is the defect this whole door exists to
-    prevent — not a path any current id exercises.
+    state this release does not contain, kept because a miss on one route read as an absence is
+    the defect this whole door exists to prevent — not a path any current id exercises.
     """
     if DP_ID.match(acc):
         rec = entry(acc, release=release)
