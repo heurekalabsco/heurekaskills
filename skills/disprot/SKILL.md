@@ -1011,6 +1011,8 @@ for acc in ("DP00086", "DP00007", "DP00013", "DP00061", "DP00073"):
     report(f"{acc}  record  ambiguous alone is a no-op", len(rec_amb["regions"]), cur)
     # size before [0]: an empty envelope is a real answer, and must report rather than crash
     report(f"{acc}  search  returns the one entry asked for", s_on["size"], 1)
+    report(f"{acc}  search  returned that entry and not another",
+           [e["disprot_id"] for e in s_on["data"]], [acc])
     report(f"{acc}  search  agrees with record",
            len(s_on["data"][0]["regions"]) if s_on["data"] else None, cur + obs)
     report(f"{acc}  withdrawn regions carry an obsolete marker",
