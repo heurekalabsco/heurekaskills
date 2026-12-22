@@ -671,7 +671,8 @@ case, not a broken filter, so asserting there would fail on working data.
 ## Get the files
 
 For anything proteome-wide, take the release rather than paging the API. `/api/v2/download`
-serves the whole release — about 5.5 MB as TSV, 67 MB as JSON. It answers with
+serves the whole release — 5,502,976 bytes as TSV and 66,572,283 as JSON, read 2026-12-22, so
+take the TSV unless you need the nested fields the table flattens away. It answers with
 `Transfer-Encoding: chunked` and no `Content-Length`, so a truncated transfer cannot be caught
 by comparing byte counts: check curl's own exit status, require the exact header row, and hold
 the row count to a floor.
