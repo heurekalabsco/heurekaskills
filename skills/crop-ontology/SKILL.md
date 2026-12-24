@@ -1,6 +1,6 @@
 ---
 name: crop-ontology
-description: Resolve crop trait, method and scale definitions from Crop Ontology — the CGIAR breeding vocabulary, 40 ontologies read over BrAPI v1, each observation variable saying what was measured, by which method, on which scale, at which growth stage. Routes around off-by-one paging, self-contradicting pagination metadata, and an advertised variables route that answers HTTP 500 with HTML.
+description: Resolve crop trait, method and scale definitions from Crop Ontology — the CGIAR breeding vocabulary, 40 ontologies read over BrAPI v1, each observation variable saying what was measured, by which method, on which scale, at which growth stage. Routes around off-by-one paging and self-contradicting pagination metadata.
 category: data
 license: CC-BY-4.0
 author: Heureka Labs
