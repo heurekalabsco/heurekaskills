@@ -37,6 +37,27 @@ produce the documents a funder requires (**grants**), written so any agent can f
 Skills are documentation the agent reads, not code it runs, so only these file types may
 be published: `.md`, `.txt`, `.json`, `.yaml`, `.yml`, `.csv`, `.tsv`, `.bib`.
 
+### A data source, not a directory of one
+
+A skill documents material a reader can **fetch and compute from**: files, records, or an
+API that returns the values themselves. A catalogue of links into a service does not
+qualify, however complete the catalogue is. The test is what a reader holds after
+following the page — if the answer is "a set of URLs to visit", the underlying data is
+not published and the skill cannot say that it is.
+
+A service may be perfectly good and still fail this test. When the data behind it is
+published as fetchable files under a licence naming that data, a skill over those files
+is welcome.
+
+### The licence must cover the material the skill documents
+
+A licence file in a repository licenses what that file says it licenses. Where the grant
+names one component — a directory, an index, a compilation — it does not extend to the
+other things the repository ships. State in the issue or PR which text you read and what
+it covers, and keep `license` to the material the page actually documents. An aggregator's
+own licence does not relicense the sources it redistributes, unless the aggregator
+publishes a grant covering its downstream users.
+
 ## Validation
 
 Run `npm run validate` **and** `npm run check-versions` before opening a PR. CI runs both.
