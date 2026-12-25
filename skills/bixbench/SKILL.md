@@ -4,7 +4,7 @@ description: Access BixBench, a dataset of 205 open-ended bioinformatics questio
 category: data
 license: CC-BY-4.0
 author: Heureka Labs
-version: 1.2.0
+version: 1.2.1
 tags: [benchmark, bioinformatics, agents, evaluation]
 covers: [bixbench, benchmark, agent evaluation, bioinformatics, rna-seq, genomics, differential expression, whole genome sequencing, phylogenetics, transcriptomics, epigenomics, imaging, jupyter notebook, capsule, futurehouse, analysis cases]
 papers: [doi:10.48550/arXiv.2503.00096]
@@ -12,10 +12,11 @@ access: [open]
 datasets: [https://huggingface.co/datasets/futurehouse/BixBench/resolve/main/BixBench.jsonl]
 allowed-tools: Read, Write, Edit, Bash
 verified:
-  date: 2026-08-23
-  against: BixBench v1.5 (HF main, 205 rows / 64 capsule zips) / Python 3.12.8 / standard library only
+  date: 2026-12-23
+  against: BixBench v1.5 on Hugging Face main — 205 rows over 59 capsules and 64 published capsule zips / Python 3.13.18 / standard library only
   executed: 3
   unverified: 0
+  uncounted_reason: Three SKILL.md blocks continue the one above them and reuse its rows variable, so they cannot run standalone and stay uncounted — the category tally, the single-category listing and the orphan-zip count.
   unverified_reason: >-
     Three standalone blocks, all executed. The category tally, the question listing and the
     orphan count are continuations that reuse `rows` from the block above them and cannot run
