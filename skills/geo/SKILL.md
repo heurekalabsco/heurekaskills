@@ -4,7 +4,7 @@ description: Find, triage and download public gene expression datasets from NCBI
 category: data
 license: CC-BY-4.0
 author: Heureka Labs
-version: 1.3.0
+version: 1.3.1
 tags: [geo, rna-seq, transcriptomics, public-data, entrez]
 covers: [geo, gse, gsm, gds, gpl, rna-seq, microarray, scRNA-seq, spatial transcriptomics, expression, transcriptomics, counts matrix, series matrix, superseries, multi-platform, soft, aging, senescence, skeletal muscle, liver, brain, heart, kidney, blood, pbmc, lung, cancer, human, mouse, e-utilities]
 papers: [PMID:11752295, PMID:23193258, PMID:27008011, PMID:17496320, PMID:36516485, PMID:31862890]
@@ -12,8 +12,8 @@ access: [open]
 datasets: [https://ftp.ncbi.nlm.nih.gov/geo/series/GSE263nnn/GSE263566/suppl/GSE263566_ageingRNAcounts.csv.gz, https://ftp.ncbi.nlm.nih.gov/geo/series/GSE263nnn/GSE263566/soft/GSE263566_family.soft.gz, https://ftp.ncbi.nlm.nih.gov/geo/series/GSEnnn/GSE935/matrix/GSE935_series_matrix.txt.gz, https://ftp.ncbi.nlm.nih.gov/geo/series/GSE3nnn/GSE3353/matrix/GSE3353-GPL180_series_matrix.txt.gz, https://ftp.ncbi.nlm.nih.gov/geo/series/GSE276nnn/GSE276743/suppl/GSE276743_counts_1st.csv.gz]
 allowed-tools: Read, Write, Edit, Bash
 verified:
-  date: 2026-08-18
-  against: NCBI E-utilities JSON 0.3 / db=gds build 2026-08-16 / ftp.ncbi.nlm.nih.gov 2026-09-01 (acc.cgi bot-gated since, see notes) / Python 3.12.8 / pandas 2.3.2 / curl 8.7.1
+  date: 2026-12-24
+  against: NCBI E-utilities JSON 0.3 — db=gds Build261223-1932.1 — Python 3.13.18 — pandas 3.1.2 — curl 8.5.0 — x86-64 Linux — acc.cgi answered the SOFT requests normally on this run
   executed: 15
   unverified: 0
 ---
