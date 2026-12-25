@@ -10,7 +10,7 @@ covers: [mobidb, intrinsic disorder, intrinsically disordered protein, disordere
 papers: [PMID:39470701, PMID:36416266, PMID:33237329, PMID:29136219, PMID:28453683, PMID:33647288, PMID:36210722]
 access: [open]
 platform: biocomputingup
-datasets: ["https://mobidb.org/api/v1/release", "https://mobidb.org/api/v1/protein/P04637/annotation-sets?feature=disorder&evidence=curated"]
+datasets: ["https://mobidb.org/api/v1/release", "https://mobidb.org/api/v1/protein/P04637", "https://mobidb.org/api/v1/protein/P04637/annotation-sets?feature=disorder&evidence=curated"]
 allowed-tools: Read, Write, Edit, Bash
 verified:
   date: 2026-12-25
@@ -718,8 +718,10 @@ those databases' terms too — all three CC BY 4.0, as set out at the top of thi
 
 **What it can and cannot bind.** The annotation payload names its accession but carries no
 release, so the run binds identity on every payload by accession and binds the release
-through `/protein/P04637`, which carries both. It cannot bind the annotation payload itself
-to a release; nothing in this API can, and the block says so rather than implying otherwise.
+through `/protein/P04637`, which carries both. What it cannot do is bind the annotation
+payload itself to a release — that field is not in the body and not in the headers, so no
+check here can establish it. The block is written to make that gap visible rather than to
+paper over it.
 
 **Run.**
 
