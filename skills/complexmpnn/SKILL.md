@@ -214,11 +214,15 @@ designed.
 | `--design_mask FILE` | named positions within named chains |
 
 ```bash
-for sel in "--design_types rna" "--design_types protein,rna" "--design_chains A"; do
-  echo "== $sel"
+# flag=value, split with parameter expansion into two quoted words. An unquoted "$sel"
+# holding "--design_types rna" would need the shell to word-split it, which bash does and
+# zsh does not: under zsh all three runs pass one long argument, argparse rejects it, and
+# the pipe through tail still exits 0.
+for sel in design_types=rna design_types=protein,rna design_chains=A; do
+  echo "== --${sel%%=*} ${sel#*=}"
   ./venv/bin/python "$CM/complexmpnn/design.py" \
     --input "$CM/examples/1jid.pdb" --out_dir "out/sel" \
-    --ckpt "$CM/weights/complexmpnn.pt" $sel \
+    --ckpt "$CM/weights/complexmpnn.pt" "--${sel%%=*}" "${sel#*=}" \
     --temperature 0.1 --flow-steps 50 --num_samples 1 --seed 111 2>&1 | tail -3
 done
 ```
