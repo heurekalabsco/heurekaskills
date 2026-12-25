@@ -9,8 +9,8 @@ tags: [protein-design, inverse-folding, rna-design, dna-design, complexmpnn]
 datasets: [https://files.rcsb.org/download/1lmb.cif, https://files.rcsb.org/download/1jid.cif]
 allowed-tools: Read, Write, Edit, Bash
 verified:
-  date: 2026-12-24
-  against: ComplexMPNN at commit a931eae (repository HEAD, last pushed 2026-12-17) / released checkpoint shipped in the repository under weights / torch 2.16.0+cpu, numpy 2.5.5, biopython 1.89, Python 3.13.18 / CPU device on x86-64 Linux / structures from RCSB PDB and the repository example
+  date: 2026-12-25
+  against: ComplexMPNN pinned at commit a931eae057461e5cf9b294648e98fea523af4b20 (the default branch's head, committed 2026-12-18) / released checkpoint weights/complexmpnn.pt, 28,210,223 bytes / torch 2.16.0, numpy 2.5.5, biopython 1.89 / every block re-run on CPU on arm64 macOS with Python 3.14.6, and originally on x86-64 Linux with Python 3.13.18, which print identical designs / structures from RCSB PDB and the repository example
   executed: 12
   unverified: 0
 ---
@@ -31,32 +31,56 @@ unused.
 
 ## What a reader must obtain
 
-Nothing gated. The source is MIT-licensed, the released checkpoint is **committed into the
-repository** rather than downloaded from a weights host, and the example structure ships with
-it. There is no account, no API key, no licence click-through and no registration.
+Nothing gated. The released checkpoint is **committed into the repository** rather than
+downloaded from a weights host, and the example structure ships with it. There is no account,
+no API key, no licence click-through and no registration.
 
 A GPU is optional and nothing on this page uses one — a 114-position design finishes in about
 four seconds on CPU. The only real cost is the PyTorch install.
 
+**The code is MIT; the checkpoint's terms are not stated.** Read at source on 2026-12-25: the
+root `LICENSE` is the MIT text (1,081 bytes), GitHub reports the repository as MIT, and the
+README's licence section says "The ComplexMPNN source code is available under the [MIT
+License](LICENSE)." That names the source code. `weights/complexmpnn.pt` sits in the same
+repository and nothing states terms for it — not the README's *Data and checkpoints* section,
+which describes the file without licensing it, and there is no model card. So MIT is positively
+identified for the code, and the checkpoint's licence is not identified at all. Running it is
+unaffected: the file arrives in the clone and this page redistributes nothing. If you intend to
+**redistribute** the checkpoint, ask upstream rather than reading the root `LICENSE` as
+covering it.
+
+This page is original text, CC-BY-4.0, by Heureka Labs, which is what the frontmatter `license`
+records. It relicenses neither the code nor the weights.
+
 ## Install
 
 `requirements.txt` asks for `torch>=2.0`, so you do not need the CUDA 12.1 pin the project's
-own instructions use, and you do not need Python 3.10 — this page was verified on Python 3.13
-with a CPU-only PyTorch 2.16.
+own instructions use, and you do not need Python 3.10 — this page has run on Python 3.13 and
+3.14 with a CPU-only PyTorch 2.16.
+
+Everything below is pinned, because every number on this page is a property of one commit and
+one set of wheels. A clone takes the default branch, so without the `checkout` a branch that
+advances leaves these commands running a different model under the same paths.
 
 ```bash
 set -e
-git clone -q --depth 1 https://github.com/OpenRaiser/ComplexMPNN.git
+git clone -q https://github.com/OpenRaiser/ComplexMPNN.git
+git -C ComplexMPNN checkout -q a931eae057461e5cf9b294648e98fea523af4b20
 CM=$PWD/ComplexMPNN
 python3 -m venv venv
 ./venv/bin/pip install -q --disable-pip-version-check \
-  --index-url https://download.pytorch.org/whl/cpu torch
-./venv/bin/pip install -q --disable-pip-version-check "numpy>=1.23" "biopython>=1.80"
+  --index-url https://download.pytorch.org/whl/cpu torch==2.16.0
+./venv/bin/pip install -q --disable-pip-version-check numpy==2.5.5 biopython==1.89
+test "$(wc -c < "$CM/weights/complexmpnn.pt")" -eq 28210223
+echo "checkpoint is the 28,210,223-byte file this page was verified against"
 ls -l "$CM/weights/complexmpnn.pt" "$CM/examples/1jid.pdb"
 ```
 
-The checkpoint is 28,210,223 bytes. Model architecture is read from the checkpoint itself, so
-there is nothing to configure.
+The clone is about 60 MB and takes roughly a minute, most of it the checkpoint. The commit
+pins the weights as well as the code, since Git fixes file contents by hash; the `test` line
+checks what landed rather than what was asked for, so a truncated checkout or an LFS pointer
+in place of the file fails here instead of loading. Model architecture is read from the
+checkpoint itself, so there is nothing to configure.
 
 ## The first design
 
@@ -135,29 +159,47 @@ This is visible when you restrict the design to a handful of positions in each o
   --design_mask "$CM/examples/design_mask.tsv" \
   --temperature 0.1 --flow-steps 50 --num_samples 1 --seed 111
 ./venv/bin/python - <<'PY'
-import csv
+import csv, json
 rows = list(csv.DictReader(open("out/mask/summary.tsv"), delimiter="\t"))
+# A blank recovery means no scored positions. Those chains are dropped, not read as zero,
+# and float("") would raise rather than drop them.
+scored = [r for r in rows if r["recovery"] != ""]
 tot = 0.0
-for r in rows:
-    print(f"chain {r['chain']:>2}  n_designed={r['n_designed']:>2}  recovery={float(r['recovery']):.4f}")
+for r in scored:
+    print(f"chain {r['chain']:>2}  n_designed={r['n_designed']:>2}  n_scored={r['n_scored']:>2}"
+          f"  recovery={float(r['recovery']):.4f}")
     tot += float(r["recovery"])
-print("mean over chains      :", round(tot / len(rows), 4))
-pooled_n = sum(int(r["n_designed"]) for r in rows)
-pooled = sum(float(r["recovery"]) * int(r["n_designed"]) for r in rows) / pooled_n
-print("pooled over positions :", round(pooled, 4))
+mean = tot / len(scored)
+# Pool over SCORED positions: n_scored is recovery's denominator, n_designed is not.
+pooled = (sum(float(r["recovery"]) * int(r["n_scored"]) for r in scored)
+          / sum(int(r["n_scored"]) for r in scored))
+m = json.load(open("out/mask/metrics.json"))
+print("chains with no scored positions dropped:", len(rows) - len(scored))
+print("mean over chains      :", round(mean, 4), "== metrics mean_recovery:",
+      round(m["mean_recovery"], 4) == round(mean, 4))
+print("pooled over positions :", round(pooled, 4), "== metrics weighted_recovery:",
+      round(m["weighted_recovery"], 4) == round(pooled, 4))
 PY
 ```
 
 ```text
-chain  A  n_designed= 9  recovery=0.7778
-chain  B  n_designed= 7  recovery=0.8571
-mean over chains      : 0.8175
-pooled over positions : 0.8125
+chain  A  n_designed= 9  n_scored= 9  recovery=0.7778
+chain  B  n_designed= 7  n_scored= 7  recovery=0.8571
+chains with no scored positions dropped: 0
+mean over chains      : 0.8175 == metrics mean_recovery: True
+pooled over positions : 0.8125 == metrics weighted_recovery: True
 ```
 
-`0.8175` is the number the run prints. If you recompute recovery yourself by pooling positions
-you get `0.8125`, and the two will diverge much further on chains of unequal size. Chains with
-no scored positions are dropped from the average entirely rather than counted as zero.
+`0.8175` is the number the run prints, and pooling positions gives `0.8125`; the two diverge
+much further on chains of unequal size. You do not have to pool by hand — `metrics.json`
+carries both, as `mean_recovery` and `weighted_recovery` — and the block checks its arithmetic
+against them rather than printing a figure nothing confirms.
+
+Two details the block has to get right. **Pool over `n_scored`, not `n_designed`**: they are
+equal here and differ whenever a selected position has no native identity or no reference
+coordinate, and weighting by the wrong one moves the pooled figure without changing any
+chain's recovery. And a chain with no scored positions has an **empty** `recovery` cell, not
+`0` — it is dropped from both averages, so read the cell before calling `float` on it.
 
 ## Choosing what gets designed
 
@@ -287,12 +329,21 @@ PY
   --ckpt "$CM/weights/complexmpnn.pt" --design_types protein \
   --temperature 0.1 --flow-steps 50 --num_samples 1 --seed 111 2>&1 | tail -3
 ./venv/bin/python - <<'PY'
-import csv
+import csv, sys
 g = list(csv.DictReader(open("out/gap/summary.tsv"), delimiter="\t"))[0]
 f = list(csv.DictReader(open("out/design/summary.tsv"), delimiter="\t"))[0]
-print("intact  length:", f["length"], "native starts:", f["native"][:40])
-print("gapped  length:", g["length"], "native starts:", g["native"][:40])
-print("eleven residues removed, length fell by:", int(f["length"]) - int(g["length"]))
+intact, gapped = f["native"], g["native"]
+print("intact  length:", f["length"], "native starts:", intact[:40])
+print("gapped  length:", g["length"], "native starts:", gapped[:40])
+drop = int(f["length"]) - int(g["length"])
+print("eleven residues removed, length fell by:", drop)
+# The point of this section is that the hole closes up silently. Name the decrease and the
+# exact splice, so this fails if residues ever stop dropping out.
+spliced = gapped == intact[:35] + intact[46:]
+print("gapped native is the intact one with AVENPTATEIQ excised:", spliced)
+if drop != 11 or not spliced:
+    sys.exit(f"FAIL: expected an 11-residue silent decrease and a clean splice, "
+             f"got drop={drop} splice={spliced} — rewrite this section")
 PY
 ```
 
@@ -303,11 +354,15 @@ Output: out/gap
 intact  length: 114 native starts: AARSPADQDRFICIYPAYLNNKKTIAEGRRIPISKAVENP
 gapped  length: 103 native starts: AARSPADQDRFICIYPAYLNNKKTIAEGRRIPISKDVCSA
 eleven residues removed, length fell by: 11
+gapped native is the intact one with AVENPTATEIQ excised: True
 ```
 
-Compare the two native strings: `...IPISKAVEN` becomes `...IPISKDVCS`. The sequence runs
-straight through the hole. **Always check `length` in `summary.tsv` against the chain you meant
-to design** before aligning the result to anything.
+Compare the two native strings: `...IPISKAVEN` becomes `...IPISKDVCS`. The eleven residues
+`AVENPTATEIQ` are gone and the sequence runs straight through the hole, with no gap character
+and nothing in the log. The block exits non-zero if either the eleven-residue decrease or the
+splice stops happening, because a release that started marking the gap would make this whole
+section wrong rather than merely out of date. **Always check `length` in `summary.tsv` against
+the chain you meant to design** before aligning the result to anything.
 
 **2. A chain selector that matches nothing produces no output at all.** Asking for a polymer
 type the complex does not contain, or a chain ID that is not there, is reported as a skip and
@@ -437,32 +492,38 @@ a structure prediction, a stability filter and ultimately an experiment behind i
 
 ## Try it
 
-**Data.** Lambda repressor bound to its operator, PDB entry `1LMB` — one protein chain and two
-complementary 20-mer DNA strands, 295 KB of mmCIF, from RCSB PDB, which releases coordinate
-files into the public domain under CC0 1.0. No account needed; confirmed reachable 24 Dec 2026.
-The checkpoint comes from the clone.
+**Data.** Lambda repressor bound to its operator, PDB entry `1LMB` — **two** copies of the
+repressor's DNA-binding domain (one protein entity, author chains `3` and `4`, 87 and 92
+resolved residues) and two complementary 20-mer DNA strands, 295 KB of mmCIF, from RCSB PDB,
+which releases coordinate files into the public domain under CC0 1.0. No account needed;
+confirmed reachable 25 Dec 2026. The checkpoint comes from the clone. Those four chains are
+where `219` comes from: 20 + 20 + 87 + 92.
 
-**Run.** Cold in an empty directory. About three minutes end to end, nearly all of it pip
-downloading PyTorch; the design itself takes under ten seconds. It routes through the trap in
-*Input formats* — the duplex is designed as two independent chains, and the check is whether
-base pairing survives that.
+**Run.** Cold in an empty directory. About four minutes end to end, nearly all of it pip
+downloading PyTorch and cloning the checkpoint; the design itself takes under three seconds.
+It routes through the trap in *Input formats* — the duplex is designed as two independent
+chains, and the check is whether base pairing survives that.
 
 ```bash
 set -e
+set -o pipefail
 python3 -m venv venv
 ./venv/bin/pip install -q --disable-pip-version-check \
-  --index-url https://download.pytorch.org/whl/cpu torch
-./venv/bin/pip install -q --disable-pip-version-check "numpy>=1.23" "biopython>=1.80"
-git clone -q --depth 1 https://github.com/OpenRaiser/ComplexMPNN.git
+  --index-url https://download.pytorch.org/whl/cpu torch==2.16.0
+./venv/bin/pip install -q --disable-pip-version-check numpy==2.5.5 biopython==1.89
+git clone -q https://github.com/OpenRaiser/ComplexMPNN.git
+git -C ComplexMPNN checkout -q a931eae057461e5cf9b294648e98fea523af4b20
 CM=$PWD/ComplexMPNN
+test "$(wc -c < "$CM/weights/complexmpnn.pt")" -eq 28210223
 
 # -f matters: RCSB answers a missing entry with an HTML error page under a 404, and
 # without it curl writes that page to 1lmb.cif and the parser reports no chains.
 curl -fsSL -o 1lmb.cif https://files.rcsb.org/download/1lmb.cif
 
+# tee keeps the log for the checks below; pipefail keeps a failed design a failure.
 ./venv/bin/python "$CM/complexmpnn/design.py" --input 1lmb.cif --out_dir dna \
   --ckpt "$CM/weights/complexmpnn.pt" --design_types dna \
-  --temperature 0.1 --flow-steps 50 --num_samples 1 --seed 111
+  --temperature 0.1 --flow-steps 50 --num_samples 1 --seed 111 | tee dna.log
 ./venv/bin/python "$CM/complexmpnn/design.py" --input 1lmb.cif --out_dir dna2 \
   --ckpt "$CM/weights/complexmpnn.pt" --design_types dna \
   --temperature 0.1 --flow-steps 50 --num_samples 1 --seed 111 > /dev/null
@@ -470,40 +531,73 @@ curl -fsSL -o 1lmb.cif https://files.rcsb.org/download/1lmb.cif
 ./venv/bin/python - <<'PY'
 import csv, json
 
-def rows(path):
-    return {r["chain"]: r for r in csv.DictReader(open(path), delimiter="\t")}
+# Not `assert`: `python -O` and PYTHONOPTIMIZE=1 strip every assert statement, and a block
+# whose checks have all been stripped still prints its last line and exits 0. EXPECTED makes
+# a run that completed none of these checks, or only some, visible in that line.
+EXPECTED = 14
+ran, failed = 0, []
 
-a, b = rows("dna/summary.tsv"), rows("dna2/summary.tsv")
-comp = str.maketrans("ACGT", "TGCA")
-rc = lambda s: s.translate(comp)[::-1]
+def ok(cond, msg):
+    global ran
+    ran += 1
+    print(("ok   " if cond else "FAIL ") + msg)
+    if not cond:
+        failed.append(msg)
 
-print("chains designed         ", sorted(a))
-print("lengths                 ", [len(a[c]["sequence"]) for c in sorted(a)])
-print("deterministic at seed 111", all(a[c]["sequence"] == b[c]["sequence"] for c in a))
+rc = lambda s: s.translate(str.maketrans("ACGT", "TGCA"))[::-1]
+read = lambda p: list(csv.DictReader(open(p), delimiter="\t"))
 
-# The two strands are a duplex with a one-base stagger: strand 1 offset by one is the
-# reverse complement of strand 2. Design each independently and check pairing survives.
+ra, rb = read("dna/summary.tsv"), read("dna2/summary.tsv")
+log, m = open("dna.log").read(), json.load(open("dna/metrics.json"))
+
+# Row identity first. Keying a dict on `chain` would silently overwrite a duplicate row,
+# and comparing only run 1's keys would ignore a chain run 2 added.
+ok([r["chain"] for r in ra] == ["1", "2"], "run 1 is one row each for chains 1 and 2")
+ok([r["chain"] for r in rb] == ["1", "2"], "run 2 is one row each for chains 1 and 2")
+a = {r["chain"]: r for r in ra}
+b = {r["chain"]: r for r in rb}
+
+# Which input the run actually used, not just the shape of what came back.
+ok({r["input_name"] for r in ra} == {"1lmb"} and {r["input_path"] for r in ra} == {"1lmb.cif"},
+   "every row names input 1lmb, read from 1lmb.cif")
+ok("1lmb  1(dna), 2(dna)  40/219 positions, 0 cofactor atoms" in log,
+   "the log reports 40 designed positions of 219 parsed, 0 cofactor atoms")
+ok([r["type"] for r in ra] == ["dna", "dna"], "both designed chains are dna")
+ok([int(r["length"]) for r in ra] == [20, 20]
+   and [len(r["sequence"]) for r in ra] == [20, 20],
+   "both strands come back at their input length of 20")
+ok(set("".join(r["sequence"] for r in ra)) <= set("ACGT"), "designed strands use ACGT only")
+ok(sorted(a) == sorted(b) and all(a[c]["sequence"] == b[c]["sequence"] for c in a),
+   "two identical invocations return byte-identical strands at seed 111")
+
+# Pairing. Compare lengths BEFORE positions: zip stops at the shorter input, so a blank or
+# truncated field would otherwise shorten the comparison instead of failing it.
 for label in ("sequence", "native"):
     s1, s2 = a["1"][label], a["2"][label]
-    x, y = s1[1:], rc(s2)[: len(s1) - 1]
+    x, y = s1[1:], rc(s2)[:-1]
     print(f"{label:<9} 1={s1}")
     print(f"{label:<9} 2={s2}")
-    print(f"{label:<9} complementary at {sum(p == q for p, q in zip(x, y))}/{len(x)} paired positions")
+    paired = sum(p == q for p, q in zip(x, y))
+    print(f"{label:<9} complementary at {paired} of {len(x)} staggered positions")
+    ok(len(s1) == len(s2) == 20 and len(x) == len(y) == 19 and paired == 19,
+       f"{label}: all 19 staggered positions compared and all 19 complementary")
 
-m = json.load(open("dna/metrics.json"))
-print("designed chains         ", m["n_designed_chains"])
-print("mean recovery           ", round(m["mean_recovery"], 4))
+# Recovery recomputed from the strands. The reported figure is checked against the rows it
+# summarises rather than bracketed, so a value that disagrees with them cannot pass.
+ok([int(r["n_scored"]) for r in ra] == [20, 20], "all 20 positions of each strand were scored")
+mine = sum(sum(p == q for p, q in zip(r["sequence"], r["native"])) / int(r["n_scored"])
+           for r in ra) / len(ra)
+rep = m["mean_recovery"]
+numeric = isinstance(rep, (int, float)) and not isinstance(rep, bool)
+print("recovery recomputed from the strands:", round(mine, 4), "reported:", rep)
+ok(numeric and abs(rep - mine) < 1e-9,
+   "mean_recovery equals the mean of the per-chain recoveries recomputed from the strands")
+ok(m["n_designed_chains"] == 2, "metrics.json counts 2 designed chains")
+ok(numeric and mine >= 0.9, "recomputed recovery is 0.9 or better")
 
-des1, des2 = a["1"]["sequence"], a["2"]["sequence"]
-assert sorted(a) == ["1", "2"]
-assert len(des1) == len(des2) == 20
-assert set(des1 + des2) <= set("ACGT")
-assert all(a[c]["sequence"] == b[c]["sequence"] for c in a)
-for label in ("sequence", "native"):
-    s1, s2 = a["1"][label], a["2"][label]
-    assert all(p == q for p, q in zip(s1[1:], rc(s2)[: len(s1) - 1]))
-assert m["n_designed_chains"] == 2
-assert 0.7 < m["mean_recovery"] <= 1.0
+print(f"{ran - len(failed)} of {ran} checks passed, {EXPECTED} expected")
+if failed or ran != EXPECTED:
+    raise SystemExit(f"FAILED: {len(failed)} failed, {ran} of {EXPECTED} ran")
 print("OK")
 PY
 ```
@@ -517,43 +611,77 @@ Model: .../ComplexMPNN/weights/complexmpnn.pt (cpu)
 1lmb  1(dna), 2(dna)  40/219 positions, 0 cofactor atoms
 Inputs: 1  Chains: 2  Recovery: 95.00%
 Output: dna
-chains designed          ['1', '2']
-lengths                  [20, 20]
-deterministic at seed 111 True
+ok   run 1 is one row each for chains 1 and 2
+ok   run 2 is one row each for chains 1 and 2
+ok   every row names input 1lmb, read from 1lmb.cif
+ok   the log reports 40 designed positions of 219 parsed, 0 cofactor atoms
+ok   both designed chains are dna
+ok   both strands come back at their input length of 20
+ok   designed strands use ACGT only
+ok   two identical invocations return byte-identical strands at seed 111
 sequence  1=AATACCACTAGCGGTGATAT
 sequence  2=TATATCACCGCTAGTGGTAT
-sequence  complementary at 19/19 paired positions
+sequence  complementary at 19 of 19 staggered positions
+ok   sequence: all 19 staggered positions compared and all 19 complementary
 native    1=AATACCACTGGCGGTGATAT
 native    2=TATATCACCGCCAGTGGTAT
-native    complementary at 19/19 paired positions
-designed chains          2
-mean recovery            0.95
+native    complementary at 19 of 19 staggered positions
+ok   native: all 19 staggered positions compared and all 19 complementary
+ok   all 20 positions of each strand were scored
+recovery recomputed from the strands: 0.95 reported: 0.95
+ok   mean_recovery equals the mean of the per-chain recoveries recomputed from the strands
+ok   metrics.json counts 2 designed chains
+ok   recomputed recovery is 0.9 or better
+14 of 14 checks passed, 14 expected
 OK
 ```
+
+**The last line is the one to read.** `14 of 14 checks passed, 14 expected` plus exit 0 is the
+pass condition; `OK` on its own is not. The checks are plain calls rather than `assert`
+statements because `python -O` and `PYTHONOPTIMIZE=1` delete every assert in a file, and a
+block whose checks have all been deleted still prints its last line and exits 0. The output
+above is identical under `PYTHONOPTIMIZE=1`, and a run that completed fewer checks than
+`EXPECTED` exits non-zero with the count on screen.
 
 *Invariants* — a failure here means this page is wrong, not that upstream moved:
 
 - Both DNA strands are selected by `--design_types dna` and come back at their input length of
-  20, over the alphabet `ACGT` only.
+  20, over the alphabet `ACGT` only, with all 20 positions of each scored.
 - **The designed duplex is still a duplex.** The two strands are designed as independent
   chains, with no constraint tying them, and base pairing is nonetheless complementary at all
-  19 paired positions — the same one-base stagger the native duplex has. This is the assertion
-  worth keeping: the model is reading pairing geometry out of the backbone. If a future version
-  returns strands that no longer pair, the assertion fails and the page needs revising.
+  19 staggered positions — the same one-base stagger the native duplex has. The check compares
+  lengths before positions, so a short or blank field fails rather than shortening the
+  comparison: `zip` stops at the shorter input, and a one-character field would otherwise
+  "pair" at one of one. If a future version returns strands that no longer pair, this fails
+  and the page needs revising.
 - The run is deterministic for a given input file and seed — two identical invocations return
-  byte-identical sequences.
+  byte-identical sequences, compared over the union of both runs' chains rather than the first
+  run's keys.
 - `40/219` is the whole-complex denominator: 40 designed nucleotides out of 219 parsed polymer
-  positions, the rest being the protein chain held fixed.
+  positions, the remaining 179 being the two protein chains held fixed. The check reads it out
+  of the run log, which is the only place it appears.
+- The headline recovery is **recomputed from the returned strands** and must equal the reported
+  figure. A figure that disagrees with the rows it summarises fails, and a non-numeric one
+  (JSON `true`, `null`) fails rather than comparing as a number.
 
-*Observed values*, ComplexMPNN commit `a931eae`, released checkpoint, torch 2.16.0+cpu, x86-64
-CPU, 24 Dec 2026 — a mismatch is drift to investigate, not a bug. The `0.95` mean recovery and
-the exact designed strands are stable across repeated cold runs at seed 111 and will move on a
-different build; the assertion brackets recovery rather than pinning it, and the strand
-listings above are a record of one run rather than a requirement.
+*Observed values*, ComplexMPNN at commit `a931eae0574`, the 28,210,223-byte checkpoint, torch
+2.16.0, 25 Dec 2026 — a mismatch is drift to investigate, not a bug. These strands came back
+byte-identical from two machines: x86-64 Linux on Python 3.13.18 and arm64 macOS on Python
+3.14.6. They are a record of one build, not of one machine.
+
+The only floor left is `recovery >= 0.9`, measured rather than guessed. Across 70 samples of
+this invocation — `--num_samples 20` at seed 111 plus ten each at seeds 1, 7, 42, 2026 and
+31337 — the per-sample mean recovery was 1.00 in 68 of them and 0.95 in the other two, never
+lower; at temperature 0.1 the model returns the operator almost exactly. A value below 0.9 is
+outside everything measured here, so it is worth investigating rather than a figure this
+invocation is known to produce.
 
 ## Citing this
 
 Zhang, Y. *et al.* Scalable and universal biomolecular inverse folding. arXiv:2612.27676
 (2026).
 
-Code and checkpoint: https://github.com/OpenRaiser/ComplexMPNN (MIT)
+Source code: https://github.com/OpenRaiser/ComplexMPNN — root `LICENSE` is MIT, and the
+README's licence section applies it to "the ComplexMPNN source code". The released checkpoint
+`weights/complexmpnn.pt` ships in the same repository with no terms stated for it; see *What a
+reader must obtain*.
