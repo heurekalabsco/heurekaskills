@@ -14,8 +14,11 @@ import {
 // The licence rules, in their own module so scripts/licence-selftest.js can put inputs through
 // them without running a whole validation. See the header of scripts/licence.js.
 import {
-  LICENCES, licenceId, licencePermitted, permittedBranches, licenceAcceptable,
-  LICENCE_TEXT, NO_COPYRIGHT_HOLDER, licenceTextGaps, copyrightHolder, holderKey, spdxDnf,
+  LICENCES, licenceId, LICENCE_TEXT, NO_COPYRIGHT_HOLDER, licenceTextGaps,
+  copyrightHolder, holderKey, isPlaceholderHolder, normaliseNotice,
+  spdxTree, anyPermittedAlternative, permittedAlternatives, permittedAlternativeWith,
+  passageDivergence,
+  MAX_ALTERNATIVES,
 } from './licence.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -262,13 +265,16 @@ for (const slug of slugs) {
   licenceExpr.set(slug, licence);
   if (!licence) {
     err(slug, 'license is required');
-  } else if (permittedBranches(licence) === null) {
+  } else if (spdxTree(licence) === null) {
     // Refused, not guessed at. An expression this parser cannot read is one whose terms
-    // nobody here has established, and the gate exists to refuse exactly that.
+    // nobody here has established, and the gate exists to refuse exactly that. `MIT++` is such
+    // an expression, and so is any `WITH` whose exception nobody here has read — both used to
+    // arrive at §8 with the unreadable half silently removed, one of them as a crash.
     err(slug, `license "${licence}" is not a well-formed SPDX expression — write it as `
-             + 'identifiers joined by AND/OR, with parentheses balanced, so the terms it '
-             + 'imposes can be read rather than guessed');
-  } else if (!licenceAcceptable(licence)) {
+             + 'identifiers joined by AND/OR, with parentheses balanced, at most one trailing '
+             + '`+`, and no `WITH` exception, so the terms it imposes can be read rather than '
+             + 'guessed');
+  } else if (!anyPermittedAlternative(licence)) {
     err(slug, `license "${licence}" is not permitted — no alternative in it is fully covered by ${LICENCES.join(', ')}`);
   }
 
@@ -976,7 +982,11 @@ const noticeListed = new Set();
 if (!fs.existsSync(noticePath)) {
   err('NOTICE', 'missing — every adapted skill is credited there');
 } else {
-  const notice = fs.readFileSync(noticePath, 'utf8');
+  // Line endings normalised first. Every rule below reads this file a line at a time, and a
+  // `\r` left at the end of each one voided all of them at once: a NOTICE converted to CRLF
+  // lost all eight stanza labels and all nineteen holder credits, because JavaScript's `.` does
+  // not match a carriage return. One contributor on Windows was enough.
+  const notice = normaliseNotice.lines(fs.readFileSync(noticePath, 'utf8'));
 
   // Read only the indented `  skills/<slug>` list lines of a stanza. Scanning the
   // whole file would treat any matching substring as a credit, so a URL such as
@@ -1042,7 +1052,10 @@ if (!fs.existsSync(noticePath)) {
     const inStanza = lines.filter(isListLine)
       .flatMap((line) => [...line.matchAll(/skills\/([a-z0-9-]+)/g)].map((m) => m[1]));
     if (!inStanza.length) continue;
-    const holders = lines.map(copyrightHolder).filter(Boolean);
+    // An unfilled template names nobody, so it is not a credit. Dropped here as well as in §8,
+    // because this is the set §8 checks the shipped notice against and a placeholder on both
+    // sides would agree with itself.
+    const holders = lines.map(copyrightHolder).filter(Boolean).filter((h) => !isPlaceholderHolder(h));
     for (const slug of inStanza) {
       const set = noticeHolders.get(slug) ?? new Set();
       for (const h of holders) set.add(h);
@@ -1069,12 +1082,17 @@ if (!fs.existsSync(noticePath)) {
       for (const slug of inStanza) {
         if (unreadable.has(slug) || !slugs.includes(slug)) continue;   // already reported
         const expr = licenceExpr.get(slug) ?? '';
-        const dnf = spdxDnf(expr);
-        if (dnf === null) continue;                                    // §3b reported it
-        if (!dnf.flat().some((x) => licenceId(x) === licenceId(id))) {
+        if (spdxTree(expr) === null) continue;                         // §3b reported it
+        // Drawn from the PERMITTED alternatives only. Flattening every identifier in the
+        // expression accepted a label that appears nowhere a reader could take the skill:
+        // `MIT OR (CC-BY-4.0 AND GPL-3.0-only)` paired with a `CC-BY-4.0` stanza and passed,
+        // although the only CC-BY alternative in it carries the GPL conjunct §3b rejects. The
+        // stanza would have told a reader CC-BY-4.0 for a grant this repository cannot make.
+        if (!permittedAlternativeWith(expr, id)) {
           err('NOTICE', `lists skills/${slug} under the stanza licensed under ${id}, but that `
-                      + `skill's frontmatter says license: ${expr} — one of the two is wrong, `
-                      + 'and a reader who reads NOTICE is told the stanza\'s licence');
+                      + `skill's frontmatter says license: ${expr} — no alternative in it that `
+                      + 'this registry permits names that licence, and a reader who reads '
+                      + "NOTICE is told the stanza's licence");
         }
       }
     }
@@ -1101,24 +1119,31 @@ if (!fs.existsSync(noticePath)) {
 //    the one citation-checker set when its audit found this.
 //
 //    Checked against the same permitted alternatives §3b took the skill under, via
-//    permittedBranches, so the gate and this check cannot disagree about which licence
+//    permittedAlternatives, so the gate and this check cannot disagree about which licence
 //    governs. Checked both ways, like §7: a missing file ships uncredited, and a file on a
 //    skill with no attribution either marks an adapted skill whose frontmatter forgot to
 //    say so, or claims someone else's licence over text we wrote.
 //
 //    WHAT THE TEXT CHECK ESTABLISHES: that the file carries the operative wording of a
-//    licence the frontmatter offers — the grant, the conditions and the disclaimer, not a
-//    title line. WHAT IT DOES NOT: that the text is byte-identical to the upstream's file,
+//    licence the frontmatter offers, as CONTIGUOUS SECTIONS — the grant, the conditions and
+//    the disclaimer each end to end, not a title line and not a set of phrases found
+//    separately. WHAT IT DOES NOT: that the text is byte-identical to the upstream's file,
 //    or that the upstream really published under that licence. Both of those are read off
 //    the upstream by a person and recorded in NOTICE.
 //
-//    WHAT THE HOLDER CHECK ESTABLISHES: that the notice names the same holder this
-//    repository credits for that skill's source in NOTICE. WHAT IT DOES NOT: that either
-//    name is the upstream's actual holder. Nothing inside this repository can establish
-//    that — NOTICE is itself written here. What the check removes is the gap the audit
-//    found, where a complete MIT notice carrying someone else's name passed: the two
+//    WHAT THE HOLDER CHECK ESTABLISHES: that EVERY copyright line in the notice names a
+//    holder this repository credits for that skill's source in NOTICE. WHAT IT DOES NOT:
+//    that either name is the upstream's actual holder. Nothing inside this repository can
+//    establish that — NOTICE is itself written here. What the check removes is the gap the
+//    audit found, where a complete MIT notice carrying someone else's name passed: the two
 //    statements this repository makes about who holds the copyright now have to agree, so
 //    a wrong name in one of them is a build failure rather than a silent contradiction.
+//
+//    Every alternative is judged on its TEXT AND ITS HOLDER TOGETHER, and the one reported is
+//    whichever is closest to satisfied. Judging the text first and then the chosen branch's
+//    holder made the verdict depend on operand order: on one file `CC0-1.0 OR MIT` passed,
+//    because the CC0 alternative is holder-exempt, while `MIT OR CC0-1.0` reported "carries no
+//    copyright line" — the same file, the same two grants, two answers.
 for (const slug of [...attributed].sort()) {
   const rel = `skills/${slug}/${SKILL_LICENCE_FILE}`;
   const abs = path.join(SKILLS, slug, SKILL_LICENCE_FILE);
@@ -1127,69 +1152,121 @@ for (const slug of [...attributed].sort()) {
              + 'installed skill, so the upstream licence text has to travel inside the skill');
     continue;
   }
-  const text = fs.readFileSync(abs, 'utf8');
+  // A directory, a socket or a dangling link at this path is not a notice. `existsSync` said
+  // yes to a directory and the read then aborted the whole run with an uncaught EISDIR, so 229
+  // other skills went unchecked because one of them had a folder where its licence should be.
+  let st;
+  try { st = fs.statSync(abs); } catch (e) {
+    err(slug, `${rel} cannot be read (${e.code || e.message}) — it must be a regular file holding `
+             + 'the upstream licence text');
+    continue;
+  }
+  if (!st.isFile()) {
+    err(slug, `${rel} is not a regular file — it must be a file holding the upstream licence text, `
+             + 'not a directory or a link');
+    continue;
+  }
+  // Line endings normalised, because the holder check below reads this file a line at a time and
+  // a trailing `\r` made every copyright line in a CRLF notice unreadable.
+  const text = normaliseNotice.lines(fs.readFileSync(abs, 'utf8'));
   if (!text.trim()) { err(slug, `${rel} is empty — it must carry the upstream licence text`); continue; }
-  const flat = text.replace(/\s+/g, ' ');
+  const flat = normaliseNotice(text);
 
   // The licence the file carries must be a licence the frontmatter claims. A notice naming
   // different licences is worse than none: it is a false statement of the terms a reader
   // receives the text under.
   const expr = licenceExpr.get(slug) ?? '';
-  const branches = permittedBranches(expr);
-  if (!branches || !branches.length) continue;      // §3b already reported it; nothing true to add
+  const branches = permittedAlternatives(expr);
+  if (branches === null) {
+    // Two reasons the alternatives are unavailable, and only one of them is already reported.
+    if (spdxTree(expr) === null) continue;           // §3b reported the syntax
+    err(slug, `license: ${expr} denotes more than ${MAX_ALTERNATIVES} alternatives, so the notice `
+             + 'cannot be checked against each of them — write the licence as the alternatives a '
+             + 'reader is actually offered');
+    continue;
+  }
+  if (!branches.length) continue;                    // §3b already reported it; nothing true to add
 
-  // Order must not matter. `MIT OR BSD-2-Clause` and `BSD-2-Clause OR MIT` offer the same
-  // two grants, so a notice carrying either one satisfies either spelling; taking only the
-  // first branch made an MIT notice pass one and fail the other, which the audit found. The
-  // alternative reported is the one closest to satisfied, so the message names real gaps.
+  // Deduped, because these texts repeat the holder line (the NVIDIA notice carries it three
+  // times). Apache's APPENDIX adds its own `Copyright [yyyy] [name of copyright owner]`, which is
+  // boilerplate showing how to apply the licence and names nobody, so it is not a holder — four
+  // of the notices here carry it correctly and it used to read as a holder called
+  // "[name of copyright owner]".
+  const holders = [...new Set(text.split('\n').map(copyrightHolder).filter(Boolean)
+    .filter((h) => !isPlaceholderHolder(h)))];
+  const credited = [...(noticeHolders.get(slug) ?? [])];
+  const want = new Set(credited.map(holderKey));
+
+  // What is wrong with taking the skill under one alternative: its text gaps and its holder, as
+  // one list. Both halves together, because the holder requirement depends on WHICH licences the
+  // alternative names — CC0 and the Unlicense waive copyright and carry no holder line — so
+  // choosing the alternative on text alone and then demanding a holder of it made the verdict
+  // depend on the order the alternatives were written in.
+  const faultsFor = (ids) => {
+    const faults = [];
+    for (const id of ids) {
+      const g = licenceTextGaps(id, flat);
+      if (g.unknown) {
+        faults.push([slug, `${rel} is declared ${id}, which this registry has no operative text on `
+                         + 'file for — scripts/licence.js must carry that licence\'s own wording '
+                         + 'before a skill can ship under it']);
+      } else if (g.wrong.length) {
+        faults.push([slug, `${rel} is not the text of ${id} — ${g.wrong[0][1]}. Frontmatter says `
+                         + `license: ${expr}`]);
+      } else if (g.missing.length) {
+        const d = passageDivergence(g.missing[0].text, flat);
+        faults.push([slug, `${rel} does not contain the operative text of ${id} — frontmatter says `
+                         + `license: ${expr}, so the file must carry that licence's own wording, `
+                         + `whole and unbroken (${g.missing.length} of `
+                         + `${LICENCE_TEXT[id].requires.length} required passage(s) absent or `
+                         + `interrupted; the first follows the licence for ${d.words} of ${d.of} `
+                         + `words and then diverges, around "…${d.context}…")`]);
+      }
+    }
+    // MIT's and BSD's condition is "the above copyright notice AND this permission notice", so
+    // the holder line is half of what has to travel, and a template without it satisfies neither.
+    if (ids.every((id) => NO_COPYRIGHT_HOLDER.has(id))) return faults;
+    if (!holders.length) {
+      faults.push([slug, `${rel} carries no copyright line — the upstream holder's name is half of `
+                       + 'the notice these licences require, and it is why the file has to be the '
+                       + "upstream's own. An unfilled `Copyright [yyyy] [name of copyright owner]` "
+                       + 'template is not one']);
+      return faults;
+    }
+    if (!noticeListed.has(slug)) return faults;      // §7 reported the missing credit already
+    if (!credited.length) {
+      faults.push(['NOTICE', `credits skills/${slug} but its stanza names no "Copyright (c) <year> `
+                           + `<holder>" line — ${rel} is checked against that name, so without it `
+                           + 'nothing says who the holder is supposed to be']);
+      return faults;
+    }
+    // EVERY copyright line, not merely one of them. "Some line somewhere names the right holder"
+    // established only that the two sets overlap: the audit put `Acme Corporation` on the notice's
+    // own copyright line, appended `Copyright (c) 2025 K-Dense Inc.` as a separate line at the
+    // end of the file, and the check passed a notice attributing the work to the wrong party.
+    const stray = holders.filter((h) => !want.has(holderKey(h)));
+    if (stray.length) {
+      faults.push([slug, `${rel} attributes copyright to ${stray.slice(0, 4).map((h) => JSON.stringify(h)).join(', ')}`
+                       + `${stray.length > 4 ? ` and ${stray.length - 4} more` : ''}, `
+                       + `but NOTICE credits that skill's source to ${credited.map((h) => JSON.stringify(h)).join(', ')} `
+                       + '— one of the two is wrong, and a notice naming the wrong holder is not the '
+                       + 'notice MIT and BSD require to travel with the copy. Every copyright line in '
+                       + 'the notice has to name a credited holder, so add the other holder to '
+                       + "NOTICE's stanza if the notice is right"]);
+    }
+    return faults;
+  };
+
+  // The alternative closest to satisfied is the one reported, so the message names real gaps.
+  // `MIT OR BSD-2-Clause` and `BSD-2-Clause OR MIT` offer the same two grants, so a notice
+  // carrying either satisfies either spelling.
   let best = null;
   for (const ids of branches) {
-    const gaps = ids.map((id) => ({ id, ...licenceTextGaps(id, flat) }));
-    const bad = gaps.filter((g) => g.missing.length || g.wrong.length);
-    if (!bad.length) { best = { ids, bad }; break; }
-    if (!best || bad.length < best.bad.length) best = { ids, bad };
+    const faults = faultsFor(ids);
+    if (!faults.length) { best = null; break; }
+    if (!best || faults.length < best.length) best = faults;
   }
-  for (const g of best.bad) {
-    if (g.wrong.length) {
-      err(slug, `${rel} is not the text of ${g.id} — ${g.wrong[0][1]}. Frontmatter says `
-               + `license: ${expr}`);
-    } else {
-      err(slug, `${rel} does not contain the operative text of ${g.id} — frontmatter says `
-               + `license: ${expr}, so the file must carry that licence's own wording `
-               + `(${g.missing.length} of ${LICENCE_TEXT[g.id].requires.length} required `
-               + `passages absent, first: ${g.missing[0]})`);
-    }
-  }
-
-  // MIT's and BSD's condition is "the above copyright notice AND this permission notice",
-  // so the holder line is half of what has to travel, and a template without it satisfies
-  // neither. CC0 and the Unlicense waive copyright and carry no holder, hence the exemption.
-  if (best.ids.every((id) => NO_COPYRIGHT_HOLDER.has(id))) continue;
-  // Deduped, because these texts repeat the holder line (the NVIDIA notice carries it three
-  // times) and Apache's appendix adds its own `Copyright [yyyy] [name of copyright owner]`
-  // template, which is not a holder and must not pass for one.
-  const holders = [...new Set(text.split('\n').map(copyrightHolder).filter(Boolean))];
-  if (!holders.length) {
-    err(slug, `${rel} carries no copyright line — the upstream holder's name is half of the `
-             + 'notice these licences require, and it is why the file has to be the upstream\'s own');
-    continue;
-  }
-  if (!noticeListed.has(slug)) continue;             // §7 reported the missing credit already
-  const credited = [...(noticeHolders.get(slug) ?? [])];
-  if (!credited.length) {
-    err('NOTICE', `credits skills/${slug} but its stanza names no "Copyright (c) <year> <holder>" `
-                + `line — ${rel} is checked against that name, so without it nothing says who the `
-                + 'holder is supposed to be');
-    continue;
-  }
-  const want = new Set(credited.map(holderKey));
-  if (!holders.some((h) => want.has(holderKey(h)))) {
-    err(slug, `${rel} attributes copyright to ${holders.slice(0, 4).map((h) => JSON.stringify(h)).join(', ')}`
-             + `${holders.length > 4 ? ` and ${holders.length - 4} more` : ''}, `
-             + `but NOTICE credits that skill's source to ${credited.map((h) => JSON.stringify(h)).join(', ')} `
-             + '— one of the two is wrong, and a notice naming the wrong holder is not the notice '
-             + 'MIT and BSD require to travel with the copy');
-  }
+  for (const [who, msg] of best ?? []) err(who, msg);
 }
 for (const slug of slugs) {
   if (attributed.has(slug) || unreadable.has(slug)) continue;
