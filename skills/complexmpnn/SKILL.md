@@ -35,7 +35,7 @@ Nothing gated. The released checkpoint is **committed into the repository** rath
 downloaded from a weights host, and the example structure ships with it. There is no account,
 no API key, no licence click-through and no registration.
 
-A GPU is optional and nothing on this page uses one — a 114-position design finishes in about
+A GPU is optional and nothing on this page uses one — a 114-position design finishes in two to
 four seconds on CPU. The only real cost is the PyTorch install.
 
 **The code is MIT; the checkpoint's terms are not stated.** Read at source on 2026-12-25: the
@@ -471,9 +471,11 @@ Inputs: 1  Chains: 1  Samples: 3  Recovery: 63.45%
 ```
 
 The three per-sample recoveries average to the `63.45%` printed. A single 114-position design
-at 50 flow steps takes about four seconds of wall time on CPU and three samples about eight,
-with PyTorch using the machine's default thread count rather than one core. Batching samples is
-cheaper than repeated invocations because the checkpoint loads once.
+at 50 flow steps takes two to four seconds of wall time on CPU, measured end to end including
+the checkpoint load — 2.0 s on arm64 macOS and about 4 s on x86-64 Linux — and three samples
+3.0 s against 8 s. PyTorch uses the machine's default thread count rather than one core.
+Batching samples is cheaper than repeated invocations because the checkpoint loads once: the
+second and third samples cost about half a second each, not another two seconds.
 
 `score` is the mean log-probability of the designed tokens, as `metrics.json` records under
 `score_semantics`. It is comparable between designs of the same chain and should not be
@@ -678,8 +680,8 @@ invocation is known to produce.
 
 ## Citing this
 
-Zhang, Y. *et al.* Scalable and universal biomolecular inverse folding. arXiv:2612.27676
-(2026).
+Zhang, Y. *et al.* Scalable and universal biomolecular inverse folding with ComplexMPNN.
+arXiv:2612.27676 (2026).
 
 Source code: https://github.com/OpenRaiser/ComplexMPNN — root `LICENSE` is MIT, and the
 README's licence section applies it to "the ComplexMPNN source code". The released checkpoint
