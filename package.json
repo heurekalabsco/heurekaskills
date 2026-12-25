@@ -19,6 +19,7 @@
     "refresh-gate": "node scripts/is-verification-refresh.js",
     "refresh-gate-selftest": "node scripts/refresh-gate-selftest.js",
     "section-selftest": "node scripts/section-selftest.js",
+    "licence-selftest": "node scripts/licence-selftest.js",
     "gh-token-selftest": "node scripts/gh-token-selftest.mjs"
   },
   "dependencies": {
