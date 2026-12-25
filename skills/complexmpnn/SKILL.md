@@ -503,8 +503,8 @@ where `219` comes from: 20 + 20 + 87 + 92.
 
 **Run.** Cold in an empty directory. About four minutes end to end, nearly all of it pip
 downloading PyTorch and cloning the checkpoint; the design itself takes under three seconds.
-It routes through the trap in *Input formats* — the duplex is designed as two independent
-chains, and the check is whether base pairing survives that.
+It routes through the trap in *Input formats*, and the check is that both strands of a duplex
+come back complementary when the model is asked for both at once.
 
 ```bash
 set -e
@@ -649,13 +649,21 @@ above is identical under `PYTHONOPTIMIZE=1`, and a run that completed fewer chec
 
 - Both DNA strands are selected by `--design_types dna` and come back at their input length of
   20, over the alphabet `ACGT` only, with all 20 positions of each scored.
-- **The designed duplex is still a duplex.** The two strands are designed as independent
-  chains, with no constraint tying them, and base pairing is nonetheless complementary at all
-  19 staggered positions — the same one-base stagger the native duplex has. The check compares
+- **The designed duplex is still a duplex.** Base pairing comes back complementary at all 19
+  staggered positions, with the same one-base stagger the native duplex has. The check compares
   lengths before positions, so a short or blank field fails rather than shortening the
   comparison: `zip` stops at the shorter input, and a one-character field would otherwise
   "pair" at one of one. If a future version returns strands that no longer pair, this fails
   and the page needs revising.
+
+  **The two strands are not designed independently**, and it is worth being exact about this,
+  because "designed separately and they pair anyway" would be a much stronger claim than what
+  this run shows. `--design_types dna` selects both chains for one pass over the complex, so
+  each strand's identities are decoded alongside the other's and inform them. Designing them in
+  two separate runs instead — `--design_chains 1`, then `--design_chains 2`, each holding the
+  other strand fixed as context — is the stronger demonstration, and the model passes it: each
+  strand comes back as the exact complement of the fixed one, at 100.00% recovery, where the
+  joint run differs from the native at one position per strand.
 - The run is deterministic for a given input file and seed — two identical invocations return
   byte-identical sequences, compared over the union of both runs' chains rather than the first
   run's keys.
