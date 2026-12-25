@@ -481,11 +481,12 @@ print("more pages:", bool(d["pagination"].get("next_cursor")))'
 ```
 
 **The terminal page carries `"next_cursor": null`, not a missing key** — measured
-2026-12-25 on three sets that fit in one page: `accession=P04637` (1 result),
+2026-12-25 on three sets that fit in one page: `accession=P04637` (1 result);
 `taxon_id=9606&feature=disorder&evidence=curated&source=ideal&length_min=40&length_max=70`
-(2 results, exactly the `limit`) and the same with `source=fuzdb` (0 results). All three
-came back with `pagination` holding `limit` and `next_cursor`, and `next_cursor` set to
-`null`. A continuing page carries the same two keys with an opaque string. So
+at `limit=2` (2 results, exactly the limit, and still terminal); and
+`taxon_id=9606&feature=disorder&evidence=curated&source=fuzdb` (0 results). All three came
+back with `pagination` holding `limit` and `next_cursor`, and `next_cursor` set to `null`.
+A continuing page carries the same two keys with an opaque string. So
 `"next_cursor" in pagination` is `True` at both ends of the walk and cannot tell them
 apart — loop on the value's truthiness, as above, or you will post `cursor=None` back to
 the API or restart the walk from the beginning.
@@ -611,28 +612,48 @@ print(d["accession"], d["length"], "aa | evidence:", d["available_evidence"])'
 And the check that settles whether canonical coordinates may be reused at all:
 
 ```python
-import json, urllib.request
+import json
+import urllib.request
 
-def seq(acc):
-    url = f"https://mobidb.org/api/v1/protein/{acc}?include_sequence=true"
-    with urllib.request.urlopen(url, timeout=60) as r:
-        return json.load(r)["sequence"]
+API = "https://mobidb.org/api/v1"
 
-canonical, isoform = seq("P04637"), seq("P04637-2")
+
+def get(path):
+    with urllib.request.urlopen(API + path, timeout=60) as r:
+        doc = json.load(r)
+    if "error" in doc:
+        raise SystemExit(f"200 carrying an error field: {doc['error']}")
+    return doc
+
+
+canonical = get("/protein/P04637?include_sequence=true")["sequence"]
+isoform = get("/protein/P04637-2?include_sequence=true")["sequence"]
+
+# The regions come from the API, not from memory - a list typed in here would go stale
+# silently, which is the mistake this whole page is about.
+sel = get("/protein/P04637/annotation-sets?feature=disorder&evidence=curated")
+merge = next(s for s in sel["annotation_sets"]
+             if s["annotation_id"] == "curated-disorder-merge")
+
 shared = 0
 while shared < min(len(canonical), len(isoform)) and canonical[shared] == isoform[shared]:
     shared += 1
 print(f"canonical {len(canonical)} aa, isoform {len(isoform)} aa, "
-      f"identical over residues 1-{shared}, first difference at {shared + 1}")
+      f"identical over residues 1-{shared}, first difference at residue {shared + 1}")
 
-for start, end in [(1, 96), (288, 312), (351, 393)]:   # canonical curated-disorder-merge
+lost = 0
+for reg in merge["regions"]:
+    start, end = reg["start"], reg["end"]
     if end <= shared:
         verdict = "inside the shared prefix - may be carried across"
-    elif start > len(isoform):
-        verdict = "beyond the isoform's last residue - CANNOT be carried across"
     else:
-        verdict = "crosses the first difference - CANNOT be carried across"
+        where = ("beyond the isoform's last residue" if start > len(isoform)
+                 else "crosses the first sequence difference")
+        verdict = f"{where} - CANNOT be carried across"
+        lost += end - start + 1
     print(f"  {start}-{end}: {verdict}")
+print(f"{lost} of {merge['coverage']['residue_count']} curated residues cannot be mapped "
+      f"to this isoform by coordinate alone")
 ```
 
 - **404** with `{"error": {"code": "PROTEIN_NOT_FOUND", "message": "Protein not found: NOTANACC", "parameter": "acc"}}`
