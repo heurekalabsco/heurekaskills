@@ -167,8 +167,13 @@ scientific-agent-skills — declared Apache-2.0
 
 Upstream's per-skill `license` field reads "Apache-2.0 license" for
 skills/datamol and "Apache-2.0" for skills/polars-bio, read 2026-12-21.
-Both libraries are published under the Apache License, Version 2.0, and
-neither project's own LICENSE names a copyright holder:
+Both libraries are published under the Apache License, Version 2.0.
+polars-bio's own LICENSE names no copyright holder: its APPENDIX is the
+unfilled boilerplate, "Copyright [yyyy] [name of copyright owner]".
+datamol's does name one, in that same boilerplate filled in: "Copyright
+2021 - 2023 datamol.io". Neither holder is credited here, for the reason
+the lead above gives — that copyright is in the library, not in this
+documentation:
 
   skills/datamol                        skills/polars-bio
 

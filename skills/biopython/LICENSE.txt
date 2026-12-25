@@ -1,3 +1,11 @@
+An open question, recorded here because this file is the one that travels with
+the skill. Upstream's per-skill `license` field for this skill reads
+"Biopython License Agreement" verbatim. That is not an SPDX identifier and is
+not a licence this registry's allowlist admits. The MIT text below is the
+licence the upstream repository states for itself, and is what this skill
+declares and redistributes under, pending a decision on the per-skill value.
+NOTICE sets out the reasoning in full.
+
 MIT License
 
 Copyright (c) 2025 K-Dense Inc.

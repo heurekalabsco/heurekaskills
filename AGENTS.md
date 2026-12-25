@@ -604,8 +604,17 @@ installs a repository. A skill is copied, and fetched, one directory at a time, 
 condition is not met by `NOTICE` alone (#545). Every skill whose frontmatter names an
 `attribution` carries `skills/<slug>/LICENSE.txt` holding the upstream licence **text**
 and its **copyright line**, copied from the upstream project's own `LICENSE`/`COPYING`
-file — not a template, because MIT and BSD name the holder inside the text, and not a
+file — not a blank template, because MIT and BSD name the holder inside the text, and not a
 URL, because a pointer is what `NOTICE` already is.
+
+**Where the upstream publishes no file for the licence it declares**, which happens when a
+project states a licence per skill or per directory and ships a `LICENSE` for the repository
+as a whole, use the **canonical SPDX text of the licence declared**, with the holder filled
+in from the upstream's own statement of it, and say on the notice's face that this is what it
+is. Five of the nineteen adapted skills take that route and `NOTICE` records it. This is not
+the blank template the paragraph above refuses: the licence is the one the upstream declares
+and the holder is the one the upstream names, and `scripts/validate.js` §8 checks both. What
+is forbidden is a notice whose holder was never read off the upstream at all.
 
 Where the upstream publishes a partition statement rather than one licence (its content
 under one, its code under another), reproduce the statement, then the full text of the

@@ -26,11 +26,12 @@ named below is the holder upstream gives for this text: this skill's
 upstream frontmatter carries `metadata.skill-author: K-Dense Inc.`, and the
 project's LICENSE.md reads "Copyright (c) 2025 K-Dense Inc.". The upstream
 value also matches the licence of the Python library this skill documents —
-datamol, whose own LICENSE is the Apache License, Version 2.0 and names no
-copyright holder at all — and that project's copyright is in the library,
-not in this documentation. Nothing here claims that the datamol project
-licensed this text, and nothing here claims that K-Dense Inc. holds any
-right in datamol itself.
+datamol, whose own LICENSE is the Apache License, Version 2.0 and names its
+holder only where that licence's APPENDIX boilerplate is filled in, reading
+at line 189 "Copyright 2021 - 2023 datamol.io" — and that project's
+copyright is in the library, not in this documentation. Nothing here claims
+that the datamol project licensed this text, and nothing here claims that
+K-Dense Inc. holds any right in datamol itself.
 
 -----------------------------------------------------------------------
 Apache License, Version 2.0 — full text

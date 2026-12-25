@@ -26,9 +26,10 @@ named below is the holder upstream gives for this text: this skill's
 upstream frontmatter carries `metadata.skill-author: K-Dense Inc.`, and the
 project's LICENSE.md reads "Copyright (c) 2025 K-Dense Inc.". The upstream
 value also matches the licence of the Python library this skill documents —
-anndata, whose own LICENSE is the BSD 3-Clause License and credits scverse®,
-with an earlier line crediting P. Angerer, F. Alexander Wolf and Theis Lab —
-and that project's copyright is in the library, not in this documentation.
+anndata, whose own LICENSE is the BSD 3-Clause License and credits scverse®
+on its first copyright line, with a second line crediting P. Angerer,
+F. Alexander Wolf and Theis Lab for an earlier period (2017-2018) — and that
+project's copyright is in the library, not in this documentation.
 Nothing here claims that the anndata project licensed this text, and nothing
 here claims that K-Dense Inc. holds any right in anndata itself.
 
