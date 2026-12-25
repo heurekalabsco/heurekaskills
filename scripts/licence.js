@@ -761,10 +761,13 @@ export const licenceTextGaps = (id, text) => {
 // "since 2013": scikit-bio's own LICENSE reads `Copyright (c) 2013--, scikit-bio development
 // team.`, and before this round that spelling parsed as a holder named `--, scikit-bio
 // development team.` and would have failed its own cross-check.
-export const copyrightHolder = (line) => {
+const COPYRIGHT_LINE = (() => {
   const YEAR = String.raw`\d{4}(?:[ \t]*[-–—]+[ \t]*(?:\d{4}|present)?)?`;
-  const m = new RegExp(`^[ \\t]*Copyright\\b[ \\t]*(?:\\([cC]\\)|©)?[ \\t]*`
-                     + `(?:${YEAR}|\\[yyyy\\]|<year>)[ \\t]*,?[ \\t]*(.*)$`).exec(line);
+  return new RegExp(`^[ \\t]*Copyright\\b[ \\t]*(?:\\([cC]\\)|©)?[ \\t]*`
+                  + `(?:${YEAR}|\\[yyyy\\]|<year>)[ \\t]*,?[ \\t]*(.*)$`);
+})();
+export const copyrightHolder = (line) => {
+  const m = COPYRIGHT_LINE.exec(line);
   if (!m) return null;
   const holder = m[1].replace(/[.,]?\s*All rights reserved\.?\s*$/i, '').trim();
   return holder || null;
