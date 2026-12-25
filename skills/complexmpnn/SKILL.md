@@ -157,7 +157,7 @@ This is visible when you restrict the design to a handful of positions in each o
   --input "$CM/examples/1jid.pdb" --out_dir out/mask \
   --ckpt "$CM/weights/complexmpnn.pt" \
   --design_mask "$CM/examples/design_mask.tsv" \
-  --temperature 0.1 --flow-steps 50 --num_samples 1 --seed 111
+  --temperature 0.1 --flow-steps 50 --num_samples 1 --seed 111 2>&1 | tail -3
 ./venv/bin/python - <<'PY'
 import csv, json
 rows = list(csv.DictReader(open("out/mask/summary.tsv"), delimiter="\t"))
@@ -183,6 +183,9 @@ PY
 ```
 
 ```text
+1jid  A(protein), B(rna)  16/140 positions, 2 cofactor atoms
+Inputs: 1  Chains: 2  Recovery: 81.75%
+Output: out/mask
 chain  A  n_designed= 9  n_scored= 9  recovery=0.7778
 chain  B  n_designed= 7  n_scored= 7  recovery=0.8571
 chains with no scored positions dropped: 0
@@ -386,7 +389,9 @@ The four ways a run can fail all exit 1 and leave the output directory empty, wh
 agent can branch on the exit code rather than parsing the log.
 
 ```bash
-rm -rf out/e*; set +e
+# Named literally, not as out/e*: zsh has no nullglob by default, so on a clean run the
+# unmatched glob prints "no matches found" to stderr, which reads like a failed step.
+rm -rf out/e1 out/e2 out/e3 out/e4; set +e
 run () { ./venv/bin/python "$CM/complexmpnn/design.py" "$@" >/dev/null 2>&1; echo "exit=$?"; }
 printf 'missing input      '; run --input nope.pdb --out_dir out/e1 --ckpt "$CM/weights/complexmpnn.pt" --design_types protein
 printf 'missing checkpoint '; run --input "$CM/examples/1jid.pdb" --out_dir out/e2 --ckpt missing.pt --design_types protein
