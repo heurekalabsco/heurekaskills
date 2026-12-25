@@ -145,13 +145,18 @@ const CHANGED = (() => {
       // WHAT THIS CAN HIDE, exactly and only: a `license:`-only change to the SKILL.md of a
       // skill that ALREADY carries #388 floor debt. Such a PR passes without paying it. It
       // hides nothing on a skill with no debt — the floor has nothing to fire on there — and
-      // it hides no other edit: the replace is first-occurrence and non-global, so a second
-      // `license:` line further down the body is still compared, as is every other byte of
-      // the file and every other file under the skill. The skill stays under the floor
-      // afterwards and stays printed in the queue at the end of this run.
-      const strip = (s) => (f === `skills/${slug}/SKILL.md`
-        ? s.replace(/^version:.*$/m, '').replace(/^license:.*$/m, '')
-        : s);
+      // it hides no other edit, because the two lines are taken out of the FRONTMATTER BLOCK
+      // and nowhere else. A `license:` or `version:` line at column 0 of the body — this
+      // registry publishes skills that document skill files, so one is a matter of time — is
+      // compared, as is every other byte of the file and every other file under the skill.
+      // (Scoping it to the frontmatter changes no verdict on today's tree: in every SKILL.md
+      // the frontmatter line is also the file's first match, which is what the previous
+      // first-occurrence replace relied on. It is scoped so that stays true by construction
+      // rather than by the body never having carried such a line yet.) The skill stays under
+      // the floor afterwards and stays printed in the queue at the end of this run.
+      const stripFrontmatter = (s) => s.replace(/^(---\r?\n)([\s\S]*?)(\r?\n---)/,
+        (whole, open, fm, close) => open + fm.replace(/^version:.*$/m, '').replace(/^license:.*$/m, '') + close);
+      const strip = (s) => (f === `skills/${slug}/SKILL.md` ? stripFrontmatter(s) : s);
       let now = '';
       try { now = fs.readFileSync(path.join(ROOT, f), 'utf8'); } catch { now = ''; }
       if (strip(fileAtBase(f)) !== strip(now)) out.add(slug);
