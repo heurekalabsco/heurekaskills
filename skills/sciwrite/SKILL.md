@@ -5,7 +5,7 @@ category: communication
 license: CC-BY-4.0
 author: Lorena A. Barba (adapted by Heureka Labs)
 attribution: https://github.com/labarba/sciwrite
-version: 1.0.0
+version: 1.0.1
 tags: [manuscript, publishing, scientific-writing, editing]
 datasets: [https://www.ebi.ac.uk/europepmc/webservices/rest/PMC11757131/fullTextXML]
 allowed-tools: Read, Write, Edit, Bash

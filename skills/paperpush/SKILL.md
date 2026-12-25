@@ -5,7 +5,7 @@ category: communication
 license: BSD-2-Clause
 author: Pachter Lab (adapted by Heureka Labs)
 attribution: https://github.com/pachterlab/paperpush
-version: 1.6.0
+version: 1.6.1
 datasets: []
 tags: [manuscript, preprint, submission, publishing]
 allowed-tools: Read, Write, Edit, Bash

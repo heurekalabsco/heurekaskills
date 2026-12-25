@@ -13,6 +13,29 @@ is redistributed under the licence that governs it, named in that skill's
 `license` frontmatter field, with its source in `attribution`. Those skills
 and their licences are listed below.
 
+This file credits them for the repository as a distribution. A skill is also
+a distribution on its own — it is copied, and fetched, one directory at a
+time, and this file does not travel with it — so every adapted skill listed
+below additionally carries its upstream licence TEXT and copyright line in
+`skills/<slug>/LICENSE.txt`, taken from the upstream project's own licence
+file where that project publishes one for the licence it declares, and
+otherwise from the canonical SPDX text of the licence declared, which the
+shipped notice states on its face. `scripts/validate.js` requires that file
+of every skill whose frontmatter names an `attribution`, requires the
+operative text it carries to be that of a licence the skill's `license`
+field offers, and requires its copyright line to name the same holder
+credited below. It also refuses the
+reverse: a skill with no `attribution` may not carry that file, because the
+file would then claim someone else's licence over text written here. CC0-1.0
+and the Unlicense are the one exception to the copyright line, since they
+waive copyright instead of reserving it and their texts name no holder.
+
+Where an upstream licenses its content and its code separately, the shipped
+notice carries the licences that govern what that skill directory actually
+distributes — these skills are documentation, so an upstream's code-only
+licence governs nothing here. The notice names that licence, says what it
+covers upstream, and says the material is not distributed here.
+
 =======================================================================
 THIRD-PARTY ATTRIBUTION
 =======================================================================
@@ -38,24 +61,125 @@ content is substantially the original work:
 scientific-agent-skills (K-Dense AI)
 -----------------------------------------------------------------------
 
-The following skills are adapted from the scientific-agent-skills project.
-Frontmatter has been rewritten for this registry, bundled helper scripts
-have been removed (this registry publishes documentation only) and their
-functionality inlined, and references to that project's other skills have
-been removed. The remaining instructional content is substantially the
-original work:
+The following thirteen skills are adapted from the scientific-agent-skills
+project. Frontmatter has been rewritten for this registry, bundled helper
+scripts have been removed (this registry publishes documentation only) and
+their functionality inlined, and references to that project's other skills
+have been removed. The remaining instructional content is substantially the
+original work.
 
-  skills/anndata                        skills/polars-bio
-  skills/biopython                      skills/pydeseq2
-  skills/cellxgene-census               skills/scientific-critical-thinking
-  skills/datamol                        skills/scikit-bio
-  skills/esm                            skills/scvi-tools
+That project's repository is MIT-licensed, and its README says of its
+skills: "Each skill has its own license specified in the `license` metadata
+field within its `SKILL.md` file. These licenses may differ from the
+repository's MIT License. Users are responsible for reviewing and adhering
+to the license terms of each individual skill they use." Six of the thirteen
+carry an upstream per-skill `license` value that is not MIT. That field is
+taken here as the licence that governs, which is what that README directs a
+user to do, so these skills are grouped below by the licence each one
+declares rather than listed under a single repository-wide grant. Five of
+the six are resolved; the sixth, skills/biopython, is not, and the MIT
+stanza says why.
+
+Which stanza a skill is listed in is checked, not merely written. Each
+stanza names its grant on an indented "Licensed under" line, and
+`scripts/validate.js` requires that licence to be one the skill's own
+`license` frontmatter field names, for every skill the stanza lists. So a
+slug listed under the wrong stanza is a build failure rather than a silent
+contradiction between this file and the skill. Three things that check does
+NOT establish, which no reader should infer from the grouping:
+
+  - It does not establish that either statement is the upstream's actual
+    licence. Both the stanza and the frontmatter field are written here,
+    and the same limit applies to every other pairing in this file.
+  - It does not pin a skill to one stanza. The test is containment, so a
+    skill declaring two licences — skills/boltz2-nim and skills/diffdock-nim
+    declare `CC-BY-4.0 AND Apache-2.0` — satisfies a stanza naming either
+    one of them.
+  - It does not read this prose. Only the indented "Licensed under" line is
+    the stanza's label; sentences in a stanza's body that name a licence,
+    such as the BSD-3-Clause stanza's account of who publishes the
+    libraries those skills document, are about those libraries and are not
+    a grant made here.
+
+Upstream publishes a licence FILE only for MIT. Where the per-skill field
+names a different licence, the notice shipped inside that skill carries the
+canonical SPDX text of the licence named rather than a copy of an upstream
+file, and says so on its face.
+
+Upstream states no copyright holder beside the per-skill licence field, so
+the licence and the holder are read from two separate upstream statements.
+The holder credited in each stanza below is the one upstream gives for the
+skill text itself: `metadata.skill-author: K-Dense Inc.` in each skill's own
+upstream frontmatter, and the project's LICENSE.md. The non-MIT values
+coincide with the licences of the Python libraries those skills document,
+whose copyright holders are other parties; none of those parties is credited
+here, because their copyright is in those libraries and not in this
+documentation.
+
+-----------------------------------------------------------------------
+scientific-agent-skills — declared MIT
+-----------------------------------------------------------------------
+
+  skills/biopython                      skills/pathway-enrichment
+  skills/cellxgene-census               skills/pydeseq2
+  skills/esm                            skills/scientific-critical-thinking
   skills/experimental-design            skills/statistical-power
-  skills/pathway-enrichment
+
+skills/biopython is an open question rather than a settled MIT skill. Its
+upstream `license` field reads "Biopython License Agreement", which is not
+an SPDX identifier and is not a licence this registry's allowlist admits.
+Biopython's own LICENSE.rst says the project "is currently released under
+the 'Biopython License Agreement'", that "Unless stated otherwise in
+individual file headers, all Biopython's files are under the 'Biopython
+License Agreement'", and that only "Some files are explicitly dual
+licensed" under that agreement or the BSD 3-Clause License. That scopes
+BSD-3-Clause to individually marked files, and this skill adapts no
+Biopython source file, so the agreement cannot be read as BSD-3-Clause
+here. The skill therefore still declares MIT and still ships the MIT text,
+pending a decision on a licence the registry does not currently permit.
 
   scientific-agent-skills
   Copyright (c) 2025 K-Dense Inc.
   Licensed under the MIT License
+  Source: https://github.com/K-Dense-AI/scientific-agent-skills
+
+-----------------------------------------------------------------------
+scientific-agent-skills — declared BSD-3-Clause
+-----------------------------------------------------------------------
+
+Upstream's per-skill `license` field reads "BSD-3-Clause license" for each
+of these three, read 2026-12-21. The libraries they document are published
+under the BSD 3-Clause License by scverse (anndata), the scikit-bio
+development team (scikit-bio), and Yosef Lab, Weizmann Institute of Science
+(scvi-tools):
+
+  skills/anndata                        skills/scvi-tools
+  skills/scikit-bio
+
+  scientific-agent-skills
+  Copyright (c) 2025 K-Dense Inc.
+  Licensed under the BSD 3-Clause License
+  Source: https://github.com/K-Dense-AI/scientific-agent-skills
+
+-----------------------------------------------------------------------
+scientific-agent-skills — declared Apache-2.0
+-----------------------------------------------------------------------
+
+Upstream's per-skill `license` field reads "Apache-2.0 license" for
+skills/datamol and "Apache-2.0" for skills/polars-bio, read 2026-12-21.
+Both libraries are published under the Apache License, Version 2.0.
+polars-bio's own LICENSE names no copyright holder: its APPENDIX is the
+unfilled boilerplate, "Copyright [yyyy] [name of copyright owner]".
+datamol's does name one, in that same boilerplate filled in: "Copyright
+2021 - 2023 datamol.io". Neither holder is credited here, for the reason
+the lead above gives — that copyright is in the library, not in this
+documentation:
+
+  skills/datamol                        skills/polars-bio
+
+  scientific-agent-skills
+  Copyright (c) 2025 K-Dense Inc.
+  Licensed under the Apache License, Version 2.0
   Source: https://github.com/K-Dense-AI/scientific-agent-skills
 
 -----------------------------------------------------------------------
@@ -89,6 +213,23 @@ the submission-file format, and the autofill roles is derived from that
 project:
 
   skills/paperpush
+
+After this skill was published, the project relicensed to GPL-3.0-only and
+moved the BSD 2-Clause terms into a file named NOTICE-BSD-2-Clause, which its
+README says "preserves the terms for previously released code". The commit
+recorded as making that change is dated 2026-12-03; that date is read off the
+project's own history and is not independently established here. What is
+independently checked is PyPI's per-release metadata, read 2026-12-21:
+release 0.7.2, uploaded 2026-12-02, declares BSD-2-Clause, and release 0.7.3,
+uploaded 2026-12-04, declares GPL-3.0-only AND OFL-1.1-RFN. That brackets the
+switch without fixing its day.
+
+This skill was adapted from release 0.5.4, which PyPI also records as
+BSD-2-Clause, and stays under those terms, which is the text it ships. What
+governs an adaptation is the revision it was taken FROM, not the day it was
+taken: material copied from a pre-switch revision is BSD 2 Clause whenever it
+is copied, and material taken from a post-switch revision is GPL-3.0-only
+however early the work began.
 
   paperpush
   Copyright (c) 2024, Pachter Lab

@@ -49,5 +49,12 @@ jobs:
       - name: Selftest the Try it section extractor
         run: npm run section-selftest
 
+      # §8 is what the PR body cites as the reason the per-skill licence notices can be believed,
+      # and it was accepting a notice that forbade commercial use. Its rules live in
+      # scripts/licence.js so they can be run against input one at a time; this is that run, and
+      # its first half is the whole valid population, asserted ACCEPTED.
+      - name: Selftest the licence and notice rules
+        run: npm run licence-selftest
+
       - name: GitHub token rules self-test (#482)
         run: npm run gh-token-selftest

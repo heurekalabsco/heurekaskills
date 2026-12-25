@@ -2,10 +2,10 @@
 name: datamol
 description: Cheminformatics with datamol, a Pythonic layer over RDKit with sensible defaults — SMILES parsing and standardization, descriptors, fingerprints, clustering, 3D conformers, and parallel processing.
 category: analysis
-license: MIT
+license: Apache-2.0
 author: K-Dense Inc. (adapted by Heureka Labs)
 attribution: https://github.com/K-Dense-AI/scientific-agent-skills
-version: 1.5.0
+version: 1.6.0
 tags: [cheminformatics, rdkit, smiles, descriptors, fingerprints]
 datasets: []
 allowed-tools: Read, Write, Edit, Bash

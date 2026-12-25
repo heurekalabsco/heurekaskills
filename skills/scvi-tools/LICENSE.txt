@@ -1,0 +1,66 @@
+scientific-agent-skills
+Copyright (c) 2025 K-Dense Inc.
+
+This skill is adapted from the scientific-agent-skills project
+(https://github.com/K-Dense-AI/scientific-agent-skills) and is redistributed
+under the licence that project states for this skill. Its README answers the
+question of whether all its skills share one licence: "Each skill has its
+own license specified in the `license` metadata field within its `SKILL.md`
+file. These licenses may differ from the repository's MIT License. Users are
+responsible for reviewing and adhering to the license terms of each
+individual skill they use." The upstream `license` field for this skill
+reads "BSD-3-Clause license", so the BSD 3-Clause License governs, and its
+full text follows. The MIT License that covers that repository as a whole is
+not the licence this skill carries.
+
+Frontmatter has been rewritten for this registry, bundled helper scripts
+have been removed (this registry publishes documentation only) and their
+functionality inlined, and references to that project's other skills have
+been removed. The remaining instructional content is substantially the
+original work.
+
+Who the copyright line names, and who it does not. Upstream states no
+copyright holder beside that per-skill licence field, so the licence and the
+holder are read from two upstream statements rather than one. The holder
+named below is the holder upstream gives for this text: this skill's
+upstream frontmatter carries `metadata.skill-author: K-Dense Inc.`, and the
+project's LICENSE.md reads "Copyright (c) 2025 K-Dense Inc.". The upstream
+value also matches the licence of the Python library this skill documents —
+scvi-tools, whose own LICENSE is the BSD 3-Clause License and credits Yosef
+Lab, Weizmann Institute of Science — and that project's copyright is in the
+library, not in this documentation. Nothing here claims that the scvi-tools
+project licensed this text, and nothing here claims that K-Dense Inc. holds
+any right in scvi-tools itself.
+
+-----------------------------------------------------------------------
+BSD 3-Clause License — full text
+-----------------------------------------------------------------------
+
+Copyright (c) 2025 K-Dense Inc.
+All rights reserved.
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are met:
+
+1. Redistributions of source code must retain the above copyright notice,
+   this list of conditions and the following disclaimer.
+
+2. Redistributions in binary form must reproduce the above copyright notice,
+   this list of conditions and the following disclaimer in the documentation
+   and/or other materials provided with the distribution.
+
+3. Neither the name of the copyright holder nor the names of its
+   contributors may be used to endorse or promote products derived from this
+   software without specific prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
+AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
+ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE
+LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
+CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
+SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
+INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
+CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
+ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
+POSSIBILITY OF SUCH DAMAGE.

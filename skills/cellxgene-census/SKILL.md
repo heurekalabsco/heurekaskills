@@ -5,7 +5,7 @@ category: data
 license: MIT
 author: K-Dense Inc. (adapted by Heureka Labs)
 attribution: https://github.com/K-Dense-AI/scientific-agent-skills
-version: 1.3.0
+version: 1.3.1
 tags: [single-cell, atlas, transcriptomics, spatial, public-data]
 covers: [single-cell, scRNA-seq, spatial transcriptomics, gene expression, cell atlas, skeletal muscle aging, skeletal muscle ageing, human, mouse, marmoset, macaque, chimpanzee, brain, blood, kidney, lung, liver, heart, neuron, T cell, B cell, macrophage, COVID-19, Alzheimer disease, Visium, Slide-seqV2, Smart-seq2, h5ad, anndata, TileDB-SOMA]
 papers: [PMID:39607691, doi:10.1038/s43587-024-00613-3]
