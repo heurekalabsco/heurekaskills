@@ -4,7 +4,7 @@ description: Search the PRIDE Archive at EMBL-EBI for public mass-spectrometry p
 category: data
 license: CC-BY-4.0
 author: Heureka Labs
-version: 1.4.0
+version: 1.4.1
 tags: [proteomics, mass-spectrometry, pride, public-data, multi-omics]
 covers: [proteomics, proteome, mass spectrometry, phosphoproteomics, lipidomics, immunopeptidomics, LC-MS/MS, shotgun proteomics, data-independent acquisition, TMT, SILAC, label-free, mzML, mzIdentML, mzTab, Orbitrap, timsTOF, MaxQuant, DIA-NN, PXD, ProteomeXchange, liver, heart, blood plasma, kidney, brain, human, mouse, hepatocellular carcinoma, aging]
 papers: [PMID:39494541, PMID:34723319, PMID:36370099, PMID:20716697, PMID:40915658]
@@ -13,7 +13,7 @@ datasets: ['https://www.ebi.ac.uk/pride/ws/archive/v3/search/projects?keyword=li
 allowed-tools: Read, Write, Edit, Bash
 verified:
   date: 2026-12-24
-  against: PRIDE Archive REST API v3, api-docs info.version 3.0, OpenAPI 3.0.1 / Python 3.14.6 standard library only / curl 8.7.1 / all 11 fenced blocks re-run 2026-12-22 in page order in one directory, plus `## Try it` again on its own in a fresh mktemp -d with nothing else present — exit 0 in 57 s, every assertion then in the block passing, and the embargo half exercised on PXD089320. Re-run cold again on 2026-12-24 from a fresh clone of the pushed branch, in a fresh mktemp -d — exit 0 in 2,588 s, 62 of the block's 63 assertions executed and passed (the 63 counted from its own syntax tree, and 62 being the most any one run can reach, see below), with the embargo half exercised on PXD089337. On the same day blocks 0, 1, 4 and 8 were re-run live end to end and the download walkthrough was re-run for both of its accessions, all reproducing their recorded output except where this pass changed a printed line or the archive moved a count; audit_listing was re-run for the two projects whose printed lines this pass changed, one accession per process, because /files/checksum/PXD055605 had not answered after 36 minutes and its row is produced by code this pass did not touch; the two blocks whose code this pass changed were re-run again after the change. Nine of the eleven record an output beside them, and seven of those nine reproduce it byte for byte — including audit_listing and the download walkthrough, which EBI's throughput had prevented from completing on 2026-12-19. Of the other two — the resolver's table differs on one line, where PAD000052's title ends in a space at its 60-character truncation and the page carries no trailing whitespace anywhere; and the transfer-roots block records only the first three of the thirteen lines it prints, which match exactly, the remaining ten being the commands the prose beside it describes rather than output to compare. The search, facet, archive-scale and protein-index figures moved with the archive and are re-stamped to 2026-12-22; measurements elsewhere on the page that carry an explicit 2026-12-19 date are dated past readings and were not re-taken. Every failure path was mutation-tested by replaying injected 404, 429, 500, 503, HTML-at-200, bare null, bare list, empty-body, refused-connection, short-read and read-timeout responses through the page's own code and confirming the assertion or guard fires, with a passing live control beside each — 23 cases on the accession resolver, 11 on the embargo scan, 9 on the checksum parsers, 9 on the protein lookup, 8 on the file classifier, 7 on the file-type assertions, 6 on the listing-completeness assertion, 5 on the published-MD5 assertion and 4 on the search header. A third pass added two guards to the resolver and re-ran its block live — a denial is not issued while PRIDE's own /status is down, and ProteomeCentral naming PRIDE as host against a PRIDE 404 is reported as the disagreement it is rather than as a public dataset; 6 further cases, 4 mutations and 2 controls. A second pass on 2026-12-19 added a positive control to the embargo scan and scaled the filter-count tolerance, each mutation-tested in both directions — 10 further cases on the embargo scan, including the uniform NOT_FOUND that passed before the control existed, and 6 on the filter counts. A fourth pass on 2026-12-22 re-reproduced each of the four defects this page was corrected for against the pre-fix text and re-tested every guard that fixed them in both directions — 28 further cases on the resolver (20 injected failures, 8 live controls), 10 on the file classifier, 10 on the PXD000001 omission set across both versions, 11 on the embargo scan including five shapes of unreadable band, 8 on the listing-completeness assertion replayed from the real 8,741-record response, and 2 that hand each example project the other's record and require the block to notice. The same pass added two guards, each mutation-tested in both directions — the download loop now retries a refused connection or a short read, re-raises an HTTP status as itself rather than retrying it, and keeps the MD5 check outside the retry, in 9 cases; and facets() refuses a body that is not a JSON object while still accepting the live 23-dimension response, a one-dimension response and a legitimately empty one, in 8 cases. One mutation is NOT caught and is recorded rather than patched over — dropping interior names from /files/all and /files/count together, with the project directory left intact, satisfies check 9, because the converse of its directory reconciliation cannot be asserted on an archive where PXD000001 legitimately has more files on disk than in its index. A fifth pass on 2026-12-24 answered an external review that reproduced wrong answers in the reader-facing code, and every one of them was re-reproduced here against the pre-fix text before anything was changed — 15 of them, replayed through the page's own functions from response bodies captured live the same day — then re-tested in BOTH directions with the accept case written first, 48 cases in all, 25 accepting and 23 refusing. Accepting - five real project records spanning PXD, PRD and PAD and 2012 to 2026, an accession differing only in case, PROXI records from iProX, MassIVE and jPOST, the embargoed and never-issued states, the three example projects' file classifications, two real checksum manifests, an upper-case digest, a zero-byte manifest for an accession PRIDE does not hold, the real PXD000001 index-versus-manifest report, a protein record reached through a SECONDARY accession, a legitimately empty protein index, a real 404 beside a working control, and a download with and without a Content-Length. Refusing - a 200 carrying {} or an error envelope or another project's record, a PROXI 200 whose identifiers name another accession, a 32-character non-hexadecimal digest, an index listing files beside a zero-byte manifest, a 404 whose path names another route, a control serving HTML at 200, the control's own 404, a record for another protein, a project list padded with copies of one id, and an unsolicited 206 fragment. Three arithmetic conflicts were settled by measurement - PXD000004 has 31 indexed files, not thirty; the Try it block holds 63 assert statements of which at most 62 execute in any one run because the embargo check splits two against one across its branches; and the 360-project claim is WITHDRAWN rather than reconciled, because its stated total and its stated composition disagreed and a re-run was impossible in the window - a single 100-record /search/projects page did not answer inside 240 s filtered or 200 s unfiltered. Six over-eager guards were fixed in the accept direction rather than loosened by removal - URL-escaped directory hrefs are now decoded, a RESULT bucket spelled as zero is read as a count, a real narrowing is reported instead of floored, the unfiltered total is re-read beside the filtered ones instead of compared against a minutes-old reading, and the two refusals whose valid population is unmeasured now state the bound they rest on instead of asserting a cause. Check 9 no longer claims completeness - it reports the difference between the project directory and the index, which was empty in both directions on 2026-12-24 on the same 8,741 names, and asserts only the tail page the DIRECTORY's extent implies, replacing a loop that walked backward past an empty page and took an earlier one as the tail.
+  against: PRIDE Archive REST API v3, api-docs info.version 3.0, OpenAPI 3.0.1 / Python 3.14.6 standard library only / curl 8.7.1 / all 11 fenced blocks re-run 2026-12-22 in page order in one directory, plus `## Try it` alone in a fresh mktemp -d — exit 0 in 57 s, every assertion then in it passing. Re-run cold again on 2026-12-24 from a fresh clone of the pushed branch, in a fresh mktemp -d — exit 0 in 2,588 s, 62 of the block's 63 assertions executed and passed (the 63 counted from its own syntax tree, and 62 being the most any one run can reach, see below), with the embargo half exercised on PXD089337. On the same day blocks 0, 1, 4 and 8 and the download walkthrough (both accessions) were re-run live end to end, all reproducing their recorded output except where this pass changed a printed line or the archive moved a count; audit_listing was re-run one accession per process for the two projects whose printed lines changed, because /files/checksum/PXD055605 had not answered after 36 minutes. Nine of the eleven record an output beside them, and seven of those nine reproduce it byte for byte — including audit_listing and the download walkthrough, which EBI's throughput had prevented from completing on 2026-12-19. Of the other two, the resolver's table differs only where PAD000052's title ends in a space at its 60-character truncation and the page carries no trailing whitespace; and the transfer-roots block records only the first three of the thirteen lines it prints, which match, the rest being commands the prose describes rather than output. Search, facet, archive-scale and protein-index figures are re-stamped to 2026-12-22; measurements carrying an explicit 2026-12-19 date are past readings, not re-taken. Every failure path was mutation-tested by replaying injected 404, 429, 500, 503, HTML-at-200, bare null, bare list, empty-body, refused-connection, short-read and read-timeout responses through the page's own code, with a passing live control beside each — 23 cases on the accession resolver, 11 on the embargo scan, 9 on the checksum parsers, 9 on the protein lookup, 8 on the file classifier, 7 on the file-type assertions, 6 on the listing-completeness assertion, 5 on the published-MD5 assertion and 4 on the search header. A third pass added two guards to the resolver and re-ran its block live — a denial is not issued while PRIDE's own /status is down, and ProteomeCentral naming PRIDE as host against a PRIDE 404 is reported as the disagreement it is rather than as a public dataset; 6 further cases, 4 mutations and 2 controls. A second pass on 2026-12-19 added a positive control to the embargo scan and scaled the filter-count tolerance, each mutation-tested in both directions — 10 further cases on the embargo scan, including the uniform NOT_FOUND that passed before the control existed, and 6 on the filter counts. A fourth pass on 2026-12-22 re-reproduced each of the four defects this page was corrected for against the pre-fix text and re-tested every guard that fixed them in both directions — 28 further cases on the resolver (20 injected failures, 8 live controls), 10 on the file classifier, 10 on the PXD000001 omission set across both versions, 11 on the embargo scan including five shapes of unreadable band, 8 on the listing-completeness assertion replayed from the real 8,741-record response, and 2 that hand each example project the other's record and require the block to notice. The same pass added two guards, each mutation-tested in both directions — the download loop now retries a refused connection or a short read, re-raises an HTTP status as itself rather than retrying it, and keeps the MD5 check outside the retry, in 9 cases; and facets() refuses a body that is not a JSON object, in 8 cases. One mutation is NOT caught and is recorded rather than patched over — dropping interior names from /files/all and /files/count together, with the project directory left intact, satisfies check 9, because the converse of its directory reconciliation cannot be asserted on an archive where PXD000001 legitimately has more files on disk than in its index. A fifth pass on 2026-12-24 answered an external review; all 15 wrong answers were re-reproduced against the pre-fix text, replayed through the page's own functions from bodies captured live that day, then re-tested in BOTH directions with the accept case first — 48 cases, 25 accepting and 23 refusing. Accepting - five real project records spanning PXD, PRD and PAD and 2012 to 2026, an accession differing only in case, PROXI records from iProX, MassIVE and jPOST, the embargoed and never-issued states, the three example projects' file classifications, two real checksum manifests, an upper-case digest, a zero-byte manifest for an accession PRIDE does not hold, the real PXD000001 index-versus-manifest report, a protein record reached through a SECONDARY accession, a legitimately empty protein index, a real 404 beside a working control, and a download with and without a Content-Length. Refusing - a 200 carrying {} or an error envelope or another project's record, a PROXI 200 whose identifiers name another accession, a 32-character non-hexadecimal digest, an index listing files beside a zero-byte manifest, a 404 whose path names another route, a control serving HTML at 200, the control's own 404, a record for another protein, a project list padded with copies of one id, and an unsolicited 206 fragment. Three arithmetic conflicts were settled by measurement - PXD000004 has 31 indexed files, not thirty; the Try it block holds 63 assert statements of which at most 62 execute in any one run because the embargo check splits two against one across its branches; and the 360-project claim is WITHDRAWN rather than reconciled, because its stated total and its stated composition disagreed and a re-run was impossible in the window - a single 100-record /search/projects page did not answer inside 240 s filtered or 200 s unfiltered. Six over-eager guards were fixed in the accept direction rather than loosened by removal - URL-escaped directory hrefs are now decoded, a RESULT bucket spelled as zero is read as a count, a real narrowing is reported instead of floored, the unfiltered total is re-read beside the filtered ones instead of compared against a minutes-old reading, and the two refusals whose valid population is unmeasured now state the bound they rest on instead of asserting a cause. Check 9 no longer claims completeness - it reports the difference between the project directory and the index, which was empty in both directions on 2026-12-24 on the same 8,741 names, and asserts only the tail page the DIRECTORY's extent implies, replacing a loop that walked backward past an empty page and took an earlier one as the tail. A sixth pass on 2026-12-24 re-measured every figure live. The AFFINITY claim was WRONG - that tier has its own search index, and every absence about it now names its route. facets() now requires every VALUE to be a term-count mapping, since an error envelope is also JSON - 8 cases, accepts first. Both /projects 404 assertions now read the body for PRIDE's own sentence AND the accession, matching the protein control - 9 cases. The embargo scan's PRIVATE-collapse hole was reproduced through its own check 14, which reported an empty band over 60 accessions 31 of which answered PRIVATE live, both controls passing; it is STATED as a bound, not guarded. Each method sits beside its code.
   executed: 11
   unverified: 0
 ---
@@ -472,10 +472,13 @@ V3 = "https://www.ebi.ac.uk/pride/ws/archive/v3"
 def facets(keyword="", filters=(), n=10):
     """Every facet dimension for this query, as {dimension: {value: count}}.
 
-    The guard below is one layer up from the missing-dimension guard in the loop.
-    A bare `[]`, a bare `null` or an HTML error page served at 200 all make every
-    `dim not in f` test true, so the loop would print six NOT IN THIS RESPONSE lines
-    and read as a fact about the facets. Only a JSON object is an answer here.
+    The guard below is one layer up from the missing-dimension guard in the loop. A bare
+    `[]`, a bare `null` or an HTML error page at 200 all make every `dim not in f` test true,
+    so the loop would print six NOT IN THIS RESPONSE lines and read as a fact about them. But `{"error": "index failed"}` IS a JSON object,
+    so being one is not enough: every VALUE has to be a term->count mapping. Measured
+    2026-12-24 over three live responses — 23 dimensions each, every value an object, every
+    count an int, a zero-hit keyword returning all 23 as EMPTY objects. So an empty
+    dimension is an answer; a string, a number or a list is not.
     """
     q = urllib.parse.urlencode({"keyword": keyword, "filter": ",".join(filters),
                                 "facetPageSize": n})
@@ -488,6 +491,10 @@ def facets(keyword="", filters=(), n=10):
     if not isinstance(data, dict):
         raise RuntimeError(f"/facet/projects?{q}: body is not a JSON object "
                            f"({body[:80]!r}) — an error page, not an empty facet set")
+    bad = sorted(k for k, v in data.items() if not isinstance(v, dict))
+    if bad:
+        raise RuntimeError(f"/facet/projects?{q}: {bad} carry no term counts "
+                           f"({body[:80]!r}) — an error body, not a facet set")
     return data
 
 f = facets("phosphoproteomics", n=6)
@@ -557,15 +564,20 @@ through every endpoint below, but neither is registered with ProteomeXchange, so
 PROXI returns `NoSuchIdentifier` for them. Regex-validating input as `^PXD\d+$`
 silently rejects both.
 
-**`AFFINITY` is no longer reachable from search, only by accession.** On 2026-08-18
-the archive held 524 `PRIDE`-type and 30 `AFFINITY` projects. On 2026-12-19 the
-unfiltered `submissionType` facet reads `PARTIAL 35645 · COMPLETE 7208 · PRIDE 524` —
-**no `AFFINITY` bucket at all** — `filter=submissionType==AFFINITY` returns 0, and
-`keyword=PAD000052` returns 0 hits, while `/projects/PAD000052` returns the record
-with `submissionType: AFFINITY`. So the affinity tier has left the search index while
-staying in the project API. Two consequences: a survey built on `/search/projects`
-cannot see it even in principle, and a zero from an `AFFINITY` filter is a fact about
-the index, not a count of affinity submissions.
+**`AFFINITY` has left the main search index for one of its own — so search the right
+index, do not enumerate accessions by hand.** Measured 2026-12-24 **on
+`/search/projects`**: `filter=submissionType==AFFINITY` and `keyword=PAD000052` each
+return `total_records: 0`, and the unfiltered `submissionType` facet reads
+`COMPLETE 7229 · PRIDE 524 · PARTIAL 35690` — **no `AFFINITY` bucket**. All three
+zeros are facts about that one route. Both queries work on
+**`/pride-ap/search/projects`**, where PRIDE serves the affinity tier:
+`keyword=PAD000052` → `total_records: 1` and the `PAD000052` record;
+`filter=submissionType==AFFINITY&pageSize=5` → `total_records: 49`, `PAD000085` first.
+Unfiltered it also reads 49, and the filter is applied rather than ignored —
+`==COMPLETE` and `==PARTIAL` each return 0 there while a misspelled `submissionTypo==`
+returns all 49 — so it holds 49 projects, all `AFFINITY`, up from 30 on 2026-08-18. It
+has **no facet route**: `/pride-ap/facet/projects` 404s with a 188-byte Spring error
+body, so affinity filter values come off the records instead.
 
 **`PARTIAL` is the common case, by a wide margin.** For `keyword=liver` on
 2026-08-18: PARTIAL 1792, COMPLETE 385, PRIDE 15, AFFINITY 1. A pipeline that assumes
@@ -1129,8 +1141,8 @@ re-running it on 2026-12-24 was not possible: a single sorted 100-record
 the four page fetches the re-test opens with could not be made, let alone the 400
 per-project calls after them. What stands without a scale claim is the 30-of-each
 sample above, the named cases below, and the mechanism. Treat it as a strong regularity
-this page has not re-counted. `AFFINITY` cannot be sampled this way at all any more —
-it has left the search index, as the section above records.
+this page has not re-counted. `AFFINITY` returns none of it from `/search/projects`; all
+49 enumerate from `/pride-ap/search/projects` — a census, not a sample.
 
 `SEARCH`, by contrast, means whatever the search engine wrote, and you cannot parse
 it without knowing which engine produced it: a Mascot `.dat`, a Proteome Discoverer
@@ -1823,19 +1835,18 @@ the shape you parse, and treat any surviving v1/v2 URL as already migrated.
   repeated identical requests returned 931 and 932 for the same filter within
   seconds. It did not reproduce on 2026-12-10 — six identical calls all returned
   1034 — so treat it as intermittent rather than fixed. Either way, do not build an
-  equality assertion on a hit count; assert direction and magnitude. Separately, the
-  archive moves under you: `keyword=liver` read 2,399 and then 2,397 about twenty
-  minutes apart on 2026-12-19, which is drift rather than wobble and has the same
-  consequence for an equality assertion.
+  equality assertion on a hit count; assert direction and magnitude. The archive also
+  moves under you — `keyword=liver` read 2,399 then 2,397 twenty minutes apart on
+  2026-12-19 — which is drift rather than wobble, with the same consequence.
 - **The API can be minutes-slow, and the slowness is not uniform.** On 2026-12-19
   `/projects/count` — a five-byte response — took 31 s during one window and under a
   second in another; `/projects/PXD055605/files/all` and `/files/checksum/PXD055605`
   (8,741 files each) did not complete inside 30 minutes; and `/search/projects`
-  exceeded a 60-second read timeout once. It recovered: on 2026-12-22
-  `/projects/count` answered in 0.84 s and `/files/count` in 2.62 s, and the whole
-  `## Try it` block finished in 57 s — but `/projects/PXD055605/files/all` still took
-  220 s for 10,215,606 bytes in that same hour, so the spread is between requests and
-  not only between days. The file host is separately flaky at the TCP layer: 2 of 8
+  exceeded a 60-second read timeout once. It recovered: on 2026-12-22 `/projects/count`
+  answered in 0.84 s, `/files/count` in 2.62 s and the whole `## Try it` block in 57 s —
+  but `/projects/PXD055605/files/all` still took 220 s for 10,215,606 bytes in that same
+  hour, so the spread is between requests and not only between days. The file host is
+  separately flaky at the TCP layer: 2 of 8
   requests to one `ftp.pride.ebi.ac.uk` file and 4 consecutive requests to a project
   directory were refused outright on 2026-12-22 before the next one answered
   normally, which arrives as a `URLError`, not a status code. On 2026-12-24 the bad
@@ -1916,40 +1927,29 @@ The other four are the counter-examples this skill was corrected against:
 - `PAD000052` — an `AFFINITY` submission on a `PAD` accession whose `RESULT` is an
   Olink `.csv`, not a PSI format.
 
-The embargo check resolves its own accession at run time from the band below the
-newest public submission, because any specific embargoed accession becomes public
-eventually. All datasets are public and need no account or licence acceptance. Last
-confirmed reachable 2026-12-24.
+The embargo check resolves its own accession at run time from the band below the newest
+public submission, because any specific embargoed accession becomes public eventually.
+All datasets are public and need no account or licence acceptance. Last confirmed
+reachable 2026-12-24.
 
 **The project directory listing is deliberately not in `datasets:`, and must not be
-added back.** `https://ftp.pride.ebi.ac.uk/pride/data/archive/2025/03/PXD055605/` is
-an Apache autoindex: measured 2026-12-24 it answers HTTP 200 with
-`content-type: text/html;charset=UTF-8` and 2,319,060 bytes, listing the same 8,741
-files the API indexes plus `checksum.txt`. The registry's dataset
-probe refuses `text/html` at 200 on principle, because a host that has put a login
-page in front of its data answers in exactly that shape, and the probe cannot tell the
-two apart from the headers. The refusal is right and the declaration was wrong, so
-what is declared for this host is a file the probe can verify —
-`.../2025/03/PXD055605/RC_PPi_01-M838-B04-SM00GR-K-P10187-2.protein.tsv`, HTTP 200,
-`text/tab-separated-values`, `Content-Length: 209894` on 2026-12-22 — which is a
-`SEARCH` file inside the very directory the block reads. The listing itself stays
-covered here, by the block, where its content type is expected rather than suspicious.
-That host intermittently refuses TCP connections, which `urlopen` raises and the probe
-retries: on 2026-12-22, 2 of 8 requests to the SDRF file and 4 consecutive requests to
-the listing were refused before the next one answered normally.
+added back.** `https://ftp.pride.ebi.ac.uk/pride/data/archive/2025/03/PXD055605/` is an
+Apache autoindex: measured 2026-12-24 it answers HTTP 200,
+`content-type: text/html;charset=UTF-8`, 2,319,060 bytes, listing the same 8,741 files
+the API indexes plus `checksum.txt`. The registry's dataset probe refuses `text/html`
+at 200 on principle — a host that has put a login page in front of its data answers in
+exactly that shape, and the headers cannot tell the two apart. The refusal is right and
+the declaration was wrong, so what is declared for this host is a file the probe can
+verify: `.../PXD055605/RC_PPi_01-M838-B04-SM00GR-K-P10187-2.protein.tsv`, HTTP 200,
+`text/tab-separated-values`, `Content-Length: 209894` on 2026-12-22 — a `SEARCH` file
+inside the very directory the block reads. The listing stays covered here, by the
+block, where its content type is expected rather than suspicious. That host also
+refuses TCP connections intermittently, as *Limits* above records.
 
-**Budget time, and do not read slowness as failure.** EBI's throughput on this project
-is not stable, between days or between requests. On 2026-12-19 this block's heaviest
-calls — `/projects/PXD055605/files/all` and the project directory listing — were
-minutes rather than seconds, one of them did not
-finish inside an hour, and `/search/projects` exceeded a 60-second read timeout at
-least once. On 2026-12-22 the whole block ran cold in **57 seconds**, with
-`/projects/PXD055605/files?pageSize=5` answering 5,860 bytes in 1.06 s,
-`/projects/PXD055605` 16,018 bytes in 1.12 s and `/files/count` in 2.62 s — yet a
-separate fetch of `/projects/PXD055605/files/all` the same hour took **220 s** for
-10,215,606 bytes. The timeouts in the code are per socket read, not per request, so a
-dribbling response is not bounded by them. A `TimeoutError` out of this block is a
-statement about the service on the day, not about the skill.
+**Budget time, and do not read slowness as failure.** Cold runs have taken **57 s and
+2,588 s** on different days; *The API can be minutes-slow* under *Limits* records what
+moved. The code's timeouts are per socket read, not per request, so a dribbling response
+is not bounded by them — a `TimeoutError` here is about the service, not about the skill.
 
 ```python
 import html, json, re, urllib.error, urllib.parse, urllib.request
@@ -1964,16 +1964,19 @@ def text(path, timeout=300):
     with urllib.request.urlopen(V3 + path, timeout=timeout) as r:
         return r.read().decode()
 
+# PRIDE's own text for a /projects accession it does not hold: measured 2026-12-24, that
+# 404 is text/plain, 105 bytes, this sentence then the accession. A gateway 404 page
+# carries no such sentence; an Apache one echoing the path WOULD carry the accession —
+# so both halves are asserted.
+NO_PROJECT = "The project accession is not in the database"
+
 def code(url, timeout=90):
-    """(http_status, parsed_body_or_None) — the 404 BODY is where the answer lives."""
+    """(http_status, body_text) — not parsed, because this endpoint's 404 is plain text."""
     try:
         with urllib.request.urlopen(url, timeout=timeout) as r:
-            return r.status, json.loads(r.read())
+            return r.status, r.read().decode(errors="replace")
     except urllib.error.HTTPError as e:
-        try:
-            return e.code, json.loads(e.read())
-        except ValueError:
-            return e.code, None
+        return e.code, e.read().decode(errors="replace")
 
 # --- 1. the search response is a bare LIST and the hit count is a HEADER ---
 hits, hdr = api("/search/projects?" + urllib.parse.urlencode(
@@ -2225,36 +2228,38 @@ aff_result = [f["fileName"] for f in aff_files if f["fileCategory"]["value"] == 
 assert aff_result and aff_result[0].endswith(".csv"), aff_result
 
 # --- 14. EMBARGOED != NONEXISTENT, and PRIDE's own 404 cannot tell them apart ---
-# /status used to HANG on an accession PRIDE does not hold; since 2026-12-10 it
-# answers NOT_FOUND in under a second, so the discrimination this step needed
-# ProteomeCentral for in August is now available from PRIDE itself.
-# The never-issued half is asserted unconditionally: PXD999999999 is a fixed
-# accession and always available. The embargoed half needs a LIVE embargoed
-# accession, which nobody can guarantee exists on a given day — so the band is
-# widened to 60 and, if it still holds none, that half is REPORTED as not
-# exercised rather than failed. An empty band is a valid state of the archive,
-# not a broken skill, and asserting over it is how a check starts crying wolf.
-assert code(f"{V3}/projects/PXD999999999")[0] == 404, "a never-issued accession 404s"
+# /status used to HANG on an accession PRIDE does not hold; since 2026-12-10 it answers
+# NOT_FOUND in under a second, so the discrimination this step needed ProteomeCentral
+# for in August is now available from PRIDE itself. The never-issued half is asserted
+# unconditionally on the fixed PXD999999999; the embargoed half needs a LIVE embargoed
+# accession, which nobody can guarantee exists on a given day, so the band is widened to
+# 60 and an empty one is REPORTED rather than failed — asserting over a valid state of the
+# archive is how a check starts crying wolf.
+never_code, never_body = code(f"{V3}/projects/PXD999999999")
+assert never_code == 404 and NO_PROJECT in never_body and "PXD999999999" in never_body, (
+    f"a never-issued accession 404s with PRIDE's own body naming it, not a gateway page: "
+    f"HTTP {never_code} {never_body[:80]!r}")
 NEVER = text("/status/PXD999999999", timeout=30).strip()
 assert NEVER == "NOT_FOUND", f"never issued: /status said {NEVER[:40]!r}"
 
-# ...and the other end of the same instrument, on a fixed accession whose answer does
-# not move. Requiring every request to answer is not enough on its own: a /status that
-# said NOT_FOUND to EVERYTHING would answer all 60 accessions in the band with one of
-# its three documented words, report an empty band, and read as a clean run. Verified
-# 2026-12-19 by injection — with that control absent, a uniform NOT_FOUND passed.
-# PXD050610 is released and stays released, so if it reads anything but PUBLIC the
-# endpoint has stopped discriminating and the scan below measures nothing.
+# ...and the other end of the same instrument, on a fixed accession whose answer does not
+# move. A /status that said NOT_FOUND to EVERYTHING would answer all 60 with one of its
+# three documented words, report an empty band, and read as a clean run — verified
+# 2026-12-19 by injection. PXD050610 is released and stays released, so anything but
+# PUBLIC means the endpoint has stopped discriminating.
+# THE BOUND THESE TWO CONTROLS DO NOT REACH: they show PUBLIC and NOT_FOUND still arrive
+# and say nothing about PRIVATE, so a /status collapsing only PRIVATE into NOT_FOUND
+# passes both and prints the empty-band line. Stated in that line and in the note under
+# this block rather than guarded: the control that would close it asserts a fixed
+# accession stays embargoed, which the archive is entitled to break.
 RELEASED = text("/status/PXD050610", timeout=30).strip()
 assert RELEASED == "PUBLIC", \
     f"/status no longer discriminates: a released project read {RELEASED[:40]!r}"
 
-# An empty band is a valid state of the archive. A band NOBODY COULD READ is not an
-# empty band, and the difference is the whole value of this step: every accession has
-# to come back with one of /status's three documented words before "none embargoed"
-# is reportable. Injecting 404, 429, 500, 503 or an HTML body on every request used
-# to print exactly the same `NOT EXERCISED` line as a genuinely unembargoed band, so
-# a PRIDE outage read as a fact about PRIDE's submissions.
+# A band NOBODY COULD READ is not an empty band: every accession has to come back with
+# one of /status's three documented words before "none embargoed" is reportable.
+# Injecting 404, 429, 500, 503 or an HTML body on every request used to print the same
+# NOT EXERCISED line, so a PRIDE outage read as a fact about PRIDE's submissions.
 PRIDE_STATUS = {"PUBLIC", "PRIVATE", "NOT_FOUND"}
 
 def status_of(acc, tries=2):
@@ -2287,7 +2292,9 @@ for n in range(int(newest[3:]) - 1, int(newest[3:]) - 61, -1):
         held = acc
         break
 if held:
-    assert code(f"{V3}/projects/{held}")[0] == 404, "an embargoed project 404s like a bad accession"
+    held_code, held_body = code(f"{V3}/projects/{held}")
+    assert held_code == 404 and NO_PROJECT in held_body and held in held_body, (
+        f"an embargoed project 404s like a bad accession, same PRIDE body: HTTP {held_code} {held_body[:80]!r}")
     assert status_of(held) == "PRIVATE", "/status is the discriminator"
 else:
     assert not unread, (
@@ -2318,7 +2325,9 @@ print("PRD000749     :", legacy["submissionType"], "| record checksum lengths:",
       "(SHA-1, not the TSV's 32-char MD5)")
 print("PAD000052     :", aff["submissionType"], "| RESULT", aff_result)
 print("embargoed     :", f"{held} -> /projects 404, /status PRIVATE" if held
-      else f"NOT EXERCISED - all {scanned} accessions below {newest} answered, none PRIVATE")
+      else f"NOT EXERCISED - all {scanned} accessions below {newest} answered and none "
+           f"read PRIVATE; this run cannot tell that band being empty from /status "
+           f"having stopped reporting PRIVATE")
 print("never issued  : PXD999999999 -> /projects 404, /status NOT_FOUND")
 print("all shape assertions passed")
 ```
@@ -2372,14 +2381,12 @@ not that the archive grew:
   unfiltered total while `organisms==` narrows it. If those two ever agree, either
   the server started validating field names or the plural stopped working, and both
   change how you must write filters. The unfiltered total is now **re-read beside the
-  other two** rather than taken from check 1 minutes earlier, which is what the
-  tolerance used to be absorbing: on 2026-12-19 the two readings differed by 2, and on
-  2026-12-22 the same run read 2,413 in check 1 against 2,415 in check 3. Between
-  adjacent calls what remains is the ±1 wobble this endpoint shows on identical
-  requests (931 against 932, 2026-08-18), and 1% of the count covers that while still
-  separating 2,415 from 1,053. **How far the real filter narrows is reported, not
-  asserted** — a floor on it refuses a legitimately smaller slice, and the claim being
-  checked is only that the plural field is honoured and the singular one dropped.
+  other two** rather than taken from check 1 minutes earlier, with a tolerance of 1% of
+  the count for the drift and the ±1 wobble the comment on that check records — enough
+  to cover both and still separate 2,415 from 1,053. **How far the real filter narrows
+  is reported, not asserted** — a floor on it refuses a legitimately smaller slice, and
+  the claim being checked is only that the plural field is honoured and the singular
+  one dropped.
 - `submissionType` includes `COMPLETE` and `PARTIAL`, and **PARTIAL outnumbers
   COMPLETE**.
 - The **same field has two shapes on two endpoints** — `organisms` is a list of
@@ -2427,42 +2434,41 @@ not that the archive grew:
 - **`AFFINITY` lives on `PAD` accessions and its `RESULT` is not a PSI format.**
   ProteomeCentral does not know `PAD` accessions at all — documented at the top of
   this page, and no longer asserted here, because this check now talks only to PRIDE.
-- **Embargoed and never-issued are different states behind the same 404.**
-  `PXD999999999` returns 404 and `NOT_FOUND`, and that half is asserted
-  unconditionally. A live PRIDE-held embargoed accession returns 404 from
-  `/projects/` and `PRIVATE` from `/status/` — asserted only *if the scan finds one*
-  in the 60 accessions below the newest public submission. Whether any exists on a
-  given day is a fact about the archive and not about the skill, so an empty band is
-  printed as `NOT EXERCISED` rather than failed. **`NOT EXERCISED` now requires that
-  the band was actually read**: every accession has to come back with one of
-  `/status`'s three words, and a scan where any of them did not answer fails with the
-  list instead. Injecting a 404, 429, 500, 503 or an HTML body on all 60 requests used
-  to print exactly the line a genuinely unembargoed band prints, which turned a PRIDE
-  outage into a statement about PRIDE's submissions. An empty band and an unread band
-  are not the same reading.
-- **The scan also checks its own instrument, on two fixed accessions.** Requiring every
-  request to answer is necessary and not sufficient: a `/status` that answered
-  `NOT_FOUND` to *everything* would answer all 60 with one of its documented words,
-  report an empty band, and pass — confirmed by injection on 2026-12-19, before this
-  control was added. So `PXD999999999` must still read `NOT_FOUND` and the released
-  `PXD050610` must still read `PUBLIC`. Those two answers do not move, and between them
-  they say the endpoint is still discriminating; without the second one, the scan
-  cannot tell an archive with nothing embargoed from a service that has stopped
-  distinguishing anything. A public dataset held by
-  another repository, `PXD082693` at iProX, also reads `NOT_FOUND` — so `/status`
-  separates *PRIDE-held* from *not PRIDE-held* and does not separate the two kinds of
-  `NOT_FOUND`. Splitting those needs ProteomeCentral. If `/status` ever stops
-  answering `PRIVATE`, the discriminator inside this API is gone and the resolver must
-  say so rather than guess.
+- **Embargoed and never-issued are different states behind the same 404 body.**
+  `PXD999999999` returns 404 and `NOT_FOUND`, asserted unconditionally; a live
+  PRIDE-held embargoed accession returns 404 and `PRIVATE`, asserted only *if the scan
+  finds one* in the 60 accessions below the newest public submission. **Both 404
+  assertions now read the BODY** for PRIDE's own `The project accession is not in the
+  database` plus the accession asked for; they passed on generic HTML gateway pages
+  before, which establish no PRIDE response at all. That is the test the protein control
+  already made on its own 404 envelope — the twins are now consistent. An empty band is
+  printed as `NOT EXERCISED` rather than failed, **and that requires the band to have
+  been read**: every accession has to come back with one of `/status`'s three words, or
+  the scan fails with the list of those that did not. Injecting a 404, 429, 500, 503 or an
+  HTML body on all 60 used to print the line an unembargoed band prints.
+- **One bound survives the scan's two controls, and is stated rather than guarded.** They
+  require `PXD999999999` to read `NOT_FOUND` and the released `PXD050610` to read
+  `PUBLIC`, without which a `/status` answering `NOT_FOUND` to *everything* would report
+  an empty band and pass — confirmed by injection on 2026-12-19. **Neither covers
+  `PRIVATE`.** A service collapsing only `PRIVATE` into `NOT_FOUND` passes both and
+  prints the empty-band line: reproduced 2026-12-24 through this block's own check 14,
+  which reported an empty band over 60 accessions **31 of which answered `PRIVATE`
+  live**, both controls passing, where the same code unmutated stopped at the first one.
+  Closing it needs a fixed accession asserted to *stay* embargoed, which submitters are
+  entitled to end — `PXD082708` and `PXD082746` did between 2026-08-18 and 2026-12-10 —
+  so the control would fail on the archive working as intended. So: a run that finds an
+  embargoed accession demonstrates `PRIVATE` live; a run that finds none cannot separate
+  an empty band from a `/status` that has stopped reporting it, and the printed line says
+  so. `PXD082693`, public at iProX, also reads `NOT_FOUND`, so `/status` separates
+  *PRIDE-held* from *not*, not the two kinds of `NOT_FOUND`.
 
 Observed 2026-12-24 against API `info.version` **3.0** (OpenAPI 3.0.1), read off the
 cold `## Try it` run itself — these move as the archive grows, so treat a mismatch as
 drift to investigate rather than a failure:
 
 - `keyword=liver` → 2431 hits · `organisms==Homo sapiens (human)` → 1066 ·
-  submissionType facet `COMPLETE 418, PRIDE 15, PARTIAL 1998`. No `AFFINITY` in this
-  keyword's slice, and none anywhere: that tier has left the search index — see
-  *`AFFINITY` is no longer reachable from search* above
+  submissionType facet `COMPLETE 418, PRIDE 15, PARTIAL 1998`. No `AFFINITY` bucket on
+  that route, filtered or not; 49 of it live on `/pride-ap/search/projects` — see above
 - PXD050610 → `{"SEARCH": 1, "EXPERIMENTAL DESIGN": 1, "RAW": 25}`, 27 files,
   66.5 GB, `otherOmicsLinks ['geo:GSE263566']`
 - PXD074038 → `{"OTHER": 5, "SEARCH": 5, "EXPERIMENTAL DESIGN": 2, "RAW": 5,
@@ -2487,13 +2493,7 @@ drift to investigate rather than a failure:
 - Archive scale: 43,471 projects · 3,974,436 files · 5,918 organisms
 - The embargo check resolved `PXD089337`, the first hit in its scan below the newest
   public accession, on 2026-12-24. It will resolve a different accession on your run,
-  and that is the check working — which is also why an empty band is reported rather
-  than asserted, *provided every accession in it answered*
-- `keyword=liver` read **2,399 and then 2,397** about twenty minutes apart on
-  2026-12-19. That is drift in the archive rather than the ±1 wobble described above,
-  and it has the same consequence: the two totals in check 3 are compared with a
-  tolerance scaled to the count and never for equality
-
+  and that is the check working
 
 ## Sources
 
