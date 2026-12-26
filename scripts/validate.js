@@ -772,6 +772,14 @@ for (const slug of slugs) {
   //     then republishes it deliberately changed under the same name is refused, and has to
   //     name the second one differently. No page in the registry does that today.
   //
+  //     `writtenFiles` recognises ONE form — `cat`/`tee`, one `>`, a literal name, one heredoc,
+  //     whole line, in a `bash` or `sh` fence — and says nothing about anything else. Two review
+  //     rounds found six valid shell shapes a permissive scanner mis-parsed into a false
+  //     refusal, and on an unscoped rule a false refusal fails every unrelated PR. A whitelist
+  //     loses nothing: 255 of 255 candidate write lines in the registry match it, and it finds
+  //     exactly the same 51 duplicate publications. What it gives up is divergence inside
+  //     unusual shell, which this registry does not contain.
+  //
   //     Not scoped to changed skills, unlike the two rules above. They are scoped because 16
   //     pages carry a pre-existing #388 violation (#684) and would fail every unrelated PR.
   //     This has no pre-existing violation at all — 0 divergent across all 322 markdown files

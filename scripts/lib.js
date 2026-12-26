@@ -218,7 +218,11 @@ function heredocBodies(src) {
 }
 
 // Remove the indentation every non-blank line shares, which is what a markdown renderer does
-// to a fence inside a list item.
+// to a fence inside a list item, and flatten a line that is only whitespace.
+//
+// The flattening matters: a blank line inside a list fence carries the list's two spaces, and
+// comparing "x\n  " against "x\n" refused two copies that pandoc and bash both read as the
+// same payload. A review reproduced that.
 function dedent(text) {
   const lines = text.split('\n');
   let min = Infinity;
@@ -226,9 +230,30 @@ function dedent(text) {
     if (!l.trim()) continue;
     min = Math.min(min, l.length - l.replace(/^[ \t]+/, '').length);
   }
-  if (!Number.isFinite(min) || min === 0) return text;
-  return lines.map((l) => (l.trim() ? l.slice(min) : l)).join('\n');
+  const cut = Number.isFinite(min) ? min : 0;
+  return lines.map((l) => (l.trim() ? l.slice(cut) : '')).join('\n');
 }
+
+// One publication of a helper, written exactly the way this registry writes them. Matched on
+// the WHOLE line, deliberately, and anything else is not a publication at all.
+//
+// The first version scanned permissively — any `>` target paired with any `<<` opener on the
+// line — and three rounds of review kept finding valid shell it mis-parsed: `>'a'b` resolves
+// to `ab` and was recorded as `a`; `cat >a >x+` truncates `a` and writes to `x+`, and both
+// payloads were attributed to `a`; `cat <<E 2>&1 >a` is one command whose write was discarded
+// because of the `&`; `if (: >a) then cat <<E` sends the heredoc to stdout. Shell redirection
+// is not decidable from a line, so the permissive direction cannot be made safe — and this
+// rule is unscoped across all 237 skills, where one false refusal fails every unrelated PR.
+//
+// A whitelist loses nothing here. Measured over the registry: 255 of 255 candidate write lines
+// match this form, in `bash` and `sh` fences only, and it reproduces exactly the same 51
+// duplicate-publication cases the permissive scanner found. What it gives up is divergence
+// inside unusual shell, which this registry does not contain — a bound, not a guard.
+const PUBLICATION = /^[ \t]*(?:\([ \t]*set -o noclobber;[ \t]*)?(?:cat|tee)[ \t]+>[ \t]*(?:'([^'\n$]+)'|"([^"\n$]+)"|([^\s;|&<>()'"$]+))[ \t]*<<(-?)[ \t]*(?:'([^'\n]+)'|"([^"\n]+)"|([A-Za-z_][A-Za-z0-9_]*))[ \t]*$/;
+
+// Shell fences only. A `text` fence showing a transcript of two commands is not shell being
+// run, and reading it as such refused a page for quoting its own output.
+const SHELL_LANGS = new Set(['bash', 'sh']);
 
 // The helper text a page publishes, grouped by the name it is published under.
 //
@@ -239,72 +264,43 @@ function dedent(text) {
 // download and the extract instead of importing the helper, and all 14 helper functions
 // could be replaced with functions that raise on invocation while Try it still passed (#671).
 //
-// THIS IS ABOUT PUBLISHED TEXT, NOT ABOUT A FILE. The first version of this said two writes
-// of one filename are two copies of one file, and an external review showed that premise is
-// false for every case it covers: all 51 pages `cd` into a fresh `mktemp -d` before the
-// second write, so the two writes land on genuinely different files that never collide. The
-// filename is only how a reader tells which helper is which. So what is checked is that a
-// page does not publish two different helpers under one name — a claim that needs no shell
-// semantics, and that a `cd`, a subshell or a loop cannot falsify.
+// THIS IS ABOUT PUBLISHED TEXT, NOT ABOUT A FILE. The first version said two writes of one
+// filename are two copies of one file, and a review showed that premise is false for every
+// case it covers: all 51 pages `cd` into a fresh `mktemp -d` before the second write, so the
+// two writes land on different files that never collide. The filename is only how a reader
+// tells which helper is which. So what is checked is that a page does not publish two
+// different helpers under one name — a claim needing no shell semantics, which a `cd`, a
+// subshell or a loop cannot falsify.
 //
-// Only truncating writes (`>`), never appends (`>>`): an append publishes a continuation, not
-// a second version. Nothing in the registry appends today, so that exclusion is there for the
-// first page that legitimately does.
+// Only truncating writes, never appends: an append publishes a continuation, not a second
+// version. Nothing in the registry appends today, so that exclusion is for the first page
+// that legitimately does.
 export function writtenFiles(md) {
   const out = new Map();
   for (const f of codeFences(md)) {
-    // Dedented before anything else. A fence inside a list item carries the list's
-    // indentation in every line, so a helper published once at the top level and once inside
-    // a list compared as "  a" against "a" and a page with two identical helpers was refused —
-    // an external review reproduced that with pandoc, which extracts the same source from
-    // both. What a reader copies is the dedented text, so that is what is compared.
+    if (!SHELL_LANGS.has(f.lang)) continue;
     const lines = dedent(f.body).split('\n');
     let i = 0;
     while (i < lines.length) {
-      const line = lines[i];
-      const shellMask = maskShell(line);
-      // Matched on the RAW line and kept only where the operator survived masking, exactly as
-      // heredocBodies does it: `<<'PY'` has a quoted tag, so masking blanks the tag but not
-      // the `<<`, and it is the operator that has to be unmasked, not its argument.
-      const openers = [...line.matchAll(/<<(-?)[ \t]*(?:'([^'\n]+)'|"([^"\n]+)"|([A-Za-z_][A-Za-z0-9_]*))/g)]
-        .filter((m) => shellMask[m.index] === '<')
-        .map((m) => ({ at: m.index, dash: m[1] === '-', tag: m[2] ?? m[3] ?? m[4] }));
-      // The redirect target. `(?<![>\d&])>(?!>)` excludes `>>`, `2>`, `1>` and `&>`.
-      //
-      // A quoted name is taken WHOLE and an unquoted one must end at whitespace or a shell
-      // metacharacter: the first version's trailing `["']?` was optional on both sides, so
-      // `> "x one"` matched the prefix `x` and `> café.py` matched `caf`, and two different
-      // files were then compared as one. `\p{L}\p{N}` rather than `A-Za-z0-9` for the same
-      // reason — an ASCII class silently truncates at the first non-ASCII character.
-      const targets = [...line.matchAll(/(?<![>\d&])>(?!>)[ \t]*(?:'([^']+)'|"([^"]+)"|([\p{L}\p{N}_][\p{L}\p{N}_./-]*)(?=$|[\s;|&<>)]))/gu)]
-        .filter((m) => shellMask[m.index] === '>')
-        .map((m) => ({ at: m.index, name: m[1] ?? m[2] ?? m[3] }));
+      const m = PUBLICATION.exec(lines[i]);
       i++;
-      const bodies = [];
-      for (const { dash, tag } of openers) {
-        const buf = [];
-        while (i < lines.length) {
-          const raw = lines[i];
-          const candidate = dash ? raw.replace(/^\t+/, '') : raw;
-          if (candidate.trim() === tag) { i++; break; }
-          buf.push(raw);
-          i++;
-        }
-        bodies.push(buf.join('\n'));
+      if (!m) continue;
+      const name = m[1] ?? m[2] ?? m[3];
+      const dash = m[4] === '-';
+      const tag = m[5] ?? m[6] ?? m[7];
+      const buf = [];
+      while (i < lines.length) {
+        const raw = lines[i];
+        // `<<-` strips leading tabs from the BODY as well as the terminator, which is what
+        // bash does; the first version stripped them only from the terminator and so refused
+        // a tab-indented copy and a plain one that bash reads identically.
+        const stripped = dash ? raw.replace(/^\t+/, '') : raw;
+        if (stripped.trim() === tag) { i++; break; }
+        buf.push(stripped);
+        i++;
       }
-      // One opener and one target on the line, AND nothing between them that starts a new
-      // command. `echo hi > a.py ; cat <<E` has one of each, and bash gives the redirect to
-      // `echo`, not to the heredoc — the first version paired them and attributed the
-      // heredoc's body to a file that never received it. More than one of either is skipped
-      // rather than guessed at: that loses a finding where guessing would invent one.
-      if (openers.length === 1 && targets.length === 1) {
-        const [a, b] = [openers[0].at, targets[0].at].sort((x, y) => x - y);
-        if (!/[;|&]/.test(shellMask.slice(a, b))) {
-          const name = targets[0].name;
-          if (!out.has(name)) out.set(name, []);
-          out.get(name).push(bodies[0]);
-        }
-      }
+      if (!out.has(name)) out.set(name, []);
+      out.get(name).push(buf.join('\n'));
     }
   }
   return out;
