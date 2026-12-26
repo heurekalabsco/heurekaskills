@@ -204,5 +204,20 @@ eq(runnableBlocks('```python\nx = 1\n``` python\nx = 2\n```\n'),
 eq(runnableBlocks('- Item\n\n  ```python\n  x = 1\n ```\n\n  prose\n').length, 1,
    'runnableBlocks: an NBSP-indented closer still closes');
 
+
+// An info string the OLD regex could not match, reproduced exactly. `\s*(.*)$` could not cross a
+// line terminator, so such a line opened no fence at all. Keeping that is deliberate: CommonMark
+// says a lone CR is a line ending and the fence really does open, which is #695's business, and
+// changing it here would have altered runnableBlocks counts — the #388 block floor gates every
+// PR, so a page with a stray CR would have been refused for declaring too few blocks.
+eq(codeFences('```python\rtitle\nx = 1\n```\n').length, 1,
+   'a CR in the info string opens no fence (as before); the trailing marker opens the only one');
+eq(runnableBlocks('```python\rtitle\nx = 1\n```\n'), [],
+   'runnableBlocks counts no block for it either');
+// And leading whitespace between marker and info is consumed, as the old `\s*` did: otherwise
+// fenceLang reads the first word as `python` where the old code read `title`.
+eq(codeFences('``` python\nx = 1\n```\n').map((f) => f.lang), ['python'],
+   'NBSP between the marker and the info string is consumed, not kept');
+
 console.log(failed ? `\n${failed} case(s) failed` : '\nall fence and detector cases pass');
 process.exit(failed ? 1 : 0);

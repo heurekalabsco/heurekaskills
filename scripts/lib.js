@@ -78,12 +78,14 @@ export function runnableBlocks(md) {
       const o = FENCE.exec(line);
       // Groups are (leading whitespace, marker, info). A backtick fence may hold no backtick in
       // its info string -- CommonMark, so that inline code is not read as an opener.
-      if (!o || (o[2][0] === '`' && o[3].includes('`'))) continue;
-      open = { char: o[2][0], len: o[2].length, keep: fenceLang(o[3].trim()) !== null };
+      const oInfo = o ? fenceInfo(o[3]) : null;
+      if (!o || oInfo === null || (o[2][0] === '`' && oInfo.includes('`'))) continue;
+      open = { char: o[2][0], len: o[2].length, keep: fenceLang(oInfo) !== null };
       buf = [];
     } else {
       const c = FENCE.exec(line);
-      if (c && c[3].trim() === '' && c[2][0] === open.char && c[2].length >= open.len) {
+      const cInfo = c ? fenceInfo(c[3]) : null;
+      if (c && cInfo !== null && cInfo.trim() === '' && c[2][0] === open.char && c[2].length >= open.len) {
         if (open.keep) out.push(buf.join('\n'));
         open = null;
       } else if (open.keep) {
@@ -104,6 +106,24 @@ export function runnableBlocks(md) {
 // quadratic form -- `codeFences` finished a 32k-space opener in under 1 ms while the block
 // counter still took 1.8 s on the same input, and the counter runs on every skill in CI.
 const FENCE = /^(\s*)(`{3,}|~{3,})([^]*)$/;
+// The info string, with the OLD regex's two constraints reproduced exactly: leading whitespace
+// is consumed (its `\s*` sat between the marker and the capture), and the remainder may contain
+// no line terminator (its `(.*)$` could not cross one, so such a line matched nothing at all and
+// opened no fence).
+//
+// Both matter. Dropping the first made `fenceLang` read "python" where the old code read
+// "title". Dropping the second made "```python\rtitle" OPEN a fence where the old code opened
+// none — 243 of 6,561 whitespace combinations changed `runnableBlocks`, and that count gates
+// every PR through the #388 block floor, so a page with a stray CR would have been refused for
+// declaring too few blocks.
+//
+// The second is arguably a bug being reproduced: CommonMark treats a lone CR as a line ending,
+// so the fence really does open. That is #695, which covers CR handling in both directions and
+// can change it deliberately. This commit is a performance fix and changes no behaviour.
+const fenceInfo = (raw) => {
+  const info = raw.replace(/^\s+/, '');
+  return /[\n\r\u2028\u2029]/.test(info) ? null : info;
+};
 
 // Every fence in one markdown document, with its language, including non-runnable ones.
 // Same scanner as runnableBlocks — list-item indentation, blockquotes, CRLF, `~~~`, 4+
@@ -148,8 +168,10 @@ export function codeFences(md) {
     // CommonMark forbids a backtick anywhere in a BACKTICK fence's info string, so that inline
     // code cannot be read as a fence opener. The old regex rejected such a line as a side effect
     // of `.` not crossing a separator; this says it outright.
-    if (m[2][0] === '`' && m[3].includes('`')) return null;
-    return { char: m[2][0], len: m[2].length, info: m[3] };
+    const info = fenceInfo(m[3]);
+    if (info === null) return null;
+    if (m[2][0] === '`' && info.includes('`')) return null;
+    return { char: m[2][0], len: m[2].length, info };
   };
   for (const rawCrlf of md.split('\n')) {
     const rawLine = rawCrlf.replace(/\r$/, '');
