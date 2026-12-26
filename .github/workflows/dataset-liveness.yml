@@ -274,6 +274,14 @@ jobs:
               datasets: r.datasets,
               dead: (r.dead || []).map(({ slug, url, status, reason, via }) => ({ slug, url, status, reason, via })),
               inconclusive: (r.inconclusive || []).map(({ slug, url, status }) => ({ slug, url, status })),
+              // Deaths the settle pass cleared, with the status they failed with the first time.
+              // Corroboration asks whether this vantage saw ONE status across many unrelated
+              // hosts -- the shape of an egress proxy rather than of real decay -- and a cleared
+              // row was part of that shape. Drop these and the settle pass hides the pattern
+              // that check exists to catch: three 403s across three hosts stop looking like a
+              // network fault the moment one of them answers on the retry.
+              recovered: (r.recovered || []).map(({ slug, url, firstStatus, firstReason, settledStatus }) =>
+                ({ slug, url, firstStatus, firstReason, settledStatus })),
             };
             const body = [
               '<!-- ci-liveness v1 — replaced on every scheduled run; do not edit by hand -->',

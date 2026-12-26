@@ -147,7 +147,17 @@ const PATH_LEVEL_STATUSES = new Set([404, 410]);
 const PATH_LEVEL_HOSTS = 6;
 function blanketFailureSignature(report) {
   const byStatus = new Map();
-  for (const d of report.dead || []) {
+  // Recovered rows count HERE, at the status they failed with on the first pass. The dataset
+  // check asks a failing URL again after a delay and drops it if it answers; this function asks
+  // a different question -- did this vantage just see one status across many unrelated hosts --
+  // and for that question a row that failed and then recovered was still part of the pattern.
+  // Without them, an egress proxy answering 403 for everything stops being detectable as soon
+  // as one host answers on the retry, and the remaining 403s read as real removals.
+  const firstPassFailures = [
+    ...(report.dead || []),
+    ...(report.recovered || []).map((r) => ({ ...r, status: r.firstStatus, reason: r.firstReason })),
+  ];
+  for (const d of firstPassFailures) {
     const status = d.status ? `HTTP ${d.status}` : (d.reason || 'unknown');
     let host;
     try { host = new URL(d.url).host; } catch { host = String(d.url); }

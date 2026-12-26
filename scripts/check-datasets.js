@@ -119,11 +119,26 @@ function positiveInt(raw, fallback, name) {
 // positiveInt refuses zero because a zero concurrency or timeout would probe nothing and
 // still exit 0 — the false green this script exists to prevent. That reasoning does not reach
 // a delay: zero there means "do not wait", which is what a test run and an --only run want.
+const MAX_TIMER_MS = 2 ** 31 - 1;
 function nonNegativeInt(raw, fallback, name) {
   if (raw === undefined || raw === '') return fallback;
+  // `Number('   ')` is 0, so whitespace would silently disable the pass. Refuse it: a value
+  // somebody typed should never mean "do nothing" by accident.
+  if (!/\S/.test(String(raw))) {
+    console.error(`${name} is blank; got "${raw}". Refusing to run -- set 0 if you mean to skip the wait.`);
+    process.exit(2);
+  }
   const n = Number(raw);
   if (!Number.isInteger(n) || n < 0) {
     console.error(`${name} must be a non-negative integer; got "${raw}". Refusing to run.`);
+    process.exit(2);
+  }
+  // setTimeout takes a 32-bit signed delay. Anything larger silently fires after about a
+  // millisecond, so a very long delay would look accepted and then not happen -- a setting that
+  // reads as cautious while doing the opposite.
+  if (n > MAX_TIMER_MS) {
+    console.error(`${name} must be at most ${MAX_TIMER_MS} ms (about 24 days); got "${raw}". `
+      + `A larger delay overflows setTimeout and fires almost immediately. Refusing to run.`);
     process.exit(2);
   }
   return n;
@@ -346,7 +361,21 @@ async function probeOnce(startUrl) {
       if (!loc) {
         return { state: 'dead', status: res.status, reason: `HTTP ${res.status} with no Location header`, ...provenance(startUrl, u.href) };
       }
-      url = new URL(loc, u).href;
+      try {
+        url = new URL(loc, u).href;
+      } catch {
+        // A `Location` we cannot parse is the host's fault, not a defect in a declaration, and
+        // a host that emits one can emit a good one a minute later. Without this it escaped
+        // through the pool's catch as `checker error: Invalid URL` with NO status, which makes
+        // it one of OUR faults and skips the settle pass entirely -- reported immediately, and
+        // observed clearing on the very next probe.
+        return {
+          state: 'dead',
+          status: res.status,
+          reason: `HTTP ${res.status} with an unparseable Location: ${String(loc).slice(0, 120)}`,
+          ...provenance(startUrl, u.href),
+        };
+      }
       continue;
     }
 
@@ -484,15 +513,19 @@ const skills = collect();
 const allJobs = skills.flatMap((s) => s.urls.map((url) => ({ slug: s.slug, url })));
 const jobs = ONLY_URLS ? allJobs.filter((j) => ONLY_URLS.has(j.url)) : allJobs;
 const notDeclared = ONLY_URLS ? [...ONLY_URLS].filter((u) => !allJobs.some((j) => j.url === u)) : [];
-const firstPass = await pool(jobs, CONCURRENCY, async (j) => ({ ...j, ...(await probe(j.url)) }));
+
 
 // Ask every host-answered death once more, after a delay. A brief outage answers normally the
 // second time; a dataset that is actually gone answers the same way twice. The pass can only
 // exonerate — see applySettle() — so nothing here can turn a healthy URL into a finding, and a
 // second pass that fails wholesale leaves the first pass's findings exactly as they were.
-const { merged: probed, recovered } = await settlePass(firstPass, {
+const { merged: probed, recovered } = await settlePass({
+  firstPassFn: () => pool(jobs, CONCURRENCY, async (j) => ({ ...j, ...(await probe(j.url)) })),
   settleMs: SETTLE_MS,
-  probeFn: (cands) => pool(cands, CONCURRENCY, async (j) => ({ ...j, ...(await probe(j.url)) })),
+  // Identity only -- slug, url, row. Spreading the whole candidate carried its first-pass
+  // `status` into the second result, so a second pass that threw came back as a checker error
+  // wearing the first pass's 404. The row index is what the merge needs; nothing else is.
+  probeFn: (cands) => pool(cands, CONCURRENCY, async (j) => ({ slug: j.slug, url: j.url, row: j.row, ...(await probe(j.url)) })),
   onWait: (cands, ms) => console.error(`${cands.length} dataset${cands.length === 1 ? '' : 's'} answered as dead; `
     + `re-asking in ${Math.round(ms / 1000)}s before reporting`),
 });

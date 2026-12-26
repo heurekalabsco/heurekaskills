@@ -524,7 +524,15 @@ export function bareAssertLines(src) {
 // it, and it is reported at once rather than holding the run open for a delay that buys
 // nothing. This also keeps the two classes of fault apart: ours and the host's.
 export function settleCandidates(probed) {
-  return probed.filter((r) => r.state === 'dead' && typeof r.status === 'number');
+  // `row` is the index in the first pass, and it is how the second answer finds its way back.
+  // An earlier version keyed on the (slug, url) pair, which is NOT unique over rows: a skill
+  // declaring the same URL twice produces two rows with one key, so a single clean answer
+  // cleared both -- including a row that was never a candidate, which breaks the rule that our
+  // own faults are reported on the first pass. An index is unique by construction and nothing
+  // in a URL or a slug can forge one.
+  return probed
+    .map((r, row) => ({ ...r, row }))
+    .filter((r) => r.state === 'dead' && typeof r.status === 'number');
 }
 
 // Merge a settle pass back over the first pass.
@@ -537,33 +545,30 @@ export function settleCandidates(probed) {
 // outcome to decide — and keeps the rule that governs this whole script: a false green is
 // worse than a false red, so a second answer that is not a clean fetch clears nothing.
 //
-// Keyed on the (slug, url) pair the first pass produced, because two skills may declare the
-// same URL and each gets its own row. Nothing truncates or normalises either field, so a key
-// cannot drift between the passes — that drift is what sank the previous attempt at this
-// (PR #686), where the stored url was capped at 400 characters while the live one was not.
-//
-// The key is a JSON pair rather than a joined string. A joined string is ambiguous whenever
-// the separator can appear inside a field: with `slug \t url`, a slug of `a\thttps://h/x` and a
-// url of `b` produce exactly the same key as a slug of `a` and a url of `https://h/x\tb`, so one
-// row's recovery clears the other's death. Neither value can hold a tab today — a slug is a
-// directory name and a url with a tab fails `new URL` before it can carry a status — but the
-// cost of removing the ambiguity is one function call, and the cost of being wrong is a
-// silently cleared finding. Written after the self-test below caught the collision.
-const settleKey = (r) => JSON.stringify([r.slug, r.url]);
-
 // The pass itself, with its probe and its clock injected.
 //
-// This exists as a function rather than eight lines inside check-datasets.js so that the
+// This exists as a function rather than a handful of lines inside check-datasets.js so that the
 // WIRING can be tested, not just the two pure helpers it calls. The helpers are covered by
-// their own cases; the risk that remains is the join between them — whether the merged list
-// is what the rest of the script goes on to read, whether a second pass that throws loses the
-// first pass's findings, whether the delay is waited at all. None of that is reachable from
-// outside with a real network, because the checker refuses private addresses, so there is no
-// local host to make flap. Injecting `probeFn` and `sleepFn` makes it reachable.
+// their own cases; the risk that remains is the join between them -- whether the merged list is
+// what the rest of the script goes on to read, whether a second pass that throws loses the
+// first pass's findings, whether the delay is actually awaited rather than merely started.
+// None of that is reachable from outside with a real network, because the checker refuses
+// private addresses, so there is no local host to make flap. Injecting `probeFn` and `sleepFn`
+// makes it reachable.
 //
-// `probeFn` throwing is caught per URL by the caller's pool, so a throw arrives here as a
-// `dead` row with no status and simply clears nothing.
-export async function settlePass(firstPass, { settleMs, probeFn, sleepFn = (ms) => new Promise((r) => setTimeout(r, ms)), onWait } = {}) {
+// `probeFn` throwing for one URL is caught per URL by the caller's pool, so a throw arrives
+// here as a `dead` row and simply clears nothing. A `probeFn` that rejects outright propagates,
+// because a settle pass that failed as a whole must not read as "all clear".
+//
+// It runs the FIRST pass too, rather than being handed its results, and that is the point. When
+// the caller held both lists, every line downstream had a choice of which to read, and reading
+// the pre-settle one was a silent regression no test could see -- an audit found the suite still
+// green with the script wired that way. Taking the first pass as a thunk means the caller never
+// holds it: there is one list afterwards, and "read the pre-settle list" is not a thing the
+// calling code can express. The composition is also now drivable end to end from a test, which
+// it was not before, because reaching it through the CLI would need DNS and fetch stubbed.
+export async function settlePass({ firstPassFn, probeFn, settleMs, sleepFn = (ms) => new Promise((r) => setTimeout(r, ms)), onWait } = {}) {
+  const firstPass = await firstPassFn();
   const candidates = settleCandidates(firstPass);
   if (!(settleMs > 0) || !candidates.length) return { merged: firstPass, recovered: [], candidates };
   if (onWait) onWait(candidates, settleMs);
@@ -572,17 +577,38 @@ export async function settlePass(firstPass, { settleMs, probeFn, sleepFn = (ms) 
   return { ...applySettle(firstPass, second), candidates };
 }
 
+// A clean answer clears the row it came from, found by the `row` index settleCandidates
+// attached. Identity is positional, not textual, so nothing a URL or a slug contains can send
+// a second answer to the wrong row -- and a second answer with no usable `row` clears nothing,
+// which is the right outcome if a probe wrapper ever drops the field.
+//
+// AN AUTHENTICATED 200 DOES NOT CLEAR AN ANONYMOUS FAILURE. `probe()` retries api.github.com
+// with a token when an anonymous request is rate-limited, and marks any such verdict
+// `authenticated`. A reader following the page has no token, so a URL that answers 404 to the
+// world and 200 to a credential is still unreachable for them. This is the rule the script
+// already states for its first pass; it has to hold on the second too, or the pass becomes a
+// way to launder a credential into a clean report.
 export function applySettle(probed, settled) {
   const cleared = new Map();
   for (const s of settled) {
-    if (s.state === 'ok') cleared.set(settleKey(s), s);
+    if (s.state !== 'ok' || s.authenticated) continue;
+    // No integer check on `s.row`. Map keys compare strictly, so a missing, fractional or
+    // string row simply never matches an index and clears nothing -- which is already the
+    // right answer. A guard here could not change the outcome for any value, and a guard that
+    // cannot fire is one more thing to read and nothing to rely on. The self-test asserts the
+    // outcome instead, for undefined, null, '0', 0.5 and NaN.
+    cleared.set(s.row, s);
   }
   const recovered = [];
-  const merged = probed.map((r) => {
+  const merged = probed.map((r, row) => {
     if (r.state !== 'dead') return r;
-    const s = cleared.get(settleKey(r));
+    const s = cleared.get(row);
     if (!s) return r;
-    recovered.push({ slug: r.slug, url: r.url, firstReason: r.reason, settledStatus: s.status });
+    // `firstStatus` is carried, not just the reason, because a corroborator asks whether this
+    // vantage saw a BLANKET failure -- one status repeated across unrelated hosts, which is how
+    // an egress proxy looks. A recovered row was part of that blanket, so dropping its first
+    // status would let the settle pass hide the very pattern that guard exists to catch.
+    recovered.push({ slug: r.slug, url: r.url, firstStatus: r.status, firstReason: r.reason, settledStatus: s.status });
     return { ...r, state: 'recovered', settledStatus: s.status };
   });
   return { merged, recovered };
