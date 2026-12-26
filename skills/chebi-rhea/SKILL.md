@@ -4,7 +4,7 @@ description: Resolve metabolites to ChEBI ids by InChIKey, map them to the pH 7.
 category: data
 license: CC-BY-4.0
 author: Heureka Labs
-version: 1.0.0
+version: 1.0.1
 tags: [public-data, metabolites, metabolic-modeling, cheminformatics, uniprot]
 covers: [chebi, rhea, chemical entities of biological interest, reaction knowledgebase, metabolite, small molecule, inchikey, inchi, smiles, ontology, conjugate acid, conjugate base, major microspecies, ph 7.3, protonation state, charge, zwitterion, cross-references, hmdb, kegg, metacyc, biochemical reaction, reaction direction, balanced equation, stoichiometry, ec number, enzyme, uniprot, sparql, identifier mapping]
 papers: [PMID:41312627, PMID:34755880, PMID:26467479]
@@ -641,7 +641,7 @@ def by_key(key):
 
 def rec(cid):
     code, body = fetch(f"{API}/compound/{cid}/")
-    assert code == 200, (cid, code)
+    if not (code == 200): raise AssertionError((cid, code))
     return json.loads(body)
 
 def rel(r, kind):
@@ -649,7 +649,7 @@ def rel(r, kind):
 
 def tsv(name):
     code, body = fetch("https://ftp.expasy.org/databases/rhea/tsv/" + name, accept="*/*")
-    assert code == 200, name
+    if not (code == 200): raise AssertionError(name)
     return list(csv.DictReader(io.StringIO(body), delimiter="\t"))
 
 def sparql(q):
@@ -657,13 +657,13 @@ def sparql(q):
            "PREFIX ec:<http://purl.uniprot.org/enzyme/>\n")
     code, body = fetch("https://sparql.rhea-db.org/sparql", urllib.parse.urlencode({"query": pre + q}).encode(),
                        "application/sparql-results+json")
-    assert code == 200, body[:200]
+    if not (code == 200): raise AssertionError(body[:200])
     return [{k: v["value"] for k, v in b.items()} for b in json.loads(body)["results"]["bindings"]]
 
 def rest(query):
     code, body = fetch("https://www.rhea-db.org/rhea/?" + urllib.parse.urlencode(
         {"query": query, "columns": "rhea-id", "format": "tsv"}), accept="text/plain")
-    assert code == 200, code
+    if not (code == 200): raise AssertionError(code)
     return [l for l in body.splitlines()[1:] if l.strip()]
 
 REACTIONS = """SELECT DISTINCT ?master ?lr ?rl ?bi ?balanced ?eq WHERE {
@@ -683,40 +683,43 @@ print("ChEBI release", re.search(r"ChEBI Release:\s*(\d+)", readme).group(1),
 acid = by_key("LCTONWCANYUPML-UHFFFAOYSA-N")
 ala = by_key("QNAYBMKLOCPYGJ-REOHCLBHSA-N")
 glu = by_key("WHUUTDBJXJRKMK-VKHMYHEASA-N")
-assert acid == ["CHEBI:32816"]
-assert {"CHEBI:16977", "CHEBI:57972"} <= set(ala)         # neutral and zwitterion share a key
-assert "CHEBI:16015" in glu and len(glu) >= 2              # the polymer shares the monomer's key
-assert by_key("XXXXXXXXXXXXXX-UHFFFAOYSA-N") == []
+if not (acid == ["CHEBI:32816"]): raise AssertionError
+if not ({"CHEBI:16977", "CHEBI:57972"} <= set(ala)): raise AssertionError         # neutral and zwitterion share a key
+if not ("CHEBI:16015" in glu and len(glu) >= 2): raise AssertionError              # the polymer shares the monomer's key
+if not (by_key("XXXXXXXXXXXXXX-UHFFFAOYSA-N") == []): raise AssertionError
 print("pyruvic acid key ->", acid, "| L-alanine key ->", ala, "| L-glutamic acid key ->", glu)
 
 # --- the pH 7.3 form decides -------------------------------------------------------------------
 ph = {f"CHEBI:{r['CHEBI']}": f"CHEBI:{r['CHEBI_PH7_3']}" for r in tsv("chebi_pH7_3_mapping.tsv")}
-assert {ph[h] for h in acid} == {"CHEBI:15361"}
-assert {ph[h] for h in ala if h in ph} == {"CHEBI:57972"}
-assert {ph[h] for h in glu if h in ph} == {"CHEBI:29985"}
+if not ({ph[h] for h in acid} == {"CHEBI:15361"}): raise AssertionError
+if not ({ph[h] for h in ala if h in ph} == {"CHEBI:57972"}): raise AssertionError
+if not ({ph[h] for h in glu if h in ph} == {"CHEBI:29985"}): raise AssertionError
 print("pH 7.3 forms: pyruvic acid -> CHEBI:15361, L-alanine -> CHEBI:57972, L-glutamic acid -> CHEBI:29985")
 
 pyr, pyra = rec("CHEBI:15361"), rec("CHEBI:32816")
-assert pyr["chemical_data"]["charge"] == -1 and pyra["chemical_data"]["charge"] == 0
-assert rel(pyr, "is conjugate base of") == ["CHEBI:32816"]
+if not (pyr["chemical_data"]["charge"] == -1 and pyra["chemical_data"]["charge"] == 0): raise AssertionError
+if not (rel(pyr, "is conjugate base of") == ["CHEBI:32816"]): raise AssertionError
 src = lambda r: {x["source_name"] for x in r["database_accessions"].get("MANUAL_X_REF", [])}
-assert "HMDB" in src(pyra) and "HMDB" not in src(pyr)      # xrefs live on the neutral form
+if not ("HMDB" in src(pyra) and "HMDB" not in src(pyr)): raise AssertionError      # xrefs live on the neutral form
 print("pyruvate is_a:", rel(pyr, "is a"), "| HMDB on pyruvic acid only")
-assert rec("CHEBI:26462")["chebi_accession"] == "CHEBI:15361"   # secondary id, silent 200
+if not (rec("CHEBI:26462")["chebi_accession"] == "CHEBI:15361"): raise AssertionError   # secondary id, silent 200
 
 # --- Rhea: exact by ChEBI id, and the REST search is not exact ----------------------------------
 exact = sparql(REACTIONS % "?r rh:side/rh:contains/rh:compound/rh:chebi CHEBI:15361 .")
-assert sparql(REACTIONS % "?r rh:side/rh:contains/rh:compound/rh:chebi CHEBI:32816 .") == []
-assert all(r["balanced"] == "true" for r in exact)
-assert len(rest("chebi:32816")) == len(rest("chebi:15361"))   # REST maps the acid onto pyruvate
-assert sparql("SELECT (COUNT(*) AS ?n) WHERE { ?r rh:accession 'RHEA:18157' ; rh:side ?L . ?L rh:curatedOrder 1 }")[0]["n"] == "0"
+if not (sparql(REACTIONS % "?r rh:side/rh:contains/rh:compound/rh:chebi CHEBI:32816 .") == []):
+    raise AssertionError
+if not (all(r["balanced"] == "true" for r in exact)): raise AssertionError
+if not (len(rest("chebi:32816")) == len(rest("chebi:15361"))): raise AssertionError   # REST maps the acid onto pyruvate
+if not (sparql("SELECT (COUNT(*) AS ?n) WHERE { ?r rh:accession 'RHEA:18157' ; rh:side ?L . ?L rh:curatedOrder 1 }")[0]["n"] == "0"):
+    raise AssertionError
 print("pyruvate, exact:", len(exact), "approved reactions; pyruvic acid, exact: 0")
 
 # --- the four ids, cross-checked against rhea-directions.tsv ---------------------------------------
 dirs = {f"RHEA:{r['RHEA_ID_MASTER']}": r for r in tsv("rhea-directions.tsv")}
 for r in exact:
     d = dirs[r["master"]]
-    assert (r["lr"], r["rl"], r["bi"]) == tuple(f"RHEA:{d[k]}" for k in ("RHEA_ID_LR", "RHEA_ID_RL", "RHEA_ID_BI"))
+    if not ((r["lr"], r["rl"], r["bi"]) == tuple(f"RHEA:{d[k]}" for k in ("RHEA_ID_LR", "RHEA_ID_RL", "RHEA_ID_BI"))):
+        raise AssertionError
 pk = next(r for r in exact if r["master"] == "RHEA:18157")
 print("RHEA:18157 ->", pk["lr"], pk["rl"], pk["bi"], "|", pk["eq"])
 
@@ -730,15 +733,15 @@ for p in parts:
     for el, k in re.findall(r"([A-Z][a-z]?)(\d*)", p["formula"]):
         atoms[el] += n * int(k or 1)
     charge += n * int(p["charge"])
-assert len(parts) == 5 and not any(atoms.values()) and charge == 0
+if not (len(parts) == 5 and not any(atoms.values()) and charge == 0): raise AssertionError
 print("RHEA:18157 recomputed: atoms and charge balance across", len(parts), "participants")
 
 # --- EC and UniProt routes; physiological direction ------------------------------------------------
 ec = sparql(REACTIONS % "?r rh:ec ec:2.7.1.40 .")
-assert "RHEA:18157" in {r["master"] for r in ec}
-assert "RHEA:18157" in {l.split("\t")[0] for l in rest("uniprot:P14618")}
+if not ("RHEA:18157" in {r["master"] for r in ec}): raise AssertionError
+if not ("RHEA:18157" in {l.split("\t")[0] for l in rest("uniprot:P14618")}): raise AssertionError
 phys = {(r["DIRECTION"], r["RHEA_ID"]) for r in tsv("rhea2uniprot_sprot.tsv") if r["ID"] == "P14618" and r["MASTER_ID"] == "18157"}
-assert ("RL", "18159") in phys
+if not (("RL", "18159") in phys): raise AssertionError
 print("EC 2.7.1.40:", len(ec), "reactions | P14618 physiological direction for RHEA:18157:", sorted(phys))
 
 # --- a label join picks the wrong entity -------------------------------------------------------------
@@ -746,7 +749,8 @@ rhea_names = {}
 for line in fetch("https://ftp.expasy.org/databases/rhea/tsv/chebiId_name.tsv", accept="*/*")[1].splitlines():
     cid, name = line.split("\t")
     rhea_names[cid.strip()] = name.strip()
-assert rhea_names["CHEBI:57972"] == "L-alanine" and rec("CHEBI:16977")["ascii_name"] == "L-alanine"
+if not (rhea_names["CHEBI:57972"] == "L-alanine" and rec("CHEBI:16977")["ascii_name"] == "L-alanine"):
+    raise AssertionError
 print("Rhea 'L-alanine' is CHEBI:57972; ChEBI's entry named 'L-alanine' is CHEBI:16977")
 EOF
 python3 -I tryit.py

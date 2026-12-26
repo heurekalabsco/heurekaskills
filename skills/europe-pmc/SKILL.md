@@ -4,7 +4,7 @@ description: Search Europe PMC's 49 million life-science citations and 1.3 milli
 category: data
 license: CC-BY-4.0
 author: Heureka Labs
-version: 1.0.0
+version: 1.0.1
 tags: [europe-pmc, literature, full-text, preprints, text-mining]
 covers: [europe pmc, literature, publications, papers, abstracts, full text, jats xml, open access, preprints, pmid, pmcid, doi, citations, references, cited by, text mining, named entities, gene names, diseases, organisms, chemicals, accession numbers, gene ontology, literature search, systematic review, bibliometrics, medline, pubmed central, patents, theses]
 papers: [PMID:37994696, PMID:33180112, PMID:39325770, PMID:37857688]
@@ -626,18 +626,19 @@ def hits(q):
 
 # 1. INVARIANT — the `request` echo is a fixed six-key summary, NOT a log of what was read.
 echo = get(B + "/search?query=CRISPR&format=json&pageSize=3&page=77&bogusParam=9")["request"]
-assert set(echo) == {"queryString", "resultType", "cursorMark",
-                     "pageSize", "sort", "synonym"}, echo
-assert echo["queryString"] == "CRISPR" and echo["pageSize"] == 3, echo
+if not (set(echo) == {"queryString", "resultType", "cursorMark",
+                     "pageSize", "sort", "synonym"}):
+    raise AssertionError(echo)
+if not (echo["queryString"] == "CRISPR" and echo["pageSize"] == 3): raise AssertionError(echo)
 # `query` is absent because it is echoed under another name; `format` is absent and plainly
 # worked, since `get` just parsed JSON. So absence from the echo proves nothing either way.
-assert "query" not in echo and "format" not in echo, echo
+if not ("query" not in echo and "format" not in echo): raise AssertionError(echo)
 # `page` being ignored has to be shown by comparing RESULT SETS, not by reading the echo:
 pages = [[x["id"] for x in get(
             f"{B}/search?query=CRISPR&format=json&pageSize=25"
             f"&sort=P_PDATE_D%20asc&page={p}")["resultList"]["result"]]
          for p in (1, 2, 1000)]
-assert len(set().union(*pages)) == 25, "page= unexpectedly paginated"
+if not (len(set().union(*pages)) == 25): raise AssertionError("page= unexpectedly paginated")
 print(f"echo        : keys {sorted(echo)}")
 print(f"page trap   : {sum(len(p) for p in pages)} rows fetched, "
       f"{len(set().union(*pages))} distinct -> page= is ignored")
@@ -669,30 +670,30 @@ def walk(query, page_size, want=None):
 TWO = "EXT_ID:37994696 OR EXT_ID:33180112"      # a genuine two-hit query
 one_at_a_time, reqs_1, end_1 = walk(TWO, 1)
 both_at_once, reqs_5, end_5 = walk(TWO, 5)
-assert sorted(one_at_a_time) == sorted(both_at_once) == ["33180112", "37994696"]
-assert (reqs_1, end_1) == (3, "empty page"), (reqs_1, end_1)
-assert (reqs_5, end_5) == (1, "no cursor offered"), (reqs_5, end_5)
+if not (sorted(one_at_a_time) == sorted(both_at_once) == ["33180112", "37994696"]): raise AssertionError
+if not ((reqs_1, end_1) == (3, "empty page")): raise AssertionError((reqs_1, end_1))
+if not ((reqs_5, end_5) == (1, "no cursor offered")): raise AssertionError((reqs_5, end_5))
 ids, reqs, ended = walk("CRISPR AND SRC:MED", 5, want=20)
-assert len(ids) == len(set(ids)) == 20 and ended == "capped", (len(ids), ended)
+if not (len(ids) == len(set(ids)) == 20 and ended == "capped"): raise AssertionError((len(ids), ended))
 print(f"cursorMark  : two-hit walk ends in {reqs_1} requests on an {end_1} at pageSize=1 "
       f"and {reqs_5} with {end_5} at pageSize=5; {len(ids)} distinct from the big query")
 
 # 3. INVARIANT — an unknown field name is zero hits, not an error.
-assert hits("TI:CRISPR") == 0 and hits("FIRST_AUTH:\"Doudna J\"") == 0
-assert hits("TITLE:CRISPR") > 0 and hits('AUTH:"Doudna J"') > 0
+if not (hits("TI:CRISPR") == 0 and hits("FIRST_AUTH:\"Doudna J\"") == 0): raise AssertionError
+if not (hits("TITLE:CRISPR") > 0 and hits('AUTH:"Doudna J"') > 0): raise AssertionError
 print("field names : TITLE/AUTH resolve, TI/FIRST_AUTH silently return 0")
 
 # 4. INVARIANT — sources partition the result set; pubType facets do not.
 per = {s: hits(f"CRISPR AND SRC:{s}")
        for s in ("MED", "PMC", "PPR", "PAT", "AGR", "ETH")}
 allhits = hits("CRISPR")
-assert sum(per.values()) == allhits, (per, allhits)
+if not (sum(per.values()) == allhits): raise AssertionError((per, allhits))
 prof = get(B + "/profile?query=CRISPR&format=json")["profileList"]
 facet = {x["name"]: x["count"] for x in prof["source"]}
-assert sum(facet.values()) == allhits, (facet, allhits)
+if not (sum(facet.values()) == allhits): raise AssertionError((facet, allhits))
 pub = {x["name"]: x["count"] for x in prof["pubType"]}
 overlap = sum(v for k, v in pub.items() if k != "ALL")
-assert pub["ALL"] == allhits and overlap > allhits, (pub, allhits)
+if not (pub["ALL"] == allhits and overlap > allhits): raise AssertionError((pub, allhits))
 print(f"sources     : SRC sum == /profile sum == ALL == {allhits}; "
       f"pubType rows sum to {overlap}, so they overlap")
 
@@ -705,13 +706,14 @@ def core(ext_id):
 rec = core("37994696")                      # in PMC
 ppr = core("PPR1260519")                    # a preprint: pmcid is null, full text exists
 pmcid = rec["pmcid"]
-assert ppr.get("pmcid") is None and ppr["inEPMC"] == "Y", (ppr.get("pmcid"), ppr["inEPMC"])
+if not (ppr.get("pmcid") is None and ppr["inEPMC"] == "Y"):
+    raise AssertionError((ppr.get("pmcid"), ppr["inEPMC"]))
 sizes = {}
 for acc in (pmcid, ppr["id"]):
     with urllib.request.urlopen(f"{B}/{acc}/fullTextXML", timeout=90) as r:
         xml = r.read().lstrip()
-    assert xml.startswith(b"<?xml") or xml.startswith(b"<!DOCTYPE"), xml[:80]
-    assert b"<article" in xml[:400], xml[:120]
+    if not (xml.startswith(b"<?xml") or xml.startswith(b"<!DOCTYPE")): raise AssertionError(xml[:80])
+    if not (b"<article" in xml[:400]): raise AssertionError(xml[:120])
     sizes[acc] = len(xml)
 # every prefixed form is a 404 — a wrong URL shape, not a missing article
 for bad in (f"/MED/{rec['pmid']}/fullTextXML", f"/PMC/{pmcid}/fullTextXML",
@@ -720,24 +722,24 @@ for bad in (f"/MED/{rec['pmid']}/fullTextXML", f"/PMC/{pmcid}/fullTextXML",
         urllib.request.urlopen(B + bad, timeout=90)
         raise AssertionError(bad + " unexpectedly succeeded")
     except urllib.error.HTTPError as e:
-        assert e.code == 404, (bad, e.code)
+        if not (e.code == 404): raise AssertionError((bad, e.code))
 # a record genuinely not held here answers 500, not 404
 absent = core("PPR803623")
-assert absent["inEPMC"] == "N", absent["inEPMC"]
+if not (absent["inEPMC"] == "N"): raise AssertionError(absent["inEPMC"])
 try:
     urllib.request.urlopen(f"{B}/{absent['id']}/fullTextXML", timeout=90)
     raise AssertionError("PPR803623 unexpectedly returned full text")
 except urllib.error.HTTPError as e:
-    assert e.code == 500, e.code
+    if not (e.code == 500): raise AssertionError(e.code)
 print(f"full text   : {pmcid} -> {sizes[pmcid]} bytes, {ppr['id']} -> "
       f"{sizes[ppr['id']]} bytes with pmcid=None; prefixed -> 404; inEPMC=N -> 500")
 
 # 6. INVARIANT — annotations come back as a top-level list carrying resolvable URIs.
 payload = get(A + "?articleIds=MED%3A37994696&format=JSON")
-assert isinstance(payload, list) and len(payload) == 1, type(payload)
+if not (isinstance(payload, list) and len(payload) == 1): raise AssertionError(type(payload))
 anns = payload[0]["annotations"]
 uris = [t["uri"] for a in anns for t in a.get("tags", []) if t.get("uri")]
-assert anns and len(uris) == len(anns), (len(anns), len(uris))
+if not (anns and len(uris) == len(anns)): raise AssertionError((len(anns), len(uris)))
 hosts = Counter(u.split("://")[1].split("/")[0] for u in uris)
 print(f"annotations : {len(anns)} over {len(Counter(a['type'] for a in anns))} types, "
       f"every one carrying a URI across {len(hosts)} namespace(s) {sorted(hosts)}")
@@ -745,15 +747,15 @@ print(f"annotations : {len(anns)} over {len(Counter(a['type'] for a in anns))} t
 # 7. INVARIANT — the text-mining filter is HAS_TM. HAS_TMT is a misspelling, and its zero is
 #    the unknown-field trap from the top of this page rather than a fact about the index.
 has_tm = hits("HAS_TM:y")
-assert rec["hasTextMinedTerms"] == "Y"
-assert hits("EXT_ID:37994696 AND HAS_TM:y") == 1        # the real field filters
-assert has_tm > 30_000_000                              # and it is live registry-wide
-assert hits("HAS_TMT:y") == 0                           # the misspelling: unknown field
+if not (rec["hasTextMinedTerms"] == "Y"): raise AssertionError
+if not (hits("EXT_ID:37994696 AND HAS_TM:y") == 1): raise AssertionError        # the real field filters
+if not (has_tm > 30_000_000): raise AssertionError                              # and it is live registry-wide
+if not (hits("HAS_TMT:y") == 0): raise AssertionError                           # the misspelling: unknown field
 print(f"HAS_TM      : HAS_TM:y matches {has_tm}, EXT_ID+HAS_TM:y matches 1, "
       f"misspelt HAS_TMT:y matches 0")
 ```
 
-**Expect.** Every `assert` above is an invariant: a failure means this page is wrong, not that
+**Expect.** Every check above is an invariant: a failure means this page is wrong, not that
 upstream moved. The eight `print` lines carry observed values, and this is exactly what the
 block printed, run end to end in a clean directory on 2026-11-24 — about 35 requests in
 6 minutes 11 seconds, so give it time rather than assuming it has hung:

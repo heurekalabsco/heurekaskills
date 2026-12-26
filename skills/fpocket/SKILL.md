@@ -4,7 +4,7 @@ description: Find and score cavities on a protein structure with fpocket — alp
 category: models
 license: CC-BY-4.0
 author: Heureka Labs
-version: 1.0.0
+version: 1.0.1
 tags: [pocket-detection, binding-site, druggability, fpocket, mdpocket]
 datasets: [https://files.rcsb.org/download/3PTB.pdb, https://files.rcsb.org/download/1E8L.pdb]
 allowed-tools: Read, Write, Edit, Bash
@@ -386,7 +386,7 @@ def atoms(path, recs=("ATOM", "HETATM")):
                    float(l[30:38]), float(l[38:46]), float(l[46:54]))
 
 lig = [a for a in atoms("3PTB.pdb", ("HETATM",)) if a[0] == "BEN"]
-assert lig, "no BEN in 3PTB.pdb — the entry changed"
+if not (lig): raise AssertionError("no BEN in 3PTB.pdb — the entry changed")
 # Protein ATOM records only. Counting HETATM here would fold the ordered
 # waters and the Ca2+ ion into the "site" and inflate the denominator.
 site = {a[1] for a in atoms("3PTB.pdb", ("ATOM",))
@@ -400,7 +400,7 @@ for i in range(1, len(blocks), 2):
     n, body = int(blocks[i]), blocks[i + 1]
     get = lambda k: float(re.search(rf"{k} :?\s*([-\d.]+)", body).group(1))
     rows.append((n, get("Score"), get("Druggability Score")))
-assert rows and rows[0][0] == 1, "pocket 1 missing — the newline-anchored parse bug"
+if not (rows and rows[0][0] == 1): raise AssertionError("pocket 1 missing — the newline-anchored parse bug")
 
 by_score = [n for n, *_ in sorted(rows, key=lambda r: -r[1])]
 by_drug = [n for n, *_ in sorted(rows, key=lambda r: -r[2])]
@@ -416,9 +416,10 @@ print("rank by Score      :", by_score[:3])
 print("rank by Druggabil. :", by_drug[:3])
 print("S1 markers present :", sorted(lin & {"189", "195"}))
 
-assert recovered >= 8, "top-scored pocket is no longer the benzamidine site"
-assert {"189", "195"} <= lin, "Asp189/Ser195 missing from the top pocket"
-assert by_drug[0] != top, "druggability now agrees with Score — the ranking caveat is stale"
+if not (recovered >= 8): raise AssertionError("top-scored pocket is no longer the benzamidine site")
+if not ({"189", "195"} <= lin): raise AssertionError("Asp189/Ser195 missing from the top pocket")
+if not (by_drug[0] != top):
+    raise AssertionError("druggability now agrees with Score — the ranking caveat is stale")
 print("OK")
 PY
 ```

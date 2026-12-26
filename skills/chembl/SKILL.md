@@ -4,7 +4,7 @@ description: ChEMBL bioactivity data from its open REST API or bulk dump — map
 category: data
 license: CC-BY-4.0
 author: Heureka Labs
-version: 1.0.0
+version: 1.0.1
 tags: [public-data, drug-discovery, cheminformatics, binding-affinity]
 covers: [chembl, bioactivity, structure-activity relationship, sar, medicinal chemistry, ic50, ki, kd, ec50, pchembl, potency, kinase, small molecule, compound, ligand, target, uniprot, assay, binding assay, selectivity, lead optimization, qsar, training data, salt form, parent compound, sqlite, postgresql, embl-ebi, egfr, abl1]
 papers: [PMID:37933841, PMID:25883136, PMID:40065463, PMID:40971497, doi:10.6019/CHEMBL.database.37]
@@ -885,41 +885,41 @@ def every(resource, **params):
 
 # 1. Release, and two API behaviours that bite: the page cap and silently ignored filters.
 status = get("status.json")
-assert re.fullmatch(r"ChEMBL_\d+", status["chembl_db_version"]), status
+if not (re.fullmatch(r"ChEMBL_\d+", status["chembl_db_version"])): raise AssertionError(status)
 capped = get("activity.json", target_chembl_id=TARGET, limit=5000, only="activity_id")
-assert capped["page_meta"]["limit"] == 1000 and len(capped["activities"]) == 1000
+if not (capped["page_meta"]["limit"] == 1000 and len(capped["activities"]) == 1000): raise AssertionError
 typo = get("activity.json", target_chembl=TARGET, limit=1, only="activity_id")  # misspelled key
-assert typo["page_meta"]["total_count"] == status["activities"]                # = whole table
+if not (typo["page_meta"]["total_count"] == status["activities"]): raise AssertionError                # = whole table
 
 # 2. Target and UniProt: the accession maps back to this target, among others.
 target = get(f"target/{TARGET}.json")
 by_acc, _ = every("target", target_components__accession=ACCESSION,
                   only="target_chembl_id,target_type")
-assert ACCESSION in [c["accession"] for c in target["target_components"]]
-assert TARGET in {t["target_chembl_id"] for t in by_acc}
+if not (ACCESSION in [c["accession"] for c in target["target_components"]]): raise AssertionError
+if not (TARGET in {t["target_chembl_id"] for t in by_acc}): raise AssertionError
 
 # 3. Activities: paging is complete, and pChEMBL means exactly what the skill says.
 acts, total = every("activity", target_chembl_id=TARGET, standard_type__in="IC50,Ki,Kd")
-assert len({a["activity_id"] for a in acts}) == len(acts) == total
+if not (len({a["activity_id"] for a in acts}) == len(acts) == total): raise AssertionError
 for a in acts:
     eligible = (a["standard_type"] in PCHEMBL_TYPES and a["standard_relation"] == "="
                 and a["standard_units"] == "nM" and a["standard_value"] is not None
                 and float(a["standard_value"]) > 0 and a["data_validity_comment"] in OK_VALIDITY)
     if a["pchembl_value"] is not None:
-        assert eligible, a
+        if not (eligible): raise AssertionError(a)
         nm = float(a["standard_value"])                       # strings in JSON, not numbers
-        assert abs(float(a["pchembl_value"]) - (9 - math.log10(nm))) <= 0.01, a
+        if not (abs(float(a["pchembl_value"]) - (9 - math.log10(nm))) <= 0.01): raise AssertionError(a)
     else:
-        assert not eligible, a
+        if not (not eligible): raise AssertionError(a)
     if a["standard_relation"] in {"<", ">", "<=", ">=", "<<", ">>", "~"}:
-        assert a["pchembl_value"] is None, a                   # censored: never a pChEMBL
+        if not (a["pchembl_value"] is None): raise AssertionError(a)                   # censored: never a pChEMBL
 
 # 4. Assays: the type vocabulary, and the confidence score lives on the assay.
 assays, _ = every("assay", target_chembl_id=TARGET,
                   only="assay_chembl_id,assay_type,confidence_score")
 conf = {x["assay_chembl_id"]: x for x in assays}
-assert {x["assay_type"] for x in assays} <= set("BFATPU")
-assert {a["assay_chembl_id"] for a in acts} <= conf.keys()
+if not ({x["assay_type"] for x in assays} <= set("BFATPU")): raise AssertionError
+if not ({a["assay_chembl_id"] for a in acts} <= conf.keys()): raise AssertionError
 
 # 5. Molecule hierarchy: a salt form points at its parent, and a parent is its own parent.
 pairs = {(a["molecule_chembl_id"], a["parent_molecule_chembl_id"]) for a in acts}
@@ -930,8 +930,8 @@ for i in range(0, len(ids), 100):
                     only="molecule_chembl_id,molecule_hierarchy")
     mols.update({m["molecule_chembl_id"]: m["molecule_hierarchy"] for m in rows})
 for mol, parent in pairs:
-    assert mols[mol] is None or mols[mol]["parent_chembl_id"] == parent, (mol, parent)
-    assert mols[parent] is None or mols[parent]["parent_chembl_id"] == parent, parent
+    if not (mols[mol] is None or mols[mol]["parent_chembl_id"] == parent): raise AssertionError((mol, parent))
+    if not (mols[parent] is None or mols[parent]["parent_chembl_id"] == parent): raise AssertionError(parent)
 
 # A small clean SAR table: binding, confidence 9, wild type, not a duplicate, measured values
 # only. Requiring a pChEMBL already excludes every validity flag except Manually validated.

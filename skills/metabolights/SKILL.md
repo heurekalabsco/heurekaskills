@@ -4,7 +4,7 @@ description: Find and retrieve public metabolomics studies from EMBL-EBI MetaboL
 category: data
 license: CC-BY-4.0
 author: Heureka Labs
-version: 1.0.0
+version: 1.0.1
 tags: [metabolomics, mass-spectrometry, nmr, metabolites, public-data]
 covers: [metabolomics, lipidomics, mass spectrometry, LC-MS, GC-MS, NMR, metabolites, metabolite profiling, untargeted, targeted, serum, plasma, urine, skeletal muscle, liver, sarcopenia, aging, diabetes, cancer, human, mouse, rat, ISA-Tab, MAF, isotopologue]
 papers: [PMID:31691833, PMID:24214965]
@@ -329,13 +329,15 @@ for m in inv3["metadata_maf"]:
     cs = {c.strip() for c in (rows[0] if rows else {}) if c.strip() in smp3}
     per_maf.append(len(cs)); union3 |= cs
 
-assert searched == "400", "the MetaboLights API gained a search endpoint"
-assert per_maf[0] < len(union3), "reading one MAF should undercount a multi-MAF study"
-assert set(d) == {"mtblsStudy", "isaInvestigation", "validation"}, sorted(d)
-assert {"metadata_maf", "metadata_sample", "metadata_assay", "metadata_investigation"} <= set(inv)
-assert len(inv["metadata_maf"]) == 2, "MTBLS3341 has positive and negative ionisation modes"
-assert cols, "MTBLS3341's MAF should carry per-sample columns"
-assert not cols2, "MTBLS2679's MAF is expected to carry none"
+if not (searched == "400"): raise AssertionError("the MetaboLights API gained a search endpoint")
+if not (per_maf[0] < len(union3)): raise AssertionError("reading one MAF should undercount a multi-MAF study")
+if not (set(d) == {"mtblsStudy", "isaInvestigation", "validation"}): raise AssertionError(sorted(d))
+if not ({"metadata_maf", "metadata_sample", "metadata_assay", "metadata_investigation"} <= set(inv)):
+    raise AssertionError
+if not (len(inv["metadata_maf"]) == 2):
+    raise AssertionError("MTBLS3341 has positive and negative ionisation modes")
+if not (cols): raise AssertionError("MTBLS3341's MAF should carry per-sample columns")
+if not (not cols2): raise AssertionError("MTBLS2679's MAF is expected to carry none")
 
 print(f"search endpoint on the WS API      : HTTP {searched}")
 print(f"EBI Search, 'sarcopenia'           : {ebi['hitCount']} studies")

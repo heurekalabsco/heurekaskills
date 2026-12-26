@@ -4,7 +4,7 @@ description: Get Gene Ontology terms, the is_a/part_of/regulates graph and GO an
 category: data
 license: CC-BY-4.0
 author: Heureka Labs
-version: 1.0.0
+version: 1.0.1
 tags: [public-data, gene-ontology, uniprot]
 covers: [gene ontology, go, go term, go annotation, go-basic, gaf, gpad, quickgo, goa, uniprot, molecular function, biological process, cellular component, evidence code, iea, electronic annotation, not qualifier, contributes_to, colocalizes_with, is_a, part_of, regulates, true path rule, annotation propagation, obsolete term, alt_id, zenodo, human, mouse, yeast]
 papers: [doi:10.1038/75556, doi:10.1093/nar/gkaf1292, PMID:19744993]
@@ -814,7 +814,7 @@ def get(url, accept="*/*"):
 def fetch(name, url):
     if not os.path.exists(name):
         code, body = get(url)
-        assert code == 200, (url, code)
+        if not (code == 200): raise AssertionError((url, code))
         open(name, "wb").write(body)
     return name
 
@@ -823,7 +823,7 @@ def qg(path, **p):
     return code, json.loads(body)
 
 # 1. the pin: directory date, DOI, and the ontology's own (different) data-version
-assert get(f"{BASE}/metadata/date.txt")[1].decode().strip() == REL
+if not (get(f"{BASE}/metadata/date.txt")[1].decode().strip() == REL): raise AssertionError
 doi = json.loads(get(f"{BASE}/metadata/release-archive-doi.json")[1])["doi"]
 print("release", REL, "doi", doi)
 
@@ -850,10 +850,11 @@ rels = Counter(r for d in terms.values() for r, _ in d["edges"])
 cross = sum(1 for d in terms.values() for r, p in d["edges"] if terms[p]["ns"] != d["ns"])
 print("data-version", version, "| terms", len(terms), "| obsolete", sum(d["obs"] for d in terms.values()),
       "| alt_ids", len(alt), "| edges", dict(rels), "| cross-aspect", cross)
-assert set(rels) == {"is_a", "part_of", "regulates", "positively_regulates", "negatively_regulates"}
-assert cross == 0
-assert terms["GO:0000003"]["obs"] and terms["GO:0000003"]["rb"] == ["GO:0022414"]
-assert alt["GO:0072422"] == "GO:0000077" and "GO:0072422" not in terms
+if not (set(rels) == {"is_a", "part_of", "regulates", "positively_regulates", "negatively_regulates"}):
+    raise AssertionError
+if not (cross == 0): raise AssertionError
+if not (terms["GO:0000003"]["obs"] and terms["GO:0000003"]["rb"] == ["GO:0022414"]): raise AssertionError
+if not (alt["GO:0072422"] == "GO:0000077" and "GO:0072422" not in terms): raise AssertionError
 
 def up(t, use=("is_a", "part_of")):
     seen, stack = {t}, [t]
@@ -865,7 +866,7 @@ def up(t, use=("is_a", "part_of")):
 
 # 3. the local closure equals QuickGO's
 code, d = qg("ontology/go/terms/GO:0043065/ancestors", relations="is_a,part_of")
-assert code == 200 and set(d["results"][0]["ancestors"]) == up("GO:0043065")
+if not (code == 200 and set(d["results"][0]["ancestors"]) == up("GO:0043065")): raise AssertionError
 print("GO:0043065 ancestors over is_a+part_of:", len(up("GO:0043065")), "== QuickGO")
 
 # 4. annotations: every GO id in the release GAF is current in the release ontology; NOT is a qualifier
@@ -876,7 +877,7 @@ with gzip.open(gaf, "rt", encoding="utf-8") as fh:
         if line[0] == "!":
             continue
         c = line.rstrip("\n").split("\t")
-        assert len(c) == 17
+        if not (len(c) == 17): raise AssertionError
         state["alt_id" if c[4] in alt else "absent" if c[4] not in terms
               else "obsolete" if terms[c[4]]["obs"] else "current"] += 1
         qual["NOT" if c[3].startswith("NOT|") else "positive"] += 1
@@ -885,9 +886,9 @@ with gzip.open(gaf, "rt", encoding="utf-8") as fh:
         if c[1] == "A0A087X1C5" and c[4] == "GO:0070330": cyp.append((c[3], c[6], c[5]))
 rows = sum(state.values())
 print("GAF rows", rows, dict(state), dict(qual), f"| IEA {ev['IEA'] / rows:.1%}")
-assert set(state) == {"current"}
+if not (set(state) == {"current"}): raise AssertionError
 print("CYP2D7 aromatase activity:", sorted(cyp))
-assert {q for q, _, _ in cyp} == {"enables", "NOT|enables"}
+if not ({q for q, _, _ in cyp} == {"enables", "NOT|enables"}): raise AssertionError
 
 # 5. propagation: positive rows up over is_a+part_of; regulates is an opt-in
 pos = [c for c in tp53 if not c[3].startswith("NOT|")]
@@ -896,25 +897,25 @@ closure_reg = set().union(*(up(c[4], ("is_a", "part_of", "regulates", "positivel
                                        "negatively_regulates")) for c in pos))
 print("TP53 rows", len(tp53), "| direct terms", len({c[4] for c in pos}),
       "| closure", len(closure), "| with regulates", len(closure_reg))
-assert {c[4] for c in pos} <= closure < closure_reg
+if not ({c[4] for c in pos} <= closure < closure_reg): raise AssertionError
 
 # 6. QuickGO limits and defaults
 n = lambda **p: qg("annotation/search", limit=1, **p)[1]["numberOfHits"]
 default = n(taxonId=9606, goId="GO:0006915")
 truepath = n(taxonId=9606, goId="GO:0006915", goUsage="descendants", goUsageRelationships="is_a,part_of")
 print("human 'apoptotic process': default", default, "| is_a+part_of", truepath)
-assert default > truepath
-assert qg("annotation/search", geneProductId="P04637", limit=201)[0] == 400
-assert n(goId="GO:0072422", goUsage="exact", taxonId=9606) == 0          # alt_id: silently nothing
-assert n(geneProductId="P04637-2") == 0                                    # isoforms live in GAF col 17
+if not (default > truepath): raise AssertionError
+if not (qg("annotation/search", geneProductId="P04637", limit=201)[0] == 400): raise AssertionError
+if not (n(goId="GO:0072422", goUsage="exact", taxonId=9606) == 0): raise AssertionError          # alt_id: silently nothing
+if not (n(geneProductId="P04637-2") == 0): raise AssertionError                                    # isoforms live in GAF col 17
 hits = n(taxonId=9606, goId="GO:0005739", goUsage="exact")
 code, tsv = get(f"{QG}/annotation/downloadSearch?taxonId=9606&goId=GO:0005739&goUsage=exact", "text/tsv")
 got = len(tsv.decode().splitlines()) - 1
 print("mitochondrion: hits", hits, "| downloadSearch without downloadLimit returned", got)
-assert got == min(hits, 10000)
+if not (got == min(hits, 10000)): raise AssertionError
 
 # 7. the pre-June file name is gone from the release
-assert get(f"{BASE}/annotations/goa_human.gaf.gz")[0] == 404
+if not (get(f"{BASE}/annotations/goa_human.gaf.gz")[0] == 404): raise AssertionError
 print("ok")
 ```
 

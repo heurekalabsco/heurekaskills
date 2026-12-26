@@ -4,7 +4,7 @@ description: Predict ddG of folding for point mutants with ThermoMPNN — site-s
 category: models
 license: CC-BY-4.0
 author: Heureka Labs
-version: 1.0.0
+version: 1.0.1
 tags: [protein-stability, ddg, protein-design, thermompnn]
 covers: [protein stability, thermostability, ddG, folding free energy, point mutant, missense, site-saturation mutagenesis, stabilizing mutation, destabilizing mutation, protein engineering, mutation effect prediction, megascale, barnase, inverse folding features]
 datasets: [https://files.rcsb.org/download/1BNI.pdb, https://files.rcsb.org/download/2CI2.pdb]
@@ -456,18 +456,21 @@ real = {k: v for k, v in ddg.items() if k[1] != k[2]}
 mean_to = lambda m: sum(v for k, v in real.items() if k[2] == m) / sum(1 for k in real if k[2] == m)
 
 # invariants — properties of the method and the file; a failure here is a real problem
-assert len(ddg) == 20 * len(wt), "20 scores per position, wild type included"
-assert all(ddg[(rn, w, w)] == 0.0 for rn, w in wt.items()), "wild-type-to-wild-type must be exactly zero"
-assert all(three_to_one.get(r.get_resname(), "X") == wt[r.id[1]] for r in residues), "wild-type letters must match the structure"
-assert lowest == 3 and len(wt) == 108, "1BNI chain A is 108 residues numbered from 3"
-assert mean_to("P") > mean_to("L"), "positive ddG must mean destabilising"
-assert mean_to("P") == max(mean_to(m) for m in ALPHABET), "proline most destabilising on average"
+if not (len(ddg) == 20 * len(wt)): raise AssertionError("20 scores per position, wild type included")
+if not (all(ddg[(rn, w, w)] == 0.0 for rn, w in wt.items())):
+    raise AssertionError("wild-type-to-wild-type must be exactly zero")
+if not (all(three_to_one.get(r.get_resname(), "X") == wt[r.id[1]] for r in residues)):
+    raise AssertionError("wild-type letters must match the structure")
+if not (lowest == 3 and len(wt) == 108): raise AssertionError("1BNI chain A is 108 residues numbered from 3")
+if not (mean_to("P") > mean_to("L")): raise AssertionError("positive ddG must mean destabilising")
+if not (mean_to("P") == max(mean_to(m) for m in ALPHABET)):
+    raise AssertionError("proline most destabilising on average")
 
 # observed values — ThermoMPNN 370f76e, recorded 2026-10-11; drift, not failure, if these move
 worst, best = max(real, key=real.get), min(real, key=real.get)
-assert worst == (88, "I", "Q") and abs(real[worst] - 4.0758) < 2e-3
-assert best == (69, "R", "I") and abs(real[best] + 1.2979) < 2e-3
-assert sum(1 for v in real.values() if v < 0) == 157
+if not (worst == (88, "I", "Q") and abs(real[worst] - 4.0758) < 2e-3): raise AssertionError
+if not (best == (69, "R", "I") and abs(real[best] + 1.2979) < 2e-3): raise AssertionError
+if not (sum(1 for v in real.values() if v < 0) == 157): raise AssertionError
 
 print("scores", len(ddg), "| positions", len(wt), "| per position", len(ddg) // len(wt))
 print("mean ddG to P %.4f  to L %.4f" % (mean_to("P"), mean_to("L")))

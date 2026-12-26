@@ -4,7 +4,7 @@ description: A labelled benchmark of 211 de novo designs against five scorpion n
 category: data
 license: CC-BY-4.0
 author: Heureka Labs
-version: 1.0.0
+version: 1.0.1
 tags: [protein-design, binder-design, benchmark, public-data, spr]
 covers: [scorpion toxin, neurotoxin, Cn2, Ts1, AaH II, AaH I, LqhIII, Centruroides, Tityus, Androctonus, Leiurus, antivenom, antitoxin, de novo binder, minibinder, protein design, binding affinity, KD, surface plasmon resonance, SPR, biolayer interferometry, BLI, sensorgram, polyreactivity, off-target, CLEC12A, ipSAE, DockQ, benchmark, labelled dataset]
 papers: [PMID:36812764, PMID:27560519, PMID:36927031]
@@ -343,23 +343,24 @@ TOX = {"Cn2": "Cn2", "Ts1": "Ts1", "AaHII": "AaH II",
 
 # --- invariants: the shape of the release -----------------------------------
 uuids = [r["uuid"] for r in designs]
-assert len(designs) == len(scores) == 211
-assert len(set(uuids)) == 211
-assert sum(u.startswith("0") for u in uuids) == 12      # text, not integers
-assert float("946282e8") == 94628200000000.0            # why dtype=str matters
-assert "946282e8" in uuids
+if not (len(designs) == len(scores) == 211): raise AssertionError
+if not (len(set(uuids)) == 211): raise AssertionError
+if not (sum(u.startswith("0") for u in uuids) == 12): raise AssertionError      # text, not integers
+if not (float("946282e8") == 94628200000000.0): raise AssertionError            # why dtype=str matters
+if not ("946282e8" in uuids): raise AssertionError
 
 # LqhIII was measured at one lab only — never compose column names blindly
 cols = designs[0].keys()
-assert "LqhIII_Adaptyv_result" in cols
-assert not any(c.startswith("LqhIII_Twist") for c in cols)
+if not ("LqhIII_Adaptyv_result" in cols): raise AssertionError
+if not (not any(c.startswith("LqhIII_Twist") for c in cols)): raise AssertionError
 
 # every binder is clean against the unrelated human protein, in both runs
 binders = [r for r in designs if r["binder_against"]]
-assert all(r["CLEC12A_Twist_result_run_1"] == "no hit"
-           and r["CLEC12A_Twist_result_run_2"] == "no hit" for r in binders)
-assert all(r["name"] for r in binders)                  # binders are the named ones
-assert all(not r["name"] for r in designs if not r["binder_against"])
+if not (all(r["CLEC12A_Twist_result_run_1"] == "no hit"
+           and r["CLEC12A_Twist_result_run_2"] == "no hit" for r in binders)):
+    raise AssertionError
+if not (all(r["name"] for r in binders)): raise AssertionError                  # binders are the named ones
+if not (all(not r["name"] for r in designs if not r["binder_against"])): raise AssertionError
 
 # --- observed values: recount rather than trust ------------------------------
 per_toxin, hit_cells, hit_pairs, empty = {}, 0, set(), {}
@@ -384,11 +385,11 @@ print("binders               :", len(binders), per_toxin)
 print("Twist vocabulary      :", sorted(v for v in vocab if v))
 print("empty Adaptyv cells   :", empty)
 
-assert len(binders) == 17
-assert per_toxin == {"Cn2": 7, "AaH II": 4, "AaH I": 4, "LqhIII": 2}
-assert "Ts1" not in per_toxin                            # nothing worked against Ts1
-assert (hit_cells, len(hit_pairs)) == (99, 64)
-assert len(vocab - {""}) == 4
+if not (len(binders) == 17): raise AssertionError
+if not (per_toxin == {"Cn2": 7, "AaH II": 4, "AaH I": 4, "LqhIII": 2}): raise AssertionError
+if not ("Ts1" not in per_toxin): raise AssertionError                            # nothing worked against Ts1
+if not ((hit_cells, len(hit_pairs)) == (99, 64)): raise AssertionError
+if not (len(vocab - {""}) == 4): raise AssertionError
 
 # --- observed: the AaH I case, and what separates the four -------------------
 both = [r for r in designs if r["AaHI_Adaptyv_result"] == "hit"
@@ -404,9 +405,9 @@ print("tightest AaH I fit    :", tightest["uuid"],
       tightest["AaHI_Adaptyv_KD_nM"], "nM -> binder:",
       bool(tightest["binder_against"]))
 
-assert (len(both), len(dirty)) == (16, 12)
-assert sum(r["binder_against"] == "AaH I" for r in both) == 4
-assert tightest["uuid"] == "0af4b327" and not tightest["binder_against"]
+if not ((len(both), len(dirty)) == (16, 12)): raise AssertionError
+if not (sum(r["binder_against"] == "AaH I" for r in both) == 4): raise AssertionError
+if not (tightest["uuid"] == "0af4b327" and not tightest["binder_against"]): raise AssertionError
 
 # --- observed: predicted score as a filter, over intended pairs only ---------
 by_uuid = {r["uuid"]: r for r in scores}
@@ -429,10 +430,12 @@ for cut in (0.0, 0.5, 0.7, 0.8, 0.9):
           f"precision {sum(kept) / len(kept) * 100:4.1f}%")
 
 top_score, top_is_binder = max(pairs)
-assert len(pairs) == 665 and sum(b for _, b in pairs) == 17
-assert [len([b for s, b in pairs if s >= c]) for c in (0.5, 0.7, 0.8, 0.9)] == [517, 236, 119, 53]
-assert [sum(b for s, b in pairs if s >= c) for c in (0.5, 0.7, 0.8, 0.9)] == [17, 14, 13, 10]
-assert round(top_score, 4) == 0.9492 and not top_is_binder   # best score, not a binder
+if not (len(pairs) == 665 and sum(b for _, b in pairs) == 17): raise AssertionError
+if not ([len([b for s, b in pairs if s >= c]) for c in (0.5, 0.7, 0.8, 0.9)] == [517, 236, 119, 53]):
+    raise AssertionError
+if not ([sum(b for s, b in pairs if s >= c) for c in (0.5, 0.7, 0.8, 0.9)] == [17, 14, 13, 10]):
+    raise AssertionError
+if not (round(top_score, 4) == 0.9492 and not top_is_binder): raise AssertionError   # best score, not a binder
 
 # The pooled table above is a composition effect. Rank-compare only within the choice a
 # reader faces -- one design set, one toxin -- and the ordering nearly vanishes.
@@ -448,8 +451,8 @@ within = [(a, len([1 for s, b in g if b]), len([1 for s, b in g if not b]))
 w_num = sum(a * p * n for a, p, n in within)
 w_den = sum(p * n for _, p, n in within)
 pooled = auroc(pairs)
-assert pooled > 0.8, pooled                      # looks discriminative pooled
-assert w_num / w_den < 0.65, w_num / w_den       # and barely orders within a stratum
+if not (pooled > 0.8): raise AssertionError(pooled)                      # looks discriminative pooled
+if not (w_num / w_den < 0.65): raise AssertionError(w_num / w_den)       # and barely orders within a stratum
 print()
 print("best final_score      : %.4f, a binder: %s" % (top_score, top_is_binder))
 print("AUROC pooled          : %.3f" % pooled)

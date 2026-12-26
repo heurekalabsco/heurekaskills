@@ -4,7 +4,7 @@ description: Search and retrieve studies from EBI BioStudies, the archive holdin
 category: data
 license: CC-BY-4.0
 author: Heureka Labs
-version: 1.3.0
+version: 1.3.1
 tags: [arrayexpress, rna-seq, transcriptomics, public-data, microarray]
 covers: [arrayexpress, biostudies, E-MTAB, E-GEOD, E-MEXP, S-BIAD, S-BSST, EMPIAR, rna-seq, scRNA-seq, single cell, microarray, functional genomics, transcriptomics, gene expression, differential expression, MAGE-TAB, SDRF, h5ad, ENA, fastq, EMBL-EBI, bioimages, cryo-EM, heart, lymphatic endothelial cells, human, mouse, cardiac inflammation, EFO]
 papers: [PMID:33211879, PMID:42167442, PMID:29069414, PMID:26700850, PMID:30357387, PMID:25361974, PMID:12519949, PMID:17087822]
@@ -447,7 +447,7 @@ print("collections NEST — a scope returns its sub-collections too")
 
 def exact(query, scope):
     d = search(query, scope=scope, page_size=1)
-    assert d["isTotalHitsExact"], query
+    if not (d["isTotalHitsExact"]): raise AssertionError(query)
     return d["totalHits"]
 
 
@@ -1024,7 +1024,7 @@ def harvest(ACC, OUT=None):
     # Accounting, not success — every declared file ended up fetched, skipped or
     # failed. It passes with an empty manifest when every file failed, which is
     # exactly why `sizes_ok` above is computed separately.
-    assert len(manifest) + len(skipped) + len(failed) == info["files"]
+    if not (len(manifest) + len(skipped) + len(failed) == info["files"]): raise AssertionError
     return meta, manifest
 
 
@@ -1071,7 +1071,7 @@ S-BIAD1500: 0 of 1 declared, 0 B, sizes match = n/a, nothing downloaded, skipped
 harvest downloads nothing — and the summary says so, which it did not before: `all()` over
 an empty manifest is `True`, so a report built on it announced "sizes match = True" for a
 study it had failed to fetch entirely. A boolean has no way to say "nothing was checked",
-so `harvest` returns `None` for that case and the caller prints it. The `assert` below the
+so `harvest` returns `None` for that case and the caller prints it. The check below the
 manifest is accounting, not success: it confirms every declared file ended up fetched,
 skipped or failed, and it passes perfectly well when all of them failed.
 
@@ -1435,43 +1435,43 @@ study = j(f"{API}/studies/{ACC}")
 root = study["section"]
 
 # 1. Envelope. Metadata is NOT flat -- there is a `section`, and no `title` key.
-assert set(study) == {"accno", "attributes", "section", "type"}, sorted(study)
-assert study["accno"] == ACC
-assert "title" not in study and "organism" not in study
+if not (set(study) == {"accno", "attributes", "section", "type"}): raise AssertionError(sorted(study))
+if not (study["accno"] == ACC): raise AssertionError
+if not ("title" not in study and "organism" not in study): raise AssertionError
 
 # 2. The collection is a top-level attribute, not a field and not in the section.
-assert attrs(study)["AttachTo"] == ["ArrayExpress"]
+if not (attrs(study)["AttachTo"] == ["ArrayExpress"]): raise AssertionError
 
 # 3. The container trap: subsections/files/links elements are objects OR lists.
-assert any(isinstance(x, list) for x in root["subsections"]), "nesting changed"
-assert all(isinstance(x, list) for x in root["links"])
+if not (any(isinstance(x, list) for x in root["subsections"])): raise AssertionError("nesting changed")
+if not (all(isinstance(x, list) for x in root["links"])): raise AssertionError
 
 tree = list(walk(root))
-assert tree[0][0] == ("Study",)
+if not (tree[0][0] == ("Study",)): raise AssertionError
 prot = [s for p, s in walk(root) if s["type"] == "Protocols"]
 chars = [s for p, s in walk(root) if s["type"] == "Source Characteristics"]
-assert prot and chars, "expected Protocols and Source Characteristics sections"
+if not (prot and chars): raise AssertionError("expected Protocols and Source Characteristics sections")
 
 # 4. Organism is on a nested section, not the envelope.
-assert attrs(chars[0])["Organism"] == attrs(root)["Organism"]
+if not (attrs(chars[0])["Organism"] == attrs(root)["Organism"]): raise AssertionError
 
 # 5. The file list agrees with the info endpoint, and honours pagination.
 info = j(f"{API}/studies/{ACC}/info")
 fl = j(f"{API}/studies/{ACC}/files?limit=1000")
-assert fl["pagination"]["total"] == info["files"] == len(fl["items"])
-assert {i["path"] for i in fl["items"]} >= {f"{ACC}.idf.txt", f"{ACC}.sdrf.txt"}
+if not (fl["pagination"]["total"] == info["files"] == len(fl["items"])): raise AssertionError
+if not ({i["path"] for i in fl["items"]} >= {f"{ACC}.idf.txt", f"{ACC}.sdrf.txt"}): raise AssertionError
 
 # --- counter-examples: every one of these broke a technique that worked on ACC ---
 
 # 6. Title is on the ENVELOPE for a bare S-BSST deposit and in the SECTION for a
 #    BioModels one. Reading only `section.attributes` writes a null title.
 bsst = j(f"{API}/studies/S-BSST1")
-assert attrs(bsst).get("Title"), "S-BSST1 carries Title at top level"
-assert "Title" not in attrs(bsst["section"]), "S-BSST1 has no section Title"
+if not (attrs(bsst).get("Title")): raise AssertionError("S-BSST1 carries Title at top level")
+if not ("Title" not in attrs(bsst["section"])): raise AssertionError("S-BSST1 has no section Title")
 model = j(f"{API}/studies/MODEL6614879888")
-assert "Title" not in attrs(model) and attrs(model["section"])["Title"]
+if not ("Title" not in attrs(model) and attrs(model["section"])["Title"]): raise AssertionError
 # ReleaseDate is not guaranteed at all.
-assert "ReleaseDate" not in attrs(j(f"{API}/studies/S-SCDT-EMBOJ-2018-99599"))
+if not ("ReleaseDate" not in attrs(j(f"{API}/studies/S-SCDT-EMBOJ-2018-99599"))): raise AssertionError
 
 # 7. /info and /files answer 200 for an accession that does not exist. Only
 #    /studies 404s, so a typo reads as a released study holding no data.
@@ -1480,30 +1480,31 @@ for dead in ("E-MTAB-99999999", "e-mtab-17485"):
         j(f"{API}/studies/{dead}")
         raise AssertionError(f"{dead} should 404")
     except urllib.error.HTTPError as e:
-        assert e.code == 404
-    assert j(f"{API}/studies/{dead}/info") == {}, "/info no longer returns {}"
-    assert j(f"{API}/studies/{dead}/files")["pagination"]["total"] == 0
+        if not (e.code == 404): raise AssertionError
+    if not (j(f"{API}/studies/{dead}/info") == {}): raise AssertionError("/info no longer returns {}")
+    if not (j(f"{API}/studies/{dead}/files")["pagination"]["total"] == 0): raise AssertionError
 
 # 8. isDirectory "true" is a ZIPPED FOLDER holding the deposit's data, not a
 #    listing artefact. S-BIAD1500 declares one file and it is exactly that, so
 #    `if isDirectory == "true": continue` harvests the study down to nothing.
 one = j(f"{API}/studies/S-BIAD1500/files?limit=1000")
-assert one["pagination"]["total"] == 1
-assert one["items"][0]["isDirectory"] == "true" and one["items"][0]["Size"] > 0
-assert [i for i in one["items"] if i["isDirectory"] == "false"] == []
+if not (one["pagination"]["total"] == 1): raise AssertionError
+if not (one["items"][0]["isDirectory"] == "true" and one["items"][0]["Size"] > 0): raise AssertionError
+if not ([i for i in one["items"] if i["isDirectory"] == "false"] == []): raise AssertionError
 
 # 9. `offset` is floored to a multiple of `limit`. So offset == total is NOT past
 #    the end — flooring moves it back into the final partial page — while an offset
 #    a full page beyond really is, and answers empty. An empty page is a sound
 #    terminator; an unaligned offset is the thing that silently re-serves a page.
 big = j(f"{API}/studies/S-BIAD1069/info")["files"]
-assert big > 1_000_000
+if not (big > 1_000_000): raise AssertionError
 tail = j(f"{API}/studies/S-BIAD1069/files?limit=1000&offset={big}")["items"]
-assert len(tail) == big % 1000, "offset==total should floor into the final page"
-assert j(f"{API}/studies/S-BIAD1069/files?limit=1000&offset={big + 1000}")["items"] == []
+if not (len(tail) == big % 1000): raise AssertionError("offset==total should floor into the final page")
+if not (j(f"{API}/studies/S-BIAD1069/files?limit=1000&offset={big + 1000}")["items"] == []):
+    raise AssertionError
 # unaligned offsets re-serve the page they fall inside, with HTTP 200
 first = j(f"{API}/studies/S-BIAD1069/files?limit=1000&offset=0")["items"]
-assert j(f"{API}/studies/S-BIAD1069/files?limit=1000&offset=999")["items"] == first
+if not (j(f"{API}/studies/S-BIAD1069/files?limit=1000&offset=999")["items"] == first): raise AssertionError
 
 # 10. MAGE-TAB column names are not stable, and most of ArrayExpress has no runs.
 #     An HTML page served with 200 must not read as a table with no run column, so
@@ -1514,8 +1515,8 @@ def tsv(url, must_start, timeout=120):
             ctype = r.headers.get("Content-Type", "")
             body = r.read().decode("utf-8", "replace")
         first = body.split("\n", 1)[0]
-        assert "html" not in ctype.lower() and first.startswith(must_start), \
-            f"{url}: not the expected TSV ({ctype!r}, {first[:40]!r})"
+        if not ("html" not in ctype.lower() and first.startswith(must_start)):
+            raise AssertionError(f"{url}: not the expected TSV ({ctype!r}, {first[:40]!r})")
         return list(csv.DictReader(body.splitlines(), delimiter="\t"))
     return retry(once)
 
@@ -1525,10 +1526,10 @@ def sdrf(acc):
                "Source Name")
 
 erad, geod = sdrf("E-ERAD-0")[0], sdrf("E-GEOD-129166")[0]
-assert "Comment[ENA_RUN]" not in erad and "Comment [ENA_RUN]" in erad
-assert "FactorValue [phenotype]" in erad and "Characteristics[Organism]" in erad
-assert not [c for c in geod if key(c) == key("Comment[ENA_RUN]")], "array study"
-assert any(key(c) == key("Comment[ENA_RUN]") for c in sdrf(ACC)[0])
+if not ("Comment[ENA_RUN]" not in erad and "Comment [ENA_RUN]" in erad): raise AssertionError
+if not ("FactorValue [phenotype]" in erad and "Characteristics[Organism]" in erad): raise AssertionError
+if not (not [c for c in geod if key(c) == key("Comment[ENA_RUN]")]): raise AssertionError("array study")
+if not (any(key(c) == key("Comment[ENA_RUN]") for c in sdrf(ACC)[0])): raise AssertionError
 
 # 11. ENA's fastq_* columns are empty when the submission was never normalised;
 #     the bytes are only under submitted_*. int("") kills a byte budget.
@@ -1540,16 +1541,17 @@ def runs(study_acc):
 ena_ids = [l["url"] for l in flatten(root["links"])
            if any(a["name"] == "Type" and a["value"] == "ENA"
                   for a in l.get("attributes") or [])]
-assert ena_ids == ["ERP203237"], f"{ACC} links to ENA {ena_ids}, not ERP203237"
+if not (ena_ids == ["ERP203237"]): raise AssertionError(f"{ACC} links to ENA {ena_ids}, not ERP203237")
 human = runs(ena_ids[0])                   # E-MTAB-17485's own ENA study, from its link
-assert human and all(r["fastq_bytes"] for r in human), "ERP203237 lost its fastq_*"
-assert {r["run_accession"] for r in human} == {
-    r[c] for r in sdrf(ACC) for c in r if key(c) == key("Comment[ENA_RUN]")}, \
-    "SDRF runs and ENA runs disagree for E-MTAB-17485"
+if not (human and all(r["fastq_bytes"] for r in human)): raise AssertionError("ERP203237 lost its fastq_*")
+if not ({r["run_accession"] for r in human} == {
+    r[c] for r in sdrf(ACC) for c in r if key(c) == key("Comment[ENA_RUN]")}):
+    raise AssertionError("SDRF runs and ENA runs disagree for E-MTAB-17485")
 mouse = runs("ERP203682")
-assert mouse and all(not r["fastq_bytes"] for r in mouse), "fastq_* filled in upstream"
-assert all(r["submitted_bytes"] for r in mouse)
-assert runs("ERP000486") == [], "ENA: 200 and a header row is an empty result"
+if not (mouse and all(not r["fastq_bytes"] for r in mouse)):
+    raise AssertionError("fastq_* filled in upstream")
+if not (all(r["submitted_bytes"] for r in mouse)): raise AssertionError
+if not (runs("ERP000486") == []): raise AssertionError("ENA: 200 and a header row is an empty result")
 
 # 12. Collections nest. /bioimages is a strict superset of the S-BIAD deposits.
 def collect(q, prefix="", **extra):
@@ -1563,12 +1565,12 @@ def collect(q, prefix="", **extra):
         if not d["hits"]:
             break
         for h in d["hits"]:
-            assert h["accession"] not in got, f"{q!r}: {h['accession']} served twice"
+            if not (h["accession"] not in got): raise AssertionError(f"{q!r}: {h['accession']} served twice")
             got.add(h["accession"])
         page += 1
     if first["isTotalHitsExact"]:
-        assert len(got) == first["totalHits"], \
-            f"{q!r}: collected {len(got)} of an exact {first['totalHits']}"
+        if not (len(got) == first["totalHits"]):
+            raise AssertionError(f"{q!r}: collected {len(got)} of an exact {first['totalHits']}")
     return first, got
 
 
@@ -1577,26 +1579,26 @@ def hits(q, coll="arrayexpress"):
 
 def total(q, coll):
     d = j(f"{API}/{coll}/search?" + urllib.parse.urlencode({"query": q, "pageSize": 1}))
-    assert d["isTotalHitsExact"], q
+    if not (d["isTotalHitsExact"]): raise AssertionError(q)
     return d["totalHits"]
 
 bioimages = total("*:*", "bioimages")
 biad = total("accession:S-BIAD*", "bioimages")
 empiar = total("*:*", "BioImages-EMPIAR")
-assert 0 < biad < bioimages and empiar > biad, "EMPIAR outnumbers the S-BIAD deposits"
-assert total("*:*", "JCB") == total("accession:S-JCBD*", "bioimages")
+if not (0 < biad < bioimages and empiar > biad): raise AssertionError("EMPIAR outnumbers the S-BIAD deposits")
+if not (total("*:*", "JCB") == total("accession:S-JCBD*", "bioimages")): raise AssertionError
 
 # 13. Space-separated terms are OR. Confirm AND is a strict subset.
 d_or, s_or = hits("cardiac lymphatic")
 d_and, s_and = hits("cardiac AND lymphatic")
 d_ph, s_ph = hits('"cardiac lymphatic"')
-assert s_ph <= s_and <= s_or, "phrase ⊆ AND ⊆ OR no longer holds"
-assert len(s_and) < len(s_or)
-assert ACC in s_and and ACC in s_ph
+if not (s_ph <= s_and <= s_or): raise AssertionError("phrase ⊆ AND ⊆ OR no longer holds")
+if not (len(s_and) < len(s_or)): raise AssertionError
+if not (ACC in s_and and ACC in s_ph): raise AssertionError
 
 # 14. An unknown collection is a silent zero, never an error.
 _, s_bad = hits("cardiac AND lymphatic", coll="array-express")
-assert s_bad == set()
+if not (s_bad == set()): raise AssertionError
 
 # 15. The two collection filters are DIFFERENT parameters -- a path prefix and a
 #     query parameter -- and a test that passes `collection=` to a function whose
@@ -1608,17 +1610,20 @@ def est(q, prefix="", **extra):
     return j(f"{API}{prefix}/search?{qs}")["totalHits"]
 
 _, by_param = collect("cardiac lymphatic", collection="ArrayExpress")
-assert by_param == s_or, "the path prefix and ?collection= no longer return the same set"
+if not (by_param == s_or):
+    raise AssertionError("the path prefix and ?collection= no longer return the same set")
 bogus, s_bogus = collect("cardiac AND lymphatic", collection="not-a-collection")
-assert s_bogus == set() and bogus["isTotalHitsExact"], \
-    "?collection= stopped scoping — a nonsense value should return zero"
+if not (s_bogus == set() and bogus["isTotalHitsExact"]):
+    raise AssertionError("?collection= stopped scoping — a nonsense value should return zero")
 # The unscoped control compares SETS, not estimates: an estimate can sit lower for
 # the larger set, which is how an estimate comparison passes or fails by accident.
 _, s_all = collect("cardiac AND lymphatic")
 _, s_param_and = collect("cardiac AND lymphatic", collection="ArrayExpress")
-assert ACC in s_param_and, "?collection= lost the known record — an empty set is no control"
-assert s_param_and == s_and, "?collection= and the path prefix disagree on the AND query"
-assert s_param_and < s_all, "?collection= is not narrowing the whole archive"
+if not (ACC in s_param_and):
+    raise AssertionError("?collection= lost the known record — an empty set is no control")
+if not (s_param_and == s_and):
+    raise AssertionError("?collection= and the path prefix disagree on the AND query")
+if not (s_param_and < s_all): raise AssertionError("?collection= is not narrowing the whole archive")
 est_path, est_param = est("cardiac lymphatic", "/arrayexpress"), est("cardiac lymphatic", collection="ArrayExpress")
 
 # 16. The documented download route serves bytes, and the declared `Size` is what
@@ -1629,11 +1634,13 @@ PDF_NAME = ("PEREIRA, Ricardo Aparecido. Efeitos do tratamento do extrato metan�
             "de Baccharis dracunculifolia sobre alterações bioquímicas e histológicas "
             "de um modelo animal de diabetes..pdf")
 rec = j(f"{API}/studies/S-BSST717")
-assert rec["accno"] == "S-BSST717", rec.get("accno")
-assert attrs(rec)["Title"][0].startswith("Efeitos do tratamento do extrato metanólico")
+if not (rec["accno"] == "S-BSST717"): raise AssertionError(rec.get("accno"))
+if not (attrs(rec)["Title"][0].startswith("Efeitos do tratamento do extrato metanólico")):
+    raise AssertionError
 listing = j(f"{API}/studies/S-BSST717/files?limit=10")["items"]
 pdf = [i for i in listing if i["path"] == PDF_NAME and i.get("file_owner") == "S-BSST717"]
-assert len(pdf) == 1, f"the accented PDF is not listed once under S-BSST717: {listing}"
+if not (len(pdf) == 1):
+    raise AssertionError(f"the accented PDF is not listed once under S-BSST717: {listing}")
 pdf = pdf[0]
 quoted = urllib.parse.quote(pdf["path"])
 mirror = j(f"{API}/studies/S-BSST717/info")["httpLink"]
@@ -1650,9 +1657,9 @@ with tempfile.TemporaryDirectory() as tmp:
             magic = fh.read(5)
         served, got = label, os.path.getsize(dest)
         break
-assert served, "neither route served S-BSST717 — suspect the network before the skill"
-assert got == pdf["Size"], f"fetched {got} B against a declared {pdf['Size']} B"
-assert magic == b"%PDF-", f"the fetched bytes are not a PDF: {magic!r}"
+if not (served): raise AssertionError("neither route served S-BSST717 — suspect the network before the skill")
+if not (got == pdf["Size"]): raise AssertionError(f"fetched {got} B against a declared {pdf['Size']} B")
+if not (magic == b"%PDF-"): raise AssertionError(f"the fetched bytes are not a PDF: {magic!r}")
 
 print("accession      :", study["accno"], "| envelope keys:", sorted(study))
 print("collection     :", attrs(study)["AttachTo"][0])

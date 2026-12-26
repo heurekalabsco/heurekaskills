@@ -4,7 +4,7 @@ description: Turn aligned ChIP-seq, ATAC-seq, CUT&RUN or MNase reads into normal
 category: analysis
 license: CC-BY-4.0
 author: Heureka Labs
-version: 1.0.0
+version: 1.0.1
 tags: [chip-seq, sequencing-reads, genomic-intervals, quality-control, bioinformatics]
 datasets: [https://zenodo.org/records/1324070/files/wt_H3K4me3_rep1.bam, https://zenodo.org/records/1324070/files/wt_input_rep1.bam, 'https://api.genome.ucsc.edu/getData/track?genome=mm10;track=ncbiRefSeqCurated;chrom=chrX']
 allowed-tools: Read, Write, Edit, Bash
@@ -393,7 +393,7 @@ L = cpm.chroms("X")
 r = np.nan_to_num(raw.values("X", 0, L, numpy=True))[::50]
 c = np.nan_to_num(cpm.values("X", 0, L, numpy=True))[::50]
 ratio = float(np.median(c[r > 0] / r[r > 0]))
-assert abs(ratio / (1e6 / mapped) - 1) < 1e-4, (ratio, 1e6 / mapped)
+if not (abs(ratio / (1e6 / mapped) - 1) < 1e-4): raise AssertionError((ratio, 1e6 / mapped))
 
 def rows(path):
     with gzip.open(path, "rt") as fh:
@@ -402,12 +402,12 @@ def rows(path):
 
 head, good = rows("tss.mat.gz")
 _, bad = rows("tss_ucsc.mat.gz")
-assert len(bad) == 0 and len(good) > 500, (len(bad), len(good))
+if not (len(bad) == 0 and len(good) > 500): raise AssertionError((len(bad), len(good)))
 m = np.array([[np.nan if v == "nan" else float(v) for v in x[6:]] for x in good])
 prof = np.nanmean(m, axis=0)
 pos = (np.arange(m.shape[1]) - m.shape[1] // 2) * 50
-assert abs(pos[prof.argmax()]) <= 1000, pos[prof.argmax()]
-assert prof.max() > 3 * np.mean([prof[0], prof[-1]])
+if not (abs(pos[prof.argmax()]) <= 1000): raise AssertionError(pos[prof.argmax()])
+if not (prof.max() > 3 * np.mean([prof[0], prof[-1]])): raise AssertionError
 
 full = cpm.stats("X", 152233500, 152233550)[0]
 inreg = reg.stats("X", 152233500, 152233550)[0]

@@ -5,7 +5,7 @@ category: utility
 license: MIT
 author: K-Dense Inc. (adapted by Heureka Labs)
 attribution: https://github.com/K-Dense-AI/scientific-agent-skills
-version: 1.5.2
+version: 1.5.3
 tags: [doe, randomization, blocking, factorial, study-design]
 datasets: []
 allowed-tools: Read, Write, Edit, Bash
@@ -294,19 +294,19 @@ mb, ms = max_running_imbalance(blocked.arm), max_running_imbalance(simple)
 print(f"max running imbalance  blocked(bs={bs}): {mb}   simple: {ms}")
 print(f"final balance          blocked: {counts(blocked.arm)}")
 print(f"                       simple:  {counts(simple)}")
-assert mb <= bs // 2, "permuted blocks must bound imbalance at half the block size"
+if not (mb <= bs // 2): raise AssertionError("permuted blocks must bound imbalance at half the block size")
 
 # 2. A full 2^k factorial is exactly orthogonal — every main effect estimable independently.
 X = ff2n(3)
 print(f"\nfull 2^3: {X.shape[0]} runs, Gram matrix = {X.shape[0]} x I:",
       np.array_equal(X.T @ X, X.shape[0] * np.eye(3)))
-assert np.array_equal(X.T @ X, X.shape[0] * np.eye(3))
+if not (np.array_equal(X.T @ X, X.shape[0] * np.eye(3))): raise AssertionError
 
 # 3. Mistake 7 made numerical: a resolution-III fraction aliases C with AB perfectly.
 F = fracfact("a b ab")
 alias = abs(np.corrcoef(F[:, 0] * F[:, 1], F[:, 2])[0, 1])
 print(f"res-III 2^(3-1): {F.shape[0]} runs, |corr(A*B, C)| = {alias:.6f}")
-assert abs(alias - 1.0) < 1e-12, "C is aliased with AB by construction"
+if not (abs(alias - 1.0) < 1e-12): raise AssertionError("C is aliased with AB by construction")
 
 # 4. The error path is part of the contract, not an afterthought.
 try:

@@ -4,7 +4,7 @@ description: Extract systematic-review fields from clinical trial PDFs with the 
 category: analysis
 license: CC-BY-4.0
 author: Heureka Labs
-version: 1.0.0
+version: 1.0.1
 tags: [systematic-review, data-extraction, clinical-ai, llm, evaluation]
 covers: [evistreams, systematic review, meta-analysis, evidence synthesis, data extraction, clinical trials, randomised controlled trial, rct, trial pdf, cochrane, extraction form, source grounding, verbatim quote, provenance, dual review, double data extraction, adjudication, inter-rater agreement, reviewer disagreement, dspy, litellm, ollama, local llm, precision recall, f1]
 papers: [doi:10.48550/arXiv.2609.27418]
@@ -819,7 +819,7 @@ md = "\n\n".join("{%d}%s\n\n%s" % (i, "-" * 48, p.get_text("text").strip())
                  for i, p in enumerate(doc))
 pages = parse_page_boundaries(md)
 print("pages:", doc.page_count, len(pages))
-assert len(pages) == doc.page_count == 7
+if not (len(pages) == doc.page_count == 7): raise AssertionError
 
 cells = {
     # verbatim, crosses a line break in the PDF text
@@ -841,12 +841,17 @@ for k, v in out.items():
     print(f"{k:14} page={loc.get('page')} method={loc.get('grounding_method')} conf={loc.get('confidence')}")
 
 loc = {k: v.get("source_location") or {} for k, v in out.items()}
-assert (loc["n_analysed"]["grounding_method"], loc["n_analysed"]["page"]) == ("quote_exact", 1)
-assert (loc["n_randomised"]["grounding_method"], loc["n_randomised"]["page"]) == ("quote_exact", 5)
-assert (loc["complications"]["grounding_method"], loc["complications"]["page"]) == ("quote_exact", 3)
-assert loc["reworded"]["grounding_method"] == "quote_fuzzy" and loc["reworded"]["page"] == 1
-assert loc["invented"]["grounding_method"] == "value_text" and loc["invented"]["page"] == 1
-assert loc["invented_int"] == {}
+if not ((loc["n_analysed"]["grounding_method"], loc["n_analysed"]["page"]) == ("quote_exact", 1)):
+    raise AssertionError
+if not ((loc["n_randomised"]["grounding_method"], loc["n_randomised"]["page"]) == ("quote_exact", 5)):
+    raise AssertionError
+if not ((loc["complications"]["grounding_method"], loc["complications"]["page"]) == ("quote_exact", 3)):
+    raise AssertionError
+if not (loc["reworded"]["grounding_method"] == "quote_fuzzy" and loc["reworded"]["page"] == 1):
+    raise AssertionError
+if not (loc["invented"]["grounding_method"] == "value_text" and loc["invented"]["page"] == 1):
+    raise AssertionError
+if not (loc["invented_int"] == {}): raise AssertionError
 
 
 def canon(v):
@@ -861,8 +866,8 @@ def canon(v):
         return s
 
 
-assert canon("Thailand") == canon(" thailand ") and canon("86") == canon(86.0)
-assert canon(True) == canon("Y") and canon("86") != canon("92")
+if not (canon("Thailand") == canon(" thailand ") and canon("86") == canon(86.0)): raise AssertionError
+if not (canon(True) == canon("Y") and canon("86") != canon("92")): raise AssertionError
 # canon() above is a compact stand-in for the single-value rules only; section 6 uses
 # upstream's own helpers, which also cover lists, table rows and missing fields.
 print("all assertions passed")

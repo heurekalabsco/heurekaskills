@@ -4,7 +4,7 @@ description: Retrieve curated cancer-variant interpretations from CIViC (CC0) â€
 category: data
 license: CC-BY-4.0
 author: Heureka Labs
-version: 1.0.0
+version: 1.0.1
 tags: [public-data, cancer, variant-effect]
 covers: [civic, clinical interpretation of variants in cancer, cancer variant, somatic variant, evidence item, evidence level, predictive, prognostic, diagnostic, predisposing, oncogenic, molecular profile, assertion, amp tier, therapy response, drug sensitivity, resistance, braf v600e, egfr, kras, precision oncology, graphql, doid, ncit, clingen allele registry, caid]
 papers: [PMID:28138153, PMID:36373660]
@@ -1217,7 +1217,7 @@ try:
     check([r["evidence_id"] for r in civic.read_tsv(f3, "acceptedEvidenceTsv")] == ["8"],
           "a changed nightly ETag triggers a fresh download")
     same = ("\t".join(hdr) + "\n" + row(9) + "\n").encode()                    # same size as `newer`
-    assert len(same) == len(newer) and same != newer
+    if not (len(same) == len(newer) and same != newer): raise AssertionError
     stub(ls(), Reply(b"", ctype="text/plain", length=len(newer)), Reply(newer, ctype="text/plain"))
     civic.download("nightly", "acceptedEvidenceTsv", dest="fresh")             # cached with no ETag or Last-Modified
     stub(ls(), Reply(b"", ctype="text/plain", length=len(newer)), Reply(same, ctype="text/plain"))

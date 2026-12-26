@@ -4,7 +4,7 @@ description: Molecular docking with AutoDock Vina — receptor and ligand prepar
 category: models
 license: CC-BY-4.0
 author: Heureka Labs
-version: 1.3.1
+version: 1.3.2
 tags: [molecular-docking, autodock, vina, structure-based, virtual-screening]
 datasets: [https://raw.githubusercontent.com/ccsb-scripps/AutoDock-Vina/v1.2.7/example/basic_docking/solution/1iep_receptor.pdbqt, https://raw.githubusercontent.com/ccsb-scripps/AutoDock-Vina/v1.2.7/example/basic_docking/data/1iep_ligand.sdf]
 allowed-tools: Read, Write, Edit, Bash
@@ -369,7 +369,7 @@ for url, name in [(BASE + "solution/1iep_receptor.pdbqt", "rec.pdbqt"),
 crystal = Chem.SDMolSupplier("lig_crystal.sdf", removeHs=False)[0]
 setup = MoleculePreparation().prepare(Chem.AddHs(crystal, addCoords=True))[0]
 pdbqt, ok, msg = PDBQTWriterLegacy.write_string(setup)
-assert ok, msg
+if not (ok): raise AssertionError(msg)
 Path("lig.pdbqt").write_text(pdbqt)
 
 CENTRE = [15.190, 53.903, 16.917]         # upstream solution/1iep_receptor.box.txt
@@ -389,20 +389,20 @@ rmsd  = rdMolAlign.GetBestRMS(Chem.RemoveHs(poses), Chem.RemoveHs(crystal), prbI
 print("top affinity   : %.2f kcal/mol" % top)
 print("poses written  :", poses.GetNumConformers())
 print("redock RMSD    : %.2f A" % rmsd)
-assert -15 <= top <= -4, "top pose outside the physically plausible range"
-assert rmsd < 2.0, "redock failed the conventional 2 A success criterion"
+if not (-15 <= top <= -4): raise AssertionError("top pose outside the physically plausible range")
+if not (rmsd < 2.0): raise AssertionError("redock failed the conventional 2 A success criterion")
 
 # --- energy_range filters what you read back, not only what is written ---
 kept = len(v.energies())                  # no n_poses: the default energy_range=3 applies
 print("energies() rows: %d of the 9 requested (default energy_range=3)" % kept)
-assert kept < 9, "energy_range no longer filters the returned poses"
+if not (kept < 9): raise AssertionError("energy_range no longer filters the returned poses")
 
 # --- an undersized box returns large positive numbers, not an error ---
 v.compute_vina_maps(center=CENTRE, box_size=[10, 10, 10])
 v.dock(exhaustiveness=8, n_poses=9)
 bad = v.energies(n_poses=9)[0][0]
 print("10 A cube top  : %+.2f kcal/mol, no error raised" % bad)
-assert bad > 0, "the undersized-box failure no longer reproduces"
+if not (bad > 0): raise AssertionError("the undersized-box failure no longer reproduces")
 
 print("OK")
 ```

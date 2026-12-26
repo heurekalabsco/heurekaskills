@@ -4,7 +4,7 @@ description: Score LLM and agent answers with Karenina — typed answer template
 category: analysis
 license: CC-BY-4.0
 author: Heureka Labs
-version: 1.0.1
+version: 1.0.2
 tags: [evaluation, benchmarking, rubrics, llm, pydantic]
 datasets: []
 allowed-tools: Read, Write, Edit, Bash
@@ -276,10 +276,10 @@ class CFAnswer(BaseAnswer):
     chromosome: int = VerifiedField(description="chromosome", ground_truth=7,
                                     verify_with=NumericExact(), weight=1.0)
 
-assert CFAnswer(gene="cftr", chromosome=7).verify() is True
+if not (CFAnswer(gene="cftr", chromosome=7).verify() is True): raise AssertionError
 partial = CFAnswer(gene="CFTR", chromosome=99)
-assert partial.verify() is False
-assert partial.verify_granular() == 0.75
+if not (partial.verify() is False): raise AssertionError
+if not (partial.verify_granular() == 0.75): raise AssertionError
 
 class Rel(BaseAnswer):
     v: float = VerifiedField(description="HbA1c", ground_truth=7.2,
@@ -287,8 +287,8 @@ class Rel(BaseAnswer):
 class Abs(BaseAnswer):
     v: float = VerifiedField(description="HbA1c", ground_truth=7.2,
                              verify_with=NumericTolerance(tolerance=0.5, mode="absolute"))
-assert Rel(v=8.9).verify() is True     # relative: 8.9 is within +50% of 7.2
-assert Abs(v=8.9).verify() is False    # absolute: 8.9 is not within 7.2 +/- 0.5
+if not (Rel(v=8.9).verify() is True): raise AssertionError     # relative: 8.9 is within +50% of 7.2
+if not (Abs(v=8.9).verify() is False): raise AssertionError    # absolute: 8.9 is not within 7.2 +/- 0.5
 
 rubric = Rubric(regex_traits=[
     RegexRubricTrait(name="cites_pmid", pattern=r"PMID:\s*\d{6,8}"),
@@ -299,8 +299,8 @@ good = {t.name: t.evaluate("The causal gene is CFTR (PMID: 2475911).")
         for t in rubric.regex_traits}
 weak = {t.name: t.evaluate("It might possibly be CFTR.")
         for t in rubric.regex_traits}
-assert good == {"cites_pmid": True, "no_hedging": True}
-assert weak == {"cites_pmid": False, "no_hedging": False}
+if not (good == {"cites_pmid": True, "no_hedging": True}): raise AssertionError
+if not (weak == {"cites_pmid": False, "no_hedging": False}): raise AssertionError
 
 print("granular (3 of 4 weight units):", partial.verify_granular())
 print("good answer traits:", good)

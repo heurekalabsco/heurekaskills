@@ -4,7 +4,7 @@ description: Predict all-atom structures of proteins, nucleic acids, ligands and
 category: models
 license: CC-BY-4.0
 author: Heureka Labs
-version: 1.0.0
+version: 1.0.1
 tags: [protein-structure, structure-prediction, protenix, plddt, pae]
 datasets: [https://protenix.tos-cn-beijing.volces.com/checkpoint/protenix_base_default_v1.0.0.pt, https://protenix.tos-cn-beijing.volces.com/common/components.cif]
 allowed-tools: Read, Write, Edit, Bash
@@ -531,8 +531,8 @@ for label, sizes, between in [
 # The claim, asserted rather than asserted-about.
 prob, asym, hf = scene([120], between=20.0)
 p, i, r = score(prob, asym, hf)
-assert i == 0.0, f"ipTM for a single-chain input was {i}, expected exactly 0"
-assert abs(r - 0.2 * p) < 1e-6
+if not (i == 0.0): raise AssertionError(f"ipTM for a single-chain input was {i}, expected exactly 0")
+if not (abs(r - 0.2 * p) < 1e-6): raise AssertionError
 print(f"\nsingle chain -> ipTM is exactly {i}, so ranking_score == 0.2 * pTM "
       f"({r:.3f} == {0.2 * p:.3f})")
 print("ranking_score for a monomer can never exceed 0.2, whatever the prediction.")
@@ -616,7 +616,7 @@ for rank, s in rows:
 
 best = rows[0][1]
 print(f"\nsample_0 is the model to use: ranking_score {best['ranking_score']:.2f}")
-assert best["ranking_score"] == max(s["ranking_score"] for _, s in rows)
+if not (best["ranking_score"] == max(s["ranking_score"] for _, s in rows)): raise AssertionError
 clashing = [r for r, s in rows if s["has_clash"]]
 print(f"the clashing sample sorted to rank {clashing[0]} — has_clash costs 100 points, "
       f"so any clash sinks a sample regardless of its pTM")
@@ -695,13 +695,13 @@ print("range                : %.2f - %.2f" % (min(v for _, v in got), max(v for 
 recovered = np.array([v for _, v in got])
 print("max round-trip error : %.4f" % np.abs(recovered - b_factor).max())
 
-assert len(got) == N                                  # one B-factor per ATOM, not per residue
-assert np.allclose(recovered, b_factor, atol=1e-6)
-assert recovered.min() >= 0 and recovered.max() <= 100
+if not (len(got) == N): raise AssertionError                                  # one B-factor per ATOM, not per residue
+if not (np.allclose(recovered, b_factor, atol=1e-6)): raise AssertionError
+if not (recovered.min() >= 0 and recovered.max() <= 100): raise AssertionError
 print("\nB_iso_or_equiv carries per-ATOM pLDDT on a 0-100 scale, one value per atom.")
 print("summary plddt is the mean over ATOMS x 100: %.2f" % (atom_plddt.mean().item() * 100))
 print("recomputed from the file column            : %.2f" % recovered.mean())
-assert abs(recovered.mean() - atom_plddt.mean().item() * 100) < 0.01
+if not (abs(recovered.mean() - atom_plddt.mean().item() * 100) < 0.01): raise AssertionError
 ```
 
 Because the mean is over **atoms**, it is not a per-residue average: a tryptophan
@@ -838,8 +838,8 @@ for name in ["protenix-v2", "protenix_base_default_v1.0.0", "protenix_tiny_defau
 code, size = probe(f"{BASE}/common/components.cif")
 print(f"{'common/components.cif':32} {code}  {size / 2**30:5.2f} GB")
 
-assert probe(f"{BASE}/checkpoint/protenix_base_default_v1.0.0.pt")[0] == 200
-assert probe(f"{BASE}/common/components.cif")[0] == 200
+if not (probe(f"{BASE}/checkpoint/protenix_base_default_v1.0.0.pt")[0] == 200): raise AssertionError
+if not (probe(f"{BASE}/common/components.cif")[0] == 200): raise AssertionError
 ```
 
 **Expect**

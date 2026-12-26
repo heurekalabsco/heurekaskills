@@ -190,7 +190,7 @@ compounds looks exactly like a screen ranked on 1000.
 ```python
 n_in  = len(glob.glob('ligands/*.pdbqt'))
 n_out = len(glob.glob('results/*_out.pdbqt'))
-assert n_in == n_out, f"{n_in - n_out} ligands produced no output"
+if not (n_in == n_out): raise AssertionError(f"{n_in - n_out} ligands produced no output")
 ```
 
 ### Ranking honestly

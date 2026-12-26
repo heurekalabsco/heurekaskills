@@ -97,6 +97,155 @@ export function runnableBlocks(md) {
 }
 
 
+// Every fence in one markdown document, with its language, including non-runnable ones.
+// Same scanner as runnableBlocks — list-item indentation, blockquotes, CRLF, `~~~`, 4+
+// backticks, unterminated final fence — so a rule built on this sees exactly the blocks
+// the count does. Returns [{ lang, body }], lang null for a fence with no info string or
+// one that is not a known language.
+export function codeFences(md) {
+  const out = [];
+  let open = null;
+  let buf = [];
+  const unquote = (line) => line.replace(/^(\s*>)+\s?/, '');
+  const quoted = (line) => /^\s*>/.test(line);
+  for (const rawCrlf of md.split('\n')) {
+    const rawLine = rawCrlf.replace(/\r$/, '');
+    const line = unquote(rawLine);
+    // CommonMark ends a block at the end of its container, so a fence opened inside a
+    // blockquote closes when the quote does. Without this the scanner ran on into the
+    // following paragraph and the rule flagged ordinary prose — a correct page refused.
+    if (open !== null && open.quoted && !quoted(rawLine)) {
+      out.push({ lang: open.lang, body: buf.join('\n') });
+      open = null;
+    }
+    if (open === null) {
+      const o = /^\s*(`{3,}|~{3,})\s*(.*)$/.exec(line);
+      if (!o) continue;
+      open = { char: o[1][0], len: o[1].length, lang: fenceLang(o[2]), quoted: quoted(rawLine) };
+      buf = [];
+    } else {
+      const c = /^\s*(`{3,}|~{3,})\s*$/.exec(line);
+      if (c && c[1][0] === open.char && c[1].length >= open.len) {
+        out.push({ lang: open.lang, body: buf.join('\n') });
+        open = null;
+      } else {
+        buf.push(line);
+      }
+    }
+  }
+  if (open !== null) out.push({ lang: open.lang, body: buf.join('\n') });
+  return out;
+}
+
+// The python a reader actually runs from a page: python fences, plus the body of every
+// heredoc inside any other fence (`python3 - <<'PY' ... PY`, `cat > x.py <<'EOF' ... EOF`),
+// which is how most pages here ship their code. The heredoc opener may carry trailing
+// shell on the same line — `<<'TESTS_EOF' || exit 1` — so the tag match stops at the tag
+// and the rest of that line is ignored; missing that hid 19 statements on one page.
+// Heredoc bodies inside one shell source, scanned line by line.
+//
+// This was a regex, and the regex was wrong twice over. It was quadratic: `[\s\S]*?`
+// hunting a terminator that never appears, restarted at every opener-looking position,
+// measured at 110 ms / 436 ms / 1759 ms as the input doubled from 32 KB -- about 54 s at
+// the 1 MB per-file cap. And it could not see several real forms an external review
+// reproduced by running them through bash: two heredocs opened on ONE command line, a
+// terminator written with trailing whitespace, a `<<-` body indented with tabs.
+//
+// A line scanner has none of those problems and is the same shape as the fence scanner
+// above. Openers are collected per line, in order, because `cmd <<A <<B` is legal and the
+// bodies follow in that order; `<<-` strips leading tabs from the terminator, which is
+// what bash does; an unterminated heredoc yields its body to end of input, because bash
+// warns and runs it rather than discarding it.
+// One shell line with its comments and quoted spans blanked, length preserved. The quoting
+// rules that matter here are only bash's own: a single-quoted span ends at the next quote
+// and nothing inside it is special; a double-quoted span honours backslash; a `#` starts a
+// comment only at the start of a word. Anything subtler than that (`$'...'`, nested
+// command substitution) degrades to leaving the text visible, which is the direction that
+// keeps a real heredoc findable rather than hiding one.
+function maskShell(line) {
+  let out = '';
+  let i = 0;
+  while (i < line.length) {
+    const c = line[i];
+    if (c === '#' && (i === 0 || /\s/.test(line[i - 1]))) { out += ' '.repeat(line.length - i); break; }
+    if (c === "'" || c === '"') {
+      out += ' ';
+      i++;
+      while (i < line.length) {
+        if (c === '"' && line[i] === '\\') { out += '  '; i += 2; continue; }
+        if (line[i] === c) { out += ' '; i++; break; }
+        out += ' ';
+        i++;
+      }
+      continue;
+    }
+    out += c;
+    i++;
+  }
+  return out.length >= line.length ? out.slice(0, line.length) : out + ' '.repeat(line.length - out.length);
+}
+
+function heredocBodies(src) {
+  const lines = src.split('\n');
+  const out = [];
+  let i = 0;
+  while (i < lines.length) {
+    // A `<<TAG` written inside a shell comment, or inside a quoted string that a page is
+    // merely PRINTING, is not a heredoc — bash does not open one, and treating it as one
+    // made the prose after it read as python and a correct page be refused. So the shell
+    // line is masked the same way python source is before openers are looked for.
+    // Matched on the RAW line, then kept only when the `<<` itself survived masking. The
+    // tag of `<<'PY'` is quoted, so a mask would blank the tag along with everything else;
+    // what has to be unmasked is the operator, not its argument.
+    const shellMask = maskShell(lines[i]);
+    const openers = [...lines[i].matchAll(/<<(-?)[ \t]*(?:'([^'\n]+)'|"([^"\n]+)"|([A-Za-z_][A-Za-z0-9_]*))/g)]
+      .filter((m) => shellMask[m.index] === '<')
+      .map((m) => ({ dash: m[1] === '-', tag: m[2] ?? m[3] ?? m[4] }));
+    i++;
+    for (const { dash, tag } of openers) {
+      const buf = [];
+      while (i < lines.length) {
+        const raw = lines[i];
+        const candidate = dash ? raw.replace(/^\t+/, '') : raw;
+        if (candidate.trim() === tag) { i++; break; }
+        buf.push(raw);
+        i++;
+      }
+      out.push(buf.join('\n'));
+    }
+  }
+  return out;
+}
+
+export function pythonRegions(md) {
+  const out = [];
+  for (const f of codeFences(md)) {
+    if (f.lang === 'python') { out.push(f.body); continue; }
+    // Pushed one at a time, not spread: `out.push(...xs)` passes every element as an
+    // argument, and a fence holding ~130k heredocs -- which is under the 1 MB file cap --
+    // overflowed the stack with RangeError, taking the whole validator down on input a
+    // contributor could legitimately have.
+    for (const b of heredocBodies(f.body)) out.push(b);
+    // `python3 -c 'assert ...'` and a here-string are python a reader runs too, and neither
+    // is a heredoc. Both were found unscanned by an external review of this very rule.
+    // Per line, and only on lines whose comments are masked, for the same reason as above:
+    // a `-c` or `<<<` inside a comment or a printed example is not a program being run.
+    // `python3.14`, `-X dev` and an attached argument are all real spellings an external
+    // review ran successfully, so the executable and its options are matched loosely.
+    for (const raw of f.body.split('\n')) {
+      const m2 = maskShell(raw);
+      for (const c of raw.matchAll(/\bpython[\d.]*\s+(?:-[-\w]+(?:[ \t]+[\w.]+)?\s+)*-c[ \t]*(?:'([^']*)'|"([^"]*)")/g)) {
+        if (m2[c.index] !== undefined && m2[c.index] !== ' ') out.push(c[1] ?? c[2] ?? '');
+      }
+      for (const h of raw.matchAll(/<<<[ \t]*(?:'([^']*)'|"([^"]*)")/g)) {
+        if (m2[h.index] === '<') out.push(h[1] ?? h[2] ?? '');
+      }
+    }
+  }
+  return out;
+}
+
+
 // Discovery vocabulary for `data` skills. `covers` is deliberately free text — tissue,
 // assay, organism, modality, whatever a reader would actually type. It is NOT rendered as
 // filter chips (that is what `tags` is for) and it is NOT loaded into session context, so
@@ -288,4 +437,73 @@ export function skillChecksum(files) {
     h.update(`${f.path}\0${f.sha256}\n`);
   }
   return 'sha256:' + h.digest('hex');
+}
+
+
+// Bare `assert` statements in one python source, as the lines they sit on.
+//
+// A regex over raw source gets this wrong in BOTH directions, and an external review of
+// the first version of this rule reproduced both. It flagged `s = '; assert False'`, a
+// line starting with "assert" inside a triple-quoted string, and a comment containing
+// "; assert False" — a correct page refused, which is the costlier error. And it missed
+// `if True: assert False`, a one-line `def`/`else` suite, `assert(False)`, `assert[]`,
+// `assert""`, and a backslash continuation immediately after the keyword.
+//
+// So the source is masked first: every comment and every string body becomes spaces, with
+// length and newlines preserved, and only then is the keyword matched. A statement may
+// begin at the start of a line, after a `;`, or after the `:` of a one-line suite — and
+// `assert` as a one-line suite is the only thing a `:` can legally precede here, because
+// every other `:` context (dict, slice, annotation, lambda) is a syntax error before the
+// keyword. `\bassert\b` already rejects `assert_called_once` and `assertions`, and already
+// accepts `assert(`, `assert[` and `assert"` because the boundary sits before the symbol.
+export function bareAssertLines(src) {
+  const n = src.length;
+  const mask = new Array(n);
+  let i = 0;
+  while (i < n) {
+    const c = src[i];
+    if (c === '#') {                                   // comment to end of line
+      while (i < n && src[i] !== '\n') { mask[i] = ' '; i++; }
+      continue;
+    }
+    if (c === '"' || c === "'") {
+      const triple = src.startsWith(c.repeat(3), i);
+      const close = triple ? c.repeat(3) : c;
+      // A raw string still ends at its quote; only backslash ESCAPING differs, and a raw
+      // string cannot end on a backslash, so tracking the prefix is unnecessary here.
+      // The prefix, read as a prefix: a string literal's `r` must be part of the literal's
+      // own prefix (r, b, u, f and their combinations), not the tail of a preceding word.
+      // `/[rR]/.test(src[i-1])` read the `r` of `or "x"` as a raw-string marker, which
+      // stopped backslash handling and let a `\\"` end the string early — a correct page
+      // refused. Walk back over at most two prefix letters and require a boundary.
+      let pfx = '';
+      let j = i - 1;
+      while (j >= 0 && pfx.length < 2 && /[rRbBuUfF]/.test(src[j])) { pfx = src[j] + pfx; j--; }
+      const boundary = j < 0 || !/[A-Za-z0-9_]/.test(src[j]);
+      const raw = boundary && /[rR]/.test(pfx);
+      mask[i] = ' ';
+      i += close.length;
+      for (let k = 0; k < close.length - 1; k++) mask[i - 1 - k] = ' ';
+      while (i < n) {
+        if (!raw && src[i] === '\\') { mask[i] = ' '; if (i + 1 < n) mask[i + 1] = src[i + 1] === '\n' ? '\n' : ' '; i += 2; continue; }
+        if (src.startsWith(close, i)) { for (let k = 0; k < close.length; k++) mask[i + k] = ' '; i += close.length; break; }
+        mask[i] = src[i] === '\n' ? '\n' : ' ';
+        i++;
+      }
+      continue;
+    }
+    mask[i] = c;
+    i++;
+  }
+  const masked = mask.map((x) => x ?? ' ').join('');
+  const lines = src.split('\n');
+  const maskedLines = masked.split('\n');
+  const out = [];
+  maskedLines.forEach((ml, idx) => {
+    // `\b` is ASCII-only in JavaScript, so `asserté = 1` -- a legal python identifier --
+    // looked like the keyword followed by a boundary, and a correct page was refused. The
+    // lookahead below rejects any identifier character python accepts, ASCII or not.
+    if (/(^|[;:])[ \t]*assert(?![\p{L}\p{N}_])/u.test(ml)) out.push((lines[idx] ?? '').trim());
+  });
+  return out;
 }

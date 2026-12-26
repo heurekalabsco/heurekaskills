@@ -4,7 +4,7 @@ description: Estimate RNA velocity from spliced and unspliced single-cell counts
 category: analysis
 license: CC-BY-4.0
 author: Heureka Labs
-version: 1.0.0
+version: 1.0.1
 tags: [single-cell, transcriptomics, rna-seq, h5ad, scverse]
 covers: [rna velocity, velocity, scvelo, spliced, unspliced, velocyto, loom, latent time, pseudotime, trajectory, lineage, differentiation, dynamical model, stochastic model, pancreas, endocrinogenesis, dentate gyrus, hippocampus, neurogenesis, mouse, scrna-seq, 10x, starsolo, alevin-fry, kallisto bustools, cellrank]
 datasets: [https://ndownloader.figshare.com/files/27686835, https://raw.githubusercontent.com/theislab/scvelo_notebooks/master/data/DentateGyrus/10X43_1.h5ad]
@@ -88,7 +88,8 @@ import scanpy as sc
 
 def main():
     adata = scv.datasets.pancreas()
-    assert {"spliced", "unspliced"} <= set(adata.layers), "no spliced/unspliced layers"
+    if not ({"spliced", "unspliced"} <= set(adata.layers)):
+        raise AssertionError("no spliced/unspliced layers")
     print("loaded", adata.shape, "| clusters:", adata.obs["clusters"].nunique())
 
     # fraction of unspliced counts: 16 % here, 10 % on dentate gyrus; a few % suggests a counting problem
@@ -275,13 +276,14 @@ def main():
     print({p: md.version(p) for p in ["scvelo", "scanpy", "numpy", "pandas"]})
     adata = scv.datasets.pancreas()
     n_cells = adata.n_obs
-    assert adata.layers["spliced"].shape == adata.layers["unspliced"].shape == adata.shape
+    if not (adata.layers["spliced"].shape == adata.layers["unspliced"].shape == adata.shape):
+        raise AssertionError
 
     try:
         scv.pp.filter_and_normalize(adata.copy(), min_shared_counts=20, n_top_genes=2000)
         raise SystemExit("expected n_top_genes to be rejected")
     except TypeError as e:
-        assert "n_top_genes" in str(e)
+        if not ("n_top_genes" in str(e)): raise AssertionError
 
     scv.pp.filter_and_normalize(adata, min_shared_counts=20)
     sc.pp.log1p(adata)
@@ -307,12 +309,14 @@ def main():
     print("latent time medians:", t.sort_values().round(2).to_dict())
     print("mean velocity confidence", round(conf, 3), "| top genes", list(lik.sort_values(ascending=False).index[:5]))
 
-    assert adata.n_obs == n_cells and adata.n_vars == 2000
-    assert adata.layers["Ms"].shape == adata.layers["Mu"].shape == adata.shape
-    assert adata.uns["velocity_graph"].shape == (n_cells, n_cells)
-    assert np.isclose(adata.obs["latent_time"].min(), 0) and np.isclose(adata.obs["latent_time"].max(), 1)
-    assert lik.between(0, 1).all()
-    assert t["Ductal"] < t["Ngn3 high EP"] < t["Pre-endocrine"] < t[["Alpha", "Beta", "Delta", "Epsilon"]].min()
+    if not (adata.n_obs == n_cells and adata.n_vars == 2000): raise AssertionError
+    if not (adata.layers["Ms"].shape == adata.layers["Mu"].shape == adata.shape): raise AssertionError
+    if not (adata.uns["velocity_graph"].shape == (n_cells, n_cells)): raise AssertionError
+    if not (np.isclose(adata.obs["latent_time"].min(), 0) and np.isclose(adata.obs["latent_time"].max(), 1)):
+        raise AssertionError
+    if not (lik.between(0, 1).all()): raise AssertionError
+    if not (t["Ductal"] < t["Ngn3 high EP"] < t["Pre-endocrine"] < t[["Alpha", "Beta", "Delta", "Epsilon"]].min()):
+        raise AssertionError
     print("all checks passed")
 
 

@@ -4,7 +4,7 @@ description: Access BioAgent Bench, ten end-to-end bioinformatics pipeline tasks
 category: data
 license: CC-BY-4.0
 author: Heureka Labs
-version: 1.0.1
+version: 1.0.2
 tags: [benchmark, bioinformatics, agents, evaluation, public-data]
 covers: [bioagent bench, benchmark, agent evaluation, bioinformatics pipeline, rna-seq, differential expression, deseq2, single-cell, scrna-seq, variant calling, giab, na12878, metagenomics, kraken, viral metagenomics, comparative genomics, phylogenetics, transcript quantification, alzheimer, mouse model, cystic fibrosis, escherichia coli, candida parapsilosis, micrococcus, skeletal muscle, osf, ground truth, contamination, perturbation, robustness]
 access: [open]
@@ -232,8 +232,8 @@ for t in raw:
     withheld += len(urls.pop("results", []))          # truth files: never carried forward
     tasks.append({**t, "download_urls": urls})
 
-assert all("results" not in t["download_urls"] for t in tasks), "answer key leaked"
-assert all(t["download_urls"]["data"] for t in tasks), "a task with no input data"
+if not (all("results" not in t["download_urls"] for t in tasks)): raise AssertionError("answer key leaked")
+if not (all(t["download_urls"]["data"] for t in tasks)): raise AssertionError("a task with no input data")
 
 print(f"tasks {len(tasks)}   answer-key URLs withheld {withheld}")
 

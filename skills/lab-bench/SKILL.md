@@ -4,7 +4,7 @@ description: Fetch and cite LAB-Bench and LAB-Bench 2, the benchmarks for AI age
 category: data
 license: CC-BY-4.0
 author: Heureka Labs
-version: 1.0.0
+version: 1.0.1
 tags: [benchmark, agents, evaluation, public-data, licensing]
 covers: [lab-bench, labbench2, benchmark, agent evaluation, litqa, seqqa, dbqa, figqa, tableqa, protocolqa, suppqa, cloning scenarios, patentqa, trialqa, sourcequality, futurehouse, edison scientific, molecular cloning, primer design, restriction enzyme, protocol troubleshooting, scientific figures, supplementary information, clinical trials, patents, canary, share-alike, contamination, hugging face, parquet]
 papers: [doi:10.48550/arXiv.2407.10362, doi:10.48550/arXiv.2604.09554]
@@ -718,8 +718,8 @@ for cfg in WANT:
     path = f"{cfg}/train-00000-of-00001.parquet"
     dest = os.path.join(OUT, f"{cfg}.parquet")
     urllib.request.urlretrieve(f"{BASE}/{path}", dest)
-    assert os.path.getsize(dest) == sizes[path], \
-        f"{cfg}: got {os.path.getsize(dest)} of {sizes[path]} bytes — interrupted download"
+    if not (os.path.getsize(dest) == sizes[path]):
+        raise AssertionError(f"{cfg}: got {os.path.getsize(dest)} of {sizes[path]} bytes — interrupted download")
     tb = pq.read_table(dest)
     keep = [n for n in tb.schema.names if n not in GRADED]
     tables[cfg] = tb.select(keep).append_column(
@@ -907,14 +907,15 @@ v2 = get("https://huggingface.co/api/datasets/EdisonScientific/labbench2")
 sizes = {e["path"]: e["size"] for e in get(
     f"https://huggingface.co/api/datasets/{DS}/tree/main?recursive=1") if e["type"] == "file"}
 
-assert v1["cardData"]["license"] == v2["cardData"]["license"] == "cc-by-sa-4.0", "licence changed"
-assert v1["gated"] is False, "v1 became gated"
-assert v2["gated"] == "auto", "v2 gating changed"
+if not (v1["cardData"]["license"] == v2["cardData"]["license"] == "cc-by-sa-4.0"):
+    raise AssertionError("licence changed")
+if not (v1["gated"] is False): raise AssertionError("v1 became gated")
+if not (v2["gated"] == "auto"): raise AssertionError("v2 gating changed")
 
 counts = {d["config_name"]: d["splits"][0]["num_examples"] for d in v1["cardData"]["dataset_info"]}
 served = {c["config"]: c["num_rows"] for c in
           get(f"https://datasets-server.huggingface.co/size?dataset={DS}")["size"]["configs"]}
-assert counts == served, f"card and viewer disagree: {counts} vs {served}"
+if not (counts == served): raise AssertionError(f"card and viewer disagree: {counts} vs {served}")
 
 # Four subsets spanning the axes this dataset varies on: smallest, largest, image-bearing,
 # and the one with the widest schema.
@@ -924,9 +925,9 @@ for cfg in ["SuppQA", "SeqQA", "FigQA", "LitQA2"]:
     fh = HFFile(f"{BASE}/{p}", sizes[p])
     pf = pq.ParquetFile(fh)
     names = {f.name for f in pf.schema_arrow}
-    assert pf.metadata.num_rows == counts[cfg], f"{cfg} row count moved"
-    assert {"id", "question", "ideal", "distractors", "canary", "subtask", "source"} <= names, \
-        f"{cfg} lost a core field"
+    if not (pf.metadata.num_rows == counts[cfg]): raise AssertionError(f"{cfg} row count moved")
+    if not ({"id", "question", "ideal", "distractors", "canary", "subtask", "source"} <= names):
+        raise AssertionError(f"{cfg} lost a core field")
     tabs[cfg] = pf.read(columns=["id", "source", "subtask"])
     # Lengths only — the distractor strings are counted and discarded, never printed.
     opts += [len(d) + 1 for d in
@@ -934,7 +935,8 @@ for cfg in ["SuppQA", "SeqQA", "FigQA", "LitQA2"]:
     pulled += fh.pulled
 
 # The "uniform four-option, 25% chance" assumption this page exists to correct.
-assert len(set(opts)) > 1, "option counts became uniform — the chance-baseline section is stale"
+if not (len(set(opts)) > 1):
+    raise AssertionError("option counts became uniform — the chance-baseline section is stale")
 
 # `source` is null in SeqQA and string in FigQA, so this raises without promote_options --
 # the trap a naive multi-subset load walks into.
@@ -946,7 +948,8 @@ except pa.lib.ArrowInvalid:
 merged = pa.concat_tables(tabs.values(), promote_options="permissive")
 
 labels = set(merged.column("subtask").to_pylist())
-assert all(s.endswith("-public") for s in labels), f"a non-public subtask label appeared: {labels}"
+if not (all(s.endswith("-public") for s in labels)):
+    raise AssertionError(f"a non-public subtask label appeared: {labels}")
 
 print(f"v1 items / subsets      : {sum(counts.values())} / {len(counts)}")
 print(f"v1 largest subset       : {max(counts, key=counts.get)} ({max(counts.values())})")

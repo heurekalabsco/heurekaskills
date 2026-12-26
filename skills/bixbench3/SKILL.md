@@ -4,7 +4,7 @@ description: Access BixBench3, a benchmark of 20 research-study-scale computatio
 category: data
 license: CC-BY-4.0
 author: Heureka Labs
-version: 1.0.0
+version: 1.0.1
 tags: [benchmark, bioinformatics, agents, evaluation, public-data]
 covers: [bixbench3, agent benchmark, agent evaluation, computational biology, bioinformatics, reproducibility, edison scientific, rna-seq, single-cell, atac-seq, chip-seq, methylation, imaging, fastq, differential expression, analysis pipeline, ground truth, deterministic grading, c. elegans, mouse, drosophila, glioblastoma, medulloblastoma, e. coli, zenodo, sra, geo, ena, google cloud storage, huggingface]
 papers: [doi:10.48550/arXiv.2608.25286]
@@ -87,7 +87,8 @@ def get_json(url):
     with urllib.request.urlopen(url, timeout=120) as fh:
         # A 200 is not proof you got JSON -- an interstitial or bot wall also
         # returns 200, with text/html. Check the type before parsing.
-        assert fh.headers.get_content_type() == "application/json", fh.headers.get("content-type")
+        if not (fh.headers.get_content_type() == "application/json"):
+            raise AssertionError(fh.headers.get("content-type"))
         return json.load(fh)
 
 rel = get_json(f"{INPUTS}/releases/{VERSION}/release-public.json")
@@ -98,7 +99,7 @@ gt_by_id = {t["paper_id"]: t for t in gt["tasks"]}
 # so artifacts = object_count - 1. Check that against the release's own total
 # rather than trusting the arithmetic.
 artifacts = {p: t["object_count"] - 1 for p, t in gt_by_id.items()}
-assert sum(artifacts.values()) == gt["artifact_count"] == rel["artifact_count"]
+if not (sum(artifacts.values()) == gt["artifact_count"] == rel["artifact_count"]): raise AssertionError
 
 print(f"{rel['benchmark_version']}  {rel['task_count']} tasks  "
       f"{rel['artifact_count']} graded artifacts  built {rel['created_at'][:10]}")
@@ -236,7 +237,7 @@ raw = get_bytes(entry["manifest_url"])
 # The release records a checksum over the manifest itself. The harness refuses to
 # stage a task whose manifest does not match, so verify it before reading further.
 digest = hashlib.sha256(raw).hexdigest()
-assert digest == entry["manifest_sha256"], f"manifest drifted: {digest}"
+if not (digest == entry["manifest_sha256"]): raise AssertionError(f"manifest drifted: {digest}")
 manifest = json.loads(raw)
 
 print(f"task {entry['task_number']}  {PAPER}")
@@ -321,8 +322,9 @@ for entry in sorted(rel["tasks"], key=lambda t: t["task_number"]):
     raw = get_bytes(entry["manifest_url"])
     verified += hashlib.sha256(raw).hexdigest() == entry["manifest_sha256"]
     manifest = json.loads(raw)
-    assert manifest["object_count"] == entry["object_count"] == len(manifest["objects"])
-    assert manifest["total_size_bytes"] == entry["total_size_bytes"]
+    if not (manifest["object_count"] == entry["object_count"] == len(manifest["objects"])):
+        raise AssertionError
+    if not (manifest["total_size_bytes"] == entry["total_size_bytes"]): raise AssertionError
     for o in manifest["objects"]:
         categories[o["category"]] += 1
         pairs[(o["category"], o["upstream_repository"] in ARCHIVES)] += 1
@@ -339,7 +341,7 @@ for name, n in media.most_common(5):
 # `upstream_repository` is NOT a controlled vocabulary. Five values name an actual
 # archive and cover every raw_data object; the rest are free-text labels on metadata,
 # so grouping by this field and calling the result "sources" overstates archives ~12-fold.
-assert set(pairs) == {("raw_data", True), ("metadata", False)}, dict(pairs)
+if not (set(pairs) == {("raw_data", True), ("metadata", False)}): raise AssertionError(dict(pairs))
 archived = sum(n for k, n in upstream.items() if k in ARCHIVES)
 print(f"\nupstream_repository values  : {len(upstream)} distinct, "
       f"{sum(1 for n in upstream.values() if n == 1)} used once")
@@ -593,7 +595,7 @@ with open(f"{OUT}/ground-truth-index.json", "w") as fh:
 
 entry = next(t for t in index["tasks"] if t["paper_id"] == PAPER)
 raw = get_bytes(entry["manifest_url"])
-assert hashlib.sha256(raw).hexdigest() == entry["manifest_sha256"], "manifest drifted"
+if not (hashlib.sha256(raw).hexdigest() == entry["manifest_sha256"]): raise AssertionError("manifest drifted")
 with open(f"{OUT}/{PAPER}/inputs-manifest.json", "wb") as fh:
     fh.write(raw)
 manifest = json.loads(raw)
@@ -606,7 +608,7 @@ for o in wanted:
     body = get_bytes(o["public_url"])
     # Every object carries a sha256. Check it -- a truncated transfer of a 30 GB
     # FASTQ fails silently otherwise, and the run is graded on what you analysed.
-    assert hashlib.sha256(body).hexdigest() == o["sha256"], o["object_path"]
+    if not (hashlib.sha256(body).hexdigest() == o["sha256"]): raise AssertionError(o["object_path"])
     dest = os.path.join(f"{OUT}/{PAPER}", o["object_path"].split(f"{PAPER}/", 1)[1])
     os.makedirs(os.path.dirname(dest), exist_ok=True)
     with open(dest, "wb") as fh:
@@ -775,20 +777,21 @@ def fetch(url):
 
 def fetch_json(url):
     body, ctype = fetch(url)
-    assert ctype == "application/json", f"{url} returned {ctype}, not JSON"
+    if not (ctype == "application/json"): raise AssertionError(f"{url} returned {ctype}, not JSON")
     return json.loads(body)
 
 index = fetch_json(f"{INPUTS}/releases/{VERSION}/release-public.json")
 truth = fetch_json(f"{GROUND}/releases/{VERSION}/release.json")
 
-assert index["kind"] == "inputs" and truth["kind"] == "ground_truth"
-assert index["benchmark_version"] == truth["benchmark_version"] == VERSION
-assert index["task_count"] == truth["task_count"] == len(index["tasks"])
-assert index["artifact_count"] == truth["artifact_count"]
+if not (index["kind"] == "inputs" and truth["kind"] == "ground_truth"): raise AssertionError
+if not (index["benchmark_version"] == truth["benchmark_version"] == VERSION): raise AssertionError
+if not (index["task_count"] == truth["task_count"] == len(index["tasks"])): raise AssertionError
+if not (index["artifact_count"] == truth["artifact_count"]): raise AssertionError
 by_id = {t["paper_id"]: t for t in truth["tasks"]}
-assert set(by_id) == {t["paper_id"] for t in index["tasks"]}, "the two sides name different tasks"
-assert sum(t["object_count"] - 1 for t in truth["tasks"]) == truth["artifact_count"], \
-    "a ground-truth task no longer ships exactly one grading specification"
+if not (set(by_id) == {t["paper_id"] for t in index["tasks"]}):
+    raise AssertionError("the two sides name different tasks")
+if not (sum(t["object_count"] - 1 for t in truth["tasks"]) == truth["artifact_count"]):
+    raise AssertionError("a ground-truth task no longer ships exactly one grading specification")
 
 print(f"release          {index['benchmark_version']}  {index['task_count']} tasks  "
       f"{index['artifact_count']} artifacts")
@@ -801,11 +804,13 @@ CHECK = ["10.64898_2026.02.04.703711_v1", "10.1038_s41467-023-44243-6_v1",
 for paper_id in CHECK:
     entry = next(t for t in index["tasks"] if t["paper_id"] == paper_id)
     raw, _ = fetch(entry["manifest_url"])
-    assert hashlib.sha256(raw).hexdigest() == entry["manifest_sha256"], f"{paper_id} drifted"
+    if not (hashlib.sha256(raw).hexdigest() == entry["manifest_sha256"]):
+        raise AssertionError(f"{paper_id} drifted")
     manifest = json.loads(raw)
-    assert manifest["object_count"] == entry["object_count"] == len(manifest["objects"])
-    assert manifest["total_size_bytes"] == entry["total_size_bytes"]
-    assert {o["category"] for o in manifest["objects"]} <= {"raw_data", "metadata"}
+    if not (manifest["object_count"] == entry["object_count"] == len(manifest["objects"])):
+        raise AssertionError
+    if not (manifest["total_size_bytes"] == entry["total_size_bytes"]): raise AssertionError
+    if not ({o["category"] for o in manifest["objects"]} <= {"raw_data", "metadata"}): raise AssertionError
 print(f"manifests        {len(CHECK)}/{len(CHECK)} checksum-verified against the release")
 
 # Object-level integrity, on the smallest file in the set, fetched anonymously.
@@ -813,14 +818,14 @@ entry = next(t for t in index["tasks"] if t["paper_id"] == CHECK[1])
 manifest = fetch_json(entry["manifest_url"])
 smallest = min(manifest["objects"], key=lambda o: o["size_bytes"])
 body, _ = fetch(smallest["public_url"])
-assert len(body) == smallest["size_bytes"]
-assert hashlib.sha256(body).hexdigest() == smallest["sha256"]
+if not (len(body) == smallest["size_bytes"]): raise AssertionError
+if not (hashlib.sha256(body).hexdigest() == smallest["sha256"]): raise AssertionError
 print(f"object           {smallest['size_bytes']} B fetched with no credentials, sha256 matches")
 
 # Paper ids are escaped DOIs, and not by one rule. Nineteen keep the dots.
 odd = [t["paper_id"] for t in index["tasks"]
        if not t["paper_id"].removesuffix("_v1").partition("_")[0].startswith("10.")]
-assert odd == ["10_1186_s12915_024_01879_0_v1"], odd
+if not (odd == ["10_1186_s12915_024_01879_0_v1"]): raise AssertionError(odd)
 print(f"paper ids        {len(index['tasks']) - len(odd)} keep the DOI dots, {len(odd)} does not")
 
 # A manifest directory listing is not the task list.
@@ -829,7 +834,7 @@ query = urllib.parse.urlencode({"prefix": f"releases/{VERSION}/manifests",
 listed = {n["name"].rsplit("/", 1)[1].removesuffix(".json")
           for n in fetch_json(f"{API}?{query}")["items"]}
 extra = sorted(listed - set(by_id))
-assert not (set(by_id) - listed), "a released task has no manifest file"
+if not (not (set(by_id) - listed)): raise AssertionError("a released task has no manifest file")
 print(f"manifest files   {len(listed)} on disk for {len(by_id)} released tasks; "
       f"unreleased: {len(extra)}")
 print("all assertions passed")

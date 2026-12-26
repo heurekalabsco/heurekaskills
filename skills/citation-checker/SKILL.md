@@ -5,7 +5,7 @@ category: analysis
 license: MIT
 author: Stephen D. Turner (adapted by Heureka Labs)
 attribution: https://github.com/UVADS/skills-agents/tree/main/skills/citation-checker
-version: 1.0.0
+version: 1.0.1
 tags: [manuscript, literature, publishing, peer-review, openalex]
 covers: [citation check, reference check, bibliography, references, fabricated references, hallucinated citations, fake references, ai-generated references, wrong doi, retracted paper, retraction, expression of concern, crossref, openalex, datacite, europe pmc, bibtex, biblatex, bib file, pandoc citations, latex cite, markdown, quarto, claim support, miscitation, manuscript review, thesis, peer review, pre-submission check]
 datasets: ['https://api.crossref.org/works/10.1016/S0140-6736(97)11096-0', https://api.crossref.org/works/10.1371/journal.pmed.0020124, 'https://api.openalex.org/works?search=Attention%20Is%20All%20You%20Need&per_page=5', https://api.openalex.org/works/doi:10.1111/j.2517-6161.1995.tb02031.x, https://doi.org/api/handles/10.5281/zenodo.24940333, https://api.datacite.org/dois/10.5281/zenodo.24940333, 'https://www.ebi.ac.uk/europepmc/webservices/rest/search?query=DOI%3A%2210.1371%2Fjournal.pmed.0020124%22&format=json&resultType=lite', https://www.ebi.ac.uk/europepmc/webservices/rest/PMC1182327/fullTextXML]
@@ -929,7 +929,7 @@ WORK=$(mktemp -d) && cd "$WORK"
 python3 - "$SKILL_MD" <<'EOF'
 import re, sys
 blocks = re.findall(r"`{3}python\n(# file: citecheck\.py.*?)`{3}", open(sys.argv[1]).read(), re.S)
-assert len(blocks) == 5, f"expected 5 citecheck.py parts, found {len(blocks)}"
+if not (len(blocks) == 5): raise AssertionError(f"expected 5 citecheck.py parts, found {len(blocks)}")
 open("citecheck.py", "w").write("\n".join(blocks))
 EOF
 cat > refs.bib <<'EOF'
@@ -977,19 +977,22 @@ from citecheck import *
 refs, dups = parse_bib(open("refs.bib").read())
 cites = find_citations(open("paper.tex").read(), latex=True)
 qmd = [c["key"] for c in find_citations(open("notes.qmd").read())]
-assert qmd == ["vaswani2017", "love2014", "müller2020", "çelik_2019", "benjamini1995"], qmd
+if not (qmd == ["vaswani2017", "love2014", "müller2020", "çelik_2019", "benjamini1995"]):
+    raise AssertionError(qmd)
 issues = consistency(refs, dups, cites)
 lk = lookup_all(refs)
 md, rows = build_report("paper", refs, issues, lk)
 print(open(md).read())
-assert not any(r["evidence"]["errors"] for r in lk.values()), \
-    f"a provider failed; rerun before reading the result: {[r['evidence']['errors'] for r in lk.values()]}"
+if not (not any(r["evidence"]["errors"] for r in lk.values())):
+    raise AssertionError(f"a provider failed; rerun before reading the result: {[r['evidence']['errors'] for r in lk.values()]}")
 
-assert [c["key"] for c in cites] == ["ioannidis2005", "benjamini1995", "altschul1990", "henderson2021",
+if not ([c["key"] for c in cites] == ["ioannidis2005", "benjamini1995", "altschul1990", "henderson2021",
     "fakedoi2020", "wakefield1998", "smith2020", "eqtl2026", "vaswani2017", "eqtl2026", "benjamini1995",
-    "altschul1990", "ioannidis2005", "vaswani2017"], [c["key"] for c in cites]
-assert {(x["ref"], x["code"], x["severity"]) for x in issues} == {("smith2020", "missing_entry", "major"),
-                                                                    ("love2014", "uncited", "minor")}
+    "altschul1990", "ioannidis2005", "vaswani2017"]):
+    raise AssertionError([c["key"] for c in cites])
+if not ({(x["ref"], x["code"], x["severity"]) for x in issues} == {("smith2020", "missing_entry", "major"),
+                                                                    ("love2014", "uncited", "minor")}):
+    raise AssertionError
 EXPECT = {
     "benjamini1995": ("verified", set()),
     "ioannidis2005": ("metadata_mismatch", {("major", "year"), ("info", "correction")}),
@@ -1002,16 +1005,18 @@ EXPECT = {
 }
 for k, (status, codes) in EXPECT.items():
     got = (lk[k]["status"], {(p["severity"], p["code"]) for p in lk[k]["problems"]})
-    assert got == (status, codes), (k, got)
+    if not (got == (status, codes)): raise AssertionError((k, got))
 e = lk["eqtl2026"]
-assert e["status"] == "verified" and "datacite (doi)" in e["confirmed_by"]
-assert "handle" in e["evidence"]["queried"] and e["evidence"]["handle"] is True   # Handle actually asked
-assert not [p for p in e["problems"] if p["severity"] in ("major", "critical")]
-assert "crossref (doi)" in lk["ioannidis2005"]["confirmed_by"]                 # doi.org prefix stripped
-assert "RETRACTED (per crossref, openalex)" in next(p["issue"] for p in lk["wakefield1998"]["problems"] if p["code"] == "retracted")
-assert lk["vaswani2017"]["confirmed_by"] == ["openalex (search)"]
-assert lk["altschul1990"]["matched"]["doi"] == "10.1016/s0022-2836(05)80360-2"
-assert "not found in crossref, openalex" in next(p["issue"] for p in lk["henderson2021"]["problems"])
+if not (e["status"] == "verified" and "datacite (doi)" in e["confirmed_by"]): raise AssertionError
+if not ("handle" in e["evidence"]["queried"] and e["evidence"]["handle"] is True): raise AssertionError   # Handle actually asked
+if not (not [p for p in e["problems"] if p["severity"] in ("major", "critical")]): raise AssertionError
+if not ("crossref (doi)" in lk["ioannidis2005"]["confirmed_by"]): raise AssertionError                 # doi.org prefix stripped
+if not ("RETRACTED (per crossref, openalex)" in next(p["issue"] for p in lk["wakefield1998"]["problems"] if p["code"] == "retracted")):
+    raise AssertionError
+if not (lk["vaswani2017"]["confirmed_by"] == ["openalex (search)"]): raise AssertionError
+if not (lk["altschul1990"]["matched"]["doi"] == "10.1016/s0022-2836(05)80360-2"): raise AssertionError
+if not ("not found in crossref, openalex" in next(p["issue"] for p in lk["henderson2021"]["problems"])):
+    raise AssertionError
 print("exact expected table matched")
 
 doi = "10.1371/journal.pmed.0020124"
@@ -1020,13 +1025,15 @@ lk2 = {"ioannidis2005": lookup("ioannidis2005", refs["ioannidis2005"])}
 claim = [{"key": "ioannidis2005", "sentence": "Research findings are less likely to be true when the "
           "effect sizes are small \\citep{ioannidis2005}."}]
 checked, skipped = claim_check(claim, refs, lk2, max_claims=1)
-assert checked, f"claim step skipped {skipped}; a Europe PMC failure means rerun, not a result"
+if not (checked):
+    raise AssertionError(f"claim step skipped {skipped}; a Europe PMC failure means rerun, not a result")
 c = checked[0]
 print(c["pmcid"], "|", c["passages"][0][:200])
-assert (c["doi"], c["pmcid"], skipped) == (doi, "PMC1182327", {})
-assert any("small" in p.lower() and "effect size" in p.lower() for p in c["passages"]), c["passages"]
+if not ((c["doi"], c["pmcid"], skipped) == (doi, "PMC1182327", {})): raise AssertionError
+if not (any("small" in p.lower() and "effect size" in p.lower() for p in c["passages"])):
+    raise AssertionError(c["passages"])
 md, _ = build_report("claims", refs, [], lk2, claims=checked, skipped=skipped)
-assert "1 of 1 citation instances checked" in open(md).read()
+if not ("1 of 1 citation instances checked" in open(md).read()): raise AssertionError
 print("claim step: the cited DOI's own JATS article, one passage with both key terms, coverage reported")
 EOF
 ```
@@ -1091,7 +1098,8 @@ cases = {"404 on search": [404], "202": [(202, '{"status":"ok","message":{"items
 for name, crossref in cases.items():
     plan(*crossref, ok_oa)
     r = cc.lookup("x", ref)
-    assert r["status"] == "unverifiable" and not [p for p in r["problems"] if p["severity"] == "critical"], (name, r)
+    if not (r["status"] == "unverifiable" and not [p for p in r["problems"] if p["severity"] == "critical"]):
+        raise AssertionError((name, r))
     print(f"{name:15s} -> unverifiable")
 NF = (404, "Resource not found.")                   # Crossref's own clean miss
 EMPTY_CR = (200, '{"status":"ok","message":{"items":[]}}')
@@ -1106,7 +1114,8 @@ def check(name, cited, responses, status, must=(), must_not=()):
     plan(*responses)
     r = cc.lookup("x", dict(ref, **cited))
     codes = {p["code"] for p in r["problems"]}
-    assert r["status"] == status and set(must) <= codes and not codes & set(must_not), (name, r["status"], r["problems"])
+    if not (r["status"] == status and set(must) <= codes and not codes & set(must_not)):
+        raise AssertionError((name, r["status"], r["problems"]))
     print(f"{name:34s} -> {status} {sorted(set(must))}")
 T = "Serine synthesis buffers redox stress"
 check("Handle HTML 404", {"doi": "10.1/abc"}, [NF, (404, "<html>Not Found</html>"), 404, EMPTY_CR, ok_oa],
@@ -1136,7 +1145,7 @@ check("no year from any provider", {"doi": "10.1/x"}, [cr_work(T, year=None), *[
 when = email.utils.formatdate(time.time() + 120, usegmt=True)
 waits.clear(); plan((429, {"Retry-After": "90"}), (429, {"Retry-After": when}), (200, '{"status":"ok","message":{"items":[]}}'), ok_oa)
 cc.lookup("x", ref)
-assert waits[0] == 90.0 and 100 < waits[1] <= 121, waits
+if not (waits[0] == 90.0 and 100 < waits[1] <= 121): raise AssertionError(waits)
 print("Retry-After honoured as seconds and as an HTTP-date")
 print("stub tests passed")
 EOF

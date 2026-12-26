@@ -4,7 +4,7 @@ description: Fetch Human Protein Atlas data by Ensembl gene id, pinned to a rele
 category: data
 license: CC-BY-4.0
 author: Heureka Labs
-version: 1.0.0
+version: 1.0.1
 tags: [proteomics, transcriptomics, antibody, single-cell, public-data]
 covers: [human protein atlas, hpa, proteinatlas, immunohistochemistry, ihc, antibody staining, protein expression, tissue atlas, normal tissue, reliability score, enhanced validation, subcellular location, cell atlas, immunofluorescence, rna tissue consensus, ntpm, single cell type, ncpm, pathology atlas, cancer, tissue specificity, secretome, ensembl gene id, liver, kidney, brain, testis, skin, stomach, human]
 papers: [PMID:25613900, PMID:28495876, PMID:28818916, PMID:34321199, PMID:32139519]
@@ -355,7 +355,7 @@ def atlas_table(columns, version=None):
     """Every gene in one call (search='')."""
     check_columns(columns, version)
     rows, total = search("", list(columns), version)
-    assert len(rows) == total, (len(rows), total)
+    if not (len(rows) == total): raise AssertionError((len(rows), total))
     return rows
 
 
@@ -593,7 +593,7 @@ print("Level      :", collections.Counter(r["Level"] for r in ihc).most_common()
 per_gene = collections.defaultdict(set)
 for r in ihc:
     per_gene[r["Gene"]].add(r["Reliability"])
-assert all(len(s) == 1 for s in per_gene.values())
+if not (all(len(s) == 1 for s in per_gene.values())): raise AssertionError
 print("Reliability:", collections.Counter(next(iter(s)) for s in per_gene.values()).most_common())
 
 # Key on the Ensembl id. A symbol-keyed dict silently merges these:
@@ -744,7 +744,7 @@ def get(url, timeout=300, tries=4):
 # 1. the host serves the version we pinned
 _, _, xml = get(f"{BASE}/ENSG00000141510.xml")
 served = int(re.search(rb"//v(\d+)\.proteinatlas\.org/download/proteinatlas\.xsd", xml[:600]).group(1))
-assert served == V, served
+if not (served == V): raise AssertionError(served)
 
 # 2. symbol -> Ensembl id; a symbol is not an identifier
 def resolve(sym):
@@ -752,42 +752,44 @@ def resolve(sym):
                                  "columns": "g,eg", "compress": "no"})
     code, ctype, body = get(f"{BASE}/api/search_download.php?{qs}")
     body = gzip.decompress(body) if body[:2] == b"\x1f\x8b" else body   # gzip despite compress=no
-    assert code == 200 and ("json" in ctype or "gzip" in ctype), (code, ctype)
+    if not (code == 200 and ("json" in ctype or "gzip" in ctype)): raise AssertionError((code, ctype))
     return sorted((r["Gene"], r["Ensembl"]) for r in json.loads(body))
 
 tp53 = resolve("TP53")
 mll2 = resolve("MLL2")
-assert tp53 == [("TP53", "ENSG00000141510")], tp53
-assert {e for _, e in mll2} == {"ENSG00000272333", "ENSG00000167548"}, mll2   # KMT2B and KMT2D
+if not (tp53 == [("TP53", "ENSG00000141510")]): raise AssertionError(tp53)
+if not ({e for _, e in mll2} == {"ENSG00000272333", "ENSG00000167548"}): raise AssertionError(mll2)   # KMT2B and KMT2D
 ENSG = tp53[0][1]
 
 # 3. the per-gene record, keyed on the id
 code, ctype, body = get(f"{BASE}/{ENSG}.json")
-assert code == 200 and ctype.startswith("application/json")
+if not (code == 200 and ctype.startswith("application/json")): raise AssertionError
 rec = json.loads(body)
-assert rec["Ensembl"] == ENSG and rec["Uniprot"] == ["P04637"]
+if not (rec["Ensembl"] == ENSG and rec["Uniprot"] == ["P04637"]): raise AssertionError
 api_rel = rec["Reliability (IH)"]
 code, ctype, _ = get(f"{BASE}/ENSG00000251562.json")           # MALAT1, non-coding
-assert code == 404 and ctype.startswith("text/html")
+if not (code == 404 and ctype.startswith("text/html")): raise AssertionError
 
 # 4. the bulk IHC table for the same version
 code, ctype, blob = get(f"{BASE}/download/tsv/normal_ihc_data.tsv.zip", timeout=600)
-assert code == 200 and not ctype.startswith("text/html")
+if not (code == 200 and not ctype.startswith("text/html")): raise AssertionError
 with zipfile.ZipFile(io.BytesIO(blob)) as z:
     (member,) = z.namelist()
     ihc = list(csv.DictReader(io.TextIOWrapper(z.open(member), encoding="utf-8"), delimiter="\t"))
-assert list(ihc[0]) == ["Gene", "Gene name", "Tissue", "IHC tissue name", "Cell type",
-                        "Level", "Reliability"]
+if not (list(ihc[0]) == ["Gene", "Gene name", "Tissue", "IHC tissue name", "Cell type",
+                        "Level", "Reliability"]):
+    raise AssertionError
 keys = collections.Counter((r["Gene"], r["IHC tissue name"], r["Cell type"]) for r in ihc)
-assert max(keys.values()) == 1                                   # one call per cell type
+if not (max(keys.values()) == 1): raise AssertionError                                   # one call per cell type
 mine = [r for r in ihc if r["Gene"] == ENSG]
-assert {r["Reliability"] for r in mine} == {api_rel}              # file agrees with API
-assert {r["Level"] for r in ihc} <= {"High", "Medium", "Low", "Not detected", "N/A",
-                                     "Ascending", "Descending", "Not representative"}
+if not ({r["Reliability"] for r in mine} == {api_rel}): raise AssertionError              # file agrees with API
+if not ({r["Level"] for r in ihc} <= {"High", "Medium", "Low", "Not detected", "N/A",
+                                     "Ascending", "Descending", "Not representative"}):
+    raise AssertionError
 by_sym = collections.defaultdict(set)
 for r in ihc:
     by_sym[r["Gene name"]].add(r["Gene"])
-assert by_sym["MATR3"] == {"ENSG00000015479", "ENSG00000280987"}  # one symbol, two genes
+if not (by_sym["MATR3"] == {"ENSG00000015479", "ENSG00000280987"}): raise AssertionError  # one symbol, two genes
 
 print(f"served          : v{served}")
 print(f"TP53 -> {ENSG} | MLL2 -> {mll2}")

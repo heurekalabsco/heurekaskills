@@ -4,7 +4,7 @@ description: Search PubMed's 41 million biomedical citations through NCBI E-util
 category: data
 license: CC-BY-4.0
 author: Heureka Labs
-version: 1.1.0
+version: 1.1.1
 tags: [pubmed, entrez, literature-mining, bibliometrics, public-data]
 covers: [pubmed, medline, pmc, pubmed central, pmid, pmcid, doi, mesh, abstracts, full text, open access, jats xml, citations, cited by, retractions, retracted publication, expression of concern, systematic review, literature search, literature review, bibliography, author search, journal articles, preprints, genereviews, e-utilities, esearch, efetch, id converter, text mining]
 papers: [PMID:41385079, PMID:39526373]
@@ -583,32 +583,32 @@ tx = lambda e: " ".join("".join(e.itertext()).split())
 
 missing = [p for p in want if p not in nodes]
 print("returned", len(nodes), "of", len(want), "- missing", missing)
-assert missing == ["99999999"]
+if not (missing == ["99999999"]): raise AssertionError
 
 jinek = nodes["22745249"]
 anchored = {a.get("IdType"): a.text for a in jinek.findall("PubmedData/ArticleIdList/ArticleId")}
 naive = {a.get("IdType"): a.text for a in jinek.iter("ArticleId")}
 print("Jinek anchored", anchored["pubmed"], anchored["pmc"], "| naive", naive["pubmed"], naive["pmc"],
       "| references:", len(jinek.findall("PubmedData/ReferenceList/Reference")))
-assert anchored["pubmed"] == "22745249" and anchored["pmc"] == "PMC6286148"
-assert naive["pubmed"] != "22745249" and naive["pmc"] != "PMC6286148"
+if not (anchored["pubmed"] == "22745249" and anchored["pmc"] == "PMC6286148"): raise AssertionError
+if not (naive["pubmed"] != "22745249" and naive["pmc"] != "PMC6286148"): raise AssertionError
 
 wake = nodes["9500320"]
 pts = [p.text for p in wake.iter("PublicationType")]
 rin = [c.findtext("PMID") for c in wake.iter("CommentsCorrections") if c.get("RefType") == "RetractionIn"]
 print("Wakefield", pts, "RetractionIn", rin, "ELocationID", wake.find(".//ELocationID"))
-assert "Retracted Publication" in pts and "15016483" in rin
-assert wake.find(".//ELocationID") is None
-assert wake.find("PubmedData/ArticleIdList/ArticleId[@IdType='doi']") is not None
+if not ("Retracted Publication" in pts and "15016483" in rin): raise AssertionError
+if not (wake.find(".//ELocationID") is None): raise AssertionError
+if not (wake.find("PubmedData/ArticleIdList/ArticleId[@IdType='doi']") is not None): raise AssertionError
 
 notice = [p.text for p in nodes["15016483"].iter("PublicationType")]
-assert "Retraction Notice" in notice
+if not ("Retraction Notice" in notice): raise AssertionError
 
 book = nodes["20301425"]
-assert book.tag == "PubmedBookArticle"
+if not (book.tag == "PubmedBookArticle"): raise AssertionError
 title = book.find("BookDocument/ArticleTitle")
 print("GeneReviews .text =", repr(title.text), "| itertext =", tx(title)[:60])
-assert not (title.text or "").strip() and tx(title).startswith("BRCA1")
+if not (not (title.text or "").strip() and tx(title).startswith("BRCA1")): raise AssertionError
 
 # search: a tag typo is silently widened, and slicing must use edat
 def es(term, **kw):
@@ -616,9 +616,10 @@ def es(term, **kw):
     return json.loads(get(EU + "esearch.fcgi?" + q), strict=False)["esearchresult"]
 good, typo = es("crispr[tiab]"), es("crispr[tiabb]")
 print("crispr[tiab]", good["count"], "| crispr[tiabb]", typo["count"], "fieldsnotfound", typo["errorlist"]["fieldsnotfound"])
-assert int(typo["count"]) > int(good["count"]) and '"crispr"[All Fields]' in typo["querytranslation"]
+if not (int(typo["count"]) > int(good["count"]) and '"crispr"[All Fields]' in typo["querytranslation"]):
+    raise AssertionError
 cap = es("crispr", retstart=10000)
-assert "9998" in cap["ERROR"]
+if not ("9998" in cap["ERROR"]): raise AssertionError
 
 term = "crispr[tiab] AND 2016:2018[dp]"
 total = int(es(term)["count"])
@@ -626,26 +627,27 @@ yrs = range(2010, 2028)
 by_edat = sum(int(es(term, datetype="edat", mindate=f"{y}/01/01", maxdate=f"{y}/12/31")["count"]) for y in yrs)
 by_pdat = sum(int(es(term, datetype="pdat", mindate=f"{y}/01/01", maxdate=f"{y}/12/31")["count"]) for y in yrs)
 print("total", total, "| edat slices", by_edat, "| pdat slices", by_pdat)
-assert by_edat == total and by_pdat > total
+if not (by_edat == total and by_pdat > total): raise AssertionError
 
 # PMC bucket: a trailing dot on the prefix, version 2 only, and in-bucket is not open access
 S3 = "https://pmc-oa-opendata.s3.amazonaws.com/"
 keys = lambda prefix: re.findall(r"<Key>([^<]+)</Key>", get(S3 + "?list-type=2&prefix=" + prefix).decode())
 loose, tight = keys("metadata/PMC1182329"), keys("metadata/PMC1182329.")
 print("PMC1182329 keys:", len(loose), "loose /", tight)
-assert tight == ["metadata/PMC1182329.1.json"] and len(loose) > 1
+if not (tight == ["metadata/PMC1182329.1.json"] and len(loose) > 1): raise AssertionError
 v2 = keys("metadata/PMC2001268.")
 meta = json.loads(get(S3 + v2[-1]))
 conv = json.loads(get("https://pmc.ncbi.nlm.nih.gov/tools/idconv/api/v1/articles/?ids=PMC2001268&format=json&versions=yes&tool=pubmed-skill"))
 listed = [v["pmcid"] for v in conv["records"][0]["versions"]]
 print("PMC2001268 bucket:", v2, "| ID Converter:", listed, "| licence", meta["license_code"], "| open access", meta["is_pmc_openaccess"])
-assert v2 == ["metadata/PMC2001268.2.json"] and "PMC2001268.1" in listed
-assert meta["pmid"] == 17367888 and meta["license_code"] is None and meta["is_pmc_openaccess"] is True
+if not (v2 == ["metadata/PMC2001268.2.json"] and "PMC2001268.1" in listed): raise AssertionError
+if not (meta["pmid"] == 17367888 and meta["license_code"] is None and meta["is_pmc_openaccess"] is True):
+    raise AssertionError
 manuscript = get(S3 + "?list-type=2&prefix=metadata/PMC6286148.").decode()
-assert "<KeyCount>0</KeyCount>" in manuscript
+if not ("<KeyCount>0</KeyCount>" in manuscript): raise AssertionError
 pmc = get(EU + "efetch.fcgi?db=pmc&id=PMC6286148").decode()
 print("PMC6286148 efetch:", len(pmc), "bytes, has <body>:", "<body" in pmc)
-assert "<body" not in pmc and "does not allow downloading" in pmc
+if not ("<body" not in pmc and "does not allow downloading" in pmc): raise AssertionError
 ```
 
 **Expect.**

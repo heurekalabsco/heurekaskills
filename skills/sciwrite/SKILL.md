@@ -5,7 +5,7 @@ category: communication
 license: CC-BY-4.0
 author: Lorena A. Barba (adapted by Heureka Labs)
 attribution: https://github.com/labarba/sciwrite
-version: 1.0.1
+version: 1.0.2
 tags: [manuscript, publishing, scientific-writing, editing]
 datasets: [https://www.ebi.ac.uk/europepmc/webservices/rest/PMC11757131/fullTextXML]
 allowed-tools: Read, Write, Edit, Bash
@@ -704,7 +704,7 @@ found = {(r[0], r[2], r[3]) for r in rows}
 kinds = [(r[2], r[3]) for r in rows]
 
 def has(line, kind, text):
-    assert (line, kind, text) in found, f"missing: line {line} {kind} {text!r}"
+    if not ((line, kind, text) in found): raise AssertionError(f"missing: line {line} {kind} {text!r}")
 
 # Planted problems, each at the line it starts on.
 has(5, "clutter", "this paper describes")                  # abstract only; split across lines 5-6
@@ -723,13 +723,17 @@ has(6, "sample-size", "48 mice")
 has(12, "sample-size", "46 mice")
 
 # Decoys: none of these may produce a row.
-assert not any(k == "percent-arithmetic" and t.startswith("Thirty-nine") for k, t in kinds), "39/44 = 88.6% rounds to 89%"
-assert not any("polymerization" in t for k, t in kinds), "a field term is not a smothered verb"
-assert not any(k == "acronym-undefined" and t.startswith(("FAO (first use in main", "DNA", "SIRT3", "CPT1A"))
-               for k, t in kinds), "defined, common, or a symbol with digits"
-assert not any(t == "n = 50" for k, t in kinds), "inside $...$ math, which a review never touches"
-assert not any(18 <= line <= 20 for line, *_ in rows), "nothing from the table"
-assert not any(line >= 31 for line, *_ in rows), "nothing from the reference list"
+if not (not any(k == "percent-arithmetic" and t.startswith("Thirty-nine") for k, t in kinds)):
+    raise AssertionError("39/44 = 88.6% rounds to 89%")
+if not (not any("polymerization" in t for k, t in kinds)):
+    raise AssertionError("a field term is not a smothered verb")
+if not (not any(k == "acronym-undefined" and t.startswith(("FAO (first use in main", "DNA", "SIRT3", "CPT1A"))
+               for k, t in kinds)):
+    raise AssertionError("defined, common, or a symbol with digits")
+if not (not any(t == "n = 50" for k, t in kinds)):
+    raise AssertionError("inside $...$ math, which a review never touches")
+if not (not any(18 <= line <= 20 for line, *_ in rows)): raise AssertionError("nothing from the table")
+if not (not any(line >= 31 for line, *_ in rows)): raise AssertionError("nothing from the reference list")
 
 # Exact counts, so a kind of row that stops firing (or starts firing on a decoy) fails here.
 EXPECTED = {"abstract-length": 1, "abstract-no-result-marker": 1, "acronym-undefined": 3,
@@ -739,8 +743,8 @@ EXPECTED = {"abstract-length": 1, "abstract-no-result-marker": 1, "acronym-undef
 got = {}
 for r in rows:
     got[r[2]] = got.get(r[2], 0) + 1
-assert got == EXPECTED, f"row counts by kind changed: {got}"
-assert len(rows) == 26, len(rows)
+if not (got == EXPECTED): raise AssertionError(f"row counts by kind changed: {got}")
+if not (len(rows) == 26): raise AssertionError(len(rows))
 
 # Abstract length: words counted as written, and "e.g." does not end a sentence.
 abstract = DRAFT.split("## Abstract")[1].split("## Methods")[0]
@@ -750,12 +754,12 @@ has(5, "abstract-length", f"{len(abstract.split())} words, 4 sentences")
 with_result = DRAFT.replace("Ketone bodies were compared between genotypes.",
                             "Here we show that ketone levels rose in knockout mice fed the diet.")
 open(DRAFT_FILE, "w").write(with_result)
-assert not any(r[2] == "abstract-no-result-marker" for r in prescan.scan(DRAFT_FILE))
+if not (not any(r[2] == "abstract-no-result-marker" for r in prescan.scan(DRAFT_FILE))): raise AssertionError
 # The limit, asserted so nobody mistakes the row for more than it is: a marker with no result
 # also clears it. The row detects a phrase, not a finding.
 no_result = DRAFT.replace("Ketone bodies were compared between genotypes.", "Here we report the protocol.")
 open(DRAFT_FILE, "w").write(no_result)
-assert not any(r[2] == "abstract-no-result-marker" for r in prescan.scan(DRAFT_FILE))
+if not (not any(r[2] == "abstract-no-result-marker" for r in prescan.scan(DRAFT_FILE))): raise AssertionError
 print(f"check 1: {len(rows)} candidate rows; all checks passed")
 
 # ---- Check 2: a real CC BY article from Europe PMC. A failed fetch fails the block.
@@ -785,19 +789,24 @@ open(ARTICLE_FILE, "w").write("\n".join(lines))
 # Independent of the scanner: the body is really there, and it is what the scanner reads.
 body_text = " ".join(flat(p) for p in body.iter("p"))
 body_words = len(body_text.split())
-assert body_words > 2000, f"check 2 FAILED: body has only {body_words} words"
+if not (body_words > 2000): raise AssertionError(f"check 2 FAILED: body has only {body_words} words")
 scanned = " ".join(raw for _, _, _, raw, _ in prescan.prose_lines(lines, False))
 for known in ("Dulbecco’s modified Eagle’s F12 Ham medium", "in terms of fatty acid oxidation"):
-    assert known in body_text, f"check 2 FAILED: known passage missing from the article body: {known!r}"
-    assert known not in abstract, f"check 2 FAILED: known passage is in the abstract, so it proves nothing about the body: {known!r}"
-    assert known in scanned, f"check 2 FAILED: known body text not scanned: {known!r}"
-assert len(scanned.split()) >= 0.95 * (body_words + len(abstract.split())), "scanner skipped body text"
-assert "In order to keep this line" not in scanned, "the reference list was scanned"
+    if not (known in body_text):
+        raise AssertionError(f"check 2 FAILED: known passage missing from the article body: {known!r}")
+    if not (known not in abstract):
+        raise AssertionError(f"check 2 FAILED: known passage is in the abstract, so it proves nothing about the body: {known!r}")
+    if not (known in scanned): raise AssertionError(f"check 2 FAILED: known body text not scanned: {known!r}")
+if not (len(scanned.split()) >= 0.95 * (body_words + len(abstract.split()))):
+    raise AssertionError("scanner skipped body text")
+if not ("In order to keep this line" not in scanned): raise AssertionError("the reference list was scanned")
 
 rows = prescan.scan(ARTICLE_FILE)
 clutter_line = next(i for i, l in enumerate(lines, 1) if "in terms of fatty acid oxidation" in l)
-assert (clutter_line, 1, "clutter", "in terms of") in {r for r in rows}, "known phrase not reported on its line"
-assert any(r[2] == "abstract-length" and r[3].startswith(f"{len(abstract.split())} words") for r in rows)
+if not ((clutter_line, 1, "clutter", "in terms of") in {r for r in rows}):
+    raise AssertionError("known phrase not reported on its line")
+if not (any(r[2] == "abstract-length" and r[3].startswith(f"{len(abstract.split())} words") for r in rows)):
+    raise AssertionError
 counts = {}
 for r in rows:
     counts[r[2]] = counts.get(r[2], 0) + 1

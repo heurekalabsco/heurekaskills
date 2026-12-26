@@ -5,7 +5,7 @@ category: utility
 license: Apache-2.0
 author: K-Dense Inc. (adapted by Heureka Labs)
 attribution: https://github.com/K-Dense-AI/scientific-agent-skills
-version: 1.6.0
+version: 1.6.1
 tags: [genomic-intervals, bed, vcf, polars, file-io]
 allowed-tools: Read, Write, Edit, Bash
 datasets: []
@@ -588,18 +588,20 @@ print("coverage 0-based identical/superset/wide:", zb_same, "/", zb_super, "/", 
 print("coverage 1-based identical/superset/wide:", ob_same, "/", ob_super, "/", ob_wide)
 
 # --- INVARIANTS: these must hold on the pinned version ---------------------
-assert six.height == 3, "a BED6 file must round-trip all three records"
-assert six.row(0)[1] == 1 and raw.row(0)[1] == 0, "0-based file start 0 -> 1-based 1"
-assert six.row(0)[2] == 5, "end is unchanged by the 0-based -> 1-based shift"
-assert merged.height == 2, "intervals 1-5 and 5-8 are bookended and must merge"
-assert merged.select("start", "end").rows() == [(1, 8), (22, 29)]
-assert hits["count"].to_list() == [1, 1, 1], "each interval meets exactly one target"
-assert three.height <= six.height, "BED3 can never yield more records than BED6"
+if not (six.height == 3): raise AssertionError("a BED6 file must round-trip all three records")
+if not (six.row(0)[1] == 1 and raw.row(0)[1] == 0): raise AssertionError("0-based file start 0 -> 1-based 1")
+if not (six.row(0)[2] == 5): raise AssertionError("end is unchanged by the 0-based -> 1-based shift")
+if not (merged.height == 2): raise AssertionError("intervals 1-5 and 5-8 are bookended and must merge")
+if not (merged.select("start", "end").rows() == [(1, 8), (22, 29)]): raise AssertionError
+if not (hits["count"].to_list() == [1, 1, 1]): raise AssertionError("each interval meets exactly one target")
+if not (three.height <= six.height): raise AssertionError("BED3 can never yield more records than BED6")
 # Every target here contains the query, so all three must return the query's own length.
 # This is the check that fails on the #450 bug: it returned 10 / 12 / 12 against a length
 # of 11, and it is the superset columns -- not the identical one -- that broke.
-assert zb_same == zb_super == zb_wide == 10, "0-based [10,20) spans 10 bases; every covering target must return 10"
-assert ob_same == ob_super == ob_wide == 11, "1-based [10,20] spans 11 bases; every covering target must return 11 (needs >=0.35.1)"
+if not (zb_same == zb_super == zb_wide == 10):
+    raise AssertionError("0-based [10,20) spans 10 bases; every covering target must return 10")
+if not (ob_same == ob_super == ob_wide == 11):
+    raise AssertionError("1-based [10,20] spans 11 bases; every covering target must return 11 (needs >=0.35.1)")
 
 # --- OBSERVED 2026-09-28, polars-bio 0.36.0: drift, not failure ------------
 print()
@@ -639,7 +641,7 @@ record-parsing bug of biodatageeks/polars-bio#456 — upgrade, or give the file 
 as Pitfall 10 shows. If the schema grows past four columns, the extended-field note in
 `references/file_io.md` needs updating with it. If `1-based coverage` prints `10 / 12` you
 are on a release older than 0.35.1 and are hitting biodatageeks/polars-bio#450 — the
-`assert` above will have fired first. Upgrade, or follow the workaround in Pitfall 12 and
+check above will have fired first. Upgrade, or follow the workaround in Pitfall 12 and
 its caveat. Anything other than `11 / 11 / 11` or that known-bad `10 / 12 / 12` is new
 drift and worth investigating.
 

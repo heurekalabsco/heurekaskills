@@ -4,7 +4,7 @@ description: Retrieve published datasets from Dryad by DOI — the CC0 data behi
 category: data
 license: CC-BY-4.0
 author: Heureka Labs
-version: 1.0.0
+version: 1.0.1
 tags: [public-data, data-sharing, publishing, provenance, doi]
 covers: [dryad, CC0, published data, data availability statement, supplementary data, README, methods, usage notes, provenance, dataset card, ROR, ORCID, funder, award number, spatial coverage, latitude, longitude, SHA-256, checksum, versions, DOI, primary article, preprint, journal ISSN, ecology, evolution, genomics, human subjects, ethics statement, data reuse]
 papers: [doi:10.1371/journal.pone.0250278]
@@ -474,7 +474,7 @@ def files(version_href):
         d = get(f"{version_href.replace('/api/v2', '')}/files", per_page=100, page=page)
         out += d["_embedded"]["stash:files"]
         if len(out) >= d["total"]:
-            assert len(out) == d["total"], f"{len(out)} listed, {d['total']} declared"
+            if not (len(out) == d["total"]): raise AssertionError(f"{len(out)} listed, {d['total']} declared")
             return out
         page += 1
 
@@ -658,7 +658,8 @@ def harvest(doi, out_dir=None, max_bytes=50_000_000):
         with OPENER.open(req, timeout=300) as r, open(dest, "wb") as out:
             out.write(r.read())
         got = os.path.getsize(dest)
-        assert got == f["size"], f"{f['path']}: {got} bytes, manifest says {f['size']}"
+        if not (got == f["size"]):
+            raise AssertionError(f"{f['path']}: {got} bytes, manifest says {f['size']}")
         fetched.append(f["path"])
     return out_dir, ds, fl, fetched, skipped
 
@@ -822,7 +823,7 @@ def raw(path, **params):
 
 def get(path, **params):
     status, body = raw(path, **params)
-    assert status == 200, f"{path} -> {status} {body[:80]}"
+    if not (status == 200): raise AssertionError(f"{path} -> {status} {body[:80]}")
     return json.loads(body)
 
 
@@ -834,58 +835,65 @@ EM = "doi:10.7941/D1SP93"              # 40 files, 33.7 GB
 # 1. THE ENCODING TRAP. The slash is what matters, and a mis-encoded path 404s with an
 #    EMPTY body while a DOI that simply is not in Dryad 404s with {"error":"not-found"}.
 #    Same status, different meanings — do not collapse them.
-assert raw(f"/datasets/{ENC(AD)}")[0] == 200
-assert raw("/datasets/doi%3A10.5061/dryad.ttdz08kxq") == (404, b"")
-assert raw(f"/datasets/{ENC('doi:10.5061/dryad.zzzzzzzzz')}") == (404, b'{"error":"not-found"}')
+if not (raw(f"/datasets/{ENC(AD)}")[0] == 200): raise AssertionError
+if not (raw("/datasets/doi%3A10.5061/dryad.ttdz08kxq") == (404, b"")): raise AssertionError
+if not (raw(f"/datasets/{ENC('doi:10.5061/dryad.zzzzzzzzz')}") == (404, b'{"error":"not-found"}')):
+    raise AssertionError
 # The doi: prefix is optional; the %2F is not.
-assert raw(f"/datasets/{ENC('10.5061/dryad.ttdz08kxq')}")[0] == 200
+if not (raw(f"/datasets/{ENC('10.5061/dryad.ttdz08kxq')}")[0] == 200): raise AssertionError
 
 records = {d: get(f"/datasets/{ENC(d)}") for d in (AD, BIRDS, PLANTS, EM)}
 
 # 2. INVARIANT — Dryad's terms make CC0 a condition of deposit, so every record carries it.
 for doi, ds in records.items():
-    assert ds["license"] == "https://spdx.org/licenses/CC0-1.0.html", (doi, ds["license"])
-    assert ds["identifier"] == doi and ds["visibility"] == "public"
+    if not (ds["license"] == "https://spdx.org/licenses/CC0-1.0.html"):
+        raise AssertionError((doi, ds["license"]))
+    if not (ds["identifier"] == doi and ds["visibility"] == "public"): raise AssertionError
 
 # 3. INVARIANT — provenance fields are OMITTED when empty, never null. Indexing throws.
 ad = records[AD]
-assert "funders" not in ad and "locations" not in ad and "hsiStatement" not in ad
-assert "usageNotes" not in records[BIRDS] and "locations" in records[BIRDS]
-assert ad.get("methods", "").lstrip().startswith("<"), "methods is HTML, not plain text"
+if not ("funders" not in ad and "locations" not in ad and "hsiStatement" not in ad): raise AssertionError
+if not ("usageNotes" not in records[BIRDS] and "locations" in records[BIRDS]): raise AssertionError
+if not (ad.get("methods", "").lstrip().startswith("<")):
+    raise AssertionError("methods is HTML, not plain text")
 
 # 4. INVARIANT — the latest published version is the LAST entry, and _links.stash:version
 #    is the one-hop shortcut to it. Taking [0] gives you an older version silently.
 vs = get(f"/datasets/{ENC(PLANTS)}/versions")["_embedded"]["stash:versions"]
-assert [v["publicationDate"] for v in vs] == sorted(v["publicationDate"] for v in vs)
-assert vs[-1]["_links"]["self"]["href"] == records[PLANTS]["_links"]["stash:version"]["href"]
-assert vs[0]["_links"]["self"]["href"] != records[PLANTS]["_links"]["stash:version"]["href"]
+if not ([v["publicationDate"] for v in vs] == sorted(v["publicationDate"] for v in vs)): raise AssertionError
+if not (vs[-1]["_links"]["self"]["href"] == records[PLANTS]["_links"]["stash:version"]["href"]):
+    raise AssertionError
+if not (vs[0]["_links"]["self"]["href"] != records[PLANTS]["_links"]["stash:version"]["href"]):
+    raise AssertionError
 
 # 5. INVARIANT — storageSize is the sum of the latest version's file sizes, and the file
 #    list truncates at per_page=20 while still returning 200 and a full `total`.
 vh = records[EM]["_links"]["stash:version"]["href"].replace("/api/v2", "")
 short = get(f"{vh}/files")
 full = get(f"{vh}/files", per_page=100)
-assert short["count"] == 20 < short["total"] == full["count"], (short["count"], short["total"])
-assert sum(f["size"] for f in full["_embedded"]["stash:files"]) == records[EM]["storageSize"]
+if not (short["count"] == 20 < short["total"] == full["count"]):
+    raise AssertionError((short["count"], short["total"]))
+if not (sum(f["size"] for f in full["_embedded"]["stash:files"]) == records[EM]["storageSize"]):
+    raise AssertionError
 
 # 6. THE SILENT-FILTER TRAP. /datasets takes six parameters and drops the rest without a
 #    word, so an unsupported filter returns the whole repository looking like a result.
 everything = get("/datasets", per_page=1)["total"]
-assert get("/datasets", q="alzheimer", per_page=1)["total"] == everything
-assert get("/search", q="alzheimer", per_page=1)["total"] < everything
+if not (get("/datasets", q="alzheimer", per_page=1)["total"] == everything): raise AssertionError
+if not (get("/search", q="alzheimer", per_page=1)["total"] < everything): raise AssertionError
 
 # 7. PAPER -> DEPOSIT. relatedId takes the bare DOI. relatedWorkIdentifier is an exact
 #    match on a value stored as a full URL, and handing it that URL is a 500.
 PAPER = "10.1371/journal.pone.0250278"
 hit = get("/search", relatedId=PAPER)
-assert hit["total"] == 1
-assert hit["_embedded"]["stash:datasets"][0]["identifier"] == AD
-assert get("/search", relatedWorkIdentifier=PAPER)["total"] == 0
-assert raw("/search", relatedWorkIdentifier=f"https://doi.org/{PAPER}")[0] == 500
+if not (hit["total"] == 1): raise AssertionError
+if not (hit["_embedded"]["stash:datasets"][0]["identifier"] == AD): raise AssertionError
+if not (get("/search", relatedWorkIdentifier=PAPER)["total"] == 0): raise AssertionError
+if not (raw("/search", relatedWorkIdentifier=f"https://doi.org/{PAPER}")[0] == 500): raise AssertionError
 
 # 8. Bytes need an account. Metadata above needed none; this is the line.
 fid = full["_embedded"]["stash:files"][0]["_links"]["self"]["href"].rsplit("/", 1)[-1]
-assert raw(f"/files/{fid}/download")[0] == 401
+if not (raw(f"/files/{fid}/download")[0] == 401): raise AssertionError
 
 print("invariants hold\n")
 print(f"{'dataset':<28} {'published':<11} {'ver':>3} {'files':>6} {'bytes':>16}  provenance")

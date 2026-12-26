@@ -4,7 +4,7 @@ description: Ask the Open Targets Platform what is already known about a target 
 category: data
 license: CC-BY-4.0
 author: Heureka Labs
-version: 1.0.0
+version: 1.0.1
 tags: [open-targets, drug-discovery, human-genetics, gwas, public-data]
 covers: [open targets, target identification, target validation, therapeutic target, druggability, tractability, gene disease association, target-disease association, association score, evidence, provenance, known drugs, clinical trial phase, chembl, gwas, somatic mutation, cancer driver, clinvar, orphanet, rare disease, mouse model, text mining, europe pmc, mondo, efo, disease ontology, graphql, tp53, egfr, breast carcinoma]
 papers: [PMID:27899665, PMID:30462303, PMID:33196847, PMID:36399499, PMID:39657122]
@@ -961,9 +961,9 @@ import ot
 live = ot.gql('{ target(ensemblId:"ENSG00000141510"){ evidences(efoIds:["MONDO_0018875"],'
               ' datasourceIds:["orphanet"], size:5){ count rows{ id score literature } } } }'
               )["target"]["evidences"]
-assert live["count"] == hit.num_rows
-assert live["rows"][0]["id"] == rec["id"]
-assert live["rows"][0]["literature"] == rec["literature"]
+if not (live["count"] == hit.num_rows): raise AssertionError
+if not (live["rows"][0]["id"] == rec["id"]): raise AssertionError
+if not (live["rows"][0]["literature"] == rec["literature"]): raise AssertionError
 print(f"\napi id == parquet id: {live['rows'][0]['id'] == rec['id']} "
       f"({live['count']} record(s) both sides)")
 ```
@@ -1052,13 +1052,17 @@ shape = gql('''{ target(ensemblId:"%s"){ approvedSymbol biotype
 t = shape["target"]
 a = t["associatedDiseases"]
 r0 = a["rows"][0]
-assert t["approvedSymbol"] == "TP53" and t["biotype"] == "protein_coding"
-assert isinstance(a["count"], int) and len(a["rows"]) == 3
-assert set(r0) == {"score", "novelty", "disease", "datatypeScores", "datasourceScores"}
-assert set(r0["disease"]) == {"id", "name"}
-assert all(set(x) == {"id", "score"} for x in r0["datatypeScores"] + r0["datasourceScores"])
-assert 0.0 < r0["score"] <= 1.0 and r0["disease"]["id"].startswith(("MONDO_", "EFO_", "HP_", "Orphanet_", "OTAR_"))
-assert [x["score"] for x in a["rows"]] == sorted((x["score"] for x in a["rows"]), reverse=True)
+if not (t["approvedSymbol"] == "TP53" and t["biotype"] == "protein_coding"): raise AssertionError
+if not (isinstance(a["count"], int) and len(a["rows"]) == 3): raise AssertionError
+if not (set(r0) == {"score", "novelty", "disease", "datatypeScores", "datasourceScores"}):
+    raise AssertionError
+if not (set(r0["disease"]) == {"id", "name"}): raise AssertionError
+if not (all(set(x) == {"id", "score"} for x in r0["datatypeScores"] + r0["datasourceScores"])):
+    raise AssertionError
+if not (0.0 < r0["score"] <= 1.0 and r0["disease"]["id"].startswith(("MONDO_", "EFO_", "HP_", "Orphanet_", "OTAR_"))):
+    raise AssertionError
+if not ([x["score"] for x in a["rows"]] == sorted((x["score"] for x in a["rows"]), reverse=True)):
+    raise AssertionError
 print(f"2. shape ok: {a['count']} direct associations, top "
       f"{r0['disease']['name']} {r0['disease']['id']} {r0['score']:.4f}")
 
@@ -1071,20 +1075,21 @@ except urllib.error.HTTPError as e:
 
 # 4. TRAP -- an oversized page is HTTP 200 with data.target = None and the reason in `errors`.
 bad = gql('{ target(ensemblId:"%s"){ associatedDiseases(page:{index:0,size:3001}){ count } } }' % TP53)
-assert bad["_status"] == 200 and bad["data"]["target"] is None
+if not (bad["_status"] == 200 and bad["data"]["target"] is None): raise AssertionError
 reason = next(l.strip() for l in bad["_errors"][0]["message"].splitlines() if "pagination" in l)
 print(f"4. size 3001 -> HTTP 200, data.target=None, errors say: {reason}")
 
 # 5. TRAP -- a wrong identifier is None with NO errors, so it is a different failure.
 for bad_id in ("ENSG00000141510.18", "ensg00000141510"):
     out = gql('{ target(ensemblId:"%s"){ approvedSymbol } }' % bad_id)
-    assert "_errors" not in out and out["target"] is None
+    if not ("_errors" not in out and out["target"] is None): raise AssertionError
 print("5. versioned and lowercase Ensembl ids -> data.target=None, errors absent")
 
 # 6. TRAP -- mapIds is fuzzy. hits[0] is not the exact symbol, even filtered to targets.
 mm = gql('{ mapIds(queryTerms:["CAT","MET"], entityNames:["target"]){ mappings{ term hits{ id name } } } }')
 by_term = {m["term"]: m["hits"] for m in mm["mapIds"]["mappings"]}
-assert by_term["CAT"][0]["name"] != "CAT", "CAT no longer outranked -- re-read the resolver section"
+if not (by_term["CAT"][0]["name"] != "CAT"):
+    raise AssertionError("CAT no longer outranked -- re-read the resolver section")
 exact = {term: next(h["id"] for h in hits if h["name"] == term) for term, hits in by_term.items()}
 print(f"6. mapIds CAT hits[0]={by_term['CAT'][0]['name']!r} exact={exact['CAT']} ; "
       f"MET exact={exact['MET']}")
@@ -1097,8 +1102,8 @@ tgt = gql('''{ target(ensemblId:"%s"){
 dis = gql('''{ disease(efoId:"%s"){
     d: associatedTargets(enableIndirect:false, page:{index:0,size:1}){ count }
     n: associatedTargets(page:{index:0,size:1}){ count } } }''' % "MONDO_0004989")["disease"]
-assert tgt["n"]["count"] == tgt["d"]["count"] < tgt["i"]["count"]
-assert dis["n"]["count"] > dis["d"]["count"]
+if not (tgt["n"]["count"] == tgt["d"]["count"] < tgt["i"]["count"]): raise AssertionError
+if not (dis["n"]["count"] > dis["d"]["count"]): raise AssertionError
 print(f"7. target side default==direct ({tgt['d']['count']} vs {tgt['i']['count']} indirect); "
       f"disease side default==indirect ({dis['n']['count']} vs {dis['d']['count']} direct)")
 print(f"   top direct {tgt['d']['rows'][0]['disease']['name']!r} != "
@@ -1109,14 +1114,14 @@ et = gql('{ target(ensemblId:"%s"){ evidences(efoIds:["%s"], size:1){ count } } 
 ed = gql('''{ disease(efoId:"%s"){
     d: evidences(ensemblIds:["%s"], enableIndirect:false, size:1){ count }
     n: evidences(ensemblIds:["%s"], size:1){ count } } }''' % (IBD, NOD2, NOD2))["disease"]
-assert et["target"]["evidences"]["count"] == ed["d"]["count"] < ed["n"]["count"]
+if not (et["target"]["evidences"]["count"] == ed["d"]["count"] < ed["n"]["count"]): raise AssertionError
 print(f"8. NOD2 x IBD evidence: target side {et['target']['evidences']['count']}, "
       f"disease side default {ed['n']['count']}")
 
 # 9. INVARIANT -- the score is a harmonic sum, recomputable from the API's own evidence.
 pair = gql('{ target(ensemblId:"%s"){ associatedDiseases(Bs:["%s"]){ count datasources{ id weight } '
            'rows{ score datasourceScores{ id score } } } } }' % (TP53, LFS))["target"]["associatedDiseases"]
-assert pair["count"] == 1
+if not (pair["count"] == 1): raise AssertionError
 row, weights = pair["rows"][0], {d["id"]: d["weight"] for d in pair["datasources"]}
 NORM = sum(1 / k ** 2 for k in range(1, 100_001))
 harmonic = lambda v: sum(s / (i + 1) ** 2 for i, s in enumerate(sorted(v, reverse=True))) / NORM
@@ -1140,12 +1145,12 @@ def scores(source):
 worst, biggest = 0.0, None
 for ds in row["datasourceScores"]:
     vec, n = scores(ds["id"])
-    assert len(vec) == n, f"{ds['id']} paged {len(vec)} of {n}"
+    if not (len(vec) == n): raise AssertionError(f"{ds['id']} paged {len(vec)} of {n}")
     worst = max(worst, abs(harmonic(vec) - ds["score"]))
     if biggest is None or n > biggest[1]:
         biggest = (ds["id"], n, ds["score"])
 overall = harmonic(d["score"] * weights.get(d["id"], 1.0) for d in row["datasourceScores"])
-assert worst < 1e-9 and abs(overall - row["score"]) < 1e-9
+if not (worst < 1e-9 and abs(overall - row["score"]) < 1e-9): raise AssertionError
 print(f"9. harmonic sum reproduces every datasource score (max delta {worst:.1e}) "
       f"and the overall score ({overall:.12f} vs {row['score']:.12f})")
 
@@ -1154,9 +1159,9 @@ print(f"9. harmonic sum reproduces every datasource score (max delta {worst:.1e}
 src, n, reported = biggest
 short = gql('{ target(ensemblId:"%s"){ evidences(efoIds:["%s"], datasourceIds:["%s"], size:3000){'
             ' count rows{ score } } } }' % (TP53, LFS, src))["target"]["evidences"]
-assert len(short["rows"]) < short["count"] == n
+if not (len(short["rows"]) < short["count"] == n): raise AssertionError
 naive = harmonic(r["score"] for r in short["rows"])
-assert 1e-9 < abs(naive - reported) < 1e-3
+if not (1e-9 < abs(naive - reported) < 1e-3): raise AssertionError
 print(f"9b. {src} truncated to {len(short['rows'])} of {n}: {naive:.12f} "
       f"vs {reported:.12f} — off by {abs(naive - reported):.1e}, no error raised")
 
@@ -1166,8 +1171,8 @@ p0 = gql('{ target(ensemblId:"%s"){ associatedDiseases(page:{index:0,size:3000})
 p1 = gql('{ target(ensemblId:"%s"){ associatedDiseases(page:{index:1,size:3000}){ rows{ disease{id} } } } }' % TP53)["target"]["associatedDiseases"]["rows"]
 ids0 = [r["disease"]["id"] for r in p0]
 ids1 = [r["disease"]["id"] for r in p1]
-assert len(nopage["rows"]) == 25
-assert len(p0) == 3000 and len(ids0) + len(ids1) == nopage["count"]
+if not (len(nopage["rows"]) == 25): raise AssertionError
+if not (len(p0) == 3000 and len(ids0) + len(ids1) == nopage["count"]): raise AssertionError
 print(f"10. default page 25; index is a page number — pages 0 and 1 at size 3000 "
       f"hold {len(ids0)}+{len(ids1)} = {nopage['count']} rows")
 
@@ -1184,9 +1189,9 @@ for size in (3000, 500):
             break
         ids += [r["disease"]["id"] for r in a["rows"]]
         index += 1
-    assert len(ids) == nopage["count"], "row count no longer matches count"
+    if not (len(ids) == nopage["count"]): raise AssertionError("row count no longer matches count")
     lost[size] = nopage["count"] - len(set(ids))
-assert 0 < lost[3000] < lost[500], f"tie-boundary loss not reproduced: {lost}"
+if not (0 < lost[3000] < lost[500]): raise AssertionError(f"tie-boundary loss not reproduced: {lost}")
 print(f"10b. paged right through: {nopage['count']} rows both times, but "
       f"{lost[3000]} distinct disease(s) lost at size 3000 and {lost[500]} at size 500")
 
@@ -1205,9 +1210,9 @@ for size in (40, 11):
         if cursor is None:
             break
     seen_counts[size] = (got, first, last)
-    assert got == first, f"size {size} paged {got} of {first}"
-assert seen_counts[40][2] == seen_counts[40][1]      # partial final page: count intact
-assert seen_counts[11][2] == 0                        # empty final page: count is 0
+    if not (got == first): raise AssertionError(f"size {size} paged {got} of {first}")
+if not (seen_counts[40][2] == seen_counts[40][1]): raise AssertionError      # partial final page: count intact
+if not (seen_counts[11][2] == 0): raise AssertionError                        # empty final page: count is 0
 print(f"11. cursor totals: size 40 -> {seen_counts[40]}, size 11 -> {seen_counts[11]} "
       f"(got, count-on-first-page, count-on-last-page)")
 ```
