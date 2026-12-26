@@ -23,7 +23,7 @@ console.log('\nwrittenFiles: the helper text a page publishes, by name (#671)');
 // Measured: 255 of 255 candidate write lines in the registry match that form, in `bash` and
 // `sh` fences only, reproducing exactly the same 51 duplicate-publication cases. The first six
 // cases below are the six false refusals, each one now silence rather than an error.
-const w = (md) => [...writtenFiles(md)].map(([n, b]) => [n, b.length, new Set(b).size]);
+const w = (md) => [...writtenFiles(md)].map(([n, p]) => [n, p.length, new Set(p.map((x) => x.body)).size]);
 const sh = (lines, lang = 'bash') => `${T}${lang}\n${lines.join('\n')}\n${T}`;
 
 // bash resolves `>'a'b` to `ab`; a permissive matcher read the quoted part alone and recorded
@@ -77,14 +77,32 @@ console.log('\nthe published payload is preserved exactly');
 // Everything above compares copies with each other. These compare the CAPTURED TEXT with what
 // bash would actually write, because a parser that mangles both copies identically reports
 // agreement about files that differ.
-eq([...writtenFiles(sh(["cat > a.fa <<'FASTA'", '>H', 'ACGT', '>L', 'TGCA', 'FASTA']))].map(([n, b]) => [n, b]),
-   [['a.fa', ['>H\nACGT\n>L\nTGCA']]],
+eq([...writtenFiles(sh(["cat > a.fa <<'FASTA'", '>H', 'ACGT', '>L', 'TGCA', 'FASTA']))].map(([n, pubs]) => [n, pubs.map((p) => p.body)]),
+   [['a.fa', ['>H\nACGT\n>L\nTGCA\n']]],
    'a leading > in a payload is content, not a blockquote marker');
 // The real page this was found on. Deleting the `>` made two different FASTA files compare equal.
 eq(w([sh(["cat > a.fa <<'FASTA'", '>entry', 'ACGT', 'FASTA']), sh(["cat > a.fa <<'FASTA'", 'entry', 'ACGT', 'FASTA'])].join('\n')),
    [['a.fa', 2, 2]], 'a payload differing only by a leading > is TWO versions');
-eq([...writtenFiles(['> quoted prose', '>', '> ' + "```bash", "> cat > q.py <<'EOF'", '> x = 1', '> EOF', '> ' + "```"].join('\n'))].map(([n, b]) => [n, b]),
-   [['q.py', ['x = 1']]], 'but inside a blockquoted fence the quote marker IS stripped');
+eq([...writtenFiles(['> quoted prose', '>', '> ' + "```bash", "> cat > q.py <<'EOF'", '> x = 1', '> EOF', '> ' + "```"].join('\n'))].map(([n, pubs]) => [n, pubs.map((p) => p.body)]),
+   [['q.py', ['x = 1\n']]], 'but inside a blockquoted fence the quote marker IS stripped');
+
+console.log('\nwhat cannot be compared, and what used to collide');
+// An empty heredoc and one holding a single blank line write 0 bytes and 1 byte. `buf.join()`
+// gave '' for both, so the census reported them as the same text.
+eq([...writtenFiles(sh(["cat > a.txt <<'E'", 'E', "cat > a.txt <<'E'", '', 'E']))].map(([n, p]) => [n, p.map((x) => x.body)]),
+   [['a.txt', ['', '\n']]], 'an empty body and a single blank line are different bodies');
+// An UNQUOTED tag is expanded by the shell before the file is written, so the captured text is
+// not the bytes on disk: `$((1 + 1))` arrives as `2`. Marked, and the census skips comparing it.
+eq([...writtenFiles(sh(["cat > a.txt <<E", '$((1 + 1))', 'E', "cat > a.txt <<'E'", '$((1 + 1))', 'E']))].map(([n, p]) => [n, p.map((x) => x.expands)]),
+   [['a.txt', [true, false]]], 'an unquoted tag with an expansion is marked, a quoted one is not');
+eq([...writtenFiles(sh(["cat > a.txt <<E", 'plain text', 'E']))].map(([n, p]) => [n, p.map((x) => x.expands)]),
+   [['a.txt', [false]]], 'an unquoted tag with nothing to expand is not marked');
+eq([...writtenFiles(sh(["cat > a.txt <<E", 'trailing \\', 'E']))].map(([n, p]) => [n, p.map((x) => x.expands)]),
+   [['a.txt', [true]]], 'a line continuation in an unquoted body is marked too');
+// The blockquote prefix is stripped to the depth the fence OPENED at, not greedily: a `>` beyond
+// that depth is content. Found on a FASTA header inside a blockquoted fence in a list item.
+eq([...writtenFiles(['1. Item', '', '   > ' + T + 'bash', "   > cat > a.fa <<'F'", '   > >entry', '   > ACGT', '   > F', '   > ' + T].join('\n'))].map(([n, p]) => [n, p.map((x) => x.body)]),
+   [['a.fa', ['>entry\nACGT\n']]], 'a > beyond the fence\'s own quote depth is payload, not a quote marker');
 
 console.log('\nknown mis-reads: shapes this detector gets WRONG (recorded, not endorsed)');
 // These five were found by the round-3 audit of PR #690, each reproduced against real `bash`
@@ -108,8 +126,8 @@ eq(w(sh([": <<'EXAMPLE'", "cat > a.py <<'EOF'", 'x = 1', 'EOF', 'EXAMPLE', '', "
 // Asserted on the captured BODY, not on the counts: counting alone, this case passed even when
 // the trim was corrected, because one publication with one version is the answer either way.
 // What the bug does is truncate the payload, so the payload is what has to be compared.
-eq([...writtenFiles(sh(["cat > a.txt <<'END'", 'row one', ' END', 'row two', 'END']))].map(([n, b]) => [n, b]),
-   [['a.txt', ['row one']]],
+eq([...writtenFiles(sh(["cat > a.txt <<'END'", 'row one', ' END', 'row two', 'END']))].map(([n, pubs]) => [n, pubs.map((p) => p.body)]),
+   [['a.txt', ['row one\n']]],
    'WRONG: a space-prefixed delimiter truncates the body to its first line (bash keeps reading)');
 
 // 4. Backticks inside a double-quoted target are command substitution, so these are two files.

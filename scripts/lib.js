@@ -106,8 +106,21 @@ export function codeFences(md) {
   const out = [];
   let open = null;
   let buf = [];
-  const unquote = (line) => line.replace(/^(\s*>)+\s?/, '');
-  const quoted = (line) => /^\s*>/.test(line);
+  // Exactly as many `>` markers as the fence opened with, not greedily all of them. `(\s*>)+`
+  // ate both markers of `  > >entry` in a blockquoted fence inside a list item, deleting the
+  // `>` that is the FASTA header's first character. The depth the fence opened at is the depth
+  // its container has; anything beyond that is content.
+  const depthOf = (line) => (line.match(/^(?:[ \t]*>)+/) || [''])[0].split('>').length - 1;
+  const unquote = (line, depth = Infinity) => {
+    let out = line;
+    for (let i = 0; i < depth; i++) {
+      const m = /^[ \t]*>/.exec(out);
+      if (!m) break;
+      out = out.slice(m[0].length);
+    }
+    return out.replace(/^ /, '');
+  };
+  const quoted = (line) => /^[ \t]*>/.test(line);
   // Scanned, not matched with a regex. `/^\s*(`{3,}|~{3,})\s*(.*)$/` backtracks quadratically
   // when the info string holds a character `.` cannot cross -- a U+2028 line separator, which
   // `\s` matches and `.` does not -- so N leading spaces cost N^2: 1.6s at 32k spaces and over
@@ -130,7 +143,9 @@ export function codeFences(md) {
     // the body of an ordinary top-level fence -- `immunebuilder` publishes a FASTA whose `>H`
     // and `>L` headers were being deleted, so two genuinely different FASTA files compared
     // equal. The body of an unquoted fence is content, and `>` is one of its characters.
-    const line = open !== null && !open.quoted ? rawLine : unquote(rawLine);
+    const line = open === null ? unquote(rawLine)
+      : open.quoted ? unquote(rawLine, open.depth)
+      : rawLine;
     // CommonMark ends a block at the end of its container, so a fence opened inside a
     // blockquote closes when the quote does. Without this the scanner ran on into the
     // following paragraph and the rule flagged ordinary prose — a correct page refused.
@@ -141,7 +156,7 @@ export function codeFences(md) {
     if (open === null) {
       const o = fenceAt(line);
       if (!o) continue;
-      open = { char: o.char, len: o.len, lang: fenceLang(o.info.trim()), quoted: quoted(rawLine) };
+      open = { char: o.char, len: o.len, lang: fenceLang(o.info.trim()), quoted: quoted(rawLine), depth: depthOf(rawLine) };
       buf = [];
     } else {
       const c = fenceAt(line);
@@ -608,6 +623,11 @@ const SHELL_LANGS = new Set(['bash', 'sh']);
 // Only truncating writes, never appends: an append publishes a continuation, not a second
 // version. Nothing in the registry appends today, so that exclusion is for the first page
 // that legitimately does.
+// Returns Map<filename, Array<{ body, expands }>> -- one entry per publication, in document
+// order. `body` is the text as written, one LF per line. `expands` is true when the heredoc tag
+// was unquoted AND the body holds `$`, a backtick or a trailing backslash, meaning the shell
+// rewrites it before it reaches the file: the captured text is then not the bytes on disk and
+// must not be compared with another publication's.
 export function writtenFiles(md) {
   const out = new Map();
   for (const f of codeFences(md)) {
@@ -621,6 +641,12 @@ export function writtenFiles(md) {
       const name = m[1] ?? m[2] ?? m[3];
       const dash = m[4] === '-';
       const tag = m[5] ?? m[6] ?? m[7];
+      // A quoted tag (<<'EOF') is literal; an unquoted one (<<EOF) is expanded by the shell, so
+      // `$((1 + 1))` is written as `2` and the captured text is not the bytes on disk. Two
+      // publications whose text differs can then write identical files, and two whose text
+      // matches can write different ones. Such a publication is recorded but marked, and the
+      // census does not compare it.
+      const literal = m[5] !== undefined || m[6] !== undefined;
       const buf = [];
       while (i < lines.length) {
         const raw = lines[i];
@@ -633,7 +659,11 @@ export function writtenFiles(md) {
         i++;
       }
       if (!out.has(name)) out.set(name, []);
-      out.get(name).push(buf.join('\n'));
+      // One LF per captured line, which is what the heredoc writes. `buf.join('\n')` gave ''
+      // for a heredoc with no lines AND for one holding a single blank line -- 0 bytes and 1
+      // byte, reported as the same text.
+      const body = buf.map((l) => `${l}\n`).join('');
+      out.get(name).push({ body, expands: !literal && /[$`]|\\$/m.test(body) });
     }
   }
   return out;

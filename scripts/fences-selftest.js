@@ -53,6 +53,13 @@ eq(codeFences('``python\nassert two == 1\n``\n').length, 0, 'a two-backtick run 
 // mutation.
 eq(found('```python\nx = 1\n``` python\nassert y == 2\n```\n'), ['assert y == 2'],
    'a closing fence carrying an info string does not close (CommonMark), so the fence runs on');
+// A fence indented with a TAB inside a list item, closed by MORE markers than it opened with.
+// Both are CommonMark: a closer may be longer than its opener, and a tab indents a list's
+// content. Two mutations -- requiring the closer to match exactly, and dropping tab support --
+// passed this suite and the validator until this case existed.
+eq(found('1. Item\n\n\t```python\n\tassert x == 1\n\t````\n\n   assert this is prose.\n'),
+   ['assert x == 1'],
+   'a tab-indented fence in a list closes on a LONGER marker run, and the prose after it is prose');
 eq(found(`${T}python\nassert crlf == 1\r\n${T}\n`), ['assert crlf == 1'], 'CRLF does not hide a statement');
 eq(found(`1. a step\n\n    ${T}python\n    assert listitem == 1\n    ${T}\n`), ['assert listitem == 1'],
    'a fence indented inside a list item is scanned');
