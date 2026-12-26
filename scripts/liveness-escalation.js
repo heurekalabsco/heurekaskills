@@ -1,3 +1,5 @@
+import { createHash } from 'node:crypto';
+
 // Whether a dataset finding has earned an alarm yet.
 //
 // #659 stayed open for four days naming a DIFFERENT dataset each day — all-of-us, ena,
@@ -108,18 +110,46 @@ export function previousDead(issueBody) {
   }
 }
 
-// A finding key inside the marker, percent-encoded. findingKey joins on a TAB, and the
-// marker is read back by splitting on whitespace: left raw, every key would split in two and
-// `alreadyReported` would answer about halves of keys. Both helpers below go through this
-// one function so the two spellings cannot drift apart.
+// A finding key inside the marker: the first 12 hex digits of its SHA-256, so every token is
+// the same 12 characters however long the url is.
+//
+// The first version percent-encoded the key instead, and that was the single worst defect in
+// either review round. findingKey joins on a TAB and the marker is read back by splitting on
+// whitespace, so the key has to be encoded somehow — but an encoded url is as long as the
+// url, and the marker had no budget while the visible rows had two (25 rows, 20,000 chars).
+// Measured against the registry's own 949 declared urls: the marker alone came to 106,397
+// characters and the body to 112,599, and GitHub refuses a body over 65,536. So on the one
+// night when a great many datasets fail at once — the night the alarm matters most — it
+// would not post at all. Twelve hex digits is 48 bits; across a thousand keys the chance of
+// any collision is about 1 in 500 million, and a collision costs one suppressed repeat.
+// Hashing also disposes of a URIError that encodeURIComponent throws on a lone surrogate,
+// which YAML and JSON both preserve and which the old alarm filed happily.
 function markerToken(key) {
-  return encodeURIComponent(key);
+  return createHash('sha256').update(String(key), 'utf8').digest('hex').slice(0, 12);
 }
 
-/** The marker a filed alarm carries so a later run can tell what has already been named. */
-export function alarmMarker(keys) {
+// Enough for ~1,500 findings and still far inside GitHub's body limit beside the row budget.
+const MARKER_BUDGET = 20000;
+
+/** Marks a marker that could not name everything, so nothing may be suppressed against it. */
+export const MARKER_TRUNCATED = 'truncated';
+
+/**
+ * The marker a filed alarm carries so a later run can tell what has already been named.
+ * `kind` separates the two alarms this workflow files: a publish-liveness comment must never
+ * suppress a dataset-liveness one, and an external review reproduced exactly that on an issue
+ * carrying both labels.
+ */
+export function alarmMarker(keys, kind = 'dataset') {
   const toks = [...new Set((keys ?? []).map(markerToken))].sort();
-  return `<!-- ci-liveness-alarm ${toks.join(' ')} -->`;
+  const fit = [];
+  let used = 0;
+  for (const t of toks) {
+    if (used + t.length + 1 > MARKER_BUDGET) { fit.push(MARKER_TRUNCATED); break; }
+    fit.push(t);
+    used += t.length + 1;
+  }
+  return `<!-- ci-liveness-alarm ${kind} ${fit.join(' ')} -->`;
 }
 
 /**
@@ -132,15 +162,28 @@ export function alarmMarker(keys) {
  * An external review reproduced exactly that sequence. Matching on the keys instead means a
  * repeat is still one comment a day, and something NEW always gets through.
  */
-export function alreadyReported(comments, keys) {
+export function alreadyReported(comments, keys, kind = 'dataset') {
   const want = [...new Set((keys ?? []).map(markerToken))];
-  if (!want.length) return false;
+  // No keys to compare: a publish-chain alarm, or a dataset run whose report artifact never
+  // arrived, both of which say only "still failing" and link the run. Fall back to the old
+  // date guard — ANY of this alarm's comments today is enough — because the first version
+  // returned false here and an external review got four identical comments in a day out of
+  // it, which is how an alarm becomes wallpaper.
   const named = new Set();
+  let sawKind = false;
+  let truncated = false;
   for (const c of comments ?? []) {
     if (c?.user?.type !== 'Bot' || typeof c.body !== 'string') continue;
-    const m = /<!-- ci-liveness-alarm ([^>]*)-->/.exec(c.body);
-    if (!m) continue;
-    for (const k of m[1].trim().split(/\s+/)) if (k) named.add(k);
+    const m = /<!-- ci-liveness-alarm ([a-z-]+) ([^>]*)-->/.exec(c.body);
+    if (!m || m[1] !== kind) continue;
+    sawKind = true;
+    for (const k of m[2].trim().split(/\s+/)) {
+      if (k === MARKER_TRUNCATED) truncated = true;
+      else if (k) named.add(k);
+    }
   }
+  if (!want.length) return sawKind;
+  // A marker that had to drop tokens cannot stand in for the findings it dropped.
+  if (truncated) return false;
   return want.every((k) => named.has(k));
 }

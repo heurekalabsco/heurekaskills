@@ -382,7 +382,6 @@ jobs:
             // party's host — so it is never held for corroboration, and a run with nothing but
             // unprobed findings still files.
             const esc = await import(`${process.env.GITHUB_WORKSPACE}/scripts/liveness-escalation.js`);
-            let alarmKeys = [];
             if (!publishFailed && reportRead) {
               const reports = await github.rest.issues.listForRepo({
                 owner: context.repo.owner, repo: context.repo.repo,
@@ -392,19 +391,23 @@ jobs:
               const verdict = esc.corroborate(dead.map(({ slug, url }) => ({ slug, url })), basis);
               core.info(`escalation: ${verdict.reason}`);
               if (verdict.blind) {
-                // The rule could not run. Hold the findings — escalating every first sighting
-                // would reinstate the noise this exists to remove — but fail the job, because
-                // a corroboration rule that is silently not running is the one outcome worse
-                // than the alarm it replaced. The report issue still carries this run in full.
+                // The rule could not run. Hold the DEAD findings — escalating every first
+                // sighting would reinstate the noise this exists to remove — but fail the job,
+                // because a corroboration rule that is silently not running is the one outcome
+                // worse than the alarm it replaced. The report issue still carries this run.
+                //
+                // Not a `return`, which is what the first version did: unprobed findings do not
+                // go through corroboration at all, so returning here suppressed an alarm that
+                // has nothing to do with the basis. An external review reproduced it — a blind
+                // basis with an unprobed-only artifact filed nothing where main files. One fix
+                // defeating the other, which is the shape most of this round's findings took.
                 core.setFailed(`two-strikes corroboration could not run: ${basis.why}. `
                   + `Check that issue "CI dataset-liveness report" is OPEN, carries the `
                   + `ci-liveness-report label, and that its body is under 65,536 characters. `
                   + `Until then no dataset death can escalate.`);
-                return;
               }
               const keep = new Set(verdict.escalate.map(esc.findingKey));
-              const held = verdict.firstSighting;
-              for (const f of held) core.warning(`first sighting, held for corroboration: ${f.slug} — ${f.url}`);
+              for (const f of verdict.firstSighting) core.warning(`first sighting, held for corroboration: ${f.slug} — ${f.url}`);
               // Report the corroborated deaths plus every unprobed finding, not everything this
               // run saw. A comment that lists a transient beside a real death is how the real
               // one gets skimmed.
@@ -417,7 +420,6 @@ jobs:
                 return;
               }
             }
-            alarmKeys = findings.map(esc.findingKey);
             // Every field here can come from a dataset host: `reason` quotes the upstream
             // Content-Type, and a URL is contributor-declared. So the list goes in a `text` code
             // block, where nothing renders: no links, no images, no @mentions. Backtick runs are
@@ -427,13 +429,22 @@ jobs:
             const MAX = 25, FIELD = 300, BUDGET = 20000;
             const clean = (v) => String(v ?? '').replace(/`+/g, "'").replace(/[\r\n]+/g, ' ').slice(0, FIELD);
             const rows = [];
+            // The marker names exactly the findings the comment SHOWS, never more. Built from
+            // every finding, it claimed the 26th was reported while the 25-row cap hid it, and
+            // a later run carrying only that one was then suppressed — an external review
+            // reproduced it. The url falls back to `value` the same way the row does, because
+            // an unprobed finding may carry one and not the other, and keying on `undefined`
+            // made two different findings in one skill share a key.
+            const shownKeys = [];
             let used = 0;
             for (const f of findings.slice(0, MAX)) {
               const row = `${clean(f.slug)}: ${clean(f.url || f.value)} — ${clean(f.reason || f.status || 'failed')}`;
               if (used + row.length > BUDGET) break;
               rows.push(row);
+              shownKeys.push(esc.findingKey({ slug: f.slug, url: f.url || f.value }));
               used += row.length + 1;
             }
+            const alarmKind = publishFailed ? 'publish' : 'dataset';
             if (rows.length < findings.length) rows.push(`…and ${findings.length - rows.length} more in the run log`);
             const what = !publishFailed && findings.length
               ? `\n\n${findings.length} failing in this run:\n\n\`\`\`text\n${rows.join('\n')}\n\`\`\``
@@ -480,13 +491,17 @@ jobs:
               // which is how an alarm becomes wallpaper. One a day is enough to show it is still
               // happening; the run URL in it reaches every run.
               const today = new Date().toISOString().slice(0, 10);
-              const recent = await github.rest.issues.listComments({
+              const listed = await github.rest.issues.listComments({
                 owner: context.repo.owner, repo: context.repo.repo,
                 issue_number: existing.data[0].number, per_page: 100,
                 // The API lists oldest first, so without `since` an issue past 20 comments never
                 // showed today's, and the once-a-day guard stopped guarding.
                 since: `${today}T00:00:00Z`,
               });
+              // `since` filters on UPDATE time, so a comment created yesterday and edited today
+              // comes back and was able to suppress today's alarm — an external review
+              // reproduced that by editing one. Narrow to comments actually CREATED today.
+              const recent = { data: listed.data.filter((c) => String(c.created_at ?? '').slice(0, 10) === today) };
               // Matched at the START of a bot comment. The comment now carries probe details after
               // its first line, and a body-wide search could match a date quoted in that text.
               // Suppress only when today's comments already name EVERY finding this run is
@@ -496,20 +511,20 @@ jobs:
               // and was dropped. Reproduced by an external review: A escalated, then A and B
               // escalated, and B never appeared. A date-only check also cannot be fixed by
               // reading the comment text, because a date can be quoted in the probe details.
-              if (esc.alreadyReported(recent.data, alarmKeys)) {
+              if (esc.alreadyReported(recent.data, shownKeys, alarmKind)) {
                 core.info('every finding in this run was already reported today; not commenting again');
                 return;
               }
               await github.rest.issues.createComment({
                 owner: context.repo.owner, repo: context.repo.repo,
                 issue_number: existing.data[0].number,
-                body: `Still failing as of ${today} — ${url}${what}\n\n${esc.alarmMarker(alarmKeys)}`,
+                body: `Still failing as of ${today} — ${url}${what}\n\n${esc.alarmMarker(shownKeys, alarmKind)}`,
               });
             } else {
               await github.rest.issues.create({
                 owner: context.repo.owner, repo: context.repo.repo,
                 title,
-                body: `${body}\n\n${esc.alarmMarker(alarmKeys)}`,
+                body: `${body}\n\n${esc.alarmMarker(shownKeys, alarmKind)}`,
                 labels: [publishFailed ? 'publish-liveness' : 'dataset-liveness'],
               });
             }

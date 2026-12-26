@@ -4,7 +4,7 @@
 // must still reach the alarm. A two-strikes rule that quietly never escalates would be a
 // worse failure than the noise it replaces, because nothing in the output would say so.
 // Then the refuse direction, built from the four real runs on #659.
-import { corroborate, previousDead, findingKey, alarmMarker, alreadyReported } from './liveness-escalation.js';
+import { corroborate, previousDead, findingKey, alarmMarker, alreadyReported, MARKER_TRUNCATED } from './liveness-escalation.js';
 
 let failed = 0;
 const eq = (got, want, what) => {
@@ -81,7 +81,7 @@ console.log('\nthe day guard names findings, not the day');
 // finding seen first on run 2 and corroborated on run 3 arrives after run 2 commented, and
 // was dropped: an external review ran A, then A and B, and B never appeared.
 const kAOU = findingKey(AOU), kENA = findingKey(ENA);
-const botComment = (keys) => ({ user: { type: 'Bot' }, body: `Still failing as of 2026-12-26 — url\n\n${alarmMarker(keys)}` });
+const botComment = (keys, kind) => ({ user: { type: 'Bot' }, body: `Still failing as of 2026-12-26 — url\n\n${alarmMarker(keys, kind)}` });
 eq(alreadyReported([botComment([kAOU])], [kAOU]), true, 'the same finding twice in a day is reported once');
 eq(alreadyReported([botComment([kAOU])], [kAOU, kENA]), false,
    'a finding corroborated later the same day still gets through');
@@ -91,14 +91,59 @@ eq(alreadyReported([{ user: { type: 'User' }, body: alarmMarker([kAOU]) }], [kAO
    'a human comment quoting the marker does not suppress the alarm');
 eq(alreadyReported([{ user: { type: 'Bot' }, body: 'Still failing as of 2026-12-26 — url' }], [kAOU]), false,
    'an old-style comment with no marker suppresses nothing');
-eq(alreadyReported([botComment([kAOU])], []), false, 'no keys to report is not "already reported"');
+// No keys at all: a publish-chain alarm, or a dataset run whose report artifact never
+// arrived. Both say only "still failing" and link the run, so there is nothing to compare and
+// the old date guard is the right one. The first version returned false here and an external
+// review got four identical comments out of a single day.
+eq(alreadyReported([botComment([kAOU])], []), true, 'with no keys, any comment of this kind today is enough');
+eq(alreadyReported([], []), false, 'with no keys and nothing today, report it');
+eq(alreadyReported([{ user: { type: 'Bot' }, body: alarmMarker([], 'publish') }], [], 'publish'), true,
+   'a publish alarm is deduplicated against publish comments');
+
+console.log('\nthe marker is bounded, and scoped to its own alarm');
+// Its first version percent-encoded each key, so the marker grew with the urls while the
+// visible rows had two budgets and it had none. Against the registry's own 949 declared urls
+// the marker alone measured 106,397 characters and the body 112,599, past GitHub's 65,536
+// limit — so on the night a great many datasets fail at once the alarm would not post at all.
+const huge = Array.from({ length: 2000 }, (_, i) => findingKey({ slug: 's' + i, url: 'https://host.example.org/' + 'p'.repeat(200) + '/' + i }));
+eq(alarmMarker(huge).length < 21000, true, 'a marker over 2,000 long keys stays inside its budget');
+eq(alarmMarker(huge).includes(MARKER_TRUNCATED), true, 'and says it had to truncate');
+// Checked against a key the truncated marker DOES name, found through alarmMarker itself
+// rather than by hashing here — a first version used huge[0], whose token the budget happened
+// to drop, so the case passed because the key was absent rather than because truncation was
+// honoured, and mutation showed it could not fail.
+const hugeMarker = alarmMarker(huge);
+const tokenOf = (k) => /<!-- ci-liveness-alarm [a-z-]+ (\S+)/.exec(alarmMarker([k]))[1];
+const survivor = huge.find((k) => hugeMarker.includes(tokenOf(k)));
+eq(typeof survivor, 'string', 'the truncated marker still names some of its keys');
+eq(alreadyReported([{ user: { type: 'Bot' }, body: hugeMarker }], [survivor]), false,
+   'a truncated marker suppresses nothing, even a key it does name, because it cannot say what it dropped');
+eq(alarmMarker([findingKey({ slug: 'a', url: 'https://x/' + 'y'.repeat(500) })]).length < 60, true,
+   'one very long key still produces a short, fixed-width token');
+// encodeURIComponent throws URIError on a lone surrogate, which YAML and JSON both preserve
+// and which the old alarm filed happily; a hash of the same string does not.
+eq((() => { try { return alarmMarker([findingKey({ slug: 'a', url: 'https://x/\uD800' })]).length > 0; } catch (e) { return e.constructor.name; } })(),
+   true, 'a lone surrogate in a url does not throw');
+// A publish-chain comment must never suppress a dataset alarm. Reproduced on an issue
+// carrying both labels.
+eq(alreadyReported([{ user: { type: 'Bot' }, body: alarmMarker([kAOU], 'publish') }], [kAOU], 'dataset'), false,
+   'a publish comment does not suppress a dataset finding');
+eq(alreadyReported([{ user: { type: 'Bot' }, body: alarmMarker([kAOU], 'dataset') }], [kAOU], 'dataset'), true,
+   'a dataset comment does suppress the same dataset finding');
+// An older marker, written before `kind` existed, carries no kind and must not match: it
+// cannot say which alarm it belonged to, and failing toward one extra comment is the safe
+// direction.
+eq(alreadyReported([{ user: { type: 'Bot' }, body: '<!-- ci-liveness-alarm abc123 -->' }], [kAOU]), false,
+   'a marker from before this change suppresses nothing');
 // A url holds spaces and slashes and findingKey joins on a TAB, while the marker is read back
 // by splitting on whitespace. Left raw, every key would split in two.
 const SPACEY = { slug: 'x', url: 'https://h/a b?q=1 2' };
 eq(alreadyReported([botComment([findingKey(SPACEY)])], [findingKey(SPACEY)]), true,
    'a url with spaces survives the marker round trip');
-eq(/\s/.test(alarmMarker([findingKey(SPACEY)]).replace('<!-- ci-liveness-alarm ', '').replace(' -->', '')), false,
-   'and the token it writes contains no whitespace of its own');
+// The token itself, read out of the marker past the kind, must hold no whitespace: the
+// marker is parsed by splitting on it, so a raw key would become two tokens.
+eq(/^[0-9a-f]{12}$/.test(/<!-- ci-liveness-alarm [a-z-]+ (\S+) -->/.exec(alarmMarker([findingKey(SPACEY)]))?.[1] ?? ''), true,
+   'and the token it writes is 12 hex digits with no whitespace of its own');
 
 console.log('\nidentity');
 eq(findingKey({ slug: 'a', url: 'b' }), 'a\tb', 'the key is slug and url');
