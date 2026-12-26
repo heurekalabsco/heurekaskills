@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 import yaml from 'js-yaml';
 import {
   listSkillDirs, listSkillFiles, listSkillSymlinks, parseFrontmatterNaive, runnableBlocks,
-  pythonRegions, bareAssertLines,
+  pythonRegions, bareAssertLines, writtenFiles,
   CATEGORIES, SLUG_RE, VERSION_RE, ALLOWED_EXTENSIONS,
   MAX_COVERS, MAX_PAPERS, ACCESS_LEVELS, PAPER_ID_RE, CLIENT_READ_KEYS,
   hasSection, sectionBody, rawSection,
@@ -710,12 +710,12 @@ for (const slug of slugs) {
   //     Written to catch a compound statement too (`stmt; assert X`), because the line-start
   //     regex that first measured this registry could not see them and undercounted by five.
   //     Scoped to the skills a PR changes, the same scope as the #388 block-count gate it
-  //     sits beside, and for the same reason: 15 pages carry a pre-existing #388 violation
+  //     sits beside, and for the same reason: 16 pages carry a pre-existing #388 violation
   //     that gate has never been able to see, because it only ever ran on changed skills.
   //     Converting those 15 means first settling their block declarations, which is a
   //     different piece of work (#684). Scoping here keeps CI green on main while making
   //     the rule binding on anything anyone edits — including, when their turn comes, those
-  //     15, which cannot be touched without clearing both gates.
+  //     16, which cannot be touched without clearing both gates.
   //     Reference pages are scanned too. They are python a reader runs just as much as the
   //     body is, and an external review of the first version of this rule — which read the
   //     body only — found 13 live assert statements across 5 published reference files.
@@ -748,6 +748,44 @@ for (const slug of slugs) {
       + `output and exit 0 having checked nothing. Use an explicit check that runs either `
       + `way: \`if not (cond): raise AssertionError(msg)\`, or an \`ok(cond, what)\` helper `
       + `that counts and reports (see skills/crop-ontology). First: ${shown.join(' | ')}`);
+  }
+
+  // 4f-ter. A helper written twice must be written identically.
+  //
+  //     51 of 237 pages write their helper module twice: once under a heading a reader can
+  //     see, and again inside the `## Try it` heredoc so the block runs cold. All 51 are
+  //     byte-identical today and nothing has ever checked that they stay so. The failure is
+  //     not the divergence but what it hides: on `mibig` at 5423989 the Try it block defined
+  //     its own `get`, its own download and its own extract instead of importing the helper,
+  //     and all 14 helper functions could be replaced with ones that raise on invocation
+  //     while Try it still passed — the page's own test exercising a copy of the page (#671).
+  //
+  //     Not scoped to changed skills, unlike the two rules above. They are scoped because 16
+  //     pages carry a pre-existing #388 violation (#684) and would fail every unrelated PR.
+  //     This one has no pre-existing violation at all — measured across all 322 markdown
+  //     files in the registry — so it is binding everywhere from the day it lands, which is
+  //     the stronger guarantee and the reason not to copy the scoping out of habit.
+  //
+  //     Per file, because that is where the measured population is: there are zero cases of
+  //     one filename being written from two DIFFERENT markdown files in one skill, so a
+  //     cross-file rule would guard an empty population and could only refuse something
+  //     nobody has written yet. A reference page showing a cut-down helper is a reasonable
+  //     thing to do, and this deliberately does not forbid it.
+  for (const rel of listSkillFiles(dir).filter((f) => f.toLowerCase().endsWith('.md'))) {
+    let text;
+    try { text = rel === 'SKILL.md' ? body : fs.readFileSync(path.join(dir, rel), 'utf8'); } catch { continue; }
+    for (const [name, bodies] of writtenFiles(text)) {
+      if (bodies.length < 2) continue;
+      const distinct = new Set(bodies);
+      if (distinct.size === 1) continue;
+      const sizes = bodies.map((b) => b.length).join(', ');
+      err(slug, `${rel} writes ${name} ${bodies.length} times and the copies differ `
+        + `(${distinct.size} distinct versions, ${sizes} bytes) — whichever copy \`## Try it\` `
+        + `runs, it is then testing that copy and not the one a reader is shown. Make them `
+        + `byte-identical, or have Try it import the helper instead of restating it (see `
+        + `skills/mibig). If they are genuinely meant to be different files, name them `
+        + `differently.`);
+    }
   }
 
   // 4g. `## Try it` has to run cold. The section exists so a reader — or a re-audit months

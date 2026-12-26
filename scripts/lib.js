@@ -217,6 +217,67 @@ function heredocBodies(src) {
   return out;
 }
 
+// Files a page writes from a heredoc, and the body written each time.
+//
+// 42 of the registry's 237 pages write their helper module TWICE: once under a heading where
+// a reader can see it, and again inside the `## Try it` block's heredoc so the block runs
+// cold. All 42 copies are byte-identical today and nothing has ever checked that they stay
+// so. The failure that matters is not the divergence itself but what it hides: on `mibig` at
+// 5423989 the Try it block defined its own `get`, its own download and its own extract rather
+// than importing the helper, and every one of the page's 14 helper functions could be
+// replaced with a function that raises on invocation while Try it still passed (#671).
+//
+// Only TRUNCATING writes (`>`), never appends (`>>`): appending a second chunk to a file
+// writes different content by design, so it is not a second copy of anything. Zero pages in
+// the registry append today, so nothing is being grandfathered — the exclusion is there so
+// the first page that legitimately appends is not refused.
+//
+// A line carrying more than one heredoc opener is skipped rather than guessed at, because
+// `cmd > a.py <<A <<B` gives no way to say which body lands in the file. That direction loses
+// a finding; the other would invent one.
+export function writtenFiles(md) {
+  const out = new Map();
+  for (const f of codeFences(md)) {
+    const lines = f.body.split('\n');
+    let i = 0;
+    while (i < lines.length) {
+      const line = lines[i];
+      const shellMask = maskShell(line);
+      // Matched on the RAW line and kept only where the operator survived masking, exactly as
+      // heredocBodies does it: `<<'PY'` has a quoted tag, so masking blanks the tag but not
+      // the `<<`, and it is the operator that has to be unmasked, not its argument.
+      const openers = [...line.matchAll(/<<(-?)[ \t]*(?:'([^'\n]+)'|"([^"\n]+)"|([A-Za-z_][A-Za-z0-9_]*))/g)]
+        .filter((m) => shellMask[m.index] === '<')
+        .map((m) => ({ dash: m[1] === '-', tag: m[2] ?? m[3] ?? m[4] }));
+      // The redirect target. `(?<![>\d&])>(?!>)` excludes `>>`, `2>`, `1>` and `&>`; the
+      // target may be quoted, so it is read off the raw line and accepted only where the `>`
+      // itself survived masking — a `>` inside a comment or a printed example is not one.
+      const targets = [...line.matchAll(/(?<![>\d&])>(?!>)[ \t]*["']?([A-Za-z0-9_][A-Za-z0-9_./-]*)["']?/g)]
+        .filter((m) => shellMask[m.index] === '>')
+        .map((m) => m[1]);
+      i++;
+      const bodies = [];
+      for (const { dash, tag } of openers) {
+        const buf = [];
+        while (i < lines.length) {
+          const raw = lines[i];
+          const candidate = dash ? raw.replace(/^\t+/, '') : raw;
+          if (candidate.trim() === tag) { i++; break; }
+          buf.push(raw);
+          i++;
+        }
+        bodies.push(buf.join('\n'));
+      }
+      if (openers.length === 1 && targets.length === 1) {
+        const name = targets[0];
+        if (!out.has(name)) out.set(name, []);
+        out.get(name).push(bodies[0]);
+      }
+    }
+  }
+  return out;
+}
+
 export function pythonRegions(md) {
   const out = [];
   for (const f of codeFences(md)) {
