@@ -42,6 +42,17 @@ eq(found(`${Q}markdown\n${T}python\nassert x == 1\n${T}\n${Q}\n\n${T}python\nass
 // Nothing did; these are the cases that would have.
 eq(found('~~~python\nassert tilde == 1\n~~~\n'), ['assert tilde == 1'], '~~~ fences are scanned');
 eq(found(`${Q}python\nassert four == 1\n${Q}\n`), ['assert four == 1'], 'a four-backtick python fence is scanned');
+// CommonMark: a fence needs at least three markers, and a CLOSING fence may not carry an info
+// string. Both rules were in the original opener regex and survived its rewrite as a scanner,
+// but nothing tested either -- two deliberate mutations of them passed this suite and the whole
+// validator. Added when that was measured, not assumed.
+eq(codeFences('``python\nassert two == 1\n``\n').length, 0, 'a two-backtick run does not open a fence');
+// The statement is AFTER the false closer on purpose: with the rule broken the fence ends early
+// and this line falls outside it, so it is not scanned. A case with the statement before the
+// false closer cannot tell the two apart -- it was written that way first, and passed the
+// mutation.
+eq(found('```python\nx = 1\n``` python\nassert y == 2\n```\n'), ['assert y == 2'],
+   'a closing fence carrying an info string does not close (CommonMark), so the fence runs on');
 eq(found(`${T}python\nassert crlf == 1\r\n${T}\n`), ['assert crlf == 1'], 'CRLF does not hide a statement');
 eq(found(`1. a step\n\n    ${T}python\n    assert listitem == 1\n    ${T}\n`), ['assert listitem == 1'],
    'a fence indented inside a list item is scanned');

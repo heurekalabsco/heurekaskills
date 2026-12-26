@@ -11,53 +11,66 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { listSkillDirs, writtenFiles } from './lib.js';
+import { listSkillDirs, listSkillFiles, writtenFiles } from './lib.js';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const SKILLS_DIR = path.join(ROOT, 'skills');
 const JSON_OUT = process.argv.includes('--json');
 
-const mdFiles = (dir) => {
-  const out = [];
-  const walk = (d, rel) => {
-    for (const e of fs.readdirSync(d, { withFileTypes: true })) {
-      const p = path.join(d, e.name);
-      if (e.isDirectory()) walk(p, path.join(rel, e.name));
-      else if (e.name.toLowerCase().endsWith('.md')) out.push([rel ? path.join(rel, e.name) : e.name, p]);
-    }
-  };
-  walk(dir, '');
-  return out;
-};
+// Exactly the set that gets published: listSkillFiles' rules, which skip dotfiles and anything
+// that is not a regular file. The census had its own walk, and it counted a `.draft.md` and a
+// symlinked `alias.md` -- neither of which ships, both of which added a divergence that no
+// reader could ever meet.
+const mdFiles = (dir) => listSkillFiles(dir).filter((f) => f.toLowerCase().endsWith('.md'));
+
+// Strict UTF-8. The default replaces an invalid byte with U+FFFD, so two payloads differing
+// only by one bad byte decoded to the same string and were reported as agreeing -- a report
+// that says "identical" about files that are not.
+const decoder = new TextDecoder('utf-8', { fatal: true });
 
 let files = 0;
 let publications = 0;
 const duplicates = [];
 const divergences = [];
+const skipped = [];
 
 for (const slug of listSkillDirs(SKILLS_DIR)) {
-  for (const [rel, abs] of mdFiles(path.join(SKILLS_DIR, slug))) {
-    files++;
+  let rels;
+  // Per directory AND per file. An unreadable subdirectory used to abort the whole run with no
+  // report at all, and an unreadable file used to vanish from the count while the total still
+  // claimed every page had been scanned. A census that cannot say what it did not read is not a
+  // census; both now name the path and are reported at the end.
+  try { rels = mdFiles(path.join(SKILLS_DIR, slug)); }
+  catch (e) { skipped.push({ path: `skills/${slug}`, reason: String(e.code || e.message || e) }); continue; }
+  for (const rel of rels) {
+    const abs = path.join(SKILLS_DIR, slug, rel);
     let text;
-    try { text = fs.readFileSync(abs, 'utf8'); } catch { continue; }
+    try { text = decoder.decode(fs.readFileSync(abs)); }
+    catch (e) { skipped.push({ path: `skills/${slug}/${rel}`, reason: String(e.code || e.message || e) }); continue; }
+    files++;
     for (const [name, bodies] of writtenFiles(text)) {
       publications += bodies.length;
       if (bodies.length < 2) continue;
       const distinct = new Set(bodies);
-      const row = { slug, file: rel, name, copies: bodies.length, distinct: distinct.size, bytes: bodies.map((b) => b.length) };
+      // Bytes, not UTF-16 code units: String.length under-reported 11 current groups, by 88
+      // bytes for cropont.py alone. Plus one for the newline the heredoc writes after the body.
+      const row = { slug, file: rel, name, copies: bodies.length, distinct: distinct.size,
+        bytes: bodies.map((b) => Buffer.byteLength(b, 'utf8') + 1) };
       duplicates.push(row);
       if (distinct.size > 1) divergences.push(row);
     }
   }
 }
 
-const summary = { markdownFiles: files, publications, duplicateGroups: duplicates.length, divergences: divergences.length };
+const summary = { markdownFiles: files, publications, duplicateGroups: duplicates.length, divergences: divergences.length, skipped: skipped.length };
 
 if (JSON_OUT) {
-  console.log(JSON.stringify({ ...summary, duplicates, divergent: divergences }, null, 2));
+  console.log(JSON.stringify({ ...summary, duplicates, divergent: divergences, skippedPaths: skipped }, null, 2));
 } else {
   console.log(`helper publications: ${publications} across ${files} markdown files — `
-    + `${duplicates.length} published more than once, ${divergences.length} divergent`);
+    + `${duplicates.length} published more than once, ${divergences.length} divergent`
+    + (skipped.length ? ` -- ${skipped.length} path(s) UNREAD, so this count is a floor` : ''));
+  for (const sk of skipped) console.log(`  ? ${sk.path}: unread (${sk.reason}) -- not counted either way`);
   for (const d of divergences) {
     console.log(`  ! ${d.slug}/${d.file}: ${d.name} — ${d.copies} copies, ${d.distinct} different versions (${d.bytes.join(', ')} bytes). `
       + `A reader following one gets different code from a reader following the other. `

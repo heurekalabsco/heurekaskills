@@ -73,6 +73,19 @@ eq(w(sh(["tee > a.py <<'EOF'", 'x', 'EOF'])), [['a.py', 1, 1]], 'tee publishes t
 // A name built from a variable is a name this cannot resolve, so it is not this form.
 eq(w(sh(['cat > "$d/a.py" <<\'EOF\'', 'x', 'EOF'])), [], 'a name holding a variable is not this form');
 eq(w(sh(["cat > a.py <<'EOF' # make the helper", 'x', 'EOF'])), [], 'a trailing comment takes the line out of this form');
+console.log('\nthe published payload is preserved exactly');
+// Everything above compares copies with each other. These compare the CAPTURED TEXT with what
+// bash would actually write, because a parser that mangles both copies identically reports
+// agreement about files that differ.
+eq([...writtenFiles(sh(["cat > a.fa <<'FASTA'", '>H', 'ACGT', '>L', 'TGCA', 'FASTA']))].map(([n, b]) => [n, b]),
+   [['a.fa', ['>H\nACGT\n>L\nTGCA']]],
+   'a leading > in a payload is content, not a blockquote marker');
+// The real page this was found on. Deleting the `>` made two different FASTA files compare equal.
+eq(w([sh(["cat > a.fa <<'FASTA'", '>entry', 'ACGT', 'FASTA']), sh(["cat > a.fa <<'FASTA'", 'entry', 'ACGT', 'FASTA'])].join('\n')),
+   [['a.fa', 2, 2]], 'a payload differing only by a leading > is TWO versions');
+eq([...writtenFiles(['> quoted prose', '>', '> ' + "```bash", "> cat > q.py <<'EOF'", '> x = 1', '> EOF', '> ' + "```"].join('\n'))].map(([n, b]) => [n, b]),
+   [['q.py', ['x = 1']]], 'but inside a blockquoted fence the quote marker IS stripped');
+
 console.log('\nknown mis-reads: shapes this detector gets WRONG (recorded, not endorsed)');
 // These five were found by the round-3 audit of PR #690, each reproduced against real `bash`
 // and `pandoc` output. They are why that PR was closed rather than merged: as a validator rule
@@ -92,8 +105,12 @@ eq(w(sh([": <<'EXAMPLE'", "cat > a.py <<'EOF'", 'x = 1', 'EOF', 'EXAMPLE', '', "
    [['a.py', 2, 2]], 'WRONG: a write quoted inside another heredoc counts as a command');
 
 // 3. A terminator with a leading space does not end a heredoc in bash; `.trim()` ends it here.
-eq(w(sh(["cat > a.txt <<'END'", 'row one', ' END', 'row two', 'END'])),
-   [['a.txt', 1, 1]], 'WRONG: a space-prefixed delimiter ends the body early (bash keeps reading)');
+// Asserted on the captured BODY, not on the counts: counting alone, this case passed even when
+// the trim was corrected, because one publication with one version is the answer either way.
+// What the bug does is truncate the payload, so the payload is what has to be compared.
+eq([...writtenFiles(sh(["cat > a.txt <<'END'", 'row one', ' END', 'row two', 'END']))].map(([n, b]) => [n, b]),
+   [['a.txt', ['row one']]],
+   'WRONG: a space-prefixed delimiter truncates the body to its first line (bash keeps reading)');
 
 // 4. Backticks inside a double-quoted target are command substitution, so these are two files.
 eq(w([sh(['cat > "`true`a.py" <<\'EOF\'', 'x = 1', 'EOF']), sh(["cat > '`true`a.py' <<'EOF'", 'x = 2', 'EOF'])].join('\n')),

@@ -108,9 +108,29 @@ export function codeFences(md) {
   let buf = [];
   const unquote = (line) => line.replace(/^(\s*>)+\s?/, '');
   const quoted = (line) => /^\s*>/.test(line);
+  // Scanned, not matched with a regex. `/^\s*(`{3,}|~{3,})\s*(.*)$/` backtracks quadratically
+  // when the info string holds a character `.` cannot cross -- a U+2028 line separator, which
+  // `\s` matches and `.` does not -- so N leading spaces cost N^2: 1.6s at 32k spaces and over
+  // 3.5s approaching 1 MiB, on input pandoc accepts as an ordinary fence. Reported while this
+  // scanner was being read over all 322 pages at once for the first time.
+  const fenceAt = (line) => {
+    let i = 0;
+    while (i < line.length && (line[i] === ' ' || line[i] === '\t')) i++;
+    const ch = line[i];
+    if (ch !== '`' && ch !== '~') return null;
+    let n = 0;
+    while (line[i + n] === ch) n++;
+    if (n < 3) return null;
+    return { char: ch, len: n, info: line.slice(i + n) };
+  };
   for (const rawCrlf of md.split('\n')) {
     const rawLine = rawCrlf.replace(/\r$/, '');
-    const line = unquote(rawLine);
+    // A blockquote prefix is stripped only where there IS one: inside a quoted fence, or on a
+    // line being tested as an opener. Stripping it from every line removed a literal `>` from
+    // the body of an ordinary top-level fence -- `immunebuilder` publishes a FASTA whose `>H`
+    // and `>L` headers were being deleted, so two genuinely different FASTA files compared
+    // equal. The body of an unquoted fence is content, and `>` is one of its characters.
+    const line = open !== null && !open.quoted ? rawLine : unquote(rawLine);
     // CommonMark ends a block at the end of its container, so a fence opened inside a
     // blockquote closes when the quote does. Without this the scanner ran on into the
     // following paragraph and the rule flagged ordinary prose — a correct page refused.
@@ -119,13 +139,13 @@ export function codeFences(md) {
       open = null;
     }
     if (open === null) {
-      const o = /^\s*(`{3,}|~{3,})\s*(.*)$/.exec(line);
+      const o = fenceAt(line);
       if (!o) continue;
-      open = { char: o[1][0], len: o[1].length, lang: fenceLang(o[2]), quoted: quoted(rawLine) };
+      open = { char: o.char, len: o.len, lang: fenceLang(o.info.trim()), quoted: quoted(rawLine) };
       buf = [];
     } else {
-      const c = /^\s*(`{3,}|~{3,})\s*$/.exec(line);
-      if (c && c[1][0] === open.char && c[1].length >= open.len) {
+      const c = fenceAt(line);
+      if (c && c.info.trim() === '' && c.char === open.char && c.len >= open.len) {
         out.push({ lang: open.lang, body: buf.join('\n') });
         open = null;
       } else {
