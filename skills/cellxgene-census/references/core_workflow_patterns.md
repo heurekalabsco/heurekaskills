@@ -53,7 +53,8 @@ print(f"Unique cells: {int(summary_values['unique_cell_count']):,}")   # 125,463
 # dataset_h5ad_path, dataset_total_cell_count. There is no per-dataset disease/tissue/assay
 # column — those live in obs, or in summary_cell_counts as organism-level rollups.
 datasets = census["census_info"]["datasets"].read().concat().to_pandas()
-assert datasets.dataset_total_cell_count.sum() == int(summary_values["total_cell_count"])
+if not (datasets.dataset_total_cell_count.sum() == int(summary_values["total_cell_count"])):
+    raise AssertionError
 
 # Get precomputed counts by organism, cell type, tissue, disease, assay, sex,
 # suspension_type and self_reported_ethnicity. Both counts are given: total_cell_count

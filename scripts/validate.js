@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 import yaml from 'js-yaml';
 import {
   listSkillDirs, listSkillFiles, listSkillSymlinks, parseFrontmatterNaive, runnableBlocks,
-  pythonRegions,
+  pythonRegions, bareAssertLines,
   CATEGORIES, SLUG_RE, VERSION_RE, ALLOWED_EXTENSIONS,
   MAX_COVERS, MAX_PAPERS, ACCESS_LEVELS, PAPER_ID_RE, CLIENT_READ_KEYS,
   hasSection, sectionBody, rawSection,
@@ -716,10 +716,16 @@ for (const slug of slugs) {
   //     different piece of work (#684). Scoping here keeps CI green on main while making
   //     the rule binding on anything anyone edits — including, when their turn comes, those
   //     15, which cannot be touched without clearing both gates.
+  //     Reference pages are scanned too. They are python a reader runs just as much as the
+  //     body is, and an external review of the first version of this rule — which read the
+  //     body only — found 13 live assert statements across 5 published reference files.
   const assertLines = [];
-  for (const src of (CHANGED === null || CHANGED.has(slug) ? pythonRegions(body) : [])) {
-    for (const line of src.split('\n')) {
-      if (/(^|;)\s*assert(\s|$)/.test(line)) assertLines.push(line.trim());
+  if (CHANGED === null || CHANGED.has(slug)) {
+    const sources = [body, ...listSkillFiles(dir)
+      .filter((f) => f.endsWith('.md') && f !== 'SKILL.md')
+      .map((f) => fs.readFileSync(path.join(dir, f), 'utf8'))];
+    for (const md of sources) {
+      for (const src of pythonRegions(md)) assertLines.push(...bareAssertLines(src));
     }
   }
   if (assertLines.length) {

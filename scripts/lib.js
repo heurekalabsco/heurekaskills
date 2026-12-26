@@ -133,14 +133,54 @@ export function codeFences(md) {
 // which is how most pages here ship their code. The heredoc opener may carry trailing
 // shell on the same line — `<<'TESTS_EOF' || exit 1` — so the tag match stops at the tag
 // and the rest of that line is ignored; missing that hid 19 statements on one page.
-const HEREDOC_RE = /<<-?\s*['"]?([A-Za-z_][A-Za-z0-9_]*)['"]?[^\n]*\n([\s\S]*?)\n[ \t]*\1[ \t]*$/gm;
+// Heredoc bodies inside one shell source, scanned line by line.
+//
+// This was a regex, and the regex was wrong twice over. It was quadratic: `[\s\S]*?`
+// hunting a terminator that never appears, restarted at every opener-looking position,
+// measured at 110 ms / 436 ms / 1759 ms as the input doubled from 32 KB -- about 54 s at
+// the 1 MB per-file cap. And it could not see several real forms an external review
+// reproduced by running them through bash: two heredocs opened on ONE command line, a
+// terminator written with trailing whitespace, a `<<-` body indented with tabs.
+//
+// A line scanner has none of those problems and is the same shape as the fence scanner
+// above. Openers are collected per line, in order, because `cmd <<A <<B` is legal and the
+// bodies follow in that order; `<<-` strips leading tabs from the terminator, which is
+// what bash does; an unterminated heredoc yields its body to end of input, because bash
+// warns and runs it rather than discarding it.
+function heredocBodies(src) {
+  const lines = src.split('\n');
+  const out = [];
+  let i = 0;
+  while (i < lines.length) {
+    const openers = [...lines[i].matchAll(/<<(-?)[ \t]*(?:'([^'\n]+)'|"([^"\n]+)"|([A-Za-z_][A-Za-z0-9_]*))/g)]
+      .map((m) => ({ dash: m[1] === '-', tag: m[2] ?? m[3] ?? m[4] }));
+    i++;
+    for (const { dash, tag } of openers) {
+      const buf = [];
+      while (i < lines.length) {
+        const raw = lines[i];
+        const candidate = dash ? raw.replace(/^\t+/, '') : raw;
+        if (candidate.trim() === tag) { i++; break; }
+        buf.push(raw);
+        i++;
+      }
+      out.push(buf.join('\n'));
+    }
+  }
+  return out;
+}
+
 export function pythonRegions(md) {
   const out = [];
   for (const f of codeFences(md)) {
     if (f.lang === 'python') { out.push(f.body); continue; }
-    HEREDOC_RE.lastIndex = 0;
-    let m;
-    while ((m = HEREDOC_RE.exec(f.body)) !== null) out.push(m[2]);
+    out.push(...heredocBodies(f.body));
+    // `python3 -c 'assert ...'` and a here-string are python a reader runs too, and neither
+    // is a heredoc. Both were found unscanned by an external review of this very rule.
+    for (const c of f.body.matchAll(/python3?\s+(?:-\w+\s+)*-c\s+(?:'([^']*)'|"([^"]*)")/g)) {
+      out.push(c[1] ?? c[2] ?? '');
+    }
+    for (const h of f.body.matchAll(/<<<\s*(?:'([^']*)'|"([^"]*)")/g)) out.push(h[1] ?? h[2] ?? '');
   }
   return out;
 }
@@ -337,4 +377,61 @@ export function skillChecksum(files) {
     h.update(`${f.path}\0${f.sha256}\n`);
   }
   return 'sha256:' + h.digest('hex');
+}
+
+
+// Bare `assert` statements in one python source, as the lines they sit on.
+//
+// A regex over raw source gets this wrong in BOTH directions, and an external review of
+// the first version of this rule reproduced both. It flagged `s = '; assert False'`, a
+// line starting with "assert" inside a triple-quoted string, and a comment containing
+// "; assert False" — a correct page refused, which is the costlier error. And it missed
+// `if True: assert False`, a one-line `def`/`else` suite, `assert(False)`, `assert[]`,
+// `assert""`, and a backslash continuation immediately after the keyword.
+//
+// So the source is masked first: every comment and every string body becomes spaces, with
+// length and newlines preserved, and only then is the keyword matched. A statement may
+// begin at the start of a line, after a `;`, or after the `:` of a one-line suite — and
+// `assert` as a one-line suite is the only thing a `:` can legally precede here, because
+// every other `:` context (dict, slice, annotation, lambda) is a syntax error before the
+// keyword. `\bassert\b` already rejects `assert_called_once` and `assertions`, and already
+// accepts `assert(`, `assert[` and `assert"` because the boundary sits before the symbol.
+export function bareAssertLines(src) {
+  const n = src.length;
+  const mask = new Array(n);
+  let i = 0;
+  while (i < n) {
+    const c = src[i];
+    if (c === '#') {                                   // comment to end of line
+      while (i < n && src[i] !== '\n') { mask[i] = ' '; i++; }
+      continue;
+    }
+    if (c === '"' || c === "'") {
+      const triple = src.startsWith(c.repeat(3), i);
+      const close = triple ? c.repeat(3) : c;
+      // A raw string still ends at its quote; only backslash ESCAPING differs, and a raw
+      // string cannot end on a backslash, so tracking the prefix is unnecessary here.
+      const raw = /[rR]/.test(src[i - 1] ?? '');
+      mask[i] = ' ';
+      i += close.length;
+      for (let k = 0; k < close.length - 1; k++) mask[i - 1 - k] = ' ';
+      while (i < n) {
+        if (!raw && src[i] === '\\') { mask[i] = ' '; if (i + 1 < n) mask[i + 1] = src[i + 1] === '\n' ? '\n' : ' '; i += 2; continue; }
+        if (src.startsWith(close, i)) { for (let k = 0; k < close.length; k++) mask[i + k] = ' '; i += close.length; break; }
+        mask[i] = src[i] === '\n' ? '\n' : ' ';
+        i++;
+      }
+      continue;
+    }
+    mask[i] = c;
+    i++;
+  }
+  const masked = mask.map((x) => x ?? ' ').join('');
+  const lines = src.split('\n');
+  const maskedLines = masked.split('\n');
+  const out = [];
+  maskedLines.forEach((ml, idx) => {
+    if (/(^|[;:])[ \t]*assert\b/.test(ml)) out.push((lines[idx] ?? '').trim());
+  });
+  return out;
 }
