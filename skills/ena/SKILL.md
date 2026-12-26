@@ -606,8 +606,8 @@ def files_of(row, src="fastq"):
     paths = [p for p in row.get(f"{src}_ftp", "").split(";") if p]
     sizes = [b for b in row.get(f"{src}_bytes", "").split(";") if b]
     md5s = [m for m in row.get(f"{src}_md5", "").split(";") if m]
-    assert len(sizes) == len(paths), (len(paths), len(sizes))
-    assert not md5s or len(md5s) == len(paths), (len(paths), len(md5s))
+    if not (len(sizes) == len(paths)): raise AssertionError((len(paths), len(sizes)))
+    if not (not md5s or len(md5s) == len(paths)): raise AssertionError((len(paths), len(md5s)))
     return [("https://" + p, int(sizes[i]), md5s[i] if md5s else None)
             for i, p in enumerate(paths)]
 
@@ -618,30 +618,30 @@ def runs(acc):
 
 # 1. COUNT before reporting. One integer, no transfer.
 n = int(table(portal("filereportcount", accession="PRJNA257197", result="read_run"))[0]["count"])
-assert n > 100, n
+if not (n > 100): raise AssertionError(n)
 
 # 2. REPORT the whole study and total it — still no read data moves.
 study = runs("PRJNA257197")
-assert len(study) == n, (len(study), n)
+if not (len(study) == n): raise AssertionError((len(study), n))
 per_run = {r["run_accession"]: files_of(r) for r in study}
 total = sum(b for fs in per_run.values() for _, b, _ in fs)
 nfiles = sum(len(fs) for fs in per_run.values())
 
 # 3. INVARIANTS on the report itself.
 for r in study:
-    assert r["run_accession"].startswith(("SRR", "ERR", "DRR")), r["run_accession"]
+    if not (r["run_accession"].startswith(("SRR", "ERR", "DRR"))): raise AssertionError(r["run_accession"])
     for url, size, md5 in per_run[r["run_accession"]]:
-        assert size > 0 and len(md5) == 32, (url, size, md5)
+        if not (size > 0 and len(md5) == 32): raise AssertionError((url, size, md5))
 # The report NEVER carries a scheme — that is the trap the https:// above exists for.
-assert all("://" not in r["fastq_ftp"] for r in study)
+if not (all("://" not in r["fastq_ftp"] for r in study)): raise AssertionError
 # No run in this study has an sra_ftp entry.
-assert all(not r["sra_ftp"] for r in study)
+if not (all(not r["sra_ftp"] for r in study)): raise AssertionError
 
 # 4. REFUSE the study, take the smallest run instead.
 smallest = min(per_run, key=lambda a: sum(b for _, b, _ in per_run[a]))
 budget = 1_000_000
-assert total > budget, "the study should be far over any sane budget"
-assert sum(b for _, b, _ in per_run[smallest]) < budget
+if not (total > budget): raise AssertionError("the study should be far over any sane budget")
+if not (sum(b for _, b, _ in per_run[smallest]) < budget): raise AssertionError
 
 # 5. FETCH it, verify every byte and every checksum.
 os.makedirs("Data/ena", exist_ok=True)
@@ -649,18 +649,19 @@ reads = bases = 0
 for url, size, md5 in per_run[smallest]:
     path = os.path.join("Data/ena", url.rsplit("/", 1)[1])
     urllib.request.urlretrieve(url, path)
-    assert os.path.getsize(path) == size, (path, os.path.getsize(path), size)
-    assert hashlib.md5(open(path, "rb").read()).hexdigest() == md5, path
+    if not (os.path.getsize(path) == size): raise AssertionError((path, os.path.getsize(path), size))
+    if not (hashlib.md5(open(path, "rb").read()).hexdigest() == md5): raise AssertionError(path)
     with gzip.open(path, "rt") as fh:
         lines = fh.read().splitlines()
-    assert len(lines) % 4 == 0, len(lines)
+    if not (len(lines) % 4 == 0): raise AssertionError(len(lines))
     reads += len(lines) // 4
     bases += sum(len(lines[i]) for i in range(1, len(lines), 4))
 
 rec = [r for r in study if r["run_accession"] == smallest][0]
 # base_count counts EVERY fastq file of the run; read_count counts fragments, not mates.
-assert bases == int(rec["base_count"]), (bases, rec["base_count"])
-assert reads == int(rec["read_count"]) * len(per_run[smallest]), (reads, rec["read_count"])
+if not (bases == int(rec["base_count"])): raise AssertionError((bases, rec["base_count"]))
+if not (reads == int(rec["read_count"]) * len(per_run[smallest])):
+    raise AssertionError((reads, rec["read_count"]))
 
 print(f"study runs      : {n}")
 print(f"files / bytes   : {nfiles} / {total:,} = {total / 1e9:.2f} GB")
@@ -671,29 +672,30 @@ print(f"report says     : read_count {rec['read_count']}  base_count {rec['base_
 # 6. COUNTER-EXAMPLE (a): a PAIRED run with THREE fastq files, the first 63 bytes.
 d = runs("DRR057058")[0]
 fs = files_of(d)
-assert d["library_layout"] == "PAIRED" and len(fs) == 3, (d["library_layout"], len(fs))
-assert fs[0][0].endswith("DRR057058.fastq.gz"), fs[0][0]      # the UNPAIRED file sorts first
+if not (d["library_layout"] == "PAIRED" and len(fs) == 3):
+    raise AssertionError((d["library_layout"], len(fs)))
+if not (fs[0][0].endswith("DRR057058.fastq.gz")): raise AssertionError(fs[0][0])      # the UNPAIRED file sorts first
 url, size, md5 = fs[0]
 path = os.path.join("Data/ena", url.rsplit("/", 1)[1])
 urllib.request.urlretrieve(url, path)
-assert hashlib.md5(open(path, "rb").read()).hexdigest() == md5
+if not (hashlib.md5(open(path, "rb").read()).hexdigest() == md5): raise AssertionError
 with gzip.open(path, "rt") as fh:
     orphan = len(fh.read().splitlines()) // 4
-assert orphan == 1 and int(d["read_count"]) > 1000, (orphan, d["read_count"])
+if not (orphan == 1 and int(d["read_count"]) > 1000): raise AssertionError((orphan, d["read_count"]))
 print(f"\nDRR057058       : {d['library_layout']}, {len(fs)} files, "
       f"[0] is {size} B holding {orphan} of {d['read_count']} reads")
 
 # 7. COUNTER-EXAMPLE (b): no fastq at all — the data is under submitted_ftp.
 p = runs("ERR1016522")[0]
-assert files_of(p, "fastq") == [] and int(p["read_count"]) == 0
+if not (files_of(p, "fastq") == [] and int(p["read_count"]) == 0): raise AssertionError
 sub = files_of(p, "submitted")
-assert len(sub) == 5, len(sub)
+if not (len(sub) == 5): raise AssertionError(len(sub))
 print(f"ERR1016522      : 0 fastq, read_count {p['read_count']}, "
       f"{len(sub)} submitted files, {sum(b for _, b, _ in sub) / 1e9:.1f} GB")
 
 # 8. COUNTER-EXAMPLE (c): an unknown accession is 200 + header row, NOT an error.
 blank = portal("filereport", accession="PRJNA000000", result="read_run", fields="run_accession")
-assert blank.strip() == "run_accession" and table(blank) == []
+if not (blank.strip() == "run_accession" and table(blank) == []): raise AssertionError
 print(f"PRJNA000000     : HTTP 200, {len(table(blank))} rows, body {blank!r}")
 
 # 9. COUNTER-EXAMPLE (d): there is no pagination. offset is rejected, not ignored.
@@ -702,7 +704,7 @@ try:
            fields="run_accession", limit=10, offset=100)
     raise AssertionError("offset should not be accepted")
 except RuntimeError as e:
-    assert "offset" in str(e), e
+    if not ("offset" in str(e)): raise AssertionError(e)
     print(f"offset=100      : {e}")
 ```
 

@@ -100,7 +100,7 @@ import numpy as np
 
 lib = a.obs["library_id"].to_numpy()
 edges = right.obsp["spatial_connectivities"].tocoo()
-assert (lib[edges.row] != lib[edges.col]).sum() == 0
+if not ((lib[edges.row] != lib[edges.col]).sum() == 0): raise AssertionError
 ```
 
 Three lines, run once, and they close the failure mode entirely.
@@ -644,15 +644,15 @@ frac = (a.obs.groupby(["library_id", "Cluster"], observed=True).size()
 print("\nper-ROI composition:\n", frac.round(3).to_string())
 
 # The graph must not join cells from different images.
-assert cross_roi(per_roi)[0] == 0
-assert cross_roi(pooled)[0] > 0.5 * cross_roi(pooled)[1]
+if not (cross_roi(per_roi)[0] == 0): raise AssertionError
+if not (cross_roi(pooled)[0] > 0.5 * cross_roi(pooled)[1]): raise AssertionError
 # Enrichment is symmetric, and the pooled graph understates self-enrichment here.
 zp = per_roi.uns["Cluster_nhood_enrichment"]["zscore"]
-assert np.allclose(zp, zp.T, equal_nan=True)
-assert zp[epi][epi] > pooled.uns["Cluster_nhood_enrichment"]["zscore"][epi][epi]
+if not (np.allclose(zp, zp.T, equal_nan=True)): raise AssertionError
+if not (zp[epi][epi] > pooled.uns["Cluster_nhood_enrichment"]["zscore"][epi][epi]): raise AssertionError
 # More ROIs than donors: the point of the whole section above.
-assert a.obs.library_id.nunique() > a.obs.donor.nunique()
-assert np.allclose(frac.sum(axis=1).to_numpy(), 1.0)
+if not (a.obs.library_id.nunique() > a.obs.donor.nunique()): raise AssertionError
+if not (np.allclose(frac.sum(axis=1).to_numpy(), 1.0)): raise AssertionError
 print("OK")
 ```
 

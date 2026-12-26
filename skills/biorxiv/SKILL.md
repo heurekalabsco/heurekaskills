@@ -409,54 +409,55 @@ def window(server, a, b, q=""):
 # --- paging: 30 per page, and the window counts versions ---
 first = get("https://api.biorxiv.org/details/biorxiv/2025-01-01/2025-01-02/0")
 recs, m = window("biorxiv", "2025-01-01", "2025-01-02")
-assert len(first["collection"]) == 30
-assert len(recs) == int(m["total"])
-assert len({(r["doi"], r["version"]) for r in recs}) == len(recs)          # no page overlap
-assert sum(r["version"] == "1" for r in recs) == int(m["count_new_papers"])
+if not (len(first["collection"]) == 30): raise AssertionError
+if not (len(recs) == int(m["total"])): raise AssertionError
+if not (len({(r["doi"], r["version"]) for r in recs}) == len(recs)): raise AssertionError          # no page overlap
+if not (sum(r["version"] == "1" for r in recs) == int(m["count_new_papers"])): raise AssertionError
 print("bioRxiv 2025-01-01..02:", m["total"], "records,", m["count_new_papers"], "new,",
       len({r["doi"] for r in recs}), "DOIs")
 
 # --- an unknown category is ignored, not refused ---
 bad = get("https://api.biorxiv.org/details/biorxiv/2025-01-01/2025-01-02/0?category=nonsense")["messages"][0]
 good = get("https://api.biorxiv.org/details/biorxiv/2025-01-01/2025-01-02/0?category=cell_biology")["messages"][0]
-assert bad["category"] == "all" and bad["total"] == m["total"]
-assert good["category"] == "cell biology"
+if not (bad["category"] == "all" and bad["total"] == m["total"]): raise AssertionError
+if not (good["category"] == "cell biology"): raise AssertionError
 print("category=nonsense ->", bad["category"], bad["total"], "| cell_biology ->", good["total"])
 
 # --- errors are HTTP 200 with a status string ---
 for path in ["details/biorxiv/2025-13-01/2025-01-02/0", "details/biorxiv/2024.02.07.579372",
              "details/biorxiv/10.1101/2021.04.29.21256344"]:
     s = get("https://api.biorxiv.org/" + path)["messages"][0]["status"]
-    assert s != "ok"
+    if not (s != "ok"): raise AssertionError
     print(path, "->", s)
 
 # --- versions, eras, servers ---
 two = get("https://api.biorxiv.org/details/biorxiv/10.1101/2024.02.07.579372")["collection"]
-assert [r["version"] for r in two] == ["1", "2"]
+if not ([r["version"] for r in two] == ["1", "2"]): raise AssertionError
 old = get("https://api.biorxiv.org/details/biorxiv/10.1101/000026")["collection"]
-assert old[0]["date"] == "2013-11-07" and old[0]["category"].strip().lower() == "genetics"
+if not (old[0]["date"] == "2013-11-07" and old[0]["category"].strip().lower() == "genetics"):
+    raise AssertionError
 med, mm = window("medrxiv", "2025-03-03", "2025-03-04")
-assert {r["server"] for r in med} == {"medRxiv"}
+if not ({r["server"] for r in med} == {"medRxiv"}): raise AssertionError
 print("medRxiv 2025-03-03..04:", mm["total"], "records; types", sorted({r["type"] for r in med}))
 
 # --- preprint <-> journal, both directions ---
 fwd = get("https://api.biorxiv.org/pubs/biorxiv/10.1101/000026")["collection"][0]
 rev = get("https://api.biorxiv.org/pubs/biorxiv/10.7554/elife.97017.3")["collection"][0]
-assert fwd["published_doi"] == old[0]["published"]
-assert rev["preprint_doi"] == "10.1101/2024.02.07.579372"
+if not (fwd["published_doi"] == old[0]["published"]): raise AssertionError
+if not (rev["preprint_doi"] == "10.1101/2024.02.07.579372"): raise AssertionError
 print("000026 ->", fwd["published_journal"], "| elife.97017.3 <-", rev["preprint_doi"])
 
 # --- full text through Europe PMC, and what a non-held preprint returns ---
 B = "https://www.ebi.ac.uk/europepmc/webservices/rest"
 with urllib.request.urlopen(f"{B}/PPR1260519/fullTextXML", timeout=120) as r:
     xml = r.read()
-assert b"10.64898/2026.06.20.732459" in xml and b'article-type="preprint"' in xml
+if not (b"10.64898/2026.06.20.732459" in xml and b'article-type="preprint"' in xml): raise AssertionError
 try:
     urllib.request.urlopen(f"{B}/PPR803623/fullTextXML", timeout=60)
     code = 200
 except urllib.error.HTTPError as e:
     code = e.code
-assert code == 500, f"PPR803623 answered {code}"
+if not (code == 500): raise AssertionError(f"PPR803623 answered {code}")
 print("Europe PMC: PPR1260519", len(xml), "bytes of JATS; PPR803623 ->", code)
 
 # --- licence mix in the window ---

@@ -393,7 +393,7 @@ with open(f"{OUT}/proteins.faa", "w") as fh:
 
 link = gget.ref(SPECIES, which=["pep"], release=RELEASE, verbose=False)[SPECIES]
 pep = link["protein_translation_pep"]["ftp"]
-assert pep, "empty link from gget.ref; list the Ensembl FTP directory instead"
+if not (pep): raise AssertionError("empty link from gget.ref; list the Ensembl FTP directory instead")
 urllib.request.urlretrieve(pep.replace("http://", "https://"), f"{OUT}/{os.path.basename(pep)}")
 
 with open(f"{OUT}/manifest.json", "w") as fh:
@@ -440,36 +440,36 @@ def retry(fn, *args, tries=4, wait=10, **kwargs):
 yeast = gget.search(["SOD1"], species="saccharomyces_cerevisiae", release=116, verbose=False)
 exact = yeast[yeast["gene_name"] == "SOD1"]
 print("yeast row 0      :", yeast.iloc[0]["gene_name"], "| exact:", exact["ensembl_id"].tolist())
-assert len(exact) == 1 and exact.iloc[0]["ensembl_id"] == "YJR104C"
+if not (len(exact) == 1 and exact.iloc[0]["ensembl_id"] == "YJR104C"): raise AssertionError
 
 # 2. info: versioned column, symbol -> None, NCBI scrape -> NaN
 ids = ["ENSG00000142168", "ENSMUSG00000022982", "ENSDARG00000043848"]
 info = retry(gget.info, ids, verbose=False)
 print(info[["ensembl_id", "uniprot_id", "ncbi_gene_id"]].to_string())
-assert list(info.index) == ids
-assert all(v.split(".")[0] == i for i, v in zip(ids, info["ensembl_id"]))
-assert retry(gget.info, ["SOD1"], verbose=False) is None
+if not (list(info.index) == ids): raise AssertionError
+if not (all(v.split(".")[0] == i for i, v in zip(ids, info["ensembl_id"]))): raise AssertionError
+if not (retry(gget.info, ["SOD1"], verbose=False) is None): raise AssertionError
 print("ncbi_gene_id NaN :", int(info["ncbi_gene_id"].isna().sum()), "of", len(info))
 
 # 3. seq: flat header/sequence list, canonical protein per gene
 lines = retry(gget.seq, ids, translate=True, verbose=False)
-assert len(lines) == 2 * len(ids) and all(h.startswith(">") for h in lines[::2])
+if not (len(lines) == 2 * len(ids) and all(h.startswith(">") for h in lines[::2])): raise AssertionError
 lengths = [len(s) for s in lines[1::2]]
 print("protein lengths  :", lengths)
-assert lengths == [154, 154, 154]
+if not (lengths == [154, 154, 154]): raise AssertionError
 
 # 4. ref: an empty link is not a missing file
 y = gget.ref("saccharomyces_cerevisiae", which=["gtf", "pep"], release=116, verbose=False)
 y = y["saccharomyces_cerevisiae"]
 print("yeast gtf link   :", repr(y["annotation_gtf"]["ftp"]))
-assert y["protein_translation_pep"]["ftp"].endswith("pep.all.fa.gz")
+if not (y["protein_translation_pep"]["ftp"].endswith("pep.all.fa.gz")): raise AssertionError
 
 # 5. diamond: local, renames raw strings to Seq0
 d = gget.diamond(lines[1], reference=lines[3], verbose=False)
 print("diamond          :", d.iloc[0]["query_accession"], d.iloc[0]["subject_accession"],
       d.iloc[0]["identity_percentage"], "% identity")
-assert d.iloc[0]["query_accession"] == "Seq0" and d.iloc[0]["length"] == 154
-assert 80 < d.iloc[0]["identity_percentage"] < 90
+if not (d.iloc[0]["query_accession"] == "Seq0" and d.iloc[0]["length"] == 154): raise AssertionError
+if not (80 < d.iloc[0]["identity_percentage"] < 90): raise AssertionError
 EOF
 ```
 

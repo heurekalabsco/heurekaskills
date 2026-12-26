@@ -435,7 +435,7 @@ with tifffile.TiffFile("cells3d.tif") as tf:
 
 pixel_um = xres[1] / xres[0]          # rational is pixels-per-unit, so invert it
 z_um = ij["spacing"]
-assert axes == "ZCYX", axes
+if not (axes == "ZCYX"): raise AssertionError(axes)
 
 def nuclear_solidity(plane):
     m = plane > filters.threshold_otsu(plane)
@@ -471,8 +471,8 @@ labels, _, _ = segmentation.relabel_sequential(labels)
 
 areas = np.array([r.area for r in measure.regionprops(labels)]) * pixel_um**2
 sol = np.array([r.solidity for r in measure.regionprops(labels)])
-assert labels[0].sum() == labels[-1].sum() == 0
-assert labels[:, 0].sum() == labels[:, -1].sum() == 0
+if not (labels[0].sum() == labels[-1].sum() == 0): raise AssertionError
+if not (labels[:, 0].sum() == labels[:, -1].sum() == 0): raise AssertionError
 
 print(f"pixel {pixel_um:.3f} um | z step {z_um} um")
 print(f"channel solidity {np.round(scores, 2).tolist()} -> nuclei = channel {NUC}")

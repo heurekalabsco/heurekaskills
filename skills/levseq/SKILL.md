@@ -332,9 +332,10 @@ import pandas as pd
 vp = pd.read_csv("out/tryit/visualization_partial.csv")
 aa, ac = vp["amino_acid_substitutions"], vp["Alignment Count"]
 markers = ["#PARENT#", "#LOW#", "#N.A.#", "LEN"]
-assert len(vp) == 96, len(vp)
-assert ((aa == "#N.A.#") == (ac == 0)).all(), "#N.A.# must mark exactly the zero-read wells"
-assert aa.notna().all(), "every well carries a call or a marker"
+if not (len(vp) == 96): raise AssertionError(len(vp))
+if not (((aa == "#N.A.#") == (ac == 0)).all()):
+    raise AssertionError("#N.A.# must mark exactly the zero-read wells")
+if not (aa.notna().all()): raise AssertionError("every well carries a call or a marker")
 for m in markers:
     print(f"{m:>10}: {(aa == m).sum()}")
 print("substitution calls:", len(aa[~aa.isin(markers)].dropna()))

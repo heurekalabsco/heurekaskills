@@ -420,7 +420,7 @@ cifs = sorted(m.name for m in members if m.name.endswith(".cif.gz"))
 def stem(r):                                   # '+' stands in for a missing chain
     return f"instance_structures/{r['PDB']}_{r['Hchain'] or '+'}_{r['Lchain'] or '+'}_"
 missing = [r["INSTANCE"] for r in rows if not any(c.startswith(stem(r)) for c in cifs)]
-assert not missing, f"summary rows with no structure file: {missing[:5]}"
+if not (not missing): raise AssertionError(f"summary rows with no structure file: {missing[:5]}")
 manifest = {"source": API, "data_last_update": stats["last_update"], "filters": FILTERS,
             "options": OPTIONS, "job_id": job["job_id"], "summary_rows": len(rows),
             "files": [{"path": os.path.join(OUT, c),
@@ -504,7 +504,7 @@ for inst, r in rows.items():
     stem = f"{r['PDB']}_{r['Hchain']}_{r['Lchain'] or '+'}_"
     path, = glob.glob(os.path.join(OUT, "instance_structures", stem + "*.cif.gz"))
     h = ca_residues(path, r["Hchain"])
-    assert imgt_cdr3(h) == r["CDR-H3"], (inst, imgt_cdr3(h), r["CDR-H3"])
+    if not (imgt_cdr3(h) == r["CDR-H3"]): raise AssertionError((inst, imgt_cdr3(h), r["CDR-H3"]))
     naive = "".join(h[k] for k in sorted(k for k in h if 105 <= k[0] <= 117))
     checked += 1
     if naive != r["CDR-H3"]:
@@ -548,32 +548,33 @@ def call(path, body=None):
         return e.code, e.headers.get("Content-Type", ""), e.read()
 
 code, ctype, body = call("/stats/summary")
-assert code == 200 and "json" in ctype, f"service unavailable: {code} {ctype}"
+if not (code == 200 and "json" in ctype): raise AssertionError(f"service unavailable: {code} {ctype}")
 stats = json.loads(body)
 print("data of", stats["last_update"], "|", stats["antibody_instances"], "instances,",
       stats["PDB_entries"], "entries,", stats["SAbDab2_entries"], "antibodies")
 
 # 1. the four-character PDB code is a JSON 404 (an HTML 404 would mean an outage); the extended ID works
 code, ctype, body = call("/pdb/1n8z")
-assert code == 404 and "json" in ctype, (code, ctype)
+if not (code == 404 and "json" in ctype): raise AssertionError((code, ctype))
 code, ctype, body = call("/pdb/pdb_00001n8z")
-assert code == 200 and "json" in ctype
+if not (code == 200 and "json" in ctype): raise AssertionError
 entry = json.loads(body)
-assert [a["id"] for a in entry["antibody_instances"]] == ["pdb_00001n8z-B-A"]
+if not ([a["id"] for a in entry["antibody_instances"]] == ["pdb_00001n8z-B-A"]): raise AssertionError
 
 # 2. IMGT CDRs as served
 inst = json.loads(call("/antibody-instance/pdb_00001n8z-B-A")[2])
 H, L = inst["heavy_like_segment"], inst["light_like_segment"]
 print("CDR-H1/2/3:", H["cdr1"], H["cdr2"], H["cdr3"], "| CDR-L3:", L["cdr3"])
-assert (H["cdr1"], H["cdr2"], H["cdr3"]) == ("GFNIKDTY", "IYPTNGYT", "SRWGGDGFYAMDY")
-assert inst["antibody_id"] == "sabdab2_H0013L0013"
-assert [b["antigen_instance_id"] for b in inst["antigen_bindings"]] == ["pdb_00001n8z-C"]
+if not ((H["cdr1"], H["cdr2"], H["cdr3"]) == ("GFNIKDTY", "IYPTNGYT", "SRWGGDGFYAMDY")): raise AssertionError
+if not (inst["antibody_id"] == "sabdab2_H0013L0013"): raise AssertionError
+if not ([b["antigen_instance_id"] for b in inst["antigen_bindings"]] == ["pdb_00001n8z-C"]):
+    raise AssertionError
 
 # 3. the structure file is IMGT-numbered: CDR-H1 gap at 31-34, CDR-H3 at 105-117
 req = {"structures": [{"pdb_id": "pdb_00001n8z", "antibody_instances": [
     {"heavy_chain": "B", "light_chain": "A", "include_antigen": True}]}]}
 code, ctype, body = call("/download/structures", req)
-assert code == 200 and ctype.startswith("application/x-tar")
+if not (code == 200 and ctype.startswith("application/x-tar")): raise AssertionError
 tf = tarfile.open(fileobj=io.BytesIO(body))
 print("archive:", tf.getnames())
 cif = gzip.decompress(tf.extractfile("instance_structures/pdb_00001n8z_B_A_abag.cif.gz").read()).decode()
@@ -587,16 +588,16 @@ for l in cif.splitlines():
             ca.setdefault(f[ix["auth_asym_id"]], {})[int(f[ix["auth_seq_id"]])] = f[ix["label_comp_id"]]
 three = dict(ALA="A", ARG="R", ASN="N", ASP="D", CYS="C", GLN="Q", GLU="E", GLY="G", HIS="H", ILE="I",
              LEU="L", LYS="K", MET="M", PHE="F", PRO="P", SER="S", THR="T", TRP="W", TYR="Y", VAL="V")
-assert sorted(ca) == ["A", "B", "C"]                      # light, heavy, antigen
-assert not any(n in ca["B"] for n in (31, 32, 33, 34))
-assert "".join(three[ca["B"][n]] for n in range(105, 118)) == H["cdr3"]
-assert ca["B"][104] == "CYS" and ca["B"][118] == "TRP"    # IMGT anchors
+if not (sorted(ca) == ["A", "B", "C"]): raise AssertionError                      # light, heavy, antigen
+if not (not any(n in ca["B"] for n in (31, 32, 33, 34))): raise AssertionError
+if not ("".join(three[ca["B"][n]] for n in range(105, 118)) == H["cdr3"]): raise AssertionError
+if not (ca["B"][104] == "CYS" and ca["B"][118] == "TRP"): raise AssertionError    # IMGT anchors
 print("heavy chain residues:", len(ca["B"]), "| IMGT 31-34 absent | 105-117 =", H["cdr3"])
 
 # 4. split chains: the 1DZB scFv is PDB chain A, SAbDab chains A1 (heavy) and A2 (light)
 sc = json.loads(call("/antibody-instance/pdb_00001dzb-A1-A2")[2])
-assert sc["heavy_like_segment"]["sabdab_auth_asym_id"] == "A1"
-assert sc["antibody_construct"]["construct_type"] == "SCFV"
+if not (sc["heavy_like_segment"]["sabdab_auth_asym_id"] == "A1"): raise AssertionError
+if not (sc["antibody_construct"]["construct_type"] == "SCFV"): raise AssertionError
 print("1DZB:", sc["id"], sc["type"], sc["antibody_construct"]["construct_type"])
 
 # 5. antigen names are as deposited (observed, not asserted: depends on future depositors)

@@ -505,12 +505,14 @@ for label, chain_type in [("VH", "H"), ("VL", "K")]:
     key = f"OKT3_{label}"
     p, h = Chain(par[key], scheme="kabat"), Chain(hum[key], scheme="kabat")
     npep[label] = len(p) - 8
-    assert p.chain_type == chain_type, (label, p.chain_type)
-    assert len(p) == len(h), "Sapiens substitutes residues; it never inserts or deletes"
-    assert (p.cdr1_seq, p.cdr2_seq, p.cdr3_seq) == (h.cdr1_seq, h.cdr2_seq, h.cdr3_seq), \
-        "parental Kabat CDRs are grafted back unless --humanize-cdrs is given"
-    assert hid[key] > pid[key], "humanisation must raise OASis identity"
-    assert fid[key] < pid[key], "the murine constant region drags the Fab-wide identity down"
+    if not (p.chain_type == chain_type): raise AssertionError((label, p.chain_type))
+    if not (len(p) == len(h)):
+        raise AssertionError("Sapiens substitutes residues; it never inserts or deletes")
+    if not ((p.cdr1_seq, p.cdr2_seq, p.cdr3_seq) == (h.cdr1_seq, h.cdr2_seq, h.cdr3_seq)):
+        raise AssertionError("parental Kabat CDRs are grafted back unless --humanize-cdrs is given")
+    if not (hid[key] > pid[key]): raise AssertionError("humanisation must raise OASis identity")
+    if not (fid[key] < pid[key]):
+        raise AssertionError("the murine constant region drags the Fab-wide identity down")
     n_mut = sum(a != b for a, b in zip(p.seq, h.seq))
     print(f"{label} {len(p)} aa, {n_mut} mutations, {npep[label]} 9-mers | "
           f"OASis identity (promb 10% set): Fab {fid[key]:.4f}  "

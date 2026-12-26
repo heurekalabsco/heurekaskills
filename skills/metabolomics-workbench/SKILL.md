@@ -1137,7 +1137,7 @@ def rows(p):
     return list(p.values()) if p and all(isinstance(v, dict) for v in p.values()) else [p]
 
 s = rows(mw("study", "study_id", STUDY, "summary"))[0]
-assert s["study_id"] == STUDY and s["license"] and s["license_url"]
+if not (s["study_id"] == STUDY and s["license"] and s["license_url"]): raise AssertionError
 
 # One study id fans out to several analyses; each has its own units.
 analyses = rows(mw("study", "study_id", STUDY, "analysis"))

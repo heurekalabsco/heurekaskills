@@ -166,8 +166,8 @@ def resolve_gene(species, name):
     return [ens(f"lookup/id/{g}") for g in dict.fromkeys(gene_ids)]
 
 
-assert strip_version("ENSMUST00000202313.3") == "ENSMUST00000202313"
-assert strip_version("AT4G00020.2") == "AT4G00020.2"
+if not (strip_version("ENSMUST00000202313.3") == "ENSMUST00000202313"): raise AssertionError
+if not (strip_version("AT4G00020.2") == "AT4G00020.2"): raise AssertionError
 print(ens("lookup/id/AT4G00020.2")["object_type"], "AT4G00020.2")
 
 for sp, q in [("homo_sapiens", "BRCA2"), ("homo_sapiens", "ENSG00000139618.19"),
@@ -271,7 +271,7 @@ def pick_transcript(gene_id):
     """
     g = ens(f"lookup/id/{gene_id}", {"expand": 1, "mane": 1})
     tx = [t for t in g["Transcript"] if t.get("is_canonical") == 1]
-    assert len(tx) == 1, f"{gene_id}: {len(tx)} canonical transcripts"
+    if not (len(tx) == 1): raise AssertionError(f"{gene_id}: {len(tx)} canonical transcripts")
     t = tx[0]
     mane = {m["type"]: m["refseq_match"] for m in t.get("MANE", [])}
     return {"gene": g["id"], "symbol": g.get("display_name"), "transcript": t["id"],
@@ -696,7 +696,7 @@ url = "https://ftp.ensembl.org/pub/release-116/gtf/homo_sapiens/Homo_sapiens.GRC
 req = urllib.request.Request(url, headers={"Range": "bytes=0-1999999",
                                            "User-Agent": "ensembl-skill (python urllib)"})
 with urllib.request.urlopen(req, timeout=120) as r:
-    assert r.status == 206, r.status
+    if not (r.status == 206): raise AssertionError(r.status)
     head = zlib.decompressobj(31).decompress(r.read()).decode()
 lines = head.split("\n")[:-1]                      # the last line is cut mid-record
 print("\n".join(l for l in lines if l.startswith("#!")))
@@ -829,35 +829,35 @@ release = call("info/data")[1]["releases"][0]
 # --- the gene, its canonical transcript, and MANE ---
 _, g = call("lookup/symbol/homo_sapiens/BRCA2", {"expand": 1, "mane": 1})
 canon = [t for t in g["Transcript"] if t.get("is_canonical") == 1]
-assert len(canon) == 1
+if not (len(canon) == 1): raise AssertionError
 t = canon[0]
-assert g["canonical_transcript"].split(".")[0] == t["id"]       # the gene field carries ".version"
+if not (g["canonical_transcript"].split(".")[0] == t["id"]): raise AssertionError       # the gene field carries ".version"
 mane = {m["type"]: m["refseq_match"] for m in t["MANE"]}
 
 # --- sequences agree with each other ---
 seq = {k: call(f"sequence/id/{t['id']}", {"type": k})[1]["seq"] for k in ("genomic", "cdna", "cds", "protein")}
-assert len(seq["genomic"]) == t["end"] - t["start"] + 1
-assert len(seq["cds"]) == 3 * len(seq["protein"]) + 3           # CDS includes the stop codon
-assert seq["cds"][:3] == "ATG" and seq["cds"][-3:] in ("TAA", "TAG", "TGA")
-assert "*" not in seq["protein"]
+if not (len(seq["genomic"]) == t["end"] - t["start"] + 1): raise AssertionError
+if not (len(seq["cds"]) == 3 * len(seq["protein"]) + 3): raise AssertionError           # CDS includes the stop codon
+if not (seq["cds"][:3] == "ATG" and seq["cds"][-3:] in ("TAA", "TAG", "TGA")): raise AssertionError
+if not ("*" not in seq["protein"]): raise AssertionError
 
 # --- traps, each one asserted ---
-assert call("lookup/id/ENSG00000139618.19")[0] == 400           # versioned IDs are rejected
-assert call("lookup/symbol/homo_sapiens/FANCD1")[0] == 400      # synonyms are not symbols
+if not (call("lookup/id/ENSG00000139618.19")[0] == 400): raise AssertionError           # versioned IDs are rejected
+if not (call("lookup/symbol/homo_sapiens/FANCD1")[0] == 400): raise AssertionError      # synonyms are not symbols
 mdr1 = {h["id"] for h in call("xrefs/symbol/homo_sapiens/MDR1")[1]
         if h["type"] == "gene" and not h["id"].startswith("LRG_")}
-assert len(mdr1) >= 2                                           # a synonym can name several genes
-assert call("lookup/id/ENSG00000300550")[0] == 400              # retired ...
+if not (len(mdr1) >= 2): raise AssertionError                                           # a synonym can name several genes
+if not (call("lookup/id/ENSG00000300550")[0] == 400): raise AssertionError              # retired ...
 arch = call("archive/id/ENSG00000300550")[1]                    # ... but the archive knows it
-assert arch["is_current"] == "" and arch["possible_replacement"]
+if not (arch["is_current"] == "" and arch["possible_replacement"]): raise AssertionError
 near = {x["id"] for x in call("overlap/id/ENSG00000139618", {"feature": "gene"})[1]}
-assert "ENSG00000139618" in near and len(near) > 1              # overlap/id returns neighbours
+if not ("ENSG00000139618" in near and len(near) > 1): raise AssertionError              # overlap/id returns neighbours
 _, g37 = call("lookup/symbol/homo_sapiens/BRCA2", server="https://grch37.rest.ensembl.org")
-assert g37["assembly_name"] == "GRCh37" and g37["start"] != g["start"]
+if not (g37["assembly_name"] == "GRCh37" and g37["start"] != g["start"]): raise AssertionError
 vep = call("vep/human/id", data={"ids": ["rs80357906", "rs999999999999"]})[1]
-assert [v["id"] for v in vep] == ["rs80357906"]                 # unknown IDs silently dropped
-assert call("lookup/id/AT4G00020.2")[1]["object_type"] == "Transcript"   # ".2" is not a version
-assert call("lookup/id/YER095W")[1]["canonical_transcript"].endswith(".")
+if not ([v["id"] for v in vep] == ["rs80357906"]): raise AssertionError                 # unknown IDs silently dropped
+if not (call("lookup/id/AT4G00020.2")[1]["object_type"] == "Transcript"): raise AssertionError   # ".2" is not a version
+if not (call("lookup/id/YER095W")[1]["canonical_transcript"].endswith(".")): raise AssertionError
 
 print("release        :", release)
 print("gene           :", f"{g['id']}.{g['version']}", g["assembly_name"], f"{g['seq_region_name']}:{g['start']}-{g['end']}")

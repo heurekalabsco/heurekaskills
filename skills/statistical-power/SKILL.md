@@ -259,9 +259,11 @@ print(f"                     {mc:.3f} simulated (95% MC CI {lo:.3f}-{hi:.3f})")
 
 # The two solvers disagree on units, and this identity is what proves which is which:
 # a two-group ANOVA with f = d/2 is the same test as a two-sided t-test.
-assert abs(anova_total - 2 * n_per_group) < 1e-6, "FTestAnovaPower is not returning TOTAL n"
-assert closed_form_power >= TARGET, "rounding n up must not lose the target power"
-assert lo <= closed_form_power <= hi, "simulation and closed form disagree beyond MC error"
+if not (abs(anova_total - 2 * n_per_group) < 1e-6):
+    raise AssertionError("FTestAnovaPower is not returning TOTAL n")
+if not (closed_form_power >= TARGET): raise AssertionError("rounding n up must not lose the target power")
+if not (lo <= closed_form_power <= hi):
+    raise AssertionError("simulation and closed form disagree beyond MC error")
 print("invariants OK")
 ```
 

@@ -72,7 +72,8 @@ records["duration"] = (records["last_seen"] - records["enrolled"]).dt.days
 records["event"] = records["died"]
 
 print(records[["patient", "duration", "event"]].to_string(index=False))
-assert (records["duration"] > 0).all(), "a non-positive duration means the dates are wrong"
+if not ((records["duration"] > 0).all()):
+    raise AssertionError("a non-positive duration means the dates are wrong")
 ```
 
 Two rules worth enforcing in code, because both are silent failures:
@@ -509,14 +510,14 @@ print(f"RMST @2000d    : no={rmst['no']:.1f} d  yes={rmst['yes']:.1f} d  "
       f"diff={rmst['yes'] - rmst['no']:.1f} d")
 
 # ---- invariants: a failure here means this skill is wrong ----
-assert (n, events) == (686, 299)
-assert km.median_survival_time_ > naive_all > naive_evt      # censoring biases naive down
+if not ((n, events) == (686, 299)): raise AssertionError
+if not (km.median_survival_time_ > naive_all > naive_evt): raise AssertionError      # censoring biases naive down
 sf = km.survival_function_.values.ravel()
-assert np.all(np.diff(sf) <= 0) and sf[0] <= 1.0             # KM is non-increasing
-assert lowfit.median_survival_time_ == np.inf                # undefined median is inf
-assert hr < 1.0 and cph.summary.loc["horTh_yes", "p"] < 0.05 # therapy lowers hazard
-assert "tgrade_III" in bad.index                             # the violation is real
-assert rmst["yes"] > rmst["no"]
+if not (np.all(np.diff(sf) <= 0) and sf[0] <= 1.0): raise AssertionError             # KM is non-increasing
+if not (lowfit.median_survival_time_ == np.inf): raise AssertionError                # undefined median is inf
+if not (hr < 1.0 and cph.summary.loc["horTh_yes", "p"] < 0.05): raise AssertionError # therapy lowers hazard
+if not ("tgrade_III" in bad.index): raise AssertionError                             # the violation is real
+if not (rmst["yes"] > rmst["no"]): raise AssertionError
 print("invariants     : OK")
 ```
 

@@ -742,16 +742,16 @@ ids = ["all", "left", "right", "left_copy"]
 
 # INVARIANTS — these hold in every version, and a failure means the skill is wrong.
 pd_ = alpha_diversity("faith_pd", counts, ids=ids, tree=tree, taxa=taxa)
-assert pd_["all"] == total_bl and abs(total_bl - 1.35) < 1e-12   # PD of every tip == total branch length
-assert abs(pd_["left"] - 0.6) < 1e-12 and abs(pd_["right"] - 0.75) < 1e-12
+if not (pd_["all"] == total_bl and abs(total_bl - 1.35) < 1e-12): raise AssertionError   # PD of every tip == total branch length
+if not (abs(pd_["left"] - 0.6) < 1e-12 and abs(pd_["right"] - 0.75) < 1e-12): raise AssertionError
 
 uf = beta_diversity("unweighted_unifrac", counts, ids=ids, tree=tree, taxa=taxa)
-assert uf["left", "left_copy"] == 0.0            # identical communities
-assert uf["left", "right"] == 1.0                # clades sharing only the root
+if not (uf["left", "left_copy"] == 0.0): raise AssertionError            # identical communities
+if not (uf["left", "right"] == 1.0): raise AssertionError                # clades sharing only the root
 
 sh = alpha_diversity("shannon", counts, ids=ids)
-assert abs(sh["all"] - np.log(4)) < 1e-12        # NATS, not bits — base defaults to e
-assert alpha_diversity("shannon", counts, ids=ids, base=2)["all"] == 2.0
+if not (abs(sh["all"] - np.log(4)) < 1e-12): raise AssertionError        # NATS, not bits — base defaults to e
+if not (alpha_diversity("shannon", counts, ids=ids, base=2)["all"] == 2.0): raise AssertionError
 
 print(f"faith_pd all/left/right : {pd_['all']} / {pd_['left']} / {pd_['right']}")
 print(f"unifrac identical/disjoint: {uf['left', 'left_copy']} / {uf['left', 'right']}")
@@ -760,9 +760,9 @@ print(f"shannon(all) nats/bits  : {sh['all']:.6f} / "
 
 # --- the capture-group trap: no parentheses, no matches, no error -------------
 seq = DNA("ATGAAATCGATGCCCTAG")
-assert list(seq.find_with_regex("ATG[ACGT]{3}")) == []          # silent miss
+if not (list(seq.find_with_regex("ATG[ACGT]{3}")) == []): raise AssertionError          # silent miss
 hits = [str(seq[m]) for m in seq.find_with_regex("(ATG[ACGT]{3})")]
-assert hits == ["ATGAAA", "ATGCCC"]
+if not (hits == ["ATGAAA", "ATGCCC"]): raise AssertionError
 print(f"find_with_regex ungrouped/grouped: 0 / {len(hits)} {hits}")
 
 # --- the permdisp trap: fewer than 10 samples, default dimensions -------------
@@ -778,7 +778,7 @@ try:
     permdisp(dm, grouping, permutations=99, seed=42)
     raise AssertionError("permdisp no longer refuses a 6-sample matrix — re-read the note")
 except ValueError as e:
-    assert "cannot extend distance matrix size" in str(e)
+    if not ("cannot extend distance matrix size" in str(e)): raise AssertionError
     print(f"permdisp default dimensions: ValueError({e})")
 
 disp = permdisp(dm, grouping, permutations=99, seed=42, dimensions=0)
@@ -790,12 +790,12 @@ ord_ = pcoa(dm)
 print(f"permanova pseudo-F / p  : {res['test statistic']:.6f} / {res['p-value']:.3f}")
 print(f"permdisp  F / p         : {disp['test statistic']:.6f} / {disp['p-value']:.3f}")
 print(f"pcoa PC1 proportion     : {ord_.proportion_explained.iloc[0]:.6f}")
-assert abs(res["test statistic"] - 37.805704) < 1e-6
-assert abs(ord_.proportion_explained.iloc[0] - 0.958988) < 1e-6
+if not (abs(res["test statistic"] - 37.805704) < 1e-6): raise AssertionError
+if not (abs(ord_.proportion_explained.iloc[0] - 0.958988) < 1e-6): raise AssertionError
 
 # p bottoms out at 0.1 here and no seed changes that: 3-vs-3 admits only
 # C(6,3)/2 = 10 distinct labellings, so 1/10 is the smallest p reachable.
-assert res["p-value"] == 0.099
+if not (res["p-value"] == 0.099): raise AssertionError
 ```
 
 **Expect** — exactly this, and the script exits non-zero if any assertion fails:

@@ -383,7 +383,7 @@ req = urllib.request.Request(
     headers={"Content-Type": "application/json"})
 with urllib.request.urlopen(req, timeout=90) as fh:
     recs = {r["appl_id"]: r for r in json.load(fh)["results"]}
-assert len(recs) == len(GRANTS), f"RePORTER returned {len(recs)} of {len(GRANTS)}"
+if not (len(recs) == len(GRANTS)): raise AssertionError(f"RePORTER returned {len(recs)} of {len(GRANTS)}")
 
 naive = re.compile(r"\bhumans?\b", re.I)          # the obvious approach
 print(f"{'appl_id':>9}  {'kind':<20} {'grep human':>10} {'truth':>6}   verdict")
@@ -398,13 +398,14 @@ for aid, kind in GRANTS.items():
 
 # The point of the block: keyword matching decides element 5 wrongly in BOTH
 # directions on real grants, so the agent must read the aims rather than grep them.
-assert 11128776 in wrong, "the mouse grant no longer trips a naive human match"
-assert 11160999 in wrong, "the clinical trial no longer defeats a naive human match"
+if not (11128776 in wrong): raise AssertionError("the mouse grant no longer trips a naive human match")
+if not (11160999 in wrong): raise AssertionError("the clinical trial no longer defeats a naive human match")
 
 mouse, imaging, trial = (recs[i]["abstract_text"] for i in (11128776, 11193483, 11160999))
-assert "including humans" in mouse           # false positive: mouse study, says humans
-assert not re.search(r"\bhumans?\b", trial)  # false negative: trial on adolescents, never says human
-assert "human error" in imaging and not re.search(r"\bhuman (?:subject|participant)", imaging)
+if not ("including humans" in mouse): raise AssertionError           # false positive: mouse study, says humans
+if not (not re.search(r"\bhumans?\b", trial)): raise AssertionError  # false negative: trial on adolescents, never says human
+if not ("human error" in imaging and not re.search(r"\bhuman (?:subject|participant)", imaging)):
+    raise AssertionError
 
 print(f"\nnaive keyword match is wrong on {len(wrong)} of {len(GRANTS)}, in both directions:")
 print("  11128776  mouse olfactory bulb — 'survival in mammals, including humans'")

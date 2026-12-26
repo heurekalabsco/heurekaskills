@@ -1410,7 +1410,7 @@ NAME_FLAG = "has_snomed_full_name"
 rows = dc_all("/omop_relationship")
 codes = [r["snomed_conceptid"] for r in rows]
 coded = [c for c in codes if c is not None]
-assert all(type(c) is int for c in coded), "a code did not arrive as an exact int"
+if not (all(type(c) is int for c in coded)): raise AssertionError("a code did not arrive as an exact int")
 
 # 1. the cross-tab, row by row. has_snomed_full_name is the boolean dc_get leaves
 #    where the name was: the count is possible, the text never arrives. A row
@@ -2115,28 +2115,29 @@ check("https://[2001:db8::1]/x", 200, "https://[2001:db8::1]:443/x",      # same
 # can carry userinfo and a malformed port, and the message must carry neither it
 # nor the path and query beside it.
 LEAKY = "sftp://user:SECRET@other.invalid:bad/private?condition=hidden"
-assert where(LEAKY) == "sftp://other.invalid:?", where(LEAKY)
+if not (where(LEAKY) == "sftp://other.invalid:?"): raise AssertionError(where(LEAKY))
 try:
     check(U, 200, LEAKY, "application/json", None, 10, JSON_OK)
     raise AssertionError("check() accepted an sftp arrival")
 except DCError as e:
     for leak in ("SECRET", "user", "private", "hidden", "bad"):
-        assert leak not in str(e), f"{leak!r} reached the message: {e}"
-    assert "other.invalid" in str(e), str(e)
+        if not (leak not in str(e)): raise AssertionError(f"{leak!r} reached the message: {e}")
+    if not ("other.invalid" in str(e)): raise AssertionError(str(e))
 
 # The CSV parser's own two directions. csv.reader ends the record at end of input
 # rather than complaining, so the cut fixtures parse as clean two-column records.
 for cut in ['1,good\n2,"name\ncontinues\n', '1,good\n2,"name', '1,"a ""b']:
-    assert cut_inside_quotes(cut), f"a file cut inside a quoted field passed: {cut!r}"
-    assert all(len(r) == 2 for r in csv.reader(io.StringIO(cut)) if r)   # why it is needed
+    if not (cut_inside_quotes(cut)): raise AssertionError(f"a file cut inside a quoted field passed: {cut!r}")
+    if not (all(len(r) == 2 for r in csv.reader(io.StringIO(cut)) if r)): raise AssertionError   # why it is needed
 for ok in ['"123",Sample\n', '1,"na\r\nme"\r\n2,b\r\n', '1,a\n2,b', '1,5" nail\n',
            '1,"a ""b"" c"\n', '1,a\n\n2,b\n\n']:
-    assert not cut_inside_quotes(ok), f"valid RFC 4180 refused: {ok!r}"
-    assert all(len(r) == 2 for r in csv.reader(io.StringIO(ok)) if r), ok
+    if not (not cut_inside_quotes(ok)): raise AssertionError(f"valid RFC 4180 refused: {ok!r}")
+    if not (all(len(r) == 2 for r in csv.reader(io.StringIO(ok)) if r)): raise AssertionError(ok)
 
-assert withhold({"snomed_conceptid": 1, "concept_name": "x", "snomed_full_name": None}) == \
-    {"snomed_conceptid": 1, "has_concept_name": True, "has_snomed_full_name": False}
-assert "has_snomed_full_name" not in withhold({"snomed_conceptid": 1})   # absent != null
+if not (withhold({"snomed_conceptid": 1, "concept_name": "x", "snomed_full_name": None}) == \
+    {"snomed_conceptid": 1, "has_concept_name": True, "has_snomed_full_name": False}):
+    raise AssertionError
+if not ("has_snomed_full_name" not in withhold({"snomed_conceptid": 1})): raise AssertionError   # absent != null
 print("guard check: the five response guards fire on bad input and pass the good cases; "
       "a credential-bearing arrival is reported by origin alone; a CSV cut inside a "
       "quoted field is refused and six valid RFC 4180 shapes are not")
@@ -2214,13 +2215,14 @@ def approval_csv(name, floor):
     text = blob.decode("utf-8-sig")
     # csv.reader cannot see a file cut inside a quoted name: it ends the record
     # at end of input, and the cut row's drug then reads as not approved.
-    assert not cut_inside_quotes(text), f"{url} ends inside a quoted field -- cut mid-record"
+    if not (not cut_inside_quotes(text)):
+        raise AssertionError(f"{url} ends inside a quoted field -- cut mid-record")
     # A blank line is not a record (RFC 4180), so a trailing line break is not a
     # malformed row; an all-blank file still leaves nothing to check.
     rows = [r for r in csv.reader(io.StringIO(text)) if r]
-    assert rows and all(len(r) == 2 for r in rows), f"{url}: not two columns"
-    assert all(r[0].isascii() and r[0].isdigit() for r in rows), \
-        f"{url}: a first column is not a struct id -- a header, or not a CSV"
+    if not (rows and all(len(r) == 2 for r in rows)): raise AssertionError(f"{url}: not two columns")
+    if not (all(r[0].isascii() and r[0].isdigit() for r in rows)):
+        raise AssertionError(f"{url}: a first column is not a struct id -- a header, or not a CSV")
     return {int(sid) for sid, _name in rows}
 
 fda = approval_csv("FDA_Approved.csv", 25000)
@@ -2231,8 +2233,8 @@ published = approval_csv("FDA+EMA+PMDA_Approved.csv", 1700)
 # clean, and every drug past the cut turns into "not approved". DrugCentral's
 # fourth file is the only thing that sees it: the computed intersection and the
 # published one must agree, in both directions.
-assert fda & ema & pmda == published, (
-    f"the agency lists and the published intersection disagree: "
+if not (fda & ema & pmda == published):
+    raise AssertionError(f"the agency lists and the published intersection disagree: "
     f"{len(fda & ema & pmda)} computed, {len(published)} published -- "
     f"at least one of the four files arrived incomplete")
 print(f"FDA list: {len(fda)} struct ids; EMA {len(ema)}, PMDA {len(pmda)}, "
@@ -2242,11 +2244,11 @@ print(f"{'query':16s} {'sid':<5} {'name':<22s} sub FDA act moa  "
       f"{'conditions (ind / of those uncoded)':36s} state")
 for q in ["penicillin", "sodium chloride", "efinaconazole", "flucytosine"]:
     hits, raw = resolve(q)
-    assert len(hits) == 1, f"{q}: expected one exact hit, got {hits}"
+    if not (len(hits) == 1): raise AssertionError(f"{q}: expected one exact hit, got {hits}")
     sid, name = hits[0]
     acts = rows_of(f"/act_table_full/struct_id/{sid}", "struct_id")
-    assert one(f"/structures/id/{sid}", "id") is not None, \
-        f"{q}: resolved to {sid} which /structures does not hold"
+    if not (one(f"/structures/id/{sid}", "id") is not None):
+        raise AssertionError(f"{q}: resolved to {sid} which /structures does not hold")
     if acts is None:
         state, moa = "no drug-target row recorded", []
     else:
@@ -2254,7 +2256,8 @@ for q in ["penicillin", "sodium chloride", "efinaconazole", "flucytosine"]:
                and a["moa_source"] != "DRUGBANK" and a["act_source"] != "DRUGBANK"]
         state = "curated mechanism" if moa else "activity rows, no moa=1"
         for a in acts:
-            assert a["act_unit"] is None, f"{q}: act_unit is {a['act_unit']!r}, not null"
+            if not (a["act_unit"] is None):
+                raise AssertionError(f"{q}: act_unit is {a['act_unit']!r}, not null")
             if a["act_value"] is not None:
                 # 0.0 is admitted: a present zero is a valid negative log (1 M),
                 # and the count of them is a measurement, not a licence to refuse
@@ -2263,8 +2266,8 @@ for q in ["penicillin", "sodium chloride", "efinaconazole", "flucytosine"]:
                 # 20 itself is excluded, on both readings: as a p-value it is the
                 # 1e-20 M the ceiling exists to refuse, and as a raw nanomolar
                 # number it is the weakest one this bound can still catch.
-                assert 0.0 <= a["act_value"] < 20.0, \
-                    f"{q}: act_value {a['act_value']} cannot be a negative log"
+                if not (0.0 <= a["act_value"] < 20.0):
+                    raise AssertionError(f"{q}: act_value {a['act_value']} cannot be a negative log")
     c = conditions(sid)
     atc = sorted({r["atc_code"] for r in
                   (rows_of(f"/struct2atc/struct_id/{sid}", "struct_id") or [])})
@@ -2278,52 +2281,56 @@ for q in ["penicillin", "sodium chloride", "efinaconazole", "flucytosine"]:
 
 # A drug whose every indication row is uncoded is an answer, not an absence.
 fcy = conditions(1188)
-assert fcy["ind"] == 5 and fcy["ind_uncoded"] == 5, \
-    f"flucytosine: expected 5 indication rows all uncoded, got {fcy}"
-assert 1188 in fda, "flucytosine should be on the FDA list"
+if not (fcy["ind"] == 5 and fcy["ind_uncoded"] == 5):
+    raise AssertionError(f"flucytosine: expected 5 indication rows all uncoded, got {fcy}")
+if not (1188 in fda): raise AssertionError("flucytosine should be on the FDA list")
 print(f"uncoded check: flucytosine has {fcy['ind']} indication rows and "
       f"{fcy['ind_uncoded']} carry no SNOMED code -- dropping them would print 0")
 
 # Three states, not two: an unknown struct id is not a drug with no conditions,
 # and this assertion can fail -- it did, before the id was resolved first.
-assert (conditions(999999999)["state"], conditions(4198)["state"],
+if not ((conditions(999999999)["state"], conditions(4198)["state"],
         conditions(1188)["state"]) == ("no such struct_id",
-                                       "no condition row recorded", "ok")
+                                       "no condition row recorded", "ok")):
+    raise AssertionError
 print("state check: an unknown struct id, a drug with no condition row and a drug "
       "with 17 of them are three different answers")
 
 # A 17-digit SNOMED code must survive the reader exactly; the table's largest is 18.
 BIG = 10692761000119107
 big = rows_of(f"/omop_relationship/snomed_conceptid/{BIG}", "snomed_conceptid")
-assert big is not None, f"code {BIG} returned {big!r}"
+if not (big is not None): raise AssertionError(f"code {BIG} returned {big!r}")
 for r in big:
-    assert r["snomed_conceptid"] == BIG and type(r["snomed_conceptid"]) is int, \
-        f"code came back as a {type(r['snomed_conceptid']).__name__}, not the exact int {BIG}"
-assert rows_of("/omop_relationship/snomed_conceptid/999999999999",
-               "snomed_conceptid") is None, "an unheld code should 404 with its key named"
+    if not (r["snomed_conceptid"] == BIG and type(r["snomed_conceptid"]) is int):
+        raise AssertionError(f"code came back as a {type(r['snomed_conceptid']).__name__}, not the exact int {BIG}")
+if not (rows_of("/omop_relationship/snomed_conceptid/999999999999",
+               "snomed_conceptid") is None):
+    raise AssertionError("an unheld code should 404 with its key named")
 # The same code as a float is what a double-backed reader hands you, and it
 # interpolates as 1.0692761000119108e+16 -- a request for a different concept.
-assert f"{float(BIG):.0f}" != str(BIG), "this code no longer needs a float guard"
+if not (f"{float(BIG):.0f}" != str(BIG)): raise AssertionError("this code no longer needs a float guard")
 print(f"code check: {len(big)} rows carry {BIG} exactly ({len(str(BIG))} digits); "
       f"a double would say {BIG + 1}")
 
 # The condition name must not be in any row this block has read, from any endpoint.
 for r in big + rows_of("/omop_relationship/struct_id/1188", "struct_id"):
-    assert not (set(r) & set(WITHHELD)), f"a condition name came through: {sorted(set(r) & set(WITHHELD))}"
-    assert "has_snomed_full_name" in r, "the presence flag is missing"
+    if not (not (set(r) & set(WITHHELD))):
+        raise AssertionError(f"a condition name came through: {sorted(set(r) & set(WITHHELD))}")
+    if not ("has_snomed_full_name" in r): raise AssertionError("the presence flag is missing")
 print("narrowing check: no row carries concept_name or snomed_full_name; "
       "has_concept_name / has_snomed_full_name carry the presence instead")
 
 missing = get("/act_table_full/struct_id/999999999", "struct_id")
 real_but_empty = get("/act_table_full/struct_id/22", "struct_id")
-assert missing is None and real_but_empty is None, "the 404 bodies have diverged"
-assert one("/structures/id/22", "id") is not None, "struct 22 should exist"
-assert one("/structures/id/999999999", "id") is None, "struct 999999999 should not exist"
+if not (missing is None and real_but_empty is None): raise AssertionError("the 404 bodies have diverged")
+if not (one("/structures/id/22", "id") is not None): raise AssertionError("struct 22 should exist")
+if not (one("/structures/id/999999999", "id") is None):
+    raise AssertionError("struct 999999999 should not exist")
 print("absence check: /act_table_full 404 is identical for an empty drug and a missing one; "
       "/structures/id tells them apart")
 
 # The default limit is 10, and it is silent about it.
-assert len(get("/act_table_full")) == 10, "the default limit is no longer 10"
+if not (len(get("/act_table_full")) == 10): raise AssertionError("the default limit is no longer 10")
 print("limit check: an unparameterised /act_table_full still returns exactly 10 rows")
 PY
 python3 tryit.py

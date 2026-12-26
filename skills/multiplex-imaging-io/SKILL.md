@@ -618,11 +618,12 @@ region = stack[:, 100:150, 300:360]
 print("region", region.shape)
 
 # The invariant that makes name-lookup worth doing: position and name disagree.
-assert index_of["DAPI"] != 0, "DAPI would be channel 0 only if the file were reordered"
-assert not np.array_equal(stack[0], dapi)
+if not (index_of["DAPI"] != 0):
+    raise AssertionError("DAPI would be channel 0 only if the file were reordered")
+if not (not np.array_equal(stack[0], dapi)): raise AssertionError
 # The channel axis is the FullResolution page count -- not the page count.
-assert stack.shape[0] == len(channels)
-assert [k for k in kinds if k != "FullResolution"] == ["Thumbnail"]
+if not (stack.shape[0] == len(channels)): raise AssertionError
+if not ([k for k in kinds if k != "FullResolution"] == ["Thumbnail"]): raise AssertionError
 print("OK")
 ```
 

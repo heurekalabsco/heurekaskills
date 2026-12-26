@@ -232,8 +232,8 @@ for t in raw:
     withheld += len(urls.pop("results", []))          # truth files: never carried forward
     tasks.append({**t, "download_urls": urls})
 
-assert all("results" not in t["download_urls"] for t in tasks), "answer key leaked"
-assert all(t["download_urls"]["data"] for t in tasks), "a task with no input data"
+if not (all("results" not in t["download_urls"] for t in tasks)): raise AssertionError("answer key leaked")
+if not (all(t["download_urls"]["data"] for t in tasks)): raise AssertionError("a task with no input data")
 
 print(f"tasks {len(tasks)}   answer-key URLs withheld {withheld}")
 

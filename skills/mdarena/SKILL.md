@@ -206,7 +206,8 @@ def load(path):
     return cfg
 
 tasks = {p.parent.name: load(p) for p in sorted(ROOT.glob("tasks/*/task.toml"))}
-assert all("description" not in t["task"] for t in tasks.values()), "projection failed"
+if not (all("description" not in t["task"] for t in tasks.values())):
+    raise AssertionError("projection failed")
 
 grid = collections.defaultdict(collections.Counter)
 for cfg in tasks.values():
@@ -455,7 +456,7 @@ tasks = sorted(p.parent.name for p in ROOT.glob("tasks/*/task.toml"))
 # tracked in git — the task validator fails if an entry names a task that is gone, or
 # a file that has since been committed, so the list cannot rot quietly.
 withheld = tomllib.load(open(ROOT / "scripts/external_inputs.toml", "rb"))
-assert set(withheld) <= set(tasks), "external_inputs.toml names a task that is gone"
+if not (set(withheld) <= set(tasks)): raise AssertionError("external_inputs.toml names a task that is gone")
 
 SIZE = re.compile(r"(\d+(?:\.\d+)?)\s*(GB|MB)")
 def biggest(notes):
@@ -1041,22 +1042,27 @@ def load(p):
     return cfg
 
 tasks = {p.parent.name: load(p) for p in paths}
-assert len(tasks) == 50, f"expected 50 tasks, found {len(tasks)}"
-assert all("description" not in c["task"] for c in tasks.values()), "projection failed"
+if not (len(tasks) == 50): raise AssertionError(f"expected 50 tasks, found {len(tasks)}")
+if not (all("description" not in c["task"] for c in tasks.values())):
+    raise AssertionError("projection failed")
 
 # The invariants a sweep depends on.
-assert {c["schema_version"] for c in tasks.values()} == {"1.2"}, "schema moved"
-assert all(c["environment"]["gpus"] == 0 for c in tasks.values()), "a task now wants a GPU"
-assert all(c["environment"]["allow_internet"] for c in tasks.values()), "network policy moved"
-assert all(c["verifier"]["env"] for c in tasks.values()), "a task declares no verifier credential"
-assert all(t == c["metadata"]["task_id"] for t, c in tasks.items()), "task_id != directory"
+if not ({c["schema_version"] for c in tasks.values()} == {"1.2"}): raise AssertionError("schema moved")
+if not (all(c["environment"]["gpus"] == 0 for c in tasks.values())):
+    raise AssertionError("a task now wants a GPU")
+if not (all(c["environment"]["allow_internet"] for c in tasks.values())):
+    raise AssertionError("network policy moved")
+if not (all(c["verifier"]["env"] for c in tasks.values())):
+    raise AssertionError("a task declares no verifier credential")
+if not (all(t == c["metadata"]["task_id"] for t, c in tasks.items())):
+    raise AssertionError("task_id != directory")
 
 # The trap: task.name is NOT the directory name for the second half of the corpus.
 odd = [t for t, c in tasks.items() if c["task"]["name"] != f"mdarena/{t}"]
-assert len(odd) == 31, f"expected 31 name mismatches, found {len(odd)}"
+if not (len(odd) == 31): raise AssertionError(f"expected 31 name mismatches, found {len(odd)}")
 
 withheld = tomllib.load(open(ROOT / "scripts/external_inputs.toml", "rb"))
-assert set(withheld) <= set(tasks), "external_inputs.toml names a task that is gone"
+if not (set(withheld) <= set(tasks)): raise AssertionError("external_inputs.toml names a task that is gone")
 
 diff = collections.Counter(c["metadata"]["difficulty"] for c in tasks.values())
 cats = {c["metadata"]["category"] for c in tasks.values()}

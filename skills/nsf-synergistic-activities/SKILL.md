@@ -272,10 +272,11 @@ for i, c in enumerate(cats, 1):
 print(f"\nformat  {fmt['leading']}")
 print(f"format  {fmt['margins']}")
 print(f"submit  {rules['submit']}")
-assert "one-page" in req or "one page" in req
-assert rules["max_examples"] == 5 and len(cats) == len(KEYS) == 9, \
-    f"NSF now names {len(cats)} example kinds, not 9 -- re-map the signal table"
-assert "SciENcv" not in rules["submit"], "NSF now routes this document through SciENcv -- rewrite this skill"
+if not ("one-page" in req or "one page" in req): raise AssertionError
+if not (rules["max_examples"] == 5 and len(cats) == len(KEYS) == 9):
+    raise AssertionError(f"NSF now names {len(cats)} example kinds, not 9 -- re-map the signal table")
+if not ("SciENcv" not in rules["submit"]):
+    raise AssertionError("NSF now routes this document through SciENcv -- rewrite this skill")
 ```
 
 ## The award record
@@ -343,8 +344,8 @@ while True:
     if len(got) < 25:
         break
     offset += 25
-assert len({a["id"] for a in awards}) == len(awards) == total, \
-    f"paged {len(awards)} awards but NSF reports {total} -- check the offset base"
+if not (len({a["id"] for a in awards}) == len(awards) == total):
+    raise AssertionError(f"paged {len(awards)} awards but NSF reports {total} -- check the offset base")
 
 def people(a, key):
     """`pi` and `coPDPI` are the only fields naming everyone. Each entry is
@@ -929,7 +930,8 @@ def height(story):
     return h
 
 head, entries = parse("synergistic_activities.md")
-assert len(entries) <= R["max_examples"], f"{len(entries)} entries, NSF allows {R['max_examples']}"
+if not (len(entries) <= R["max_examples"]):
+    raise AssertionError(f"{len(entries)} entries, NSF allows {R['max_examples']}")
 # A Synergistic Activities document with no examples is not a compliant short document,
 # it is an empty required attachment. Three names in the sweep produced one -- a header
 # and nothing else -- and every check downstream passed it, because a rule written as
@@ -1353,16 +1355,17 @@ fmt = {k: min((l for l in lines if k in l), key=len) for k in
 print(f"PAPPG 24-1 II.D.2.h(iv)   {len(kinds)} example kinds named, up to five may be used")
 print(f"  {req.split('Examples may include')[0].strip()[:96]}...")
 for k in fmt.values(): print(f"  format: {k[:88]}")
-assert len(kinds) == 9 and ("one-page" in req or "one page" in req)
-assert "SciENcv" not in req, "NSF has moved this document into SciENcv -- this page is out of date"
+if not (len(kinds) == 9 and ("one-page" in req or "one page" in req)): raise AssertionError
+if not ("SciENcv" not in req):
+    raise AssertionError("NSF has moved this document into SciENcv -- this page is out of date")
 
 # 2. A real, named, public award record: Mark Guzdial, University of Michigan.
 API = "https://api.nsf.gov/services/v1/awards.json"
 first = {off: [a["id"] for a in get(API, pdPIName="Mark Guzdial", rpp=3, offset=off).json()
                ["response"]["award"]] for off in (0, 1)}
 print(f"\nNSF Award Search   offset=0 {first[0]}   offset=1 {first[1]}")
-assert first[0][1:] == first[1][:2] and first[0][0] not in first[1], \
-    "offset is no longer 0-based -- re-check the paging in this skill"
+if not (first[0][1:] == first[1][:2] and first[0][0] not in first[1]):
+    raise AssertionError("offset is no longer 0-based -- re-check the paging in this skill")
 awards, off = [], 0
 while True:
     resp = get(API, pdPIName="Mark Guzdial", rpp=25, offset=off).json()["response"]
@@ -1370,7 +1373,8 @@ while True:
     if len(resp["award"]) < 25: break
     off += 25
 total = int(resp["metadata"]["totalCount"])
-assert len(awards) == total, f"paged {len(awards)} of {total} -- the off-by-one is back"
+if not (len(awards) == total):
+    raise AssertionError(f"paged {len(awards)} of {total} -- the off-by-one is back")
 
 def named(a, key):
     for raw in a.get(key) or []:
@@ -1385,9 +1389,9 @@ print(f"  e-mail addresses carrying it: {sorted(emails)}")
 print(f"  awards whose current PD/PI is somebody else: {[a['id'] for a in shared]}")
 one = [a for a in awards if a["id"] == "0920655"][0]
 print(f"  award 0920655   pdPIName {one['pdPIName']!r}   piId {one['piId']!r}   pi {one['pi']}")
-assert shared, "matching only piLastName would have dropped these"
-assert one["piId"] == [a for a in awards if a["id"] == "2615528"][0]["piId"], \
-    "piId no longer names the original PI rather than the current one"
+if not (shared): raise AssertionError("matching only piLastName would have dropped these")
+if not (one["piId"] == [a for a in awards if a["id"] == "2615528"][0]["piId"]):
+    raise AssertionError("piId no longer names the original PI rather than the current one")
 
 # 3. Five distinct examples, one per kind NSF names, from that record alone.
 SIG = {"teaching": r"IUSE|CCLI|Curricul|Teacher|Classroom|Instructional|Pedagog|Faculty Development",
@@ -1436,9 +1440,11 @@ for g in groups:
 print(f"{len(picked)} examples, one per kind:")
 for i, (k, a) in enumerate(picked, 1):
     print(f"  {i}. [{k:<13}] NSF {', '.join(a['ids']):<26} {a['title'][:44]}")
-assert len(picked) == len(used) == 5, "five examples must cover five different kinds"
-assert len({tuple(a["ids"]) for _, a in picked}) == 5, "five examples must be five activities"
-assert any(len(a["ids"]) > 1 for _, a in picked), "the renewal fold is no longer doing anything"
+if not (len(picked) == len(used) == 5): raise AssertionError("five examples must cover five different kinds")
+if not (len({tuple(a["ids"]) for _, a in picked}) == 5):
+    raise AssertionError("five examples must be five activities")
+if not (any(len(a["ids"]) > 1 for _, a in picked)):
+    raise AssertionError("the renewal fold is no longer doing anything")
 
 md = ["# Synergistic Activities — Mark Guzdial", "University of Michigan", ""]
 for i, (k, a) in enumerate(picked, 1):
@@ -1483,7 +1489,7 @@ for label, ok in [
   ("no promotional adjective",             not re.search(r"groundbreaking|world-class|pioneering|cutting-edge|seminal", text, re.I)),
 ]:
     print(f"  {'PASS' if ok else 'FAIL'}  {label}")
-    assert ok, label
+    if not (ok): raise AssertionError(label)
 print("\nFour of NSF's nine kinds are unfilled here, on purpose. An award record cannot see")
 print("students mentored, courses built, editorial service or software you maintain unfunded.")
 print("Those come from your CV, and they are usually the strongest examples on the page.")

@@ -227,8 +227,10 @@ ids = res["idlist"]
 
 # An unknown field tag is DROPPED, not rejected. Read the translation back.
 for tag in ("[SRC]", "[TITL]", "[ORGN]", "[ETYP]", "[GTYP]", "[PDAT]"):
-    assert tag in res["querytranslation"], f"{tag} was rewritten: {res['querytranslation']}"
-assert int(res["count"]) == len(ids), f"truncated: {res['count']} hits, {len(ids)} ids"
+    if not (tag in res["querytranslation"]):
+        raise AssertionError(f"{tag} was rewritten: {res['querytranslation']}")
+if not (int(res["count"]) == len(ids)):
+    raise AssertionError(f"truncated: {res['count']} hits, {len(ids)} ids")
 print(f"{res['count']} hits, {len(ids)} ids, first: {ids[:3]}")
 ```
 
@@ -684,7 +686,8 @@ def series_matrix(acc, declared=None):
         gsms += g
         frames.append(df)
         print(f"  {u.rsplit('/', 1)[1]:<42} {len(g):>4} GSMs  {df.shape[0]:>6} rows")
-    assert len(set(gsms)) == declared, f"{acc}: parts cover {len(set(gsms))} of {declared}"
+    if not (len(set(gsms)) == declared):
+        raise AssertionError(f"{acc}: parts cover {len(set(gsms))} of {declared}")
     return gsms, (pd.concat(frames, axis=1) if frames else pd.DataFrame())
 
 
@@ -717,7 +720,7 @@ GSE263566: 16/16 samples, values (0, 16)
 
 `GSE60789` is the shape to remember: half its samples were assayed on an array and half were
 sequenced, so one part carries 45,538 rows of values and the other carries none — and both
-declare 55 columns. The `assert` is what makes that visible; without it the second part looks
+declare 55 columns. The check is what makes that visible; without it the second part looks
 like an empty file you can skip.
 
 The `concat` is deliberately naive, and the `(41456, 24)` above shows why: eight platforms have
@@ -1018,7 +1021,8 @@ def sample_table(acc, declared=None):
             v = line.split(" = ", 1)[1]
             k, _, val = v.partition(": ")          # "tissue: Left ventricular myocardium"
             cur[k.strip() if val else "characteristic"] = (val or v).strip()
-    assert len(rows) == declared, f"{acc}: parsed {len(rows)}, series declares {declared}"
+    if not (len(rows) == declared):
+        raise AssertionError(f"{acc}: parsed {len(rows)}, series declares {declared}")
     return pd.DataFrame(rows)
 
 
@@ -1213,7 +1217,7 @@ def eutils(endpoint, **params):
             if e.code < 500 or attempt == 3:
                 raise
             time.sleep(2 ** attempt)
-    assert "eutilsresult" not in body, body.get("eutilsresult")   # 200 can carry an error
+    if not ("eutilsresult" not in body): raise AssertionError(body.get("eutilsresult"))   # 200 can carry an error
     return body
 
 
@@ -1293,25 +1297,27 @@ def matrix_gsms_and_rows(url):
 # 1. SEARCH — returns UIDs, never accessions. retmax must be set or you get 20.
 res = eutils("esearch", db="gds", term=f"{ACC}[ACCN] AND gse[ETYP]", retmax=50)["esearchresult"]
 ids = res["idlist"]
-assert isinstance(ids, list) and ids, res
-assert all(i.isdigit() for i in ids), ids                # UIDs, not "GSE..."
-assert "[ACCN]" in res["querytranslation"], res["querytranslation"]   # tag survived
+if not (isinstance(ids, list) and ids): raise AssertionError(res)
+if not (all(i.isdigit() for i in ids)): raise AssertionError(ids)                # UIDs, not "GSE..."
+if not ("[ACCN]" in res["querytranslation"]): raise AssertionError(res["querytranslation"])   # tag survived
 
 # 2. TRIAGE — esummary carries the fields the decision is made on.
 rec = eutils("esummary", db="gds", id=",".join(ids))["result"]
 d = rec[rec["uids"][0]]
-assert re.fullmatch(r"GSE\d+", d["accession"]), d["accession"]
-assert d["entrytype"] == "GSE" and d["gse"] == d["accession"][3:]
+if not (re.fullmatch(r"GSE\d+", d["accession"])): raise AssertionError(d["accession"])
+if not (d["entrytype"] == "GSE" and d["gse"] == d["accession"][3:]): raise AssertionError
 suppfile = [s.strip() for s in d["suppfile"].split(",") if s.strip()]
-assert suppfile and all(re.fullmatch(r"[A-Z0-9]+", s) for s in suppfile), d["suppfile"]
-assert d["ftplink"].startswith("ftp://")                 # advertised as ftp, deliberately
+if not (suppfile and all(re.fullmatch(r"[A-Z0-9]+", s) for s in suppfile)):
+    raise AssertionError(d["suppfile"])
+if not (d["ftplink"].startswith("ftp://")): raise AssertionError                 # advertised as ftp, deliberately
 
 # 3. ENUMERATE — the SOFT brief record, not directory scraping.
 soft = soft_text(ACC)
 urls = [l.split(" = ", 1)[1].replace("ftp://ftp.ncbi.nlm.nih.gov/",
                                      "https://ftp.ncbi.nlm.nih.gov/", 1)
         for l in soft.splitlines() if l.startswith("!Series_supplementary_file")]
-assert urls and all(u.startswith("https://ftp.ncbi.nlm.nih.gov/geo/series/") for u in urls)
+if not (urls and all(u.startswith("https://ftp.ncbi.nlm.nih.gov/geo/series/") for u in urls)):
+    raise AssertionError
 
 # 4. GET THE FILES — over HTTPS, into a directory.
 os.makedirs("Data/geo", exist_ok=True)
@@ -1331,7 +1337,7 @@ print("downloaded      :", dest, f"{os.path.getsize(dest):,} bytes")
 with gzip.open(dest, "rt") as fh:
     header = fh.readline().rstrip("\n").split(",")
     nrow = sum(1 for _ in fh)
-assert len(header) - 1 == d["n_samples"], (len(header) - 1, d["n_samples"])
+if not (len(header) - 1 == d["n_samples"]): raise AssertionError((len(header) - 1, d["n_samples"]))
 print("matrix          :", nrow, "rows x", len(header) - 1, "sample columns")
 print("columns         :", header[1:5], "...")
 
@@ -1340,11 +1346,12 @@ print("columns         :", header[1:5], "...")
 
 # (a) A series with NO supplementary files still has data — in matrix/, not suppl/.
 n935 = declared_samples("GSE935")
-assert not [l for l in soft_text("GSE935").splitlines()
-            if l.startswith("!Series_supplementary_file")]
+if not (not [l for l in soft_text("GSE935").splitlines()
+            if l.startswith("!Series_supplementary_file")]):
+    raise AssertionError
 parts = matrix_parts("GSE935")
 g935, r935 = matrix_gsms_and_rows(parts[0])
-assert len(parts) == 1 and len(g935) == n935 and r935 > 0
+if not (len(parts) == 1 and len(g935) == n935 and r935 > 0): raise AssertionError
 print(f"\nGSE935          : 0 suppl files, {len(parts)} matrix part, "
       f"{r935} rows x {len(g935)}/{n935} samples")
 
@@ -1353,17 +1360,17 @@ print(f"\nGSE935          : 0 suppl files, {len(parts)} matrix part, "
 n3353 = declared_samples("GSE3353")
 parts = matrix_parts("GSE3353")
 per = [matrix_gsms_and_rows(u) for u in parts]
-assert len(parts) == 8, parts
-assert len(per[0][0]) < n3353                            # the first part is NOT the series
-assert sum(len(g) for g, _ in per) == n3353              # all eight parts are
-assert all(re.search(r"-GPL\d+_series_matrix", u) for u in parts)   # name carries the GPL
+if not (len(parts) == 8): raise AssertionError(parts)
+if not (len(per[0][0]) < n3353): raise AssertionError                            # the first part is NOT the series
+if not (sum(len(g) for g, _ in per) == n3353): raise AssertionError              # all eight parts are
+if not (all(re.search(r"-GPL\d+_series_matrix", u) for u in parts)): raise AssertionError   # name carries the GPL
 print(f"GSE3353         : {len(parts)} matrix parts, "
       f"{[len(g) for g, _ in per]} samples -> {n3353}/{n3353}")
 
 # (c) A sequencing series' matrix part exists but its TABLE IS EMPTY — presence of the
 #     file is not presence of values. GSE263566's own matrix proves it.
 gsub, rsub = matrix_gsms_and_rows(matrix_parts(ACC)[0])
-assert len(gsub) == d["n_samples"] and rsub == 0
+if not (len(gsub) == d["n_samples"] and rsub == 0): raise AssertionError
 print(f"{ACC}       : matrix part present, {len(gsub)} sample columns, {rsub} data rows")
 
 # (d) Supplementary files are whatever the lab produced. This '.csv' is TAB-separated,
@@ -1380,9 +1387,9 @@ for u in [l.split(" = ", 1)[1].replace("ftp://ftp.ncbi.nlm.nih.gov/",
     urllib.request.urlretrieve(u, p)
     with gzip.open(p, "rt") as fh:
         head = fh.readline().rstrip("\n")
-    assert head.count("\t") > head.count(","), "a .csv that is really comma-separated"
+    if not (head.count("\t") > head.count(",")): raise AssertionError("a .csv that is really comma-separated")
     cols += [c for c in head.split("\t") if c]
-assert len(cols) == 12 and len(cols) < n743, (len(cols), n743)
+if not (len(cols) == 12 and len(cols) < n743): raise AssertionError((len(cols), n743))
 print(f"GSE276743       : declared {n743} samples, tab-separated '.csv', "
       f"{len(cols)} sample columns across 2 files")
 
@@ -1392,9 +1399,9 @@ sup = soft_text("GSE111017")
 subs = [l.split(": ", 1)[1] for l in sup.splitlines()
         if l.startswith("!Series_relation") and "SuperSeries of" in l]
 nsup = sum(1 for l in sup.splitlines() if l.startswith("!Series_sample_id"))
-assert len(subs) == 3 and sum(declared_samples(s) for s in subs) == nsup
+if not (len(subs) == 3 and sum(declared_samples(s) for s in subs) == nsup): raise AssertionError
 gsup, rsup = matrix_gsms_and_rows(matrix_parts("GSE111017")[0])
-assert rsup == 0 and len(gsup) == nsup
+if not (rsup == 0 and len(gsup) == nsup): raise AssertionError
 print(f"GSE111017       : SuperSeries of {len(subs)}, {nsup} samples = union of children, "
       f"matrix rows {rsup}")
 
@@ -1404,7 +1411,7 @@ try:
     soft_text("GSE100030")
     raise AssertionError("GSE100030 should be withdrawn")
 except LookupError as e:
-    assert "WITHDRAWN" in str(e) and "deleted by the GEO staff" in str(e), e
+    if not ("WITHDRAWN" in str(e) and "deleted by the GEO staff" in str(e)): raise AssertionError(e)
     print("GSE100030       :", e)
 ```
 

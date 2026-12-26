@@ -981,26 +981,27 @@ def annotations(kind, obj_id):
 
 # 1. Envelope. Every list route is {data, meta}, and meta carries an exact totalCount.
 first = j(f"{API}/projects/?limit=1")
-assert set(first) == {"data", "meta"}, sorted(first)
-assert set(first["meta"]) == {"offset", "limit", "maxLimit", "totalCount"}, first["meta"]
-assert first["meta"]["maxLimit"] == 1000
+if not (set(first) == {"data", "meta"}): raise AssertionError(sorted(first))
+if not (set(first["meta"]) == {"offset", "limit", "maxLimit", "totalCount"}):
+    raise AssertionError(first["meta"])
+if not (first["meta"]["maxLimit"] == 1000): raise AssertionError
 
 # 2. The identifier is @id, not id, and the traversal is url:*.
 p = first["data"][0]
-assert "@id" in p and "id" not in p, sorted(p)
-assert p["@type"].endswith("#Project") and p["url:datasets"].startswith("https://")
+if not ("@id" in p and "id" not in p): raise AssertionError(sorted(p))
+if not (p["@type"].endswith("#Project") and p["url:datasets"].startswith("https://")): raise AssertionError
 
 # 3. The DEFAULT limit is 200 and a larger limit is CLAMPED, not rejected.
-assert j(f"{API}/screens/")["meta"]["limit"] == 200
-assert j(f"{API}/screens/?limit=5000")["meta"]["limit"] == 1000
+if not (j(f"{API}/screens/")["meta"]["limit"] == 200): raise AssertionError
+if not (j(f"{API}/screens/?limit=5000")["meta"]["limit"] == 1000): raise AssertionError
 
 # 4. Unrecognised parameters are IGNORED, so an invented filter matches everything.
 n_screens = j(f"{API}/screens/?limit=1")["meta"]["totalCount"]
-assert j(f"{API}/screens/?name=idr0001&limit=1")["meta"]["totalCount"] == n_screens
+if not (j(f"{API}/screens/?name=idr0001&limit=1")["meta"]["totalCount"] == n_screens): raise AssertionError
 
 # 4b. Paging really pages — idr0088 declares more plates than one request can return.
 big, big_meta = page_all(f"{API}/screens/2651/plates/", limit=400)
-assert len(big) == len({p["@id"] for p in big}) == big_meta["totalCount"] > 1000
+if not (len(big) == len({p["@id"] for p in big}) == big_meta["totalCount"] > 1000): raise AssertionError
 
 # 5. Accessions live in the container Name; a container with no /suffix is an empty
 #    umbrella, and the API can return it FIRST. Exact across every container.
@@ -1013,12 +1014,12 @@ for kind, child in (("screens", "plates"), ("projects", "datasets")):
              "children": it["omero:childCount"], "child_url": it[f"url:{child}"]})
 for containers in index.values():
     for c in containers:
-        assert (c["children"] == 0) == ("/" not in c["name"]), c
+        if not ((c["children"] == 0) == ("/" not in c["name"])): raise AssertionError(c)
 
 # 6. One accession spans several containers, and idr0097 spans both KINDS.
-assert len(index["idr0097"]) > 1
-assert {c["kind"] for c in index["idr0097"]} == {"screen", "project"}
-assert index["idr0022"][0]["children"] == 0, "empty umbrella no longer sorts first"
+if not (len(index["idr0097"]) > 1): raise AssertionError
+if not ({c["kind"] for c in index["idr0097"]} == {"screen", "project"}): raise AssertionError
+if not (index["idr0022"][0]["children"] == 0): raise AssertionError("empty umbrella no longer sorts first")
 
 # 7. Per-study licence, on a map annotation under /webclient/, not /api/v0/.
 def licence(c):
@@ -1027,27 +1028,29 @@ def licence(c):
 
 lawo = [c for c in index["idr0021"] if c["children"]][0]
 fuchs = [c for c in index["idr0012"] if c["children"]][0]
-assert licence(lawo).startswith("CC BY 4.0")
-assert licence(fuchs).startswith("CC BY-NC-ND 4.0"), "IDR is not uniformly CC BY"
+if not (licence(lawo).startswith("CC BY 4.0")): raise AssertionError
+if not (licence(fuchs).startswith("CC BY-NC-ND 4.0")): raise AssertionError("IDR is not uniformly CC BY")
 
 # 7b. Screens and projects number independently, so ONE id names two studies and the
 #     wrong parameter name returns another study's licence rather than an error.
-assert lawo["id"] == 51 and lawo["kind"] == "project"
+if not (lawo["id"] == 51 and lawo["kind"] == "project"): raise AssertionError
 wrong = licence({"kind": "screen", "id": 51})
-assert wrong.startswith("CC BY-NC-SA 3.0") and not wrong.startswith("CC BY 4.0")
+if not (wrong.startswith("CC BY-NC-SA 3.0") and not wrong.startswith("CC BY 4.0")): raise AssertionError
 parents = {k: [a["link"]["parent"]["name"]
                for a in j(f"{BASE}/webclient/api/annotations/?type=map&{k}=51")["annotations"]
                if a["ns"] == "idr.openmicroscopy.org/study/info"][0]
            for k in ("screen", "project")}
-assert parents["screen"] != parents["project"], parents
+if not (parents["screen"] != parents["project"]): raise AssertionError(parents)
 
 # 8. Pixel metadata comes from /api/v0/, and imgData answers 200 with nothing usable.
 px = j(f"{API}/images/1884807/")["data"]["Pixels"]
-assert (px["SizeX"], px["SizeY"], px["SizeC"]) == (256, 256, 3)
-assert [c["Name"] for c in px["Channels"]] == ["CENT2", "PCNT", "CDK5RAP2-C"]
-assert px["PhysicalSizeX"]["Symbol"] == "µm" and round(px["PhysicalSizeX"]["Value"], 4) == 0.0396
+if not ((px["SizeX"], px["SizeY"], px["SizeC"]) == (256, 256, 3)): raise AssertionError
+if not ([c["Name"] for c in px["Channels"]] == ["CENT2", "PCNT", "CDK5RAP2-C"]): raise AssertionError
+if not (px["PhysicalSizeX"]["Symbol"] == "µm" and round(px["PhysicalSizeX"]["Value"], 4) == 0.0396):
+    raise AssertionError
 bad = j(f"{BASE}/webgateway/imgData/1884807/")
-assert "Exception" in bad and "size" not in bad, "imgData recovered — re-check the skill"
+if not ("Exception" in bad and "size" not in bad):
+    raise AssertionError("imgData recovered — re-check the skill")
 
 # 9. Screen path: Row/Column are 0-based and are not the well label; a well holds
 #    several fields, so wells and images are different counts.
@@ -1056,9 +1059,9 @@ plate_meta = j(f"{screen['child_url']}?limit=1")["meta"]
 plate = j(f"{API}/plates/2551/")["data"]
 wells, _ = page_all(f"{API}/plates/2551/wells/")
 w0 = wells[0]
-assert (w0["Row"], w0["Column"]) == (0, 0)
-assert "[Well A-1; Field #1]" in w0["WellSamples"][0]["Image"]["Name"]
-assert len(w0["WellSamples"]) == 6 and len(wells) == 96
+if not ((w0["Row"], w0["Column"]) == (0, 0)): raise AssertionError
+if not ("[Well A-1; Field #1]" in w0["WellSamples"][0]["Image"]["Name"]): raise AssertionError
+if not (len(w0["WellSamples"]) == 6 and len(wells) == 96): raise AssertionError
 
 # 9b. Counter-examples that broke every step 9 assumption on a different screen.
 #     A well that was never imaged has NO WellSamples KEY; the naming-convention keys are
@@ -1068,33 +1071,35 @@ cx_plate = j(f"{API}/plates/8958/")["data"]
 cx_wells, _ = page_all(f"{API}/plates/8958/wells/")
 blank = [x for x in cx_wells if "WellSamples" not in x]
 cx_images = sum(len(x.get("WellSamples") or []) for x in cx_wells)
-assert "RowNamingConvention" not in cx_plate, "the key is absent here, not null"
-assert len(blank) == 136 and len(cx_wells) == 384
-assert cx_images == 744 < cx_plate["Rows"] * cx_plate["Columns"] * 3
+if not ("RowNamingConvention" not in cx_plate): raise AssertionError("the key is absent here, not null")
+if not (len(blank) == 136 and len(cx_wells) == 384): raise AssertionError
+if not (cx_images == 744 < cx_plate["Rows"] * cx_plate["Columns"] * 3): raise AssertionError
 
 #     ...and the conventions differ between two plates of ONE study, so they cannot be
 #     read once per screen.
-assert j(f"{API}/plates/9733/")["data"].get("RowNamingConvention") == "letter"
-assert j(f"{API}/plates/9735/")["data"].get("RowNamingConvention") is None
+if not (j(f"{API}/plates/9733/")["data"].get("RowNamingConvention") == "letter"): raise AssertionError
+if not (j(f"{API}/plates/9735/")["data"].get("RowNamingConvention") is None): raise AssertionError
 
 # 9c. PhysicalSizeX and a channel's Name are optional KEYS, not null values.
 wsi = j(f"{API}/images/15148767/")["data"]["Pixels"]
-assert "PhysicalSizeX" not in wsi and all("Name" not in c for c in wsi["Channels"])
-assert (wsi["SizeX"], wsi["SizeY"]) == (24320, 24288)
+if not ("PhysicalSizeX" not in wsi and all("Name" not in c for c in wsi["Channels"])): raise AssertionError
+if not ((wsi["SizeX"], wsi["SizeY"]) == (24320, 24288)): raise AssertionError
 
 # 10. Annotations are namespaced and `values` is a list of PAIRS, not an object.
 raw = j(f"{BASE}/webclient/api/annotations/?type=map&image=1884807")["annotations"]
-assert all(isinstance(a["values"], list) for a in raw)
+if not (all(isinstance(a["values"], list) for a in raw)): raise AssertionError
 ns = annotations("image", 1884807)
-assert ns["openmicroscopy.org/mapr/gene"]["Gene Symbol"] == "CDK5RAP2"
-assert ns["openmicroscopy.org/mapr/phenotype"]["Phenotype Term Accession"] == "CMPO_0000425"
+if not (ns["openmicroscopy.org/mapr/gene"]["Gene Symbol"] == "CDK5RAP2"): raise AssertionError
+if not (ns["openmicroscopy.org/mapr/phenotype"]["Phenotype Term Accession"] == "CMPO_0000425"):
+    raise AssertionError
 #     ...and a systematic-id organism has an EMPTY Gene Symbol, so do not join on it.
-assert annotations("image", 1229801)["openmicroscopy.org/mapr/gene"]["Gene Symbol"] == ""
+if not (annotations("image", 1229801)["openmicroscopy.org/mapr/gene"]["Gene Symbol"] == ""):
+    raise AssertionError
 
 # 11. Thumbnails answer; sized thumbnails 404 with HTML; full rendering is 403.
 with urllib.request.urlopen(f"{BASE}/webgateway/render_thumbnail/1884807/", timeout=60) as r:
     thumb = r.read()
-assert thumb.startswith(b"\xff\xd8") and len(thumb) < 4096
+if not (thumb.startswith(b"\xff\xd8") and len(thumb) < 4096): raise AssertionError
 open("idr0021_1884807.jpg", "wb").write(thumb)
 
 def status(path):
@@ -1104,11 +1109,11 @@ def status(path):
     except urllib.error.HTTPError as e:
         return e.code, len(e.read())
 
-assert status("/webgateway/render_thumbnail/1884807/64/")[0] == 404
-assert status("/webgateway/render_image/1884807/0/0/") == (403, 0)
+if not (status("/webgateway/render_thumbnail/1884807/64/")[0] == 404): raise AssertionError
+if not (status("/webgateway/render_image/1884807/0/0/") == (403, 0)): raise AssertionError
 #     ...and the original-file route SUCCEEDS with an HTML page, which is the trap.
 code, size = status("/webgateway/archived_files/download/1884807/")
-assert code == 200 and size > 100_000, "archived_files stopped serving the login page"
+if not (code == 200 and size > 100_000): raise AssertionError("archived_files stopped serving the login page")
 
 print("idr0088 plates    :", len(big), "paged in", big_meta["limit"], "at a time")
 print("containers        :", sum(len(v) for v in index.values()),

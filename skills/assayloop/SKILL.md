@@ -157,7 +157,7 @@ model = load_model()
 screens, universe = load_test_screens()
 unknown = [g for g in universe if model.vocab.to_idx(g) == 0]     # id 0 is <unk>
 print(f"device {model.device} | {len(screens)} screens | pool {len(universe)} | not in vocabulary {len(unknown)}")
-assert len(screens) == 20 and len(universe) == 21147 and not unknown
+if not (len(screens) == 20 and len(universe) == 21147 and not unknown): raise AssertionError
 
 start, rows = time.time(), {}
 for s in screens:
@@ -166,7 +166,7 @@ for s in screens:
     rounds = [list(step.acquired_batch) for step in run.history]
     picked = [g for r in rounds for g in r]
     hits = [g for g, h in zip(s.genes, s.hits) if h]
-    assert len(picked) == len(set(picked)) == 1000
+    if not (len(picked) == len(set(picked)) == 1000): raise AssertionError
     rows[s.dataset_name] = (enrichment_factor(picked, s.genes, hits, universe, budget=1000),
                             adjusted_nauc(rounds, s.genes, hits, universe),
                             fraction_of_hits(picked, s.genes, hits), shortfall(picked, s.genes))
@@ -175,9 +175,9 @@ print(f"U_1733_merged EF {rows['U_1733_merged'][0]:.2f}")
 print("mean over 20: EF {:.3f}  nAUC {:.3f}  FH {:.3f}  SF {:.3f}".format(*mean))
 print(f"{time.time() - start:.1f} s for 20 screens x 10 rounds")
 # the paper prints EF to 0.01 and the three fractions to 0.1%; allow half a unit of each
-assert abs(rows["U_1733_merged"][0] - 7.61) < 0.005
+if not (abs(rows["U_1733_merged"][0] - 7.61) < 0.005): raise AssertionError
 for got, paper, tol in zip(mean, (4.83, 0.172, 0.232, 0.100), (0.005, 0.0005, 0.0005, 0.0005)):
-    assert abs(got - paper) < tol, (got, paper)
+    if not (abs(got - paper) < tol): raise AssertionError((got, paper))
 EOF
 
 python run_assayformer.py
@@ -262,7 +262,8 @@ def next_batch(feedback, n=100):
     candidates = [g for g in universe if model.vocab.to_idx(g) not in assayed]
     scores = model.predict(observed, candidates, task_context=screen.context()).scores
     batch = sorted(candidates, key=lambda g: (-scores[g], g))[:n]
-    assert not {model.vocab.to_idx(g) for g in batch} & assayed, "an assayed gene came back"
+    if not (not {model.vocab.to_idx(g) for g in batch} & assayed):
+        raise AssertionError("an assayed gene came back")
     return batch, scores
 
 batch, scores = next_batch(feedback)
@@ -275,10 +276,10 @@ print("next batch:", ", ".join(batch[:10]), "...")
 
 truth = dict(zip(screen.genes, screen.hits))      # only possible because this screen is historical
 print("hits in the next batch:", sum(bool(truth.get(g)) for g in batch), "| upstream recorded:", example["expected_next_hits"])
-assert set(batch) == set(example["next_batch_labels"])
+if not (set(batch) == set(example["next_batch_labels"])): raise AssertionError
 
 lower = [dict(r, gene=r["gene"].lower()) for r in feedback]      # the same results, typed in lower case
-assert next_batch(lower)[0] == batch
+if not (next_batch(lower)[0] == batch): raise AssertionError
 ```
 
 Observed:

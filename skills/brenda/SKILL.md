@@ -274,7 +274,7 @@ rows = [in_literature_units(r) for r in rows]
 eff = [r for r in rows if r["parameter"] == "kcat_km" and r["value"] is not None]
 r = max(eff, key=lambda r: r["value"])
 print(f'{r["ligand"]}: {r["value"]} {r["unit"]} = {r["value_lit"]:.3g} {r["unit_lit"]}')
-assert all(r["unit_lit"] for r in rows)
+if not (all(r["unit_lit"] for r in rows)): raise AssertionError
 ```
 
 ## Substrates are free text — key on the structure id
@@ -785,14 +785,16 @@ def kinetics(p, ec):
         block = p[i:p.find('<a name="', i + 10)]
         tab = re.search(r'<div id="(tab\d+)" class="equal"', block).group(1)
         heads = [text(h).split(" [")[0] for h in re.findall(r'<div class="header">(.*?)</div>', block)]
-        assert heads[1:] == [lig, "ORGANISM", "UNIPROT", "COMMENTARY", "LITERATURE", "IMAGE"], heads
+        if not (heads[1:] == [lig, "ORGANISM", "UNIPROT", "COMMENTARY", "LITERATURE", "IMAGE"]):
+            raise AssertionError(heads)
         cells = {}
         for rid, col, raw in re.findall(rf'<div id="{tab}(r\d+sr\d+)c(\d+)" class="cell[^"]*">(.*?)</div>',
                                         block, re.S):
             cells.setdefault(rid, {})[int(col)] = raw
         claimed = sum(int(n) for n in re.findall(r'alt="show "> (\d+) entries', block))
         singles = {r.split("sr")[0] for r in cells} - set(re.findall(rf'id="{tab}(r\d+)" class="row', block))
-        assert len(cells) == claimed + len(singles), (anchor, len(cells), claimed, len(singles))
+        if not (len(cells) == claimed + len(singles)):
+            raise AssertionError((anchor, len(cells), claimed, len(singles)))
         for c in cells.values():
             v = text(c.get(0, ""))
             m = re.fullmatch(r"(-?[\d.eE+-]+)(?:\s*-\s*([\d.eE+-]+))?", v)
@@ -810,7 +812,7 @@ release = re.search(r"Release (\d{4}\.\d)\s+\(", p).group(1)
 rows = kinetics(p, "1.1.1.27")
 count = {k: sum(r["parameter"] == k for r in rows) for k in ("km", "kcat", "kcat_km", "ki")}
 nonum = [r for r in rows if r["value"] is None]
-assert all(r["value_text"] == "additional information" for r in nonum)  # the -999 sentinel, as rendered
+if not (all(r["value_text"] == "additional information" for r in nonum)): raise AssertionError  # the -999 sentinel, as rendered
 human_km = sorted((r["ligand"], r["value"]) for r in rows
                   if r["parameter"] == "km" and r["taxid"] == 9606 and r["value"] is not None)
 print(f"release {release}: {len(rows)} rows {count}; {len(nonum)} without a number; "
@@ -833,7 +835,7 @@ def sparql(q):
                                  headers={"Accept": "application/sparql-results+json"})
     with urllib.request.urlopen(req, timeout=120) as fh:
         out = json.load(fh)
-    assert out.get("status") != "ERROR", out.get("exception")
+    if not (out.get("status") != "ERROR"): raise AssertionError(out.get("exception"))
     return [{k: v["value"] for k, v in b.items()} for b in out["results"]["bindings"]]
 
 
@@ -843,13 +845,14 @@ values = " ".join(f"<https://purl.dsmz.de/brenda/structure/{n}>" for n in pair)
 hits = sparql(f"""PREFIX s: <https://purl.dsmz.de/schema/>
     SELECT DISTINCT ?st ?c WHERE {{ VALUES ?st {{ {values} }} ?c s:hasStructure ?st }}""")
 compounds = {h["c"] for h in hits}
-assert pair[0] != pair[1] and len(hits) == 2 and len(compounds) == 1, hits
+if not (pair[0] != pair[1] and len(hits) == 2 and len(compounds) == 1): raise AssertionError(hits)
 print(f"'2-oxobutanoate' (structure {pair[0]}) and '2-oxobutyrate' (structure {pair[1]}) -> "
       f"{compounds.pop().rsplit('/', 1)[1]}")
 
 # 4. The open SPARQL graph carries no kinetic constants.
 preds = [b["p"] for b in sparql("SELECT DISTINCT ?p WHERE { ?s ?p ?o }")]
-assert not [x for x in preds if re.search(r"km|kcat|turnover|kivalue|michaelis", x, re.I)], preds
+if not (not [x for x in preds if re.search(r"km|kcat|turnover|kivalue|michaelis", x, re.I)]):
+    raise AssertionError(preds)
 print(f"SPARQL: {len(preds)} predicates, none kinetic")
 
 # 5. SOAP parameter order comes from the live WSDL, not from the help page.
@@ -860,8 +863,10 @@ msgs = {m.get("name"): [x.get("name") for x in m.findall(W + "part")] for m in r
 ops = {o.get("name"): msgs[o.find(W + "input").get("message").split(":")[-1]]
        for o in root.iter(W + "operation") if o.find(W + "input") is not None
        and o.find(W + "input").get("message")}
-assert ops["getKmValue"][:4] == ["email", "password", "ecNumber", "organism"], ops["getKmValue"]
-assert ops["getTemperatureRange"][2:4] == ["organism", "ecNumber"], ops["getTemperatureRange"]
+if not (ops["getKmValue"][:4] == ["email", "password", "ecNumber", "organism"]):
+    raise AssertionError(ops["getKmValue"])
+if not (ops["getTemperatureRange"][2:4] == ["organism", "ecNumber"]):
+    raise AssertionError(ops["getTemperatureRange"])
 print(f"WSDL: {len(ops)} operations; getTurnoverNumber {ops['getTurnoverNumber']}")
 ```
 

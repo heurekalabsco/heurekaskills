@@ -439,22 +439,22 @@ CH = ("nscore", "fscore", "pscore", "ascore", "escore", "dscore", "tscore")
 # 1. pin the release
 v = api("https://string-db.org", "version")[0]
 base = v["stable_address"]
-assert api(base, "version")[0]["string_version"] == v["string_version"]
+if not (api(base, "version")[0]["string_version"] == v["string_version"]): raise AssertionError
 print("release            :", v["string_version"], base)
 
 # 2. three names for one protein come back as ONE row; an unknown name is simply absent
 rows = api(base, "get_string_ids", identifiers="TP53\rP04637\rp53\rNOTAGENE1", species=9606,
            echo_query=1)
-assert len({r["stringId"] for r in rows}) == 1 and len(rows) == 1
-assert "NOTAGENE1" not in {r["queryItem"] for r in rows}
+if not (len({r["stringId"] for r in rows}) == 1 and len(rows) == 1): raise AssertionError
+if not ("NOTAGENE1" not in {r["queryItem"] for r in rows}): raise AssertionError
 print("4 inputs, rows back:", len(rows), "->", rows[0]["queryItem"], rows[0]["stringId"])
 
 # 3. the combined score is a function of the channel scores, and is not their maximum
 edges = api(base, "network", identifiers="9606.ENSP00000269305\r9606.ENSP00000258149",
             species=9606)
 e = edges[0]
-assert abs(combined([e[k] for k in CH]) - e["score"]) <= 0.002
-assert e["score"] >= max(e[k] for k in CH)
+if not (abs(combined([e[k] for k in CH]) - e["score"]) <= 0.002): raise AssertionError
+if not (e["score"] >= max(e[k] for k in CH)): raise AssertionError
 print("TP53-MDM2 functional:", e["score"], {k: e[k] for k in CH if e[k]})
 
 # 4. the physical network is a different network with different channel scores
@@ -465,7 +465,7 @@ print("TP53-MDM2 physical  :", p["score"], {k: p[k] for k in CH if p[k]})
 # 5. regulatory rows are directed and use different column names
 reg = api(base, "network", identifiers="9606.ENSP00000269305\r9606.ENSP00000258149",
           species=9606, network_type="regulatory")
-assert reg and "source_string_id" in reg[0] and "stringId_A" not in reg[0]
+if not (reg and "source_string_id" in reg[0] and "stringId_A" not in reg[0]): raise AssertionError
 print("regulatory          :", [(r["source_preferred_name"], r["target_preferred_name"],
                                  r["sign"], r["combined_score"]) for r in reg])
 
@@ -474,11 +474,12 @@ url = (f"https://stringdb-downloads.org/download/protein.links.detailed.v{v['str
        f"9606.protein.links.detailed.v{v['string_version']}.txt.gz")
 req = urllib.request.Request(url, headers={"Range": "bytes=0-65535"})
 with urllib.request.urlopen(req, timeout=120) as r:
-    assert r.status == 206
+    if not (r.status == 206): raise AssertionError
     lines = zlib.decompressobj(31).decompress(r.read()).decode().splitlines()
 head, first = lines[0].split(), lines[1].split()
 nums = [int(x) / 1000 for x in first[2:9]]
-assert head[-1] == "combined_score" and abs(combined(nums) - int(first[-1]) / 1000) <= 0.002
+if not (head[-1] == "combined_score" and abs(combined(nums) - int(first[-1]) / 1000) <= 0.002):
+    raise AssertionError
 print("bulk file row       :", " ".join(first), "| recomputed", round(combined(nums) * 1000))
 ```
 

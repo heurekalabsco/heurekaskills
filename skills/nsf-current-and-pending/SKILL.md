@@ -1275,10 +1275,12 @@ print(f"identification  {[c.tag for c in full.find('identification')]}"
       f"  idtypes {[e.get('idtype') for e in full.findall('identification/id')]}")
 print(f"support dates are flat ISO {full.findtext('funding/support/startdate')!r}; "
       f"employment nests <year> {full.findtext('employment/position/startdate/year')!r}")
-assert ORDER[4] == "contributiontype" and ORDER[-1] == "commitment"
-assert {s.findtext("contributiontype") for s in full.iter("support")} == {"award", "inkind"}
-assert all(s.find("enddate") is None for s in full.iter("support")
-           if s.findtext("contributiontype") == "inkind"), "in-kind samples carry no <enddate>"
+if not (ORDER[4] == "contributiontype" and ORDER[-1] == "commitment"): raise AssertionError
+if not ({s.findtext("contributiontype") for s in full.iter("support")} == {"award", "inkind"}):
+    raise AssertionError
+if not (all(s.find("enddate") is None for s in full.iter("support")
+           if s.findtext("contributiontype") == "inkind")):
+    raise AssertionError("in-kind samples carry no <enddate>")
 
 # 2. SciENcv checks format AND element order on upload. NLM ships the failure cases; run the
 #    same rules over them and confirm each is caught for the reason NLM documents.
@@ -1308,7 +1310,7 @@ for name, expected in [("sample_multiple_items.xml", "accepted"),
                        ("random-error.xml",          "not well-formed XML")]:
     got = verdict(name)
     print(f"  {name:<26} {got}")
-    assert got == expected, f"{name}: expected {expected!r}, got {got!r}"
+    if not (got == expected): raise AssertionError(f"{name}: expected {expected!r}, got {got!r}")
 
 # 3. A real senior person. pdPIName finds awards where she is the PI and nothing where she is
 #    a co-PI; coPDPI is a separate query, and it is where most of her current support lives.
@@ -1329,7 +1331,8 @@ first = get(API, pdPIName="Margaret Martonosi", rpp=25, offset=0).json()["respon
 one   = get(API, pdPIName="Margaret Martonosi", rpp=25, offset=1).json()["response"]["award"]
 print(f"\noffset paging   offset=0 -> {len(first)} awards, offset=1 -> {len(one)}; "
       f"offset=1 drops {first[0]['id']}")
-assert len(one) == len(first) - 1 and one[0]["id"] != first[0]["id"], "offset is not 0-based"
+if not (len(one) == len(first) - 1 and one[0]["id"] != first[0]["id"]):
+    raise AssertionError("offset is not 0-based")
 
 pi   = page("pdPIName", "Margaret Martonosi")
 co   = [a for a in page("coPDPI", "Margaret Martonosi")
@@ -1342,7 +1345,8 @@ print(f"awards as co-PI {len(co)}, of which {len([a for a in co if a['id'] not i
       f"appear under no other query")
 print(f"current as of {ASOF}   {len(cur)} of {len(allw)}   "
       f"{sum(1 for a in cur if a['id'] not in ids)} of them found ONLY via coPDPI")
-assert any(a["id"] not in ids for a in cur), "the coPDPI query is load-bearing and returned nothing"
+if not (any(a["id"] not in ids for a in cur)):
+    raise AssertionError("the coPDPI query is load-bearing and returned nothing")
 
 # `piId` is the ORIGINAL PI's id, kept after the role changes hands, so one value sits on
 # awards whose named PIs are different people. The `pi` array is the identity, and it marks a
@@ -1352,12 +1356,13 @@ for a in allw: byid.setdefault(a.get("piId"), set()).add(a.get("piLastName"))
 shared = {k: v for k, v in byid.items() if len(v) > 1}
 print(f"piId values covering more than one named PI   {len(shared)}  "
       f"{ {k: sorted(v) for k, v in shared.items()} }")
-assert shared, "piId no longer conflates investigators -- re-read this section"
+if not (shared): raise AssertionError("piId no longer conflates investigators -- re-read this section")
 
 # activeAwd is not a status NSF maintains -- it is exactly expDate >= today, and it says
 # nothing about whether the project has started or whether obligations outlive the end.
-assert all((a.get("activeAwd") == "true") == ((mdy(a.get("expDate")) or dt.date(1900,1,1)) >= ASOF)
-           for a in allw), "activeAwd no longer tracks expDate"
+if not (all((a.get("activeAwd") == "true") == ((mdy(a.get("expDate")) or dt.date(1900,1,1)) >= ASOF)
+           for a in allw)):
+    raise AssertionError("activeAwd no longer tracks expDate")
 print(f"activeAwd == (expDate >= today) on all {len(allw)} awards")
 
 # 4. Write the entries, in the template's order, and check what NSF and SciENcv each require.
@@ -1407,7 +1412,7 @@ for label, ok in [
     ("no placeholder text in the file",     not re.search(r"\bTBD\b|\bTODO\b|\[\s*fill", raw)),
 ]:
     print(f"  {'PASS' if ok else 'FAIL'}  {label}")
-    assert ok, label
+    if not (ok): raise AssertionError(label)
 
 print("\nPerson-months and overlap statements are empty because neither is public information.")
 print("Effort is yours to state and overlap is yours to judge; SciENcv flags both on screen.")

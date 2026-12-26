@@ -440,7 +440,7 @@ hic = search(
     experiments_in_set__experiment_type__display_title=["in situ Hi-C", "Micro-C"],
     experiments_in_set__biosample__biosource__organism__name="human",
 )
-assert hic["total"] > 0, hic["notification"]
+if not (hic["total"] > 0): raise AssertionError(hic["notification"])
 print(hic["total"], "human in situ Hi-C or Micro-C sets")
 
 labs = collections.Counter(r["lab"]["display_title"] for r in hic["@graph"])
@@ -1003,22 +1003,23 @@ def search(item_type, *, limit=25, fields=(), **filters):
 # 1. Response shape. Every /search/ answer carries these, whatever the type.
 res = search("ExperimentSetReplicate", limit=1, fields=("accession",))
 for key in ("@graph", "total", "facets", "filters", "notification", "columns", "sort"):
-    assert key in res, f"missing {key}"
-assert res["notification"] == "Success", res["notification"]
-assert len(res["@graph"]) == 1 and res["@graph"][0]["@id"].startswith("/experiment-set-replicates/")
+    if not (key in res): raise AssertionError(f"missing {key}")
+if not (res["notification"] == "Success"): raise AssertionError(res["notification"])
+if not (len(res["@graph"]) == 1 and res["@graph"][0]["@id"].startswith("/experiment-set-replicates/")):
+    raise AssertionError
 print(f"shape ok — {res['total']} experiment sets, {len(res['facets'])} facets")
 
 # 2. The grouped-facet trap: the group heading is not a filter value, and no match is a 404.
 et = next(f for f in search("ExperimentSetReplicate", limit=0)["facets"]
           if f["field"] == "experiments_in_set.experiment_type.display_title")
-assert et["has_group_by"] is True
+if not (et["has_group_by"] is True): raise AssertionError
 group = next(g for g in et["terms"] if g["key"] == "Hi-C")
 member = group["terms"][0]["key"]
 F = "experiments_in_set__experiment_type__display_title"
 by_group = search("ExperimentSetReplicate", limit=0, **{F: "Hi-C"})["total"]
 by_member = search("ExperimentSetReplicate", limit=0, **{F: member})["total"]
-assert by_group == 0 and by_member > 0
-assert codes[0] == 404 and codes[by_member] == 200, codes
+if not (by_group == 0 and by_member > 0): raise AssertionError
+if not (codes[0] == 404 and codes[by_member] == 200): raise AssertionError(codes)
 print(f"facet group 'Hi-C' = {group['doc_count']} sets, but filtering on it -> {by_group}"
       f" (HTTP {codes[0]}); on {member!r} -> {by_member} (HTTP {codes[by_member]})")
 
@@ -1029,14 +1030,16 @@ direct = {r["accession"]: r for r in
           search("File", limit="all", fields=FF, experiment_sets__accession=SET)["@graph"]}
 via = {r["accession"]: r for r in
        search("File", limit="all", fields=FF, experiments__experiment_sets__accession=SET)["@graph"]}
-assert not (direct.keys() & via.keys()), "levels are supposed to be disjoint"
+if not (not (direct.keys() & via.keys())): raise AssertionError("levels are supposed to be disjoint")
 print(f"{SET}: {len(direct)} set-level + {len(via)} experiment-level = {len(direct | via)} files")
 
 # 4. Access tier. Released files carry open_data_url; restricted ones never do.
 allf = {**direct, **via}
 released = [f for f in allf.values() if f["status"] == "released"]
-assert all(f.get("open_data_url") for f in released), "a released file with no open route"
-assert all(not f.get("open_data_url") for f in allf.values() if f["status"] == "restricted")
+if not (all(f.get("open_data_url") for f in released)):
+    raise AssertionError("a released file with no open route")
+if not (all(not f.get("open_data_url") for f in allf.values() if f["status"] == "restricted")):
+    raise AssertionError
 print(f"{len(released)} released, all with an open_data_url; "
       f"{sum(1 for f in allf.values() if f['status'] != 'released')} not released")
 
@@ -1044,8 +1047,8 @@ print(f"{len(released)} released, all with an open_data_url; "
 rec = allf[FILE]
 with urllib.request.urlopen(rec["open_data_url"], timeout=300) as r:
     blob = r.read()
-assert len(blob) == rec["file_size"], f"{len(blob)} != {rec['file_size']}"
-assert hashlib.md5(blob).hexdigest() == rec["md5sum"]
+if not (len(blob) == rec["file_size"]): raise AssertionError(f"{len(blob)} != {rec['file_size']}")
+if not (hashlib.md5(blob).hexdigest() == rec["md5sum"]): raise AssertionError
 print(f"{FILE} {rec['file_type']} ({rec['file_format']['display_title']}) "
       f"{len(blob):,} bytes, md5 matches portal")
 PY

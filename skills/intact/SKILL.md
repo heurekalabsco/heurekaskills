@@ -478,7 +478,8 @@ def facet_all(query, negative="POSITIVE_AND_NEGATIVE", page_size=1000):
         page += 1
         if page * page_size >= d["totalElements"]:
             break
-    assert len(rows) == d["totalElements"], f"paged {len(rows)} of {d['totalElements']}"
+    if not (len(rows) == d["totalElements"]):
+        raise AssertionError(f"paged {len(rows)} of {d['totalElements']}")
     return rows
 
 ACC, AC = "P04637", "EBI-366083"          # TP53, and its IntAct interactor accession
@@ -500,14 +501,18 @@ print(f"on {AC}                          : {sum(not r['negative'] for r in mine)
       f"{sum(r['negative'] for r in mine)} negative")
 print(f"counts  positive={pos_only}  negative={neg_only}  both={both}  default={default}")
 
-assert get_total == len(rows), "GET findInteractions should count negatives with positives"
-assert both - pos_only > 0, "TP53 should carry negative evidence"
-assert pos_only + neg_only == both, "positive + negative must equal both"
-assert default == pos_only, "the count endpoint should default to positives only"
-assert sum(r["negative"] for r in mine) == neg_only, "scoped negatives should match the count"
-assert sum(not r["negative"] for r in mine) == pos_only, "scoped positives should match the count"
-assert all(0.0 <= r["intactMiscore"] <= 1.0 for r in rows), "MI score out of range"
-assert all(f"intact-miscore:{r['intactMiscore']}" in r["confidenceValues"] for r in rows)
+if not (get_total == len(rows)):
+    raise AssertionError("GET findInteractions should count negatives with positives")
+if not (both - pos_only > 0): raise AssertionError("TP53 should carry negative evidence")
+if not (pos_only + neg_only == both): raise AssertionError("positive + negative must equal both")
+if not (default == pos_only): raise AssertionError("the count endpoint should default to positives only")
+if not (sum(r["negative"] for r in mine) == neg_only):
+    raise AssertionError("scoped negatives should match the count")
+if not (sum(not r["negative"] for r in mine) == pos_only):
+    raise AssertionError("scoped positives should match the count")
+if not (all(0.0 <= r["intactMiscore"] <= 1.0 for r in rows)): raise AssertionError("MI score out of range")
+if not (all(f"intact-miscore:{r['intactMiscore']}" in r["confidenceValues"] for r in rows)):
+    raise AssertionError
 print("OK: negatives counted in GET, absent from the count default, MI scores in range")
 ```
 

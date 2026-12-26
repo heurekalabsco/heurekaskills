@@ -347,32 +347,37 @@ muts = lambda h: re.search(r"mutations=(\S+)", h).group(1).split(",")
 native, samples = heads[0], heads[1:]
 
 # invariants — properties of the method and the file format; a failure here is a real problem
-assert list(df.columns[:7]) == ["pdb_posins", "pdb_chain", "pdb_res", "top_res",
-                                "pdb_pos", "perplexity", "assumed_region"]
-assert np.allclose(np.exp(lp).sum(1), 1.0, atol=1e-3), "the 20 columns are a log-softmax"
-assert ([AAS[i] for i in lp.argmax(1)] == df.top_res).all(), "top_res is the argmax"
-assert fv.pdb_pos.max() <= 128 and ch.pdb_pos.min() > 128, "assumed_region marks IMGT 1-128"
-assert len(ch) > 0, "6Y1L is a Fab, so the constant domain is scored and unlabelled"
-assert fv.perplexity.mean() < ch.perplexity.mean(), "the model is out of domain above 128"
+if not (list(df.columns[:7]) == ["pdb_posins", "pdb_chain", "pdb_res", "top_res",
+                                "pdb_pos", "perplexity", "assumed_region"]):
+    raise AssertionError
+if not (np.allclose(np.exp(lp).sum(1), 1.0, atol=1e-3)):
+    raise AssertionError("the 20 columns are a log-softmax")
+if not (([AAS[i] for i in lp.argmax(1)] == df.top_res).all()): raise AssertionError("top_res is the argmax")
+if not (fv.pdb_pos.max() <= 128 and ch.pdb_pos.min() > 128):
+    raise AssertionError("assumed_region marks IMGT 1-128")
+if not (len(ch) > 0): raise AssertionError("6Y1L is a Fab, so the constant domain is scored and unlabelled")
+if not (fv.perplexity.mean() < ch.perplexity.mean()):
+    raise AssertionError("the model is out of domain above 128")
 for h in samples:
-    assert all((p := re.match(r"H:[A-Z](\d+)", m)) and 105 <= int(p.group(1)) <= 117
-               for m in muts(h)), \
-        "--regions CDRH3 confines every mutation to heavy-chain IMGT 105-117"
-    assert abs(num(h, "seq_recovery") - (1 - len(muts(h)) / len(df))) < 5e-5, \
-        "seq_recovery divides by every scored residue, not by the designed region"
-assert num(native, "score") == num(native, "global_score"), \
-    "the native record prints the global score twice"
-assert hashlib.sha256(open(A.ANTIFOLD_WEIGHTS_PATH, "rb").read()).hexdigest() \
-    == A.ANTIFOLD_WEIGHTS_SHA256, "weights match the hash the project pins"
+    if not (all((p := re.match(r"H:[A-Z](\d+)", m)) and 105 <= int(p.group(1)) <= 117
+               for m in muts(h))):
+        raise AssertionError("--regions CDRH3 confines every mutation to heavy-chain IMGT 105-117")
+    if not (abs(num(h, "seq_recovery") - (1 - len(muts(h)) / len(df))) < 5e-5):
+        raise AssertionError("seq_recovery divides by every scored residue, not by the designed region")
+if not (num(native, "score") == num(native, "global_score")):
+    raise AssertionError("the native record prints the global score twice")
+if not (hashlib.sha256(open(A.ANTIFOLD_WEIGHTS_PATH, "rb").read()).hexdigest() \
+    == A.ANTIFOLD_WEIGHTS_SHA256):
+    raise AssertionError("weights match the hash the project pins")
 
 # observed values — AntiFold 9918344 on 2026-10-19; drift to re-record, not failures
 # Lower is better, and on this structure and seed every T=0.2 sample beat the native score.
 # That is an outcome of the sampling, not a property of the method.
-assert all(num(h, "global_score") < num(native, "global_score") for h in samples)
-assert (len(df), len(fv), len(ch)) == (440, 226, 214)
-assert abs((df.top_res == df.pdb_res).mean() - 0.6886) < 5e-4
-assert abs((fv.top_res == fv.pdb_res).mean() - 0.9071) < 5e-4
-assert len(samples) == 5 and sorted(len(muts(h)) for h in samples) == [8, 8, 8, 8, 9]
+if not (all(num(h, "global_score") < num(native, "global_score") for h in samples)): raise AssertionError
+if not ((len(df), len(fv), len(ch)) == (440, 226, 214)): raise AssertionError
+if not (abs((df.top_res == df.pdb_res).mean() - 0.6886) < 5e-4): raise AssertionError
+if not (abs((fv.top_res == fv.pdb_res).mean() - 0.9071) < 5e-4): raise AssertionError
+if not (len(samples) == 5 and sorted(len(muts(h)) for h in samples) == [8, 8, 8, 8, 9]): raise AssertionError
 
 print("rows %d  variable %d  constant %d" % (len(df), len(fv), len(ch)))
 print("recovery  whole chain %.4f  variable domain %.4f"

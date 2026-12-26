@@ -889,8 +889,8 @@ for case, (*_, must_raise) in CASES.items():
     except Exception as e:
         raised = f"{type(e).__name__}: {e}"
     why[case] = raised
-    assert bool(raised) == must_raise, (
-        f"{case}: expected {'a refusal' if must_raise else 'no refusal'}, got {raised or 'a value'}")
+    if not (bool(raised) == must_raise):
+        raise AssertionError(f"{case}: expected {'a refusal' if must_raise else 'no refusal'}, got {raised or 'a value'}")
     print(f"  {case:<23} {'must raise' if must_raise else 'must pass ':<11}"
           f" {'raised  ' if raised else 'returned'}  ok  {(raised or '')[:56]}")
 srv.shutdown()
@@ -901,20 +901,26 @@ srv.shutdown()
 # unrelated 403 stand in for the 404, the 500 and the empty object and the harness still passed.
 for case, code in [("404 not found", "404"), ("429 rate limited", "429"),
                    ("500 server error", "500"), ("503 unavailable", "503")]:
-    assert why[case].startswith("HTTPError") and code in why[case], \
-        f"{case}: refused with {why[case]!r}, which does not name HTTP {code}"
-assert "expected json" in why["HTML served as 200"], "an HTML 200 must be refused on content type"
-assert "empty body" in why["empty body"], "an empty body must be named as such"
-assert "not JSON" in why["truncated JSON"], "a truncated body must be refused by the parser"
-assert "IncompleteRead" in why["short read"], \
-    "an overstated Content-Length is caught by http.client inside r.read(), before the explicit check"
-assert "decoded to null" in why["null body"], "a null body is not an empty answer"
-assert "not a record" in why["empty list"], "a list where a record belongs is a shape error"
-assert "returned None" in why["empty object"], \
-    "an empty object is caught as the wrong record — it carries no accession at all"
-assert "no participants" in why["no participants"], "an empty participant list must be named"
-assert "CPX-9999" in why["a different complex"], "the wrong record must be named in the refusal"
-assert "stochiometry" in why["stoichiometry respelt"], "the respelt key must be named in the refusal"
+    if not (why[case].startswith("HTTPError") and code in why[case]):
+        raise AssertionError(f"{case}: refused with {why[case]!r}, which does not name HTTP {code}")
+if not ("expected json" in why["HTML served as 200"]):
+    raise AssertionError("an HTML 200 must be refused on content type")
+if not ("empty body" in why["empty body"]): raise AssertionError("an empty body must be named as such")
+if not ("not JSON" in why["truncated JSON"]):
+    raise AssertionError("a truncated body must be refused by the parser")
+if not ("IncompleteRead" in why["short read"]):
+    raise AssertionError("an overstated Content-Length is caught by http.client inside r.read(), before the explicit check")
+if not ("decoded to null" in why["null body"]): raise AssertionError("a null body is not an empty answer")
+if not ("not a record" in why["empty list"]):
+    raise AssertionError("a list where a record belongs is a shape error")
+if not ("returned None" in why["empty object"]):
+    raise AssertionError("an empty object is caught as the wrong record — it carries no accession at all")
+if not ("no participants" in why["no participants"]):
+    raise AssertionError("an empty participant list must be named")
+if not ("CPX-9999" in why["a different complex"]):
+    raise AssertionError("the wrong record must be named in the refusal")
+if not ("stochiometry" in why["stoichiometry respelt"]):
+    raise AssertionError("the respelt key must be named in the refusal")
 print("OK: 14 faults raise, each for its own reason; 5 benign changes do not raise")
 ```
 
@@ -1021,21 +1027,23 @@ for label, refusal in seen.items():
 
 # The point of the block: the structural check cannot see a short record, and the
 # cross-source check can. Both halves have to hold or the lesson is wrong.
-assert seen["short record, structural check"] is None, \
-    "a record missing two of three participants is not malformed — nothing on it is wrong"
-assert "against ComplexTab" in seen["short record, cross-source check"], \
-    "the cross-source check is what catches a short record"
-assert seen["whole record, structural check"] is None, "the whole record must pass"
-assert seen["whole record, cross-source check"] is None, "the whole record must agree with the table"
-assert "no participants" in seen["no participants, structural check"], \
-    "an empty participant list IS catchable on one response: no complex in the catalogue has none"
-assert "paged 3 of 23" in seen["short page of whole elements"], \
-    "a short page of complete elements is caught by reconciling against totalNumberOfResults"
-assert seen["a page that is the whole answer"] is None, "a complete page must not be refused"
-assert "a gap of 401" in seen["table truncated on a row boundary"], \
-    "a table truncated on a row boundary is caught by reconciling against the pinned release"
-assert seen["the pinned release, one omission"] is None, \
-    "the one known ComplexTab omission must not read as a short read"
+if not (seen["short record, structural check"] is None):
+    raise AssertionError("a record missing two of three participants is not malformed — nothing on it is wrong")
+if not ("against ComplexTab" in seen["short record, cross-source check"]):
+    raise AssertionError("the cross-source check is what catches a short record")
+if not (seen["whole record, structural check"] is None): raise AssertionError("the whole record must pass")
+if not (seen["whole record, cross-source check"] is None):
+    raise AssertionError("the whole record must agree with the table")
+if not ("no participants" in seen["no participants, structural check"]):
+    raise AssertionError("an empty participant list IS catchable on one response: no complex in the catalogue has none")
+if not ("paged 3 of 23" in seen["short page of whole elements"]):
+    raise AssertionError("a short page of complete elements is caught by reconciling against totalNumberOfResults")
+if not (seen["a page that is the whole answer"] is None):
+    raise AssertionError("a complete page must not be refused")
+if not ("a gap of 401" in seen["table truncated on a row boundary"]):
+    raise AssertionError("a table truncated on a row boundary is caught by reconciling against the pinned release")
+if not (seen["the pinned release, one omission"] is None):
+    raise AssertionError("the one known ComplexTab omission must not read as a short read")
 print("OK: a short-but-valid reply is invisible to structural checks and caught by the "
       "cross-source ones; 4 short-answer faults refused, 5 honest replies accepted")
 ```
@@ -1516,87 +1524,94 @@ print(f"human ComplexTab: {len(curated)} curated, {len(predicted)} predicted aga
       f"{index_human} in the index; "
       f"{sum(1 for r in curated if all(n == 0 for _, n in parts(r)))} carry no stoichiometry")
 
-assert errors["cpx-2158"] == 404, f"a lower-case accession must be an error, got {errors['cpx-2158']}"
-assert errors["CPX-99999999"] == 404, "an absent accession must be an error, not an empty record"
+if not (errors["cpx-2158"] == 404):
+    raise AssertionError(f"a lower-case accession must be an error, got {errors['cpx-2158']}")
+if not (errors["CPX-99999999"] == 404):
+    raise AssertionError("an absent accession must be an error, not an empty record")
 
-assert real["totalNumberOfResults"] > 0, "the positive control returned nothing"
-assert nonsense["totalNumberOfResults"] == 0 and nonsense["elements"] == [], \
-    "a nonsense query should return zero rows, not rows"
+if not (real["totalNumberOfResults"] > 0): raise AssertionError("the positive control returned nothing")
+if not (nonsense["totalNumberOfResults"] == 0 and nonsense["elements"] == []):
+    raise AssertionError("a nonsense query should return zero rows, not rows")
 
-assert len(paged) == real["totalNumberOfResults"], \
-    f"paged {len(paged)} distinct against a first-page total of {real['totalNumberOfResults']}"
-assert past_end["totalNumberOfResults"] == 0 and past_end["elements"] == [], \
-    "a page past the end no longer reports an empty window — re-read the paging section"
-assert past_end["totalNumberOfResults"] != real["totalNumberOfResults"], \
-    "take the total from first=0: a later page does not carry the whole-result total"
+if not (len(paged) == real["totalNumberOfResults"]):
+    raise AssertionError(f"paged {len(paged)} distinct against a first-page total of {real['totalNumberOfResults']}")
+if not (past_end["totalNumberOfResults"] == 0 and past_end["elements"] == []):
+    raise AssertionError("a page past the end no longer reports an empty window — re-read the paging section")
+if not (past_end["totalNumberOfResults"] != real["totalNumberOfResults"]):
+    raise AssertionError("take the total from first=0: a later page does not carry the whole-result total")
 
-assert doc["exactMatches"] == [], "exactMatches is empty here; reading it alone reports no complexes"
-assert len(whole) > 0, "find returned no complex containing CHRNB2"
-assert all(not m["proteinMissingInComplex"] for m in whole), "a whole match cannot be missing a protein"
-assert {m["complexAc"] for m in whole} == {r["#Complex ac"] for r in cur_hits}, \
-    "find and ComplexTab must name the same complexes, not merely the same number of them"
+if not (doc["exactMatches"] == []):
+    raise AssertionError("exactMatches is empty here; reading it alone reports no complexes")
+if not (len(whole) > 0): raise AssertionError("find returned no complex containing CHRNB2")
+if not (all(not m["proteinMissingInComplex"] for m in whole)):
+    raise AssertionError("a whole match cannot be missing a protein")
+if not ({m["complexAc"] for m in whole} == {r["#Complex ac"] for r in cur_hits}):
+    raise AssertionError("find and ComplexTab must name the same complexes, not merely the same number of them")
 
-assert shel["exactMatches"] == [], "shelterin is a subset of its complex, so exactMatches is empty"
-assert len(shel_whole) >= 1, \
-    "shelterin's four subunits sit in a curated complex together; zero whole hits is a failure"
-assert len(shel["partialMatches"]) > len(shel_whole), \
-    "at least one shelterin partial match must be missing part of the query"
-assert any(m["proteinMissingInComplex"] for m in shel["partialMatches"]), \
-    "a PARTIAL_MATCH_OTHER carries a non-empty proteinMissingInComplex — that is the whole trap"
-assert all({a.strip() for a in m["matchingProteins"]} == set(SHEL) for m in shel_whole), \
-    "a whole match must match every protein asked for"
+if not (shel["exactMatches"] == []):
+    raise AssertionError("shelterin is a subset of its complex, so exactMatches is empty")
+if not (len(shel_whole) >= 1):
+    raise AssertionError("shelterin's four subunits sit in a curated complex together; zero whole hits is a failure")
+if not (len(shel["partialMatches"]) > len(shel_whole)):
+    raise AssertionError("at least one shelterin partial match must be missing part of the query")
+if not (any(m["proteinMissingInComplex"] for m in shel["partialMatches"])):
+    raise AssertionError("a PARTIAL_MATCH_OTHER carries a non-empty proteinMissingInComplex — that is the whole trap")
+if not (all({a.strip() for a in m["matchingProteins"]} == set(SHEL) for m in shel_whole)):
+    raise AssertionError("a whole match must match every protein asked for")
 
-assert dup["size"] >= dup["totalNumberOfResults"], \
-    "size is the length of elements and can only exceed the answer, never fall short of it"
-assert len(dup["elements"]) > len({e["complexAC"] for e in dup["elements"]}), \
-    ("number=501 must actually repeat elements — if it no longer does, upstream has fixed the "
+if not (dup["size"] >= dup["totalNumberOfResults"]):
+    raise AssertionError("size is the length of elements and can only exceed the answer, never fall short of it")
+if not (len(dup["elements"]) > len({e["complexAC"] for e in dup["elements"]})):
+    raise AssertionError("number=501 must actually repeat elements — if it no longer does, upstream has fixed the "
      "duplication and the paging section above needs rewriting rather than relaxing")
-assert {e["complexAC"] for e in dup["elements"]} == {e["complexAC"] for e in real["elements"]}, \
-    ("the repeated list must still be the SAME complexes; a different set of the same size is "
+if not ({e["complexAC"] for e in dup["elements"]} == {e["complexAC"] for e in real["elements"]}):
+    raise AssertionError("the repeated list must still be the SAME complexes; a different set of the same size is "
      "not the same answer")
 
-assert chain_ids, "ComplexTab no longer names a mature chain for CHRNB2"
-assert by_chain["exactMatches"] == [] and by_chain["partialMatches"] == [], \
-    "find now resolves chain ids; the two routes used to need opposite spellings"
-assert len(exact_only) == 0 and len(cur_hits) > 0, \
-    "a bare-accession exact match over ComplexTab must miss what the chain-aware match finds"
+if not (chain_ids): raise AssertionError("ComplexTab no longer names a mature chain for CHRNB2")
+if not (by_chain["exactMatches"] == [] and by_chain["partialMatches"] == []):
+    raise AssertionError("find now resolves chain ids; the two routes used to need opposite spellings")
+if not (len(exact_only) == 0 and len(cur_hits) > 0):
+    raise AssertionError("a bare-accession exact match over ComplexTab must miss what the chain-aware match finds")
 
-assert api_stoich["P69905"] and api_stoich["P68871"], "haemoglobin stoichiometry is curated"
-assert all(v[0] == v[1] for v in api_stoich.values() if v), \
-    f"{CPX}'s curated copy numbers are exact; a range here means reading max alone loses the floor"
-assert {i: n[1] for i, n in api_stoich.items() if n} == tsv_stoich, \
-    f"web service {api_stoich} disagrees with ComplexTab {tsv_stoich}"
-assert all(p.get("stoichiometry") is None for p in hba["participants"]), \
-    "the correctly spelt key now exists — this page reads 'stochiometry'"
+if not (api_stoich["P69905"] and api_stoich["P68871"]):
+    raise AssertionError("haemoglobin stoichiometry is curated")
+if not (all(v[0] == v[1] for v in api_stoich.values() if v)):
+    raise AssertionError(f"{CPX}'s curated copy numbers are exact; a range here means reading max alone loses the floor")
+if not ({i: n[1] for i, n in api_stoich.items() if n} == tsv_stoich):
+    raise AssertionError(f"web service {api_stoich} disagrees with ComplexTab {tsv_stoich}")
+if not (all(p.get("stoichiometry") is None for p in hba["participants"])):
+    raise AssertionError("the correctly spelt key now exists — this page reads 'stochiometry'")
 # These two hold for any row, which the earlier pair did not: keyed on the SHARED ids, an
 # expansion that adds a protein no longer raises KeyError, and a row with identical columns
 # no longer fails a strict-subset test with nothing to drop.
-assert all(expanded[i] >= tsv_stoich[i] for i in set(expanded) & set(tsv_stoich)), \
-    "expanding a sub-complex can only add copies of a shared subunit, never remove them"
-assert all(i.startswith(("CHEBI:", "URS")) for i in set(tsv_stoich) - set(expanded)), \
-    "only non-UniProt ids may be dropped from the expanded list"
+if not (all(expanded[i] >= tsv_stoich[i] for i in set(expanded) & set(tsv_stoich))):
+    raise AssertionError("expanding a sub-complex can only add copies of a shared subunit, never remove them")
+if not (all(i.startswith(("CHEBI:", "URS")) for i in set(tsv_stoich) - set(expanded))):
+    raise AssertionError("only non-UniProt ids may be dropped from the expanded list")
 # And these two are about CPX-2158 in particular, which is why they name it.
-assert not any(i.startswith("CPX-") for i in tsv_stoich), \
-    f"{CPX} gained a sub-complex participant, so it is no longer the no-expansion example"
-assert set(tsv_stoich) - set(expanded) == {"CHEBI:30413"}, \
-    f"{CPX}'s expanded list should drop the haem and nothing else"
+if not (not any(i.startswith("CPX-") for i in tsv_stoich)):
+    raise AssertionError(f"{CPX} gained a sub-complex participant, so it is no longer the no-expansion example")
+if not (set(tsv_stoich) - set(expanded) == {"CHEBI:30413"}):
+    raise AssertionError(f"{CPX}'s expanded list should drop the haem and nothing else")
 
-assert {r["#Complex ac"] for r in curated}.isdisjoint({r["#Complex ac"] for r in predicted}), \
-    "a complex may not be both curated and predicted"
-assert all(eco(r) in ML for r in predicted), "a predicted row must carry a machine-learning evidence code"
-assert not any(eco(r) in ML for r in curated), "a curated row must not"
-assert all(all(n == 0 for _, n in parts(r)) for r in predicted), \
-    "predicted complexes carry no stoichiometry"
-assert meta["release_identifier"] == RELEASE, \
-    f"the pinned directory calls itself {meta['release_identifier']!r}, not {RELEASE!r}"
-assert meta["counts"]["released_complexes"] == RELEASED_COMPLEXES, \
-    f"{RELEASE} now reports {meta['counts']['released_complexes']} released, not {RELEASED_COMPLEXES}"
-assert len(curated) + len(predicted) <= RELEASED_COMPLEXES, \
-    "the per-species files cannot hold more than the release"
-assert len({r["#Complex ac"] for r in curated + predicted}) == len(curated) + len(predicted), \
-    "a duplicate accession across the two human tables"
-assert ABSENT_FROM_TABLES.isdisjoint({r["#Complex ac"] for r in curated}), \
-    f"{sorted(ABSENT_FROM_TABLES)} is in ComplexTab after all — re-measure the omission"
+if not ({r["#Complex ac"] for r in curated}.isdisjoint({r["#Complex ac"] for r in predicted})):
+    raise AssertionError("a complex may not be both curated and predicted")
+if not (all(eco(r) in ML for r in predicted)):
+    raise AssertionError("a predicted row must carry a machine-learning evidence code")
+if not (not any(eco(r) in ML for r in curated)): raise AssertionError("a curated row must not")
+if not (all(all(n == 0 for _, n in parts(r)) for r in predicted)):
+    raise AssertionError("predicted complexes carry no stoichiometry")
+if not (meta["release_identifier"] == RELEASE):
+    raise AssertionError(f"the pinned directory calls itself {meta['release_identifier']!r}, not {RELEASE!r}")
+if not (meta["counts"]["released_complexes"] == RELEASED_COMPLEXES):
+    raise AssertionError(f"{RELEASE} now reports {meta['counts']['released_complexes']} released, not {RELEASED_COMPLEXES}")
+if not (len(curated) + len(predicted) <= RELEASED_COMPLEXES):
+    raise AssertionError("the per-species files cannot hold more than the release")
+if not (len({r["#Complex ac"] for r in curated + predicted}) == len(curated) + len(predicted)):
+    raise AssertionError("a duplicate accession across the two human tables")
+if not (ABSENT_FROM_TABLES.isdisjoint({r["#Complex ac"] for r in curated})):
+    raise AssertionError(f"{sorted(ABSENT_FROM_TABLES)} is in ComplexTab after all — re-measure the omission")
 
 print("OK: errors raise, zero is controlled, pages reconcile, the two routes disagree as documented")
 ```

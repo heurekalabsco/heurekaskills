@@ -419,32 +419,33 @@ try:
     get(CPIC, "pair", ua=False, limit=1)
     raise AssertionError("expected HTTP 403 without a User-Agent")
 except urllib.error.HTTPError as e:
-    assert e.code == 403, e.code
+    if not (e.code == 403): raise AssertionError(e.code)
 
 # 2. CPIC stores each diplotype in one allele order only.
 fwd = get(CPIC, "diplotype", genesymbol="eq.CYP2C19", diplotype="eq.*1/*2", select="generesult,lookupkey")
 rev = get(CPIC, "diplotype", genesymbol="eq.CYP2C19", diplotype="eq.*2/*1", select="generesult,lookupkey")
-assert rev == [] and fwd[0]["generesult"] == "Intermediate Metabolizer"
+if not (rev == [] and fwd[0]["generesult"] == "Intermediate Metabolizer"): raise AssertionError
 
 # 3. Activity-score genes are looked up by score, not by phenotype name.
 d6 = get(CPIC, "diplotype", genesymbol="eq.CYP2D6", diplotype="eq.*1/*4", select="generesult,totalactivityscore,lookupkey")[0]
-assert d6["lookupkey"]["CYP2D6"] == d6["totalactivityscore"] != d6["generesult"]
+if not (d6["lookupkey"]["CYP2D6"] == d6["totalactivityscore"] != d6["generesult"]): raise AssertionError
 
 # 4. One phenotype, several recommendations: one per population.
 recs = get(CPIC, "recommendation_view", lookupkey="cd." + json.dumps(fwd[0]["lookupkey"]),
            drugname="eq.clopidogrel", select="population,classification,lookupkey")
-assert len(recs) > 1 and all(set(r["lookupkey"]) <= {"CYP2C19"} for r in recs)
+if not (len(recs) > 1 and all(set(r["lookupkey"]) <= {"CYP2C19"} for r in recs)): raise AssertionError
 
 # 5. ClinPGx: an empty result is HTTP 404, and most clinical annotations are level 3.
 try:
     get(API, "data/chemical", name="Clopidogrel", view="min")       # names are lower case
     raise AssertionError("expected 404")
 except urllib.error.HTTPError as e:
-    assert e.code == 404
+    if not (e.code == 404): raise AssertionError
 chem = get(API, "data/chemical", name="clopidogrel", view="min")["data"][0]
 anns = get(API, "data/summaryAnnotation", **{"relatedChemicals.accessionId": chem["id"], "view": "base"})["data"]
 top = [a for a in anns if a["levelOfEvidence"]["term"] == "1A"]
-assert top and all(g["symbol"] == "CYP2C19" for a in top for g in a["location"]["genes"])
+if not (top and all(g["symbol"] == "CYP2C19" for a in top for g in a["location"]["genes"])):
+    raise AssertionError
 stats = get(API, "report/stats")
 
 print(f"CYP2C19 *1/*2 -> {fwd[0]['generesult']}; *2/*1 -> {rev}")

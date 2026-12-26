@@ -1275,7 +1275,7 @@ aw = get("https://api.nsf.gov/services/v1/awards/2018911.json")["response"]["awa
 print(f"nsf award  2018911  PI {aw['piFirstName']} {aw['piLastName']}, {aw['awardeeName']}")
 print(f"  {aw['title'][:72]}")
 print(f"  abstract {len(aw['abstractText'])} characters")
-assert aw["piLastName"] == "Brown", "NSF no longer records this award under this PI"
+if not (aw["piLastName"] == "Brown"): raise AssertionError("NSF no longer records this award under this PI")
 
 # 2. DataCite stores an ORCID iD in two forms and an exact-phrase query finds only one.
 F = "creators.nameIdentifiers.nameIdentifier"
@@ -1283,8 +1283,9 @@ url_form  = get("https://api.datacite.org/dois", query=f'{F}:"https://orcid.org/
 bare_form = get("https://api.datacite.org/dois", query=f'{F}:"{ORCID}"', **{"page[size]": 1})["meta"]["total"]
 wildcard  = get("https://api.datacite.org/dois", query=f"{F}:*{ORCID}*", **{"page[size]": 1})["meta"]["total"]
 print(f"\ndatacite   url-form query {url_form}   bare-iD query {bare_form}   wildcard {wildcard}")
-assert wildcard == url_form + bare_form, "the two stored forms are no longer disjoint"
-assert bare_form > 0, "the bare-iD form no longer occurs -- the wildcard is now unnecessary"
+if not (wildcard == url_form + bare_form): raise AssertionError("the two stored forms are no longer disjoint")
+if not (bare_form > 0):
+    raise AssertionError("the bare-iD form no longer occurs -- the wildcard is now unnecessary")
 
 # 3. A repository mints one DOI per release plus a concept DOI, and the concept DOI's own
 #    metadata tracks the newest release. It is the citable identifier; it is not a snapshot.
@@ -1294,9 +1295,9 @@ print(f"\nconcept doi 10.5281/zenodo.595354  {c['titles'][0]['title']}")
 print(f"  type {c['types']['resourceTypeGeneral']}  version {c['version']}  "
       f"publicationYear {c['publicationYear']}  issued {c['dates'][0]['date']}")
 print(f"  releases beneath it {len(vers)}   registered {c['registered'][:10]}")
-assert c["types"]["resourceTypeGeneral"] == "Software" and len(vers) > 10
-assert int(c["publicationYear"]) > int(c["registered"][:4]), \
-    "the concept DOI no longer reports the newest release as its publication year"
+if not (c["types"]["resourceTypeGeneral"] == "Software" and len(vers) > 10): raise AssertionError
+if not (int(c["publicationYear"]) > int(c["registered"][:4])):
+    raise AssertionError("the concept DOI no longer reports the newest release as its publication year")
 
 # 4. Crossref, filtered on the same iD. 'authenticated-orcid' says whether ORCID itself
 #    vouched for the iD on that deposit; it is usually false.
@@ -1310,7 +1311,7 @@ authed = sum(1 for it in items.values() for a in it.get("author") or []
 types = collections.Counter(it.get("type") for it in items.values())
 print(f"\ncrossref   {len(items)} works carrying the iD, {authed} authenticated by ORCID")
 print(f"  types {dict(types.most_common())}")
-assert authed < len(items), "every deposit is now ORCID-authenticated"
+if not (authed < len(items)): raise AssertionError("every deposit is now ORCID-authenticated")
 
 # 5. Preprint and published arrive as two products, and neither detector finds them all.
 def norm(t):
@@ -1327,7 +1328,7 @@ by_ttl = {(a, b) for g in titles.values() if len(g) > 1
           for b in g if items[b].get("type") == "posted-content"}
 print(f"\npreprint pairs  by Crossref relation {len(by_rel)}   by matching title {len(by_ttl)}   "
       f"by both {len(by_rel & by_ttl)}   union {len(by_rel | by_ttl)}")
-assert by_rel - by_ttl and by_ttl - by_rel, "one detector now finds every pair"
+if not (by_rel - by_ttl and by_ttl - by_rel): raise AssertionError("one detector now finds every pair")
 # The link sits on the article, not on the preprint, so a preprint alone tells you nothing.
 lone = [b for _, b in sorted(by_rel | by_ttl) if not items[b].get("relation")]
 print(f"  preprints in those pairs carrying no relation of their own  {len(lone)} of {len(by_rel | by_ttl)}")
@@ -1337,12 +1338,12 @@ w = get("https://api.crossref.org/works/10.1093/gigascience/giy158")["message"]
 def dp(k): return ((w.get(k) or {}).get("date-parts") or [[]])[0]
 print(f"\ndates on 10.1093/gigascience/giy158   published {dp('published')}  "
       f"created {dp('created')}  indexed {dp('indexed')}")
-assert dp("published") != dp("indexed"), "indexed has collapsed onto published"
+if not (dp("published") != dp("indexed")): raise AssertionError("indexed has collapsed onto published")
 
 # 7. Citable and accessible: ask the DOI resolver, not the publisher.
 r = requests.head("https://doi.org/10.5281/zenodo.595354", allow_redirects=False, headers=UA, timeout=30)
 print(f"\ndoi.org    {r.status_code} -> {r.headers.get('location','')}")
-assert r.status_code in (301, 302, 303, 307, 308)
+if not (r.status_code in (301, 302, 303, 307, 308)): raise AssertionError
 pub = requests.head("https://doi.org/10.1093/gigascience/giy158", allow_redirects=True, headers=UA, timeout=30)
 print(f"publisher  {pub.status_code} at {pub.url.split('/')[2]}  <- why the check stops at doi.org")
 

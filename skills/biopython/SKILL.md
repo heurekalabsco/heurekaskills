@@ -500,11 +500,11 @@ print(f"ACCGGT/ACGGT: {len(a.align('ACCGGT', 'ACGGT'))} alignment(s) now, "
       f"{len(b.align('ACCGGT', 'ACGGT'))} at gap_score=0")
 
 # --- invariants --------------------------------------------------------------
-assert len(cds) % 3 == 0 and len(cds.translate()) == len(cds) // 3
-assert 0.0 <= gc_fraction(cds) <= 1.0
-assert current.gap_score == -1.0
-assert len(now) < len(before)
-assert now.score == before.score
+if not (len(cds) % 3 == 0 and len(cds.translate()) == len(cds) // 3): raise AssertionError
+if not (0.0 <= gc_fraction(cds) <= 1.0): raise AssertionError
+if not (current.gap_score == -1.0): raise AssertionError
+if not (len(now) < len(before)): raise AssertionError
+if not (now.score == before.score): raise AssertionError
 print("OK")
 ```
 

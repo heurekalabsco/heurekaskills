@@ -511,20 +511,21 @@ _, exp = post(SEARCH, by_uniprot("P04637", ["experimental"]))
 _, both = post(SEARCH, by_uniprot("P04637", ["experimental", "computational"]))
 e_ids = {h["identifier"] for h in exp["result_set"]}
 extra = {h["identifier"] for h in both["result_set"]} - e_ids
-assert all(len(i) == 4 for i in e_ids) and extra and all(i.startswith("AF_") for i in extra)
+if not (all(len(i) == 4 for i in e_ids) and extra and all(i.startswith("AF_") for i in extra)):
+    raise AssertionError
 print("P04637 experimental:", exp["total_count"], "| computed models added by 'computational':", sorted(extra))
 
 # 2. no hits is HTTP 204 with an empty body
 code, body = post(SEARCH, by_uniprot("Q15086", ["experimental"]))
-assert code == 204 and body is None
+if not (code == 204 and body is None): raise AssertionError
 print("Q15086 (secondary) :", code, "empty body")
 
 # 3. a removed entry: holdings knows, the Data API 404s, the file server still serves it
 with urllib.request.urlopen("https://data.rcsb.org/rest/v1/holdings/status/116L", timeout=60) as r:
     h = json.loads(r.read())["rcsb_repository_holdings_combined"]
-assert h["status"] == "REMOVED" and h["id_code_replaced_by_latest"] == "216L"
-assert head("https://data.rcsb.org/rest/v1/core/entry/116L") == 404
-assert head("https://files.rcsb.org/download/116L.cif") == 200
+if not (h["status"] == "REMOVED" and h["id_code_replaced_by_latest"] == "216L"): raise AssertionError
+if not (head("https://data.rcsb.org/rest/v1/core/entry/116L") == 404): raise AssertionError
+if not (head("https://files.rcsb.org/download/116L.cif") == 200): raise AssertionError
 print("116L               : REMOVED -> 216L; Data API 404; file still downloadable (200)")
 
 # 4. author and label chain ids differ, and numbering is offset from UniProt
@@ -542,7 +543,8 @@ pairs = {i["rcsb_polymer_entity_instance_container_identifiers"]["auth_asym_id"]
          i["rcsb_polymer_entity_instance_container_identifiers"]["asym_id"]
          for i in p53["polymer_entity_instances"]}
 reg = p53["rcsb_polymer_entity_align"][0]["aligned_regions"][0]
-assert pairs["A"] == "C" and reg["entity_beg_seq_id"] == 1 and reg["ref_beg_seq_id"] == 94
+if not (pairs["A"] == "C" and reg["entity_beg_seq_id"] == 1 and reg["ref_beg_seq_id"] == 94):
+    raise AssertionError
 print("1TUP TP53 entity   : author->label", dict(sorted(pairs.items())), "| entity residue 1 = UniProt", reg["ref_beg_seq_id"])
 
 with urllib.request.urlopen("https://rest.uniprot.org/uniprotkb/P04637.fasta", timeout=60) as r:
@@ -553,16 +555,17 @@ seq = mut["entity_poly"]["pdbx_seq_one_letter_code_can"]
 diffs = [f"{ref[reg['ref_beg_seq_id'] + k - 1]}{reg['ref_beg_seq_id'] + k}{seq[reg['entity_beg_seq_id'] + k - 1]}"
          for k in range(reg["length"])
          if seq[reg["entity_beg_seq_id"] + k - 1] != ref[reg["ref_beg_seq_id"] + k - 1]]
-assert diffs
+if not (diffs): raise AssertionError
 print("6FF9 vs UniProt    :", diffs, "inside the aligned region")
 
 # 5. integrative entries have no exptl block; experimental_method is always there
-assert E["8ZZN"]["exptl"] is None and E["8ZZN"]["rcsb_entry_info"]["experimental_method"] == "Integrative"
+if not (E["8ZZN"]["exptl"] is None and E["8ZZN"]["rcsb_entry_info"]["experimental_method"] == "Integrative"):
+    raise AssertionError
 print("8ZZN               : exptl null, experimental_method", E["8ZZN"]["rcsb_entry_info"]["experimental_method"])
 
 # 6. large entries have no legacy PDB-format file
-assert head("https://files.rcsb.org/download/4V6X.pdb") == 404
-assert head("https://files.rcsb.org/download/4V6X.cif.gz") == 200
+if not (head("https://files.rcsb.org/download/4V6X.pdb") == 404): raise AssertionError
+if not (head("https://files.rcsb.org/download/4V6X.cif.gz") == 200): raise AssertionError
 print("4V6X               : .pdb 404, .cif.gz 200")
 ```
 

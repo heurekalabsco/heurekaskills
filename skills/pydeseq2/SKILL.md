@@ -392,20 +392,21 @@ adata.write_h5ad("dds.h5ad")
 print("wrote dds.h5ad after converting trend_coeffs")
 
 # --- invariants -------------------------------------------------------------
-assert counts.shape == (100, 10) and metadata.shape == (100, 2)
-assert list(res.columns) == ["baseMean", "log2FoldChange", "lfcSE", "stat", "pvalue", "padj"]
-assert len(res) == counts.shape[1]                      # one row per gene
-assert (dds.obs["size_factors"] > 0).all()
-assert list(dds.obsm["design_matrix"].columns) == ["Intercept", "condition[T.B]"]
+if not (counts.shape == (100, 10) and metadata.shape == (100, 2)): raise AssertionError
+if not (list(res.columns) == ["baseMean", "log2FoldChange", "lfcSE", "stat", "pvalue", "padj"]):
+    raise AssertionError
+if not (len(res) == counts.shape[1]): raise AssertionError                      # one row per gene
+if not ((dds.obs["size_factors"] > 0).all()): raise AssertionError
+if not (list(dds.obsm["design_matrix"].columns) == ["Intercept", "condition[T.B]"]): raise AssertionError
 d = res.dropna(subset=["padj"])
-assert (d.padj >= d.pvalue - 1e-12).all()               # BH is never below the raw p
-assert (shrunk.log2FoldChange.abs() <= res.log2FoldChange.abs() + 1e-9).all()
-assert res.pvalue.equals(shrunk.pvalue)                 # shrinkage does not touch p-values
+if not ((d.padj >= d.pvalue - 1e-12).all()): raise AssertionError               # BH is never below the raw p
+if not ((shrunk.log2FoldChange.abs() <= res.log2FoldChange.abs() + 1e-9).all()): raise AssertionError
+if not (res.pvalue.equals(shrunk.pvalue)): raise AssertionError                 # shrinkage does not touch p-values
 
 # --- observed 2026-08-24, pydeseq2 0.5.4 ------------------------------------
-assert int((res.padj < 0.05).sum()) == 3
-assert sorted(res.index[res.padj < 0.05]) == ["gene2", "gene4", "gene5"]
-assert abs(res.loc["gene5", "log2FoldChange"] - 0.5821) < 1e-3
+if not (int((res.padj < 0.05).sum()) == 3): raise AssertionError
+if not (sorted(res.index[res.padj < 0.05]) == ["gene2", "gene4", "gene5"]): raise AssertionError
+if not (abs(res.loc["gene5", "log2FoldChange"] - 0.5821) < 1e-3): raise AssertionError
 print("OK")
 ```
 

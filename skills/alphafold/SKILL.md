@@ -305,7 +305,7 @@ st = PDBParser(QUIET=True).get_structure("af", "P04637.pdb")
 offset = rec["uniprotStart"] - 1                       # 0 for a full-length model
 plddt = {res.id[1] + offset: next(res.get_atoms()).get_bfactor()
          for res in st.get_residues()}                 # keyed by UniProt position
-assert min(plddt) == rec["uniprotStart"] and max(plddt) == rec["uniprotEnd"]
+if not (min(plddt) == rec["uniprotStart"] and max(plddt) == rec["uniprotEnd"]): raise AssertionError
 low = [n for n, v in plddt.items() if v < 50]
 print(f"{len(low)} of {len(plddt)} residues below 50 pLDDT")
 ```
@@ -455,39 +455,41 @@ print("recomputed mean: %.2f" % statistics.fmean(plddt))
 print("min / max      : %.2f / %.2f" % (min(plddt), max(plddt)))
 print("provider       :", entry["providerId"], "|", entry["toolUsed"])
 
-assert len(plddt) == len(entry["uniprotSequence"]) == 393
-assert abs(statistics.fmean(plddt) - entry["globalMetricValue"]) < 0.1
-assert all(0 <= v <= 100 for v in plddt)
-assert entry["providerId"] == "GDM"
+if not (len(plddt) == len(entry["uniprotSequence"]) == 393): raise AssertionError
+if not (abs(statistics.fmean(plddt) - entry["globalMetricValue"]) < 0.1): raise AssertionError
+if not (all(0 <= v <= 100 for v in plddt)): raise AssertionError
+if not (entry["providerId"] == "GDM"): raise AssertionError
 
 # --- the 2700-residue limit, and what records[0] would have handed you ---
-assert "AF-P42345-F1" in [r["entryId"] for r in api("P42345")[1]]   # MTOR, 2549 aa: modelled
+if not ("AF-P42345-F1" in [r["entryId"] for r in api("P42345")[1]]): raise AssertionError   # MTOR, 2549 aa: modelled
 for acc, declared in [("Q02224", 2701), ("P11532", 3685), ("Q09666", 5890)]:
     code, rs = api(acc)
-    assert code == 200 and rs, acc
-    assert f"AF-{acc}-F1" not in [r["entryId"] for r in rs], f"{acc} now has a canonical model"
+    if not (code == 200 and rs): raise AssertionError(acc)
+    if not (f"AF-{acc}-F1" not in [r["entryId"] for r in rs]):
+        raise AssertionError(f"{acc} now has a canonical model")
     longest = max(len(r["uniprotSequence"]) for r in rs)
-    assert longest < declared
+    if not (longest < declared): raise AssertionError
     print(f"{acc}: 200, {len(rs)} record(s), no canonical; longest {longest}/{declared} aa "
           f"({longest/declared:.0%}); records[0] = {len(rs[0]['uniprotSequence'])} aa")
 
 # --- 404 does not mean "predict it": Q15086 is a secondary accession of P04637 ---
-assert api("Q15086")[0] == 404
+if not (api("Q15086")[0] == 404): raise AssertionError
 prim = json.loads(urllib.request.urlopen(
     "https://rest.uniprot.org/uniprotkb/Q15086.json?fields=accession", timeout=45).read())
-assert prim["primaryAccession"] == "P04637"
+if not (prim["primaryAccession"] == "P04637"): raise AssertionError
 print("Q15086         : 404 here, but UniProt resolves it to P04637 — retry, don't predict")
 
 # --- not every record is an AlphaFold model ---
 code, viral = api("P0DTC2")
-assert viral[0]["providerId"] == "VR3D" and viral[0]["toolUsed"].startswith("ColabFold")
-assert not viral[0]["entryId"].startswith("AF-P0DTC2")
+if not (viral[0]["providerId"] == "VR3D" and viral[0]["toolUsed"].startswith("ColabFold")):
+    raise AssertionError
+if not (not viral[0]["entryId"].startswith("AF-P0DTC2")): raise AssertionError
 print("P0DTC2         :", viral[0]["entryId"], "-", viral[0]["toolUsed"], "(Viro3D, not AlphaFold)")
 
 # --- a sub-range record: file residue numbers are NOT UniProt positions ---
 code, rep = api("P0DTD1")
 sub = next(r for r in rep if r["uniprotStart"] != 1)
-assert len(sub["uniprotSequence"]) == sub["uniprotEnd"] - sub["uniprotStart"] + 1
+if not (len(sub["uniprotSequence"]) == sub["uniprotEnd"] - sub["uniprotStart"] + 1): raise AssertionError
 print(f"P0DTD1         : {len(rep)} records, none starting at 1; one covers "
       f"{sub['uniprotStart']}-{sub['uniprotEnd']} of 7096 — add uniprotStart-1 before mapping")
 ```

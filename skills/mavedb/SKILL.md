@@ -713,12 +713,12 @@ print("record         :", rec["urn"], "|", rec["title"], "|", rec["targetGenes"]
 print("licence        :", rec["license"]["shortName"], "| policy:", rec.get("dataUsagePolicy"))
 print("rows           :", len(rows), "of numVariants", n, "| header:", header[:5])
 
-assert code == 200 and rec["urn"] == URN
-assert header[0] == "accession" and "score" in header
-assert len(rows) == n == len({r[0] for r in rows})               # one row per variant
-assert all(r[0].startswith(URN + "#") for r in rows)
-assert [header] + rows == whole                                   # slicing loses nothing
-assert set(rec["datasetColumns"]["scoreColumns"]) <= set(header)
+if not (code == 200 and rec["urn"] == URN): raise AssertionError
+if not (header[0] == "accession" and "score" in header): raise AssertionError
+if not (len(rows) == n == len({r[0] for r in rows})): raise AssertionError               # one row per variant
+if not (all(r[0].startswith(URN + "#") for r in rows)): raise AssertionError
+if not ([header] + rows == whole): raise AssertionError                                   # slicing loses nothing
+if not (set(rec["datasetColumns"]["scoreColumns"]) <= set(header)): raise AssertionError
 
 # --- the licence is per score set, and the licence field is not the whole story ------
 def elements(lic):                                    # read NC/SA/BY from the CC link
@@ -733,24 +733,24 @@ print("00000107-a-1   :", nc["license"]["shortName"], "| non-commercial:",
       "nc" in elements(nc["license"]))
 print("00000044-a-1   :", bsd["license"]["shortName"], "| policy:",
       " ".join(bsd["dataUsagePolicy"].split())[:70])
-assert all("shortName" in x["license"] for x in (rec, nc, bsd))
-assert "dataUsagePolicy" not in rec                              # absent, not null, when unset
+if not (all("shortName" in x["license"] for x in (rec, nc, bsd))): raise AssertionError
+if not ("dataUsagePolicy" not in rec): raise AssertionError                              # absent, not null, when unset
 for lic in get("/licenses/")[1]:                                  # the link encodes NC exactly
     el = elements(lic)                                            # when the long name says so
     says_nc = "noncommercial" in lic["longName"].replace("-", "").replace(" ", "").lower()
-    assert el is None or ("nc" in el) == says_nc, lic
+    if not (el is None or ("nc" in el) == says_nc): raise AssertionError(lic)
 
 # --- three URNs that 404, for three different reasons --------------------------------
-assert get("/score-sets/00000001-a-1")[0] == 404                 # missing urn:mavedb: prefix
-assert get("/score-sets/urn:mavedb:99999999-a-1")[0] == 404      # never existed
-assert get("/score-sets/urn:mavedb:00000097-0-1")[0] == 404      # superseded
+if not (get("/score-sets/00000001-a-1")[0] == 404): raise AssertionError                 # missing urn:mavedb: prefix
+if not (get("/score-sets/urn:mavedb:99999999-a-1")[0] == 404): raise AssertionError      # never existed
+if not (get("/score-sets/urn:mavedb:00000097-0-1")[0] == 404): raise AssertionError      # superseded
 sib = get("/experiments/urn:mavedb:00000097-0/score-sets")[1]
 new = next(s for s in sib if (s.get("supersededScoreSet") or {}).get("urn") == "urn:mavedb:00000097-0-1")
 print("00000097-0-1   : 404; superseded by", new["urn"])
 
 # --- search: a page is at most 100, and an unknown filter is silently dropped --------
 code, body = get("/score-sets/search", {"limit": 101})
-assert code == 422, code
+if not (code == 422): raise AssertionError(code)
 everything = get("/score-sets/search", {"limit": 1})[1]["numScoreSets"]
 misspelt = get("/score-sets/search", {"target": ["BRCA1"], "limit": 1})[1]["numScoreSets"]
 exact = get("/score-sets/search", {"targets": ["BRCA1"], "limit": 100})[1]
@@ -762,9 +762,9 @@ gene = [s for s in loose["scoreSets"]
 print("search         : all", everything, "| misspelt filter", misspelt,
       "| targets=BRCA1", exact["numScoreSets"], "| text BRCA1", loose["numScoreSets"],
       "| text+target filter", len(gene))
-assert misspelt == everything                                     # the typo returned it all
+if not (misspelt == everything): raise AssertionError                                     # the typo returned it all
 if loose["numScoreSets"] <= 100 and exact["numScoreSets"] <= 100:  # both fit in one page
-    assert {s["urn"] for s in exact["scoreSets"]} <= {s["urn"] for s in gene}
+    if not ({s["urn"] for s in exact["scoreSets"]} <= {s["urn"] for s in gene}): raise AssertionError
     print("subset check   : exact-name hits all inside the text+target result")
 else:
     print("subset check   : skipped -- a result exceeds one page of 100, so it is not exact")

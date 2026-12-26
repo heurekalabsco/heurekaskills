@@ -403,14 +403,15 @@ def gmt(path):
     return {f[0]: f[2:] for f in (l.rstrip("\n").split("\t") for l in open(path))}
 
 hs, he = gmt(f"h.all.v{R}.symbols.gmt"), gmt(f"h.all.v{R}.entrez.gmt")
-assert hs.keys() == he.keys() and len(he) == 50, "Hallmark is 50 sets in both id flavours"
+if not (hs.keys() == he.keys() and len(he) == 50):
+    raise AssertionError("Hallmark is 50 sets in both id flavours")
 sym2id = {}
 for k in hs:
-    assert len(hs[k]) == len(he[k]), k
+    if not (len(hs[k]) == len(he[k])): raise AssertionError(k)
     for s, g in zip(hs[k], he[k]):
-        assert g.isdigit() and sym2id.setdefault(s, g) == g, (k, s, g)
+        if not (g.isdigit() and sym2id.setdefault(s, g) == g): raise AssertionError((k, s, g))
 id2sym = {g: s for s, g in sym2id.items()}
-assert len(id2sym) == len(sym2id), "pairing is one-to-one"
+if not (len(id2sym) == len(sym2id)): raise AssertionError("pairing is one-to-one")
 
 # Licence filter, checked against the release's own collection labels; read in memory,
 # only the filtered GMT is written
@@ -422,13 +423,13 @@ lines = get(f"c2.cp.v{R}.entrez.gmt").splitlines(keepends=True)
 legacy = {k for k, c in label.items() if c == "C2:CP:KEGG_LEGACY"}
 flagged = {l.split("\t", 1)[0] for l in lines}
 flagged = {k for k in flagged if k.startswith("KEGG_") and not k.startswith("KEGG_MEDICUS_")}
-assert flagged == legacy and legacy, "prefix rule selects exactly C2:CP:KEGG_LEGACY"
+if not (flagged == legacy and legacy): raise AssertionError("prefix rule selects exactly C2:CP:KEGG_LEGACY")
 with open(f"c2.cp.v{R}.entrez.gmt", "w") as fh:
     fh.writelines(l for l in lines if l.split("\t", 1)[0] not in flagged)
 kept = gmt(f"c2.cp.v{R}.entrez.gmt")
-assert len(kept) == len(lines) - len(legacy) and not legacy & kept.keys()
-assert all(label[k] != "C2:CP:KEGG_LEGACY" for k in kept)
-assert not [f for f in os.listdir(".") if "kegg_legacy" in f]
+if not (len(kept) == len(lines) - len(legacy) and not legacy & kept.keys()): raise AssertionError
+if not (all(label[k] != "C2:CP:KEGG_LEGACY" for k in kept)): raise AssertionError
+if not (not [f for f in os.listdir(".") if "kegg_legacy" in f]): raise AssertionError
 cp = lines
 
 # The label trap: hits annotated with 2025.1-era symbols, joined against this release
@@ -437,7 +438,7 @@ where = {"NCL": "HALLMARK_G2M_CHECKPOINT", "NDUFA4": "HALLMARK_OXIDATIVE_PHOSPHO
          "CENPJ": "HALLMARK_MITOTIC_SPINDLE", "IL1RL1": "HALLMARK_IL2_STAT5_SIGNALING"}
 by_symbol = sum(sym in hs[where[sym]] for sym in hits)
 by_entrez = sum(gid in he[where[sym]] for sym, gid in hits.items())
-assert by_entrez == 4, "every hit is in its set when joined on Entrez"
+if not (by_entrez == 4): raise AssertionError("every hit is in its set when joined on Entrez")
 print(f"release {R}: {len(he)} Hallmark sets, {len(sym2id)} distinct genes")
 print(f"c2.cp: {len(cp)} sets, KEGG_LEGACY removed {len(flagged)}, kept {len(kept)}")
 print(f"symbol join found {by_symbol}/4, Entrez join found {by_entrez}/4")

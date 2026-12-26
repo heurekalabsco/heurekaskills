@@ -566,7 +566,8 @@ md5 = hashlib.md5()
 with open(local, "rb") as fh:
     while chunk := fh.read(1 << 20):
         md5.update(chunk)
-assert base64.b64encode(md5.digest()).decode() == meta["md5Hash"], "checksum mismatch: re-download"
+if not (base64.b64encode(md5.digest()).decode() == meta["md5Hash"]):
+    raise AssertionError("checksum mismatch: re-download")
 
 # One row per Ensembl gene: the MANE Select transcript. The file also carries every other
 # transcript, and a RefSeq copy of each row whose gene_id is an NCBI Gene number.
@@ -824,13 +825,14 @@ def batch(pairs, fields):
     q = "{" + " ".join(f'v{i}: variant(variantId: "{v}", dataset: {d}) {{ {fields} }}'
                        for i, (v, d) in enumerate(pairs)) + "}"
     code, body = gql(q)
-    assert code == 200, (code, body)
+    if not (code == 200): raise AssertionError((code, body))
     data, errs = body["data"], body.get("errors", [])
-    assert set(data) == {f"v{i}" for i in range(len(pairs))}, sorted(data)[:5]   # no missing or extra alias
+    if not (set(data) == {f"v{i}" for i in range(len(pairs))}): raise AssertionError(sorted(data)[:5])   # no missing or extra alias
     for i, (v, _) in enumerate(pairs):                     # each answer is for the id asked
-        assert data[f"v{i}"] is None or data[f"v{i}"]["variant_id"] == v, (v, data[f"v{i}"]["variant_id"])
-    assert all(e["message"] == "Variant not found" for e in errs)
-    assert len(errs) == sum(data[f"v{i}"] is None for i in range(len(pairs)))
+        if not (data[f"v{i}"] is None or data[f"v{i}"]["variant_id"] == v):
+            raise AssertionError((v, data[f"v{i}"]["variant_id"]))
+    if not (all(e["message"] == "Variant not found" for e in errs)): raise AssertionError
+    if not (len(errs) == sum(data[f"v{i}"] is None for i in range(len(pairs)))): raise AssertionError
     return [data[f"v{i}"] for i in range(len(pairs))], errs
 
 SEQ = "ac an filters populations { id ac an }"
@@ -841,45 +843,46 @@ SEQ = "ac an filters populations { id ac an }"
 
 # 1. Exomes, genomes and joint are three records. Joint sums the two here.
 ex, ge, jo = e4["exome"], e4["genome"], e4["joint"]
-assert jo["ac"] == ex["ac"] + ge["ac"] and jo["an"] == ex["an"] + ge["an"]
+if not (jo["ac"] == ex["ac"] + ge["ac"] and jo["an"] == ex["an"] + ge["an"]): raise AssertionError
 # 2. The population list is not a list of ancestry groups.
 ids = [p["id"] for p in jo["populations"]]
-assert "nfe_XX" in ids and "XX" in ids
+if not ("nfe_XX" in ids and "XX" in ids): raise AssertionError
 grp = {p["id"]: p for p in jo["populations"] if p["id"] and "_" not in p["id"] and ":" not in p["id"] and p["id"] not in ("XX", "XY")}
-assert sum(p["ac"] for p in grp.values()) == jo["ac"]
+if not (sum(p["ac"] for p in grp.values()) == jo["ac"]): raise AssertionError
 # 3. Absent, wrong-REF and right-shifted indels all come back as the same null.
-assert absent is None and bad_ref is None and f508_shift is None and f508 is not None
-assert len(errs) == 3
-assert not any("path" in e for e in errs)          # so match results by alias, not by error order
+if not (absent is None and bad_ref is None and f508_shift is None and f508 is not None): raise AssertionError
+if not (len(errs) == 3): raise AssertionError
+if not (not any("path" in e for e in errs)): raise AssertionError          # so match results by alias, not by error order
 
 # 4. Build: a GRCh37 id is not found in v4, and a GRCh38 id is not found in v2.
 (v2_on_37, v4_on_37, v2_on_38), _ = batch(
     [("19-45411941-T-C", "gnomad_r2_1"), ("19-45411941-T-C", "gnomad_r4"), ("19-44908684-T-C", "gnomad_r2_1")],
     "variant_id exome { ac an }")
-assert v2_on_37 and v4_on_37 is None and v2_on_38 is None
+if not (v2_on_37 and v4_on_37 is None and v2_on_38 is None): raise AssertionError
 
 # 5. Not found is not AF = 0: ask how well the base was covered. The window comes back padded.
 code, cov = gql('{ region(chrom: "19", start: 44908684, stop: 44908684, reference_genome: GRCh38) {'
                 ' coverage(dataset: gnomad_r4) { exome { pos over_20 } genome { pos over_20 } } } }')
 c = cov["data"]["region"]["coverage"]
-assert len(c["exome"]) > 1
+if not (len(c["exome"]) > 1): raise AssertionError
 at = {k: next(b for b in c[k] if b["pos"] == 44908684)["over_20"] for k in ("exome", "genome")}
-assert min(at.values()) > 0.9
+if not (min(at.values()) > 0.9): raise AssertionError
 
 # 6. Constraint is keyed on an unversioned Ensembl id, and the build picks the release.
 code, g = gql("""{ a: gene(gene_id: "ENSG00000169174", reference_genome: GRCh38) { symbol gnomad_constraint { obs_lof oe_lof_upper pLI } }
                   b: gene(gene_id: "ENSG00000169174", reference_genome: GRCh37) { symbol gnomad_constraint { obs_lof oe_lof_upper pLI } }
                   c: gene(gene_id: "ENSG00000169174.11", reference_genome: GRCh38) { symbol } }""")
 v4c, v2c = g["data"]["a"]["gnomad_constraint"], g["data"]["b"]["gnomad_constraint"]
-assert g["data"]["c"] is None and v4c["oe_lof_upper"] != v2c["oe_lof_upper"]
+if not (g["data"]["c"] is None and v4c["oe_lof_upper"] != v2c["oe_lof_upper"]): raise AssertionError
 
 # 7. The limits fail loudly: cost cap per request, variant count per region, one allele per rsid.
 code, body = gql("{" + " ".join(f'v{i}: variant(variantId: "19-44908684-T-C", dataset: gnomad_r4) {{ variant_id }}' for i in range(26)) + "}")
-assert code == 400 and "Maximum allowed cost is 25" in body
+if not (code == 400 and "Maximum allowed cost is 25" in body): raise AssertionError
 code, body = gql('{ region(chrom: "19", start: 44000000, stop: 44100000, reference_genome: GRCh38) { variants(dataset: gnomad_r4) { variant_id } } }')
-assert code == 500 and "too many variants" in body
+if not (code == 500 and "too many variants" in body): raise AssertionError
 code, body = gql('{ variant(rsid: "rs877973", dataset: gnomad_r4) { variant_id } }')
-assert body["data"]["variant"] is None and "Multiple variants" in body["errors"][0]["message"]
+if not (body["data"]["variant"] is None and "Multiple variants" in body["errors"][0]["message"]):
+    raise AssertionError
 
 # 8. 25 lookups with the full field set make a body over the size at which the API answers
 #    from a cache with another query's result; the guard refuses it before any request.
@@ -894,7 +897,8 @@ try:
     gql(big)
     raise AssertionError("an oversized body was sent")
 except ValueError as e:
-    assert len(json.dumps({"query": big, "variables": {}})) > 10240 and sent[0] == before, e
+    if not (len(json.dumps({"query": big, "variables": {}})) > 10240 and sent[0] == before):
+        raise AssertionError(e)
 
 af = lambda s: s["ac"] / s["an"]
 print(f"APOE e4  exome {af(ex):.4f} ({ex['ac']}/{ex['an']})  genome {af(ge):.4f}  joint {af(jo):.4f}  joint filters {jo['filters']}")

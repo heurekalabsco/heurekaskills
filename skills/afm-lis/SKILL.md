@@ -120,7 +120,7 @@ print(f"LIA / cLIA    : {row['LIA']} / {row['cLIA']}")
 print(f"ipTM          : {row['ipTM']}")
 print(f"interface on {row['chain_i']}: {row['cLIR_indices_i']}")
 
-assert abs(math.sqrt(LIS * cLIS) - iLIS) < 5e-4
+if not (abs(math.sqrt(LIS * cLIS) - iLIS) < 5e-4): raise AssertionError
 print(f"verdict       : iLIS {'>=' if iLIS >= 0.223 else '<'} 0.223")
 ```
 
@@ -297,16 +297,16 @@ python3 lis.py tryit -d tryit_results
 python3 - <<'PY'
 import csv, glob, math
 rows = list(csv.DictReader(open(glob.glob('tryit_results/*.csv')[0])))
-assert len(rows) == 1, f"expected one chain pair, got {len(rows)}"
+if not (len(rows) == 1): raise AssertionError(f"expected one chain pair, got {len(rows)}")
 r = rows[0]
 LIS, cLIS, iLIS = (float(r[k]) for k in ('LIS', 'cLIS', 'iLIS'))
 
-assert abs(math.sqrt(LIS * cLIS) - iLIS) < 5e-4, "iLIS is not sqrt(LIS x cLIS)"
-assert 0.0 <= iLIS <= 1.0 and 0.0 <= LIS <= 1.0 and 0.0 <= cLIS <= 1.0
-assert int(r['len_i']) == 476 and int(r['len_j']) == 7
-assert float(r['cLIA']) <= float(r['LIA'])
-assert int(r['cLIR_i']) <= int(r['LIR_i'])
-assert iLIS >= 0.223, "worked example should clear the published cutoff"
+if not (abs(math.sqrt(LIS * cLIS) - iLIS) < 5e-4): raise AssertionError("iLIS is not sqrt(LIS x cLIS)")
+if not (0.0 <= iLIS <= 1.0 and 0.0 <= LIS <= 1.0 and 0.0 <= cLIS <= 1.0): raise AssertionError
+if not (int(r['len_i']) == 476 and int(r['len_j']) == 7): raise AssertionError
+if not (float(r['cLIA']) <= float(r['LIA'])): raise AssertionError
+if not (int(r['cLIR_i']) <= int(r['LIR_i'])): raise AssertionError
+if not (iLIS >= 0.223): raise AssertionError("worked example should clear the published cutoff")
 
 print("chain pair    :", r['chain_i'], "+", r['chain_j'], f"({r['len_i']} + {r['len_j']} aa)")
 print("LIS / cLIS    : %.4f / %.4f" % (LIS, cLIS))

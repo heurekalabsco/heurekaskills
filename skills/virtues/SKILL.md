@@ -522,7 +522,7 @@ ref = MultiplexImagingDataset(name="cords2024cancer", path=D, modality="imc",
                               standardization="quantile_clipping_log1p/uq_0.99_image", resolution=1.0,
                               tile_size=128, disable_quantile_mask=True, filter_list=["gaussian_blur"],
                               use_mean_std=True, verbose=False).get_tissue(tid, kind="uniprot_filtered")
-assert list(ref.uniprot_ids) == uniprot
+if not (list(ref.uniprot_ids) == uniprot): raise AssertionError
 print(f"matches spora-io: max abs diff {(ref.image - mine).abs().max().item():.2e}")
 
 # 2. Your situation: no upstream statistics, so compute them from your own cohort (here, one image)

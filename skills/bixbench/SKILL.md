@@ -363,7 +363,7 @@ with urllib.request.urlopen(f"{BASE}/BixBench.jsonl", timeout=120) as fh:
 FIELDS = {"id", "tag", "version", "question", "ideal", "distractors", "canary", "capsule_uuid",
           "short_id", "question_id", "hypothesis", "result", "answer", "categories", "paper",
           "data_folder", "eval_mode"}
-assert all(set(r) == FIELDS for r in rows), "schema changed — recheck the field table"
+if not (all(set(r) == FIELDS for r in rows)): raise AssertionError("schema changed — recheck the field table")
 
 caps = {r["capsule_uuid"] for r in rows}
 api = json.load(urllib.request.urlopen(
@@ -375,15 +375,18 @@ papers = {str(r["paper"]).strip() for r in rows} - {"Not Available", ""}
 print(f"questions / capsules / papers : {len(rows)} / {len(caps)} / {len(papers)}")
 print(f"versions                      : {sorted({r['version'] for r in rows})}")
 print(f"zips / referenced / orphaned  : {len(zips)} / {len(caps)} / {len(zips - caps)}")
-assert not (caps - zips), f"referenced capsule with no zip: {caps - zips}"
-assert all(r["capsule_uuid"] in r["data_folder"] for r in rows), "data_folder no longer names the capsule"
+if not (not (caps - zips)): raise AssertionError(f"referenced capsule with no zip: {caps - zips}")
+if not (all(r["capsule_uuid"] in r["data_folder"] for r in rows)):
+    raise AssertionError("data_folder no longer names the capsule")
 # Not `{"Not Available", ""} & papers` -- `papers` is built by subtracting exactly that set,
 # so the intersection is empty by construction and the guard could never fire. Test the shape of
 # what survives instead, which also catches a sentinel spelled some new way.
-assert all("." in p and "/" in p for p in papers), \
-    f"`paper` value is not a reference -- new sentinel? {sorted(p for p in papers if not ('.' in p and '/' in p))}"
-assert all(len(r["distractors"]) == 3 for r in rows), "not every row carries exactly three distractors"
-assert all(str(r[f]).strip() for r in rows for f in ("question", "ideal", "eval_mode")), "a core field is blank"
+if not (all("." in p and "/" in p for p in papers)):
+    raise AssertionError(f"`paper` value is not a reference -- new sentinel? {sorted(p for p in papers if not ('.' in p and '/' in p))}")
+if not (all(len(r["distractors"]) == 3 for r in rows)):
+    raise AssertionError("not every row carries exactly three distractors")
+if not (all(str(r[f]).strip() for r in rows for f in ("question", "ideal", "eval_mode"))):
+    raise AssertionError("a core field is blank")
 
 def categories_of(row):
     raw = str(row["categories"]).strip()
@@ -395,9 +398,10 @@ top = collections.Counter(c for r in rows for c in categories_of(r))
 # Quote-wrapped keys catch a fully naive split; bracket-bearing keys catch the subtler case
 # where quotes are stripped but the list repr is not. The second is the regression that has
 # actually happened here, and testing only the first would have missed it.
-assert "Genomics" in top and "'Genomics'" not in top, "categories not normalised — quoted keys leaked"
-assert not [k for k in top if "[" in k or "]" in k], \
-    f"categories not normalised — list-repr brackets leaked: {[k for k in top if '[' in k or ']' in k][:3]}"
+if not ("Genomics" in top and "'Genomics'" not in top):
+    raise AssertionError("categories not normalised — quoted keys leaked")
+if not (not [k for k in top if "[" in k or "]" in k]):
+    raise AssertionError(f"categories not normalised — list-repr brackets leaked: {[k for k in top if '[' in k or ']' in k][:3]}")
 print(f"top category                  : {top.most_common(1)[0][0]} ({top.most_common(1)[0][1]})")
 print(f"categories per row (mean)     : {sum(top.values()) / len(rows):.1f}")
 print("all assertions passed")

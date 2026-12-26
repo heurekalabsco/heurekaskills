@@ -642,13 +642,13 @@ print("mean recovery, 60 designed positions: %.4f" % (sum(rec_noO) / len(rec_noO
 print("mean over all 76, had you assumed it: %.4f"
       % (sum(identity(native, s, allpos) for _, s in noO) / len(noO)))
 
-assert len(native) == 76 and len(full) == 8
-assert all(len(s) == len(native) for _, s in full)
-assert all(abs(r - m) < 5e-5 for (r, _), m in zip(full, rec_full))
-assert 0.45 < sum(rec_full) / len(rec_full) < 0.65
-assert all(carried)                                # never designed, never announced
-assert all(abs(r - m) < 5e-5 for (r, _), m in zip(noO, rec_noO))
-assert not any("X" in s for _, s in full)
+if not (len(native) == 76 and len(full) == 8): raise AssertionError
+if not (all(len(s) == len(native) for _, s in full)): raise AssertionError
+if not (all(abs(r - m) < 5e-5 for (r, _), m in zip(full, rec_full))): raise AssertionError
+if not (0.45 < sum(rec_full) / len(rec_full) < 0.65): raise AssertionError
+if not (all(carried)): raise AssertionError                                # never designed, never announced
+if not (all(abs(r - m) < 5e-5 for (r, _), m in zip(noO, rec_noO))): raise AssertionError
+if not (not any("X" in s for _, s in full)): raise AssertionError
 print("OK")
 PY
 ```

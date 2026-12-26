@@ -510,15 +510,16 @@ print("default urllib UA :", get("ContentService/data/database/version", headers
 
 # 1. release
 code, rel = get("ContentService/data/database/version")
-assert code == 200 and isinstance(rel, int)
+if not (code == 200 and isinstance(rel, int)): raise AssertionError
 print("release           :", rel)
 
 # 2. accession -> lowest-level pathways; secondary and isoform accessions are plain 404s
 code, low = get("ContentService/data/mapping/UniProt/P04637/pathways?species=9606")
-assert code == 200 and low and all(p["stId"].startswith("R-HSA-") for p in low)
-assert not any(p["isInferred"] for p in low)
+if not (code == 200 and low and all(p["stId"].startswith("R-HSA-") for p in low)): raise AssertionError
+if not (not any(p["isInferred"] for p in low)): raise AssertionError
 for acc in ("Q15086", "P04637-2"):
-    assert get(f"ContentService/data/mapping/UniProt/{acc}/pathways?species=9606")[0] == 404
+    if not (get(f"ContentService/data/mapping/UniProt/{acc}/pathways?species=9606")[0] == 404):
+        raise AssertionError
 print("P04637 lowest     :", len(low), "| Q15086 and P04637-2: 404")
 
 # 3. every lowest-level pathway rolls up to a top-level pathway through the hierarchy
@@ -543,14 +544,14 @@ def roots(st):
     return up
 
 
-assert all(roots(p["stId"]) <= top and roots(p["stId"]) for p in low)
+if not (all(roots(p["stId"]) <= top and roots(p["stId"]) for p in low)): raise AssertionError
 print("top-level         :", len(top), "pathways; all", len(low), "roll up into them")
 
 # 4. repeated objects come back as bare integer dbIds — that is the stoichiometry
 code, rxn = get("ContentService/data/query/R-HSA-69685")
 ints = [x for x in rxn["input"] if isinstance(x, int)]
 atp = next(x for x in rxn["input"] if isinstance(x, dict) and x["displayName"].startswith("ATP"))
-assert ints and all(i == atp["dbId"] for i in ints)
+if not (ints and all(i == atp["dbId"] for i in ints)): raise AssertionError
 print("R-HSA-69685 input :", [x if isinstance(x, int) else x["displayName"] for x in rxn["input"]],
       "-> ATP x", 1 + len(ints))
 
@@ -562,14 +563,15 @@ token = urllib.parse.unquote(res["summary"]["token"])
 _, found = get(f"AnalysisService/download/{token}/entities/found/TOTAL/found.csv", raw=True)
 _, missing = get(f"AnalysisService/download/{token}/entities/notfound/notfound.csv", raw=True)
 pairs = {(r["Submitted identifier"], r["Found identifier"]) for r in csv.DictReader(io.StringIO(found))}
-assert ("Q15086", "P04637") in pairs and ("P02340", "P04637") in pairs
-assert set(missing.split()[2:]) == {"P04637-2", "NOTAGENE1"}
+if not (("Q15086", "P04637") in pairs and ("P02340", "P04637") in pairs): raise AssertionError
+if not (set(missing.split()[2:]) == {"P04637-2", "NOTAGENE1"}): raise AssertionError
 print("analysis mapping  :", sorted(p for p in pairs if p[1].startswith("P")),
       "| not found:", missing.split()[2:])
 
 # 6. mouse pathways are inferred from human
 code, mouse = get("ContentService/data/mapping/UniProt/P02340/pathways?species=10090")
-assert mouse and all(p["isInferred"] and p["stId"].startswith("R-MMU-") for p in mouse)
+if not (mouse and all(p["isInferred"] and p["stId"].startswith("R-MMU-") for p in mouse)):
+    raise AssertionError
 print("mouse Trp53       :", len(mouse), "pathways, all inferred")
 ```
 

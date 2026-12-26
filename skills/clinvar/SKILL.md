@@ -568,10 +568,10 @@ info = call("einfo")["einforesult"]["dbinfo"][0]
 
 # 1. A field tag Entrez does not know is not an error: it silently becomes [All Fields].
 bad = call("esearch", term='MLH1[gene] AND "pathogenic"[Germline classification]', retmax=0)["esearchresult"]
-assert "[All Fields]" in bad["querytranslation"], bad["querytranslation"]
+if not ("[All Fields]" in bad["querytranslation"]): raise AssertionError(bad["querytranslation"])
 # ...and an unknown property returns zero hits, which reads like "no such variants".
 nil = call("esearch", term="MLH1[gene] AND clinsig_conflicting[prop]", retmax=0)["esearchresult"]
-assert nil["count"] == "0" and nil["errorlist"]["phrasesnotfound"], nil
+if not (nil["count"] == "0" and nil["errorlist"]["phrasesnotfound"]): raise AssertionError(nil)
 
 # 2. The real filter, paged off the history server in batches of 500.
 term = 'MLH1[gene] AND clinsig_pathogenic[prop] AND "reviewed by expert panel"[RVST]'
@@ -581,18 +581,19 @@ recs = []
 for start in range(0, count, 500):
     res = call("esummary", WebEnv=s["webenv"], query_key=s["querykey"], retstart=start, retmax=500)["result"]
     recs += [res[u] for u in res["uids"]]
-assert len(recs) == count == len({r["uid"] for r in recs})
-assert count > 500                                     # so the paging was exercised
+if not (len(recs) == count == len({r["uid"] for r in recs})): raise AssertionError
+if not (count > 500): raise AssertionError                                     # so the paging was exercised
 germ = Counter(r["germline_classification"]["description"] for r in recs)
-assert set(germ) <= {"Pathogenic", "Pathogenic/Likely pathogenic"}, germ
-assert {r["germline_classification"]["review_status"] for r in recs} == {"reviewed by expert panel"}
+if not (set(germ) <= {"Pathogenic", "Pathogenic/Likely pathogenic"}): raise AssertionError(germ)
+if not ({r["germline_classification"]["review_status"] for r in recs} == {"reviewed by expert panel"}):
+    raise AssertionError
 
 # 3. One record by VariationID: the esummary UID is the VariationID.
 r = call("esummary", id="17677")["result"]["17677"]
-assert r["accession"] == "VCV000017677"
+if not (r["accession"] == "VCV000017677"): raise AssertionError
 loc = {l["assembly_name"]: l for l in r["variation_set"][0]["variation_loc"]}
 empty = r["clinical_impact_classification"]
-assert empty["description"] == "" and empty["last_evaluated"].startswith("1/01/01")   # 'no value' sentinel
+if not (empty["description"] == "" and empty["last_evaluated"].startswith("1/01/01")): raise AssertionError   # 'no value' sentinel
 
 print(f"ClinVar {info['dbbuild']} (updated {info['lastupdate']}): {int(info['count']):,} records")
 print(f"ignored field became: {bad['querytranslation']} -> {int(bad['count']):,} hits")

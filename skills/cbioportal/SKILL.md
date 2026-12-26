@@ -505,8 +505,8 @@ for study, genes in [("msk_impact_2017", {7852: "CXCR4", 7157: "TP53", 29123: "A
     rows = alteration_frequency(genes, f"{study}_mutations")
     for r in rows:
         s = server[r["entrezGeneId"]]
-        assert r["mut_profiled"] == s["numberOfProfiledCases"], (r, s)
-        assert r["mutated"] == s["numberOfAlteredCasesOnPanel"], (r, s)
+        if not (r["mut_profiled"] == s["numberOfProfiledCases"]): raise AssertionError((r, s))
+        if not (r["mutated"] == s["numberOfAlteredCasesOnPanel"]): raise AssertionError((r, s))
         print(f"{study:16} {genes[r['entrezGeneId']]:8} {r['mutated']:5} / {r['mut_profiled']:5}"
               f" = {r['mut_freq']:.2%}   (÷ all {n_all}: {r['mutated'] / n_all:.2%})")
 
@@ -514,7 +514,8 @@ for study, genes in [("msk_impact_2017", {7852: "CXCR4", 7157: "TP53", 29123: "A
 cna_srv = {(g["entrezGeneId"], g["alteration"]): g["numberOfAlteredCasesOnPanel"]
            for g in api("/cna-genes/fetch", {"studyIds": ["crc_msk_2026"]})}
 tp53 = alteration_frequency([7157], "crc_msk_2026_mutations", "crc_msk_2026_cna")[0]
-assert tp53["homdel"] == cna_srv[(7157, -2)] and tp53["amp"] == cna_srv[(7157, 2)], (tp53, cna_srv)
+if not (tp53["homdel"] == cna_srv[(7157, -2)] and tp53["amp"] == cna_srv[(7157, 2)]):
+    raise AssertionError((tp53, cna_srv))
 print(f"crc_msk_2026     TP53 deep deletions {tp53['homdel']}, amplifications {tp53['amp']} = portal")
 
 # A gene no sample was profiled for has no frequency.
@@ -779,17 +780,18 @@ print(f"serving              : {info['portalVersion']}, genes {info['geneTableVe
 
 # 1. INVARIANT. Symbol lookup drops renamed genes silently; the alias route recovers them.
 _, got = call("/genes/fetch", ["TP53", "MLL2", "FAM123B"], geneIdType="HUGO_GENE_SYMBOL")
-assert [g["hugoGeneSymbol"] for g in got] == ["TP53"], got
+if not ([g["hugoGeneSymbol"] for g in got] == ["TP53"]): raise AssertionError(got)
 _, alias = call("/genes", alias="FAM123B")
-assert [(g["entrezGeneId"], g["hugoGeneSymbol"]) for g in alias] == [(139285, "AMER1")], alias
+if not ([(g["entrezGeneId"], g["hugoGeneSymbol"]) for g in alias] == [(139285, "AMER1")]):
+    raise AssertionError(alias)
 print(f"symbol lookup        : 3 asked, {len(got)} returned; FAM123B -> AMER1 by alias")
 
 # 2. INVARIANT. Silent empties versus honest errors.
-assert call("/studies/luad_tcga_pancan")[0] == 404
+if not (call("/studies/luad_tcga_pancan")[0] == 404): raise AssertionError
 s, body = call("/molecular-profiles/msk_impact_2017_mutations/mutations/fetch",
                {"sampleListId": "msk_impact_all", "entrezGeneIds": [7157]})
-assert (s, body) == (200, []), (s, body)
-assert call("/sample-lists/msk_impact_all")[0] == 404
+if not ((s, body) == (200, [])): raise AssertionError((s, body))
+if not (call("/sample-lists/msk_impact_all")[0] == 404): raise AssertionError
 print("bad sample list      : 200 [] on fetch, 404 on direct lookup")
 
 # 3. INVARIANT. Panel-aware denominator equals the portal's own, and is below the study size.
@@ -803,21 +805,22 @@ muts = call("/mutations/fetch", {"molecularProfileIds": [f"{S}_mutations"], "ent
 mutated = {m["sampleId"] for m in muts} & prof
 srv = next(g for g in call("/mutated-genes/fetch", {"studyIds": [S]})[1] if g["entrezGeneId"] == CXCR4)
 n_all = call(f"/studies/{S}")[1]["allSampleCount"]
-assert len(prof) == srv["numberOfProfiledCases"] < n_all, (len(prof), srv, n_all)
-assert len(mutated) == srv["numberOfAlteredCasesOnPanel"], (len(mutated), srv)
+if not (len(prof) == srv["numberOfProfiledCases"] < n_all): raise AssertionError((len(prof), srv, n_all))
+if not (len(mutated) == srv["numberOfAlteredCasesOnPanel"]): raise AssertionError((len(mutated), srv))
 print(f"CXCR4 in {S}: {len(mutated)} / {len(prof)} profiled (study has {n_all}); "
       f"panels {sorted(panels)}")
 
 # 4. INVARIANT. The CNA matrix carries 0 for samples whose panel never covered the gene.
 cna = call("/molecular-data/fetch", {"molecularProfileIds": [f"{S}_cna"], "entrezGeneIds": [CXCR4]})[1]
 off = [c["value"] for c in cna if c["sampleId"] not in prof]
-assert off and set(off) == {0}, set(off)
+if not (off and set(off) == {0}): raise AssertionError(set(off))
 print(f"CNA off-panel rows   : {len(off)} samples report 0 for a gene they were not tested for")
 
 # 5. INVARIANT. Firehose Legacy LUAD: fewer samples sequenced than in the study.
 st = call("/studies/luad_tcga")[1]
 kras = next(g for g in call("/mutated-genes/fetch", {"studyIds": ["luad_tcga"]})[1] if g["entrezGeneId"] == 3845)
-assert kras["numberOfProfiledCases"] < st["allSampleCount"], (kras, st["allSampleCount"])
+if not (kras["numberOfProfiledCases"] < st["allSampleCount"]):
+    raise AssertionError((kras, st["allSampleCount"]))
 print(f"luad_tcga KRAS       : {kras['numberOfAlteredCases']}/{kras['numberOfProfiledCases']} profiled "
       f"= {kras['numberOfAlteredCases'] / kras['numberOfProfiledCases']:.1%}; "
       f"÷ {st['allSampleCount']} would say {kras['numberOfAlteredCases'] / st['allSampleCount']:.1%}")
@@ -825,22 +828,23 @@ print(f"luad_tcga KRAS       : {kras['numberOfAlteredCases']}/{kras['numberOfPro
 # 6. INVARIANT. More than one discrete CNA profile exists; "first match" is a choice.
 cn = [p["molecularProfileId"] for p in call("/studies/gbm_tcga_pub/molecular-profiles")[1]
       if p["molecularAlterationType"] == "COPY_NUMBER_ALTERATION" and p["datatype"] == "DISCRETE"]
-assert len(cn) > 1, cn
+if not (len(cn) > 1): raise AssertionError(cn)
 print(f"gbm_tcga_pub         : {len(cn)} DISCRETE CNA profiles {cn}")
 
 # 7. INVARIANT. Licence: the description and the datahub LICENSE can disagree.
 desc = call("/studies/msk_met_2021")[1]["description"]
-assert re.search(r"BY-NC", desc), desc[-200:]
+if not (re.search(r"BY-NC", desc)): raise AssertionError(desc[-200:])
 lic = raw(f"{RAW}/public/msk_met_2021/LICENSE").decode()
-assert "ODbL" in lic and "NonCommercial" not in lic, lic[:120]
+if not ("ODbL" in lic and "NonCommercial" not in lic): raise AssertionError(lic[:120])
 lic17 = raw(f"{RAW}/public/{S}/LICENSE").decode()
-assert lic17.startswith("The data are available under the ODC Open Database License"), lic17[:80]
+if not (lic17.startswith("The data are available under the ODC Open Database License")):
+    raise AssertionError(lic17[:80])
 print("msk_met_2021 terms   : description CC BY-NC-ND, datahub LICENSE ODbL -- read both")
 
 # 8. INVARIANT. A pinned datahub file is an LFS pointer; the object verifies against it,
 #    and its sample count matches what the API serves.
 ptr = raw(f"{RAW}/public/{S}/data_gene_panel_matrix.txt").decode()
-assert ptr.startswith("version https://git-lfs.github.com/spec/v1"), ptr[:60]
+if not (ptr.startswith("version https://git-lfs.github.com/spec/v1")): raise AssertionError(ptr[:60])
 p = dict(line.split(" ", 1) for line in ptr.strip().splitlines())
 oid, size = p["oid"].split(":")[1], int(p["size"])
 lfs = next(l.split("=", 1)[1].strip() for l in raw(f"{RAW}/.lfsconfig").decode().splitlines()
@@ -851,9 +855,9 @@ req = urllib.request.Request(f"{lfs}/objects/batch", method="POST",
     headers={"Accept": "application/vnd.git-lfs+json", "Content-Type": "application/vnd.git-lfs+json"})
 href = json.loads(urllib.request.urlopen(req, timeout=60).read())["objects"][0]["actions"]["download"]["href"]
 data = raw(href)
-assert len(data) == size and hashlib.sha256(data).hexdigest() == oid
+if not (len(data) == size and hashlib.sha256(data).hexdigest() == oid): raise AssertionError
 n_rows = len([r for r in data.decode().splitlines()[1:] if r])
-assert n_rows == len(gpd), (n_rows, len(gpd))
+if not (n_rows == len(gpd)): raise AssertionError((n_rows, len(gpd)))
 print(f"datahub {COMMIT[:8]}    : gene panel matrix {size:,} B, sha256 ok, {n_rows} samples = API")
 
 # 9. INVARIANT. Deep deletion is -2 OR -1.5 in /molecular-data/fetch; counting -2 alone
@@ -863,7 +867,8 @@ only2 = {c["sampleId"] for c in cv if c["value"] == -2}
 deep = {c["sampleId"] for c in cv if c["value"] in (-2, -1.5)}
 portal = next(g for g in call("/cna-genes/fetch", {"studyIds": ["crc_msk_2026"]})[1]
               if g["entrezGeneId"] == 7157 and g["alteration"] == -2)
-assert len(only2) < len(deep) == portal["numberOfAlteredCasesOnPanel"], (len(only2), len(deep), portal)
+if not (len(only2) < len(deep) == portal["numberOfAlteredCasesOnPanel"]):
+    raise AssertionError((len(only2), len(deep), portal))
 print(f"crc_msk_2026 TP53    : deep deletion {len(deep)} with -1.5 = portal; -2 alone says {len(only2)}")
 ```
 

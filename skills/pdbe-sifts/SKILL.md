@@ -980,7 +980,7 @@ chains = {(x["pdb_id"], x["auth_asym_id"]) for x in hits}
 print(len(hits), "rows,", len(chains), "chains,", len({x["pdb_id"] for x in hits}),
       "entries cover TP53 residue 175")
 
-assert ("1tup", "A") in chains
+if not (("1tup", "A") in chains): raise AssertionError
 r = [x for x in sifts.residues("1tup") if x["auth_asym_id"] == "A"
      and x["accession"] == "P04637" and x["unp_pos"] == 175]
 print([(x["struct_asym_id"], x["label_seq_id"], x["auth_seq_id"], x["resname"]) for x in r])
@@ -1774,52 +1774,65 @@ def must(exc, fn, *a, **kw):
 
 # 1. Live API: label vs author chains, segment ranges, two accessions on one chain
 s = sifts.segments("1cbs")
-assert [(x["accession"], x["entity_id"], x["auth_asym_id"], x["struct_asym_id"], x["label_seq_start"],
+if not ([(x["accession"], x["entity_id"], x["auth_asym_id"], x["struct_asym_id"], x["label_seq_start"],
          x["label_seq_end"], x["unp_start"], x["unp_end"], x["auth_start"], x["auth_end"]) for x in s] == \
-    [("P29373", 1, "A", "A", 1, 137, 2, 138, (1, ""), (137, ""))], s
+    [("P29373", 1, "A", "A", 1, 137, 2, 138, (1, ""), (137, ""))]):
+    raise AssertionError(s)
 
 t = sifts.segments("1tup")
-assert sorted({(x["auth_asym_id"], x["struct_asym_id"]) for x in t}) == \
-    [("A", "C"), ("B", "D"), ("C", "E")], t          # a set of pairs, not a dict that can collapse
-assert {(x["accession"], x["entity_id"], x["label_seq_start"], x["label_seq_end"], x["unp_start"], x["unp_end"])
-        for x in t} == {("P04637", 3, 1, 219, 94, 312)}
+if not (sorted({(x["auth_asym_id"], x["struct_asym_id"]) for x in t}) == \
+    [("A", "C"), ("B", "D"), ("C", "E")]):
+    raise AssertionError(t)          # a set of pairs, not a dict that can collapse
+if not ({(x["accession"], x["entity_id"], x["label_seq_start"], x["label_seq_end"], x["unp_start"], x["unp_end"])
+        for x in t} == {("P04637", 3, 1, 219, 94, 312)}):
+    raise AssertionError
 by_auth = {x["auth_asym_id"]: x for x in t}
-assert by_auth["A"]["auth_start"] == (94, "") and by_auth["B"]["auth_start"] == (None, "")
+if not (by_auth["A"]["auth_start"] == (94, "") and by_auth["B"]["auth_start"] == (None, "")):
+    raise AssertionError
 
 g = [x for x in sifts.segments("1igt") if x["struct_asym_id"] == "B"]
-assert [(x["accession"], x["label_seq_start"], x["label_seq_end"], x["unp_start"], x["unp_end"],
-         x["auth_start"], x["auth_end"]) for x in g] == [("P01863", 119, 444, 1, 326, (114, ""), (474, ""))], g
-assert 474 - 114 != 444 - 119   # author numbers do not run in step with label numbers
+if not ([(x["accession"], x["label_seq_start"], x["label_seq_end"], x["unp_start"], x["unp_end"],
+         x["auth_start"], x["auth_end"]) for x in g] == [("P01863", 119, 444, 1, 326, (114, ""), (474, ""))]):
+    raise AssertionError(g)
+if not (474 - 114 != 444 - 119): raise AssertionError   # author numbers do not run in step with label numbers
 
 d = sifts.segments("4daj")                            # one chain, two accessions, three segments
-assert {(x["accession"], x["struct_asym_id"], x["label_seq_start"], x["label_seq_end"],
+if not ({(x["accession"], x["struct_asym_id"], x["label_seq_start"], x["label_seq_end"],
          x["unp_start"], x["unp_end"]) for x in d if x["auth_asym_id"] == "A"} == \
     {("P08483", "A", 2, 204, 57, 259), ("P00720", "A", 205, 365, 1, 161),
-     ("P08483", "A", 366, 473, 482, 589)}, d
-assert len({x["accession"] for x in d}) == 2 and len({x["auth_asym_id"] for x in d}) == 4
+     ("P08483", "A", 366, 473, 482, 589)}):
+    raise AssertionError(d)
+if not (len({x["accession"] for x in d}) == 2 and len({x["auth_asym_id"] for x in d}) == 4):
+    raise AssertionError
 a2 = [x for x in d if x["auth_asym_id"] == "A" and x["accession"] == "P08483"]
-assert [x["label_seq_end"] - x["label_seq_start"] for x in a2] == [202, 107]
-assert [x["unp_end"] - x["unp_start"] for x in a2] == [202, 107]
+if not ([x["label_seq_end"] - x["label_seq_start"] for x in a2] == [202, 107]): raise AssertionError
+if not ([x["unp_end"] - x["unp_start"] for x in a2] == [202, 107]): raise AssertionError
 
-assert sifts.segments("1bna") == []                            # entry exists, nothing maps
-assert sifts.residues("1bna") == []                            # and its XML names no protein chain
+if not (sifts.segments("1bna") == []): raise AssertionError                            # entry exists, nothing maps
+if not (sifts.residues("1bna") == []): raise AssertionError                            # and its XML names no protein chain
 e = sifts.summary("1cbs")
-assert e["experimental_method"] == ["X-ray diffraction"] and e["release_date"] == "19950126"
-assert e["title"].startswith("CRYSTAL STRUCTURE OF CELLULAR RETINOIC-ACID-BINDING PROTEINS")
+if not (e["experimental_method"] == ["X-ray diffraction"] and e["release_date"] == "19950126"):
+    raise AssertionError
+if not (e["title"].startswith("CRYSTAL STRUCTURE OF CELLULAR RETINOIC-ACID-BINDING PROTEINS")):
+    raise AssertionError
 
 # 2. Live SIFTS XML: per-residue mapping, insertion codes, unobserved residues, wrong-scheme numbers
 k = sifts.residues("1cbs")
 first, last = sifts.find(k, L("A", 1, "PRO")), sifts.find(k, L("A", 137, "GLU"))
-assert (first["accession"], first["unp_pos"], last["accession"], last["unp_pos"]) == ("P29373", 2, "P29373", 138)
-assert sifts.find(k, A("A", 1, "PRO", " ")) == sifts.find(k, A("A", 1, "PRO")) == first  # blank code = none
-assert sifts.find(k, L("A", 138, "GLU")) is None and len(k) == 137
+if not ((first["accession"], first["unp_pos"], last["accession"], last["unp_pos"]) == ("P29373", 2, "P29373", 138)):
+    raise AssertionError
+if not (sifts.find(k, A("A", 1, "PRO", " ")) == sifts.find(k, A("A", 1, "PRO")) == first):
+    raise AssertionError  # blank code = none
+if not (sifts.find(k, L("A", 138, "GLU")) is None and len(k) == 137): raise AssertionError
 r = sifts.residues("1igt")
-assert [sifts.find(r, A("B", n, aa, i))["label_seq_id"]
-        for n, i, aa in [(52, "", "SER"), (52, "A", "ASN"), (53, "", "GLY")]] == [52, 53, 54]
+if not ([sifts.find(r, A("B", n, aa, i))["label_seq_id"]
+        for n, i, aa in [(52, "", "SER"), (52, "A", "ASN"), (53, "", "GLY")]] == [52, 53, 54]):
+    raise AssertionError
 p114 = sifts.find(r, A("B", 114, "ALA"))
-assert (p114["label_seq_id"], p114["accession"], p114["unp_pos"]) == (119, "P01863", 1)
-assert sifts.find(r, A("B", 52, "SER", "B")) is None
-assert sifts.find(r, L("B", 53, "N"))["ins_code"] == "A"       # one-letter expect
+if not ((p114["label_seq_id"], p114["accession"], p114["unp_pos"]) == (119, "P01863", 1)):
+    raise AssertionError
+if not (sifts.find(r, A("B", 52, "SER", "B")) is None): raise AssertionError
+if not (sifts.find(r, L("B", 53, "N"))["ins_code"] == "A"): raise AssertionError       # one-letter expect
 for ref in [A("B", 53, "ASN"), A("B", 119, "ALA"), L("B", 114, "ALA")]:
     try:                                  # a number of the right shape from the wrong scheme
         sifts.find(r, ref)
@@ -1828,21 +1841,22 @@ for ref in [A("B", 53, "ASN"), A("B", 119, "ALA"), L("B", 114, "ALA")]:
         pass
 u = sifts.residues("1tup")
 c1, d1 = sifts.find(u, L("C", 1, "SER")), sifts.find(u, L("D", 1, "SER"))
-assert (c1["auth_asym_id"], c1["auth_seq_id"], c1["accession"], c1["unp_pos"]) == ("A", 94, "P04637", 94)
-assert (d1["auth_asym_id"], d1["auth_seq_id"], d1["unp_pos"]) == ("B", None, 94)   # unobserved, still mapped
-assert sifts.find(u, L("A", 1, "DA")) is None                  # label A is DNA: not in SIFTS
+if not ((c1["auth_asym_id"], c1["auth_seq_id"], c1["accession"], c1["unp_pos"]) == ("A", 94, "P04637", 94)):
+    raise AssertionError
+if not ((d1["auth_asym_id"], d1["auth_seq_id"], d1["unp_pos"]) == ("B", None, 94)): raise AssertionError   # unobserved, still mapped
+if not (sifts.find(u, L("A", 1, "DA")) is None): raise AssertionError                  # label A is DNA: not in SIFTS
 
 # 3. The two range-level sources checked against the per-residue file
-assert sifts.verify("1cbs", rows=k, segs=s) == {"segment_ends": 2, "table_ends": 0}
-assert sifts.verify("1tup", rows=u, segs=t)["segment_ends"] == 6
-assert sifts.verify("1igt", rows=r)["segment_ends"] == 4
-assert sifts.verify("4daj", segs=d)["segment_ends"] == 24
+if not (sifts.verify("1cbs", rows=k, segs=s) == {"segment_ends": 2, "table_ends": 0}): raise AssertionError
+if not (sifts.verify("1tup", rows=u, segs=t)["segment_ends"] == 6): raise AssertionError
+if not (sifts.verify("1igt", rows=r)["segment_ends"] == 4): raise AssertionError
+if not (sifts.verify("4daj", segs=d)["segment_ends"] == 24): raise AssertionError
 rel = sifts.release("1cbs")                   # the file says which release it was built from
 
 # 4. Chain table: verified download, reuse, re-fetch of a corrupt copy, and the counts
 meta = sifts.download_chain_table()
-assert rel["versions"]["PDB"] in meta["release"] and rel["versions"]["UniProt"] in meta["release"], \
-    (rel, meta["release"])                    # XML and flat table name the same release
+if not (rel["versions"]["PDB"] in meta["release"] and rel["versions"]["UniProt"] in meta["release"]):
+    raise AssertionError((rel, meta["release"]))                    # XML and flat table name the same release
 rows, per_chain, reversed_rows, unequal = {}, collections.Counter(), 0, 0
 for x in sifts.chain_table():
     per_chain[(x["pdb_id"], x["auth_asym_id"])] += 1
@@ -1850,26 +1864,29 @@ for x in sifts.chain_table():
     unequal += (x["label_seq_end"] - x["label_seq_start"]) != abs(x["unp_end"] - x["unp_start"])
     if x["pdb_id"] in ("1cbs", "1tup", "1igt", "4daj"):
         rows.setdefault(x["pdb_id"], []).append(x)          # a chain can have several rows
-assert sum(per_chain.values()) == meta["rows"]
+if not (sum(per_chain.values()) == meta["rows"]): raise AssertionError
 multirow = sum(1 for v in per_chain.values() if v > 1)
-assert rows["1cbs"] == [{"pdb_id": "1cbs", "auth_asym_id": "A", "accession": "P29373", "label_seq_start": 1,
+if not (rows["1cbs"] == [{"pdb_id": "1cbs", "auth_asym_id": "A", "accession": "P29373", "label_seq_start": 1,
                          "label_seq_end": 137, "auth_start": "1", "auth_end": "137", "unp_start": 2,
-                         "unp_end": 138, "unp_reversed": False}]
-assert [(x["auth_asym_id"], x["auth_start"], x["auth_end"]) for x in rows["1tup"]] == \
-    [("A", "94", ""), ("B", "", ""), ("C", "", "")]
-assert [(x["accession"], x["label_seq_start"], x["auth_end"]) for x in rows["1igt"]] == \
-    [("P01863", 119, "474"), ("P01863", 119, "474")]
-assert {x["accession"] for x in rows["4daj"]} == {"P00720", "P08483"}
+                         "unp_end": 138, "unp_reversed": False}]):
+    raise AssertionError
+if not ([(x["auth_asym_id"], x["auth_start"], x["auth_end"]) for x in rows["1tup"]] == \
+    [("A", "94", ""), ("B", "", ""), ("C", "", "")]):
+    raise AssertionError
+if not ([(x["accession"], x["label_seq_start"], x["auth_end"]) for x in rows["1igt"]] == \
+    [("P01863", 119, "474"), ("P01863", 119, "474")]):
+    raise AssertionError
+if not ({x["accession"] for x in rows["4daj"]} == {"P00720", "P08483"}): raise AssertionError
 for pid in ("1cbs", "1tup", "1igt", "4daj"):                 # table and XML agree, row by row
-    assert sifts.verify(pid, table=rows[pid])["table_ends"] == 2 * len(rows[pid])
+    if not (sifts.verify(pid, table=rows[pid])["table_ends"] == 2 * len(rows[pid])): raise AssertionError
 cov = sifts.chains_covering("P04637", 175)
 chains = {(x["pdb_id"], x["auth_asym_id"]) for x in cov}
-assert ("1tup", "A") in chains and all(x["accession"] == "P04637" for x in cov)
+if not (("1tup", "A") in chains and all(x["accession"] == "P04637" for x in cov)): raise AssertionError
 real_fetch = sifts.fetch
 def no_network(*a, **k):
     raise AssertionError("re-downloaded a copy that still verifies")
 sifts.fetch = no_network
-assert sifts.download_chain_table() == meta
+if not (sifts.download_chain_table() == meta): raise AssertionError
 with open("pdb_chain_uniprot.tsv.gz", "r+b") as f:
     f.truncate(1000)
 try:                      # the local reader refuses a copy that no longer matches its sidecar
@@ -1885,8 +1902,8 @@ def refetch(url, limit, tries=8, parts=200):
     raise Again
 sifts.fetch = refetch
 must(Again, sifts.download_chain_table)
-assert fetched == [sifts.TSV_URL], fetched
-assert os.path.getsize("pdb_chain_uniprot.tsv.gz") == 1000   # and the bad copy was left alone
+if not (fetched == [sifts.TSV_URL]): raise AssertionError(fetched)
+if not (os.path.getsize("pdb_chain_uniprot.tsv.gz") == 1000): raise AssertionError   # and the bad copy was left alone
 sifts.fetch = real_fetch
 
 # 5. Stubbed replies: each must raise, and never pass as "no data"
@@ -1898,7 +1915,8 @@ ok_seg = {"entity_id": 1, "chain_id": "A", "struct_asym_id": "A", "unp_start": 2
           "end": {"author_residue_number": 137, "author_insertion_code": None, "residue_number": 137}}
 def seg_reply(m, key="1cbs"):
     return json.dumps({key: {"UniProt": {"P29373": {"mappings": [m]}}}}).encode()
-stub(200, J, seg_reply(ok_seg)); assert len(sifts.segments("1cbs")) == 1   # the stub itself is well formed
+stub(200, J, seg_reply(ok_seg))
+if not (len(sifts.segments("1cbs")) == 1): raise AssertionError   # the stub itself is well formed
 stub(200, "text/html", b"<html>502 Bad Gateway</html>"); must(sifts.PDBeError, sifts.segments, "1cbs")
 stub(200, J, b"\xef\xbb\xbf" + seg_reply(ok_seg)); must(sifts.PDBeError, sifts.segments, "1cbs")
 stub(200, J, b""); must(sifts.PDBeError, sifts.segments, "1cbs")
@@ -1917,12 +1935,14 @@ later = {"start": dict(ok_seg["start"], residue_number=200), "end": dict(ok_seg[
          "unp_start": 200, "unp_end": 210}
 stub(200, J, segs_reply(ok_seg, dict(ok_seg, chain_id="B", **later))); must(sifts.PDBeError, sifts.segments, "1cbs")
 stub(200, J, segs_reply(ok_seg, dict(ok_seg, entity_id=2, **later))); must(sifts.PDBeError, sifts.segments, "1cbs")
-stub(200, J, segs_reply(ok_seg, dict(ok_seg, **later))); assert len(sifts.segments("1cbs")) == 2
-stub(200, J, segs_reply(ok_seg, dict(ok_seg, entity_id=2, chain_id="B", struct_asym_id="B"))); assert len(sifts.segments("1cbs")) == 2
+stub(200, J, segs_reply(ok_seg, dict(ok_seg, **later)))
+if not (len(sifts.segments("1cbs")) == 2): raise AssertionError
+stub(200, J, segs_reply(ok_seg, dict(ok_seg, entity_id=2, chain_id="B", struct_asym_id="B")))
+if not (len(sifts.segments("1cbs")) == 2): raise AssertionError
 stub(200, J, segs_reply(ok_seg, dict(ok_seg, unp_start=200, unp_end=210))); must(sifts.PDBeError, sifts.segments, "1cbs")  # overlap
 stub(200, J, seg_reply(dict(ok_seg, unp_end=1))); must(sifts.PDBeError, sifts.segments, "1cbs")   # reversed
 stub(200, J, seg_reply(dict(ok_seg, start=dict(ok_seg["start"], author_insertion_code=" "))))
-assert sifts.segments("1cbs")[0]["auth_start"] == (1, "")       # a blank insertion code is no code
+if not (sifts.segments("1cbs")[0]["auth_start"] == (1, "")): raise AssertionError       # a blank insertion code is no code
 stub(200, J, seg_reply(dict(ok_seg, end={"author_residue_number": 137, "residue_number": 137})))
 must(sifts.PDBeError, sifts.segments, "1cbs")   # a missing key is not an unobserved end
 stub(200, J, seg_reply({k2: v for k2, v in ok_seg.items() if k2 != "struct_asym_id"})); must(sifts.PDBeError, sifts.segments, "1cbs")
@@ -1947,7 +1967,7 @@ def seg_404_then_summary(url, limit, tries=8):
     return 200, J, json.dumps({"1bna": [{"title": "DNA", "experimental_method": ["X-ray diffraction"],
                                          "release_date": "19810521"}]}).encode()
 sifts.fetch = seg_404_then_summary
-assert sifts.segments("1bna") == [] and len(calls) == 2
+if not (sifts.segments("1bna") == [] and len(calls) == 2): raise AssertionError
 for blank in ({"title": " ", "experimental_method": ["X-ray diffraction"], "release_date": "19810521"},
               {"title": "DNA", "experimental_method": [], "release_date": "19810521"},
               {"title": "DNA", "experimental_method": ["X-ray diffraction"], "release_date": "1981"}):
@@ -1969,9 +1989,10 @@ xml = (f'<entry {NSX} dbAccessionId="1abc" dbCoordSys="PDBe" date="2026-12-13">'
 def xstub(body):
     stub(200, "application/x-gzip", gzip.compress(body) if isinstance(body, bytes) else body)
 xstub(xml)
-assert [(x["struct_asym_id"], x["label_seq_id"], x["auth_asym_id"], x["auth_seq_id"], x["ins_code"],
+if not ([(x["struct_asym_id"], x["label_seq_id"], x["auth_asym_id"], x["auth_seq_id"], x["ins_code"],
          x["resname"], x["accession"], x["unp_pos"]) for x in sifts.residues("1abc")] == \
-    [("B", 1, "A", 7, "A", "ALA", "P12345", 10), ("B", 2, "A", None, "", "GLY", None, None)]
+    [("B", 1, "A", 7, "A", "ALA", "P12345", 10), ("B", 2, "A", None, "", "GLY", None, None)]):
+    raise AssertionError
 xstub(xml); must(sifts.PDBeError, sifts.residues, "2abc")
 xstub(xml.replace(b'dbAccessionId="1abc" dbCoordSys="PDBe"', b'dbAccessionId="9abc" dbCoordSys="PDBe"'))
 must(sifts.PDBeError, sifts.residues, "1abc")
@@ -2003,7 +2024,7 @@ must(sifts.PDBeError, sifts.residues, "1abc")   # closes cleanly on a complete r
 xstub(f'<entry {NSX} dbAccessionId="1abc" dbCoordSys="PDBe" date="2026-12-13"><listDB>'
       '<db dbSource="PDB" dbCoordSys="PDBresnum" dbVersion="50.26"/>'
       '<db dbSource="UniProt" dbCoordSys="UniProt" dbVersion="2026.04"/></listDB></entry>'.encode())
-assert sifts.residues("1abc") == []             # complete file, no protein chain
+if not (sifts.residues("1abc") == []): raise AssertionError             # complete file, no protein chain
 xstub(xml[:xml.index(b"<segment")] + b"</entity></entry>")
 must(sifts.PDBeError, sifts.residues, "1abc")   # a protein entity with no segment at all
 stub(404, "text/html", b"not found"); must(sifts.PDBeError, sifts.residues, "1abc")
@@ -2017,7 +2038,7 @@ seg1 = {"entity_id": 1, "chain_id": "A", "struct_asym_id": "B", "unp_start": 10,
         "start": {"residue_number": 1, "author_residue_number": 7, "author_insertion_code": "A"},
         "end": {"residue_number": 1, "author_residue_number": 7, "author_insertion_code": "A"}}
 stub(200, J, json.dumps({"1abc": {"UniProt": {"P12345": {"mappings": [seg1]}}}}).encode())
-assert sifts.verify("1abc", rows=xrows)["segment_ends"] == 2
+if not (sifts.verify("1abc", rows=xrows)["segment_ends"] == 2): raise AssertionError
 for wrong in [dict(seg1, unp_start=11),                                  # UniProt position moved
               dict(seg1, start=dict(seg1["start"], author_residue_number=1)),   # author/label swapped
               dict(seg1, start=dict(seg1["start"], author_insertion_code="B"))]:
@@ -2027,7 +2048,7 @@ tab = {"pdb_id": "1abc", "auth_asym_id": "A", "accession": "P12345", "label_seq_
        "label_seq_end": 1, "auth_start": "7A", "auth_end": "7A", "unp_start": 10, "unp_end": 10,
        "unp_reversed": False}
 stub(200, J, json.dumps({"1abc": {"UniProt": {"P12345": {"mappings": [seg1]}}}}).encode())
-assert sifts.verify("1abc", rows=xrows, table=[tab])["table_ends"] == 2
+if not (sifts.verify("1abc", rows=xrows, table=[tab])["table_ends"] == 2): raise AssertionError
 for wrong_row in [dict(tab, auth_start="7"),           # the insertion code dropped
                   dict(tab, label_seq_start=2),        # the label range off by one
                   dict(tab, pdb_id="2abc"),            # a row for another entry
@@ -2057,8 +2078,9 @@ os.mkdir("t"); os.chdir("t")
 head = b"# 2026/12/13 - 17:01 | PDB: 50.26 | UniProt: 2026.04\n" + b"\t".join(
     x.encode() for x in sifts.TSV_HEADER) + b"\r\n"
 good = gzip.compress(head + b"1abc\tA\tP12345\t1\t2\t7A\t\t10\t11\r\n")
-stub(200, "application/x-gzip", good); assert sifts.download_chain_table()["rows"] == 1
-assert list(sifts.chain_table())[0]["auth_start"] == "7A"
+stub(200, "application/x-gzip", good)
+if not (sifts.download_chain_table()["rows"] == 1): raise AssertionError
+if not (list(sifts.chain_table())[0]["auth_start"] == "7A"): raise AssertionError
 os.remove("pdb_chain_uniprot.tsv.gz.json")
 must(sifts.PDBeError, list, sifts.chain_table())      # no sidecar is not an empty table
 must(sifts.PDBeError, sifts.chains_covering, "P12345", 10)
@@ -2074,13 +2096,15 @@ for bad in [head + b"1abc\tA\tP04637\t219\t1\t\t\t94\t312\r\n",    # reversed la
             b"", head, head + b"\r\n\r\n", head + b"1abc\tA\tP12345\t1\tx\t\t\t10\t11\r\n",
             head + b"1abc\tA\tP12345\t1\r\n"]:
     stub(200, "application/x-gzip", gzip.compress(bad)); must(sifts.PDBeError, sifts.download_chain_table)
-    assert not os.path.exists("pdb_chain_uniprot.tsv.gz"), "an unusable table was cached"
+    if not (not os.path.exists("pdb_chain_uniprot.tsv.gz")):
+        raise AssertionError("an unusable table was cached")
     must(sifts.PDBeError, sifts.chains_covering, "P12345", 10)     # and reads as an error, not as []
 twogz = gzip.compress(head + b"1abc\tA\tP12345\t1\t50\t\t\t1\t50\r\n1abc\tA\tQ99999\t51\t90\t\t\t1\t40\r\n")
-stub(200, "application/x-gzip", twogz); assert sifts.download_chain_table()["rows"] == 2
-assert [x["accession"] for x in sifts.chains_covering("Q99999", 20)] == ["Q99999"]
-assert [x["accession"] for x in sifts.chains_covering("P12345", 20)] == ["P12345"]
-assert [x["accession"] for x in sifts.chain_table()] == ["P12345", "Q99999"]   # both rows kept
+stub(200, "application/x-gzip", twogz)
+if not (sifts.download_chain_table()["rows"] == 2): raise AssertionError
+if not ([x["accession"] for x in sifts.chains_covering("Q99999", 20)] == ["Q99999"]): raise AssertionError
+if not ([x["accession"] for x in sifts.chains_covering("P12345", 20)] == ["P12345"]): raise AssertionError
+if not ([x["accession"] for x in sifts.chain_table()] == ["P12345", "Q99999"]): raise AssertionError   # both rows kept
 whole = json.load(open("pdb_chain_uniprot.tsv.gz.json"))
 for side in [dict(whole, rows=3),                                 # one row short of the sidecar
              dict(whole, size=whole["size"] + 1),                 # the wrong size
@@ -2099,8 +2123,9 @@ must(sifts.PDBeError, sifts.chains_covering, "P12345", 20)
 stub(404, "application/x-gzip", b""); must(sifts.PDBeError, sifts.download_chain_table)
 os.chdir(".."); os.mkdir("t3"); os.chdir("t3")
 stub(200, "application/x-gzip", gzip.compress(head + b"1abc\tA\tP04637\t1\t219\t\t\t312\t94\r\n"))
-assert sifts.download_chain_table()["rows"] == 1
-assert [(x["unp_start"], x["unp_end"], x["unp_reversed"]) for x in sifts.chains_covering("P04637", 175)] == [(312, 94, True)]
+if not (sifts.download_chain_table()["rows"] == 1): raise AssertionError
+if not ([(x["unp_start"], x["unp_end"], x["unp_reversed"]) for x in sifts.chains_covering("P04637", 175)] == [(312, 94, True)]):
+    raise AssertionError
 os.chdir(".."); os.mkdir("t4"); os.chdir("t4")
 wrong_head = gzip.compress(b"# x\n" + swapped + b"\r\n1abc\tA\tP12345\t1\t2\t7A\t\t10\t11\r\n")
 open("pdb_chain_uniprot.tsv.gz", "wb").write(wrong_head)
@@ -2154,7 +2179,7 @@ def gz(start, first=None, whole=None, length=None, cut=None, status=None):
     return st, hdrs, part, cut
 plan["/here"] = fixed(200, [("Content-Type", J), ("Content-Length", "2")], b"{}")
 plan["/nodata"] = fixed(404, [("Content-Type", J), ("Content-Length", str(len(no_data)))], no_data)
-assert sifts.fetch(base + "/here", 1000, tries=2)[2] == b"{}"
+if not (sifts.fetch(base + "/here", 1000, tries=2)[2] == b"{}"): raise AssertionError
 for path, hdrs, body in [
         ("/pad", [("Content-Type", J), ("Content-Length", "999 ")], b"x" * 59),     # trailing space
         ("/pad2", [("Content-Type", J), ("Content-Length", " 999")], b"x" * 59),    # leading space
@@ -2169,13 +2194,13 @@ for path, hdrs, body in [
 plan["/nolen404"] = fixed(404, [("Content-Type", J)], no_data)   # the no-data body, no length
 must(sifts.PDBeError, sifts.fetch, base + "/nolen404", 1_000_000, 2)
 plan["/ok"] = fixed(200, [("Content-Type", J), ("Content-Length", " 59 ")], b"x" * 59)  # padded, true
-assert len(sifts.fetch(base + "/ok", 1000, tries=2)[2]) == 59
+if not (len(sifts.fetch(base + "/ok", 1000, tries=2)[2]) == 59): raise AssertionError
 plan["/drops"] = lambda start: gz(start, cut=9_000)
-assert sifts.fetch(base + "/drops", 1_000_000)[2] == BIG      # resumed, part by part
+if not (sifts.fetch(base + "/drops", 1_000_000)[2] == BIG): raise AssertionError      # resumed, part by part
 plan["/ignores"] = lambda start: (200, [("Content-Type", "application/x-gzip"),       # the whole
                                         ("Content-Length", str(len(BIG)))], BIG,      # file again
                                   9_000 if start is None else None)
-assert sifts.fetch(base + "/ignores", 1_000_000)[2] == BIG    # server ignores Range: start again
+if not (sifts.fetch(base + "/ignores", 1_000_000)[2] == BIG): raise AssertionError    # server ignores Range: start again
 plan["/shrank"] = lambda start: gz(start, status=200, cut=9_000 if start is None else None)
 must(sifts.PDBeError, sifts.fetch, base + "/shrank", 1_000_000, 2)   # a 200 holding only the tail
 for path, part in [("/skips", lambda s: gz(s, first=(s or 0) + 10)),       # starts past the ask
@@ -2212,7 +2237,7 @@ class Down:
                                      {"Content-Type": "text/html"}, io.BytesIO(b"<html/>"))
 sifts._opener = Down()
 must(sifts.PDBeError, sifts.segments, "1cbs")
-assert len(attempts) == 8, attempts
+if not (len(attempts) == 8): raise AssertionError(attempts)
 sifts._opener = real_opener
 plan["/short"] = fixed(200, [("Content-Type", J), ("Content-Length", "999")], b'{"1cbs": {')
 plan["/short404"] = fixed(404, [("Content-Type", J), ("Content-Length", "999")], no_data)

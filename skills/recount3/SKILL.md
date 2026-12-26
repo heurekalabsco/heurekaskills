@@ -197,7 +197,7 @@ for j, run in enumerate(runs, 1):
     # Guard: coverage over genes is a subset of all coverage. An assert, not a filter:
     # if it fires for any column, distrust the whole project, because the columns that
     # pass are not thereby trustworthy (see Trap 1b).
-    assert sum(col) <= auc, (run, sum(col), auc)
+    if not (sum(col) <= auc): raise AssertionError((run, sum(col), auc))
     reads[run] = [round(v / L) for v in col]
     auc_scaled[run] = [round(v * 4e7 / auc) for v in col]
     print(run, "raw sum", sum(col), "read-scale sum", sum(reads[run]),
@@ -445,9 +445,9 @@ def project_files(org, src, proj, ann):
 # 1. A small single-end human SRA project (12 runs, 36 bp, K562 shRNA lines).
 meta, genes, QC, SQ = project_files("human", "sra", "SRP009615", "G026")
 head, rows = genes[0], genes[1:]
-assert meta[0] == "##annotation=G026", meta
-assert head[0] == "gene_id" and len(head) - 1 == len(QC) == 12
-assert all(v.isdigit() for r in rows[:5000] for v in r[1:])
+if not (meta[0] == "##annotation=G026"): raise AssertionError(meta)
+if not (head[0] == "gene_id" and len(head) - 1 == len(QC) == 12): raise AssertionError
+if not (all(v.isdigit() for r in rows[:5000] for v in r[1:])): raise AssertionError
 print("SRP009615 G026          :", len(rows), "genes x", len(head) - 1, "runs")
 
 # 2. THE TRAP. Every cell is a sum of per-base coverage, not a read count.
@@ -459,22 +459,22 @@ for j, run in enumerate(head[1:], 1):
     L = float(QC[run]["star.average_mapped_length"])
     fc = int(QC[run]["gene_fc_count_all.assigned"])
     auc = int(QC[run]["bc_auc.all_reads_all_bases"])
-    assert raw <= auc, (run, raw, auc)  # gene coverage is a subset of all coverage
+    if not (raw <= auc): raise AssertionError((run, raw, auc))  # gene coverage is a subset of all coverage
     ratio_raw.append(raw / fc)
     ratio_reads.append(raw / L / fc)
 print("raw sum / reads assigned: median %.1f  (read length here: 36 bp)" % statistics.median(ratio_raw))
 print("raw/L   / reads assigned: min %.3f max %.3f" % (min(ratio_reads), max(ratio_reads)))
-assert 30 < statistics.median(ratio_raw) < 40
-assert all(0.9 < x < 1.3 for x in ratio_reads), ratio_reads
+if not (30 < statistics.median(ratio_raw) < 40): raise AssertionError
+if not (all(0.9 < x < 1.3 for x in ratio_reads)): raise AssertionError(ratio_reads)
 
 # 3. Paired-end check: GTEx BLADDER. average_mapped_length is BOTH mates (~150 for 2x76),
 #    so a raw column is ~150x its read count, not 36x.
 _, g2, Q2, S2 = project_files("human", "gtex", "BLADDER", "G026")
 pe = [round(float(Q2[s]["star.average_mapped_length"]) / float(S2[s]["avg_len"])) for s in g2[0][1:]]
-assert set(pe) == {2}, set(pe)
+if not (set(pe) == {2}): raise AssertionError(set(pe))
 x = [sum(int(r[j]) for r in g2[1:]) / int(Q2[s]["gene_fc_count_all.assigned"]) for j, s in enumerate(g2[0][1:], 1)]
 print("GTEx BLADDER raw / reads: median %.1f, every run paired (mapped/read length = 2)" % statistics.median(x))
-assert statistics.median(x) > 140
+if not (statistics.median(x) > 140): raise AssertionError
 
 # 4. COUNTER-EXAMPLE: a project whose counts do not describe its runs. In mouse
 #    SRP170963 most columns hold MORE gene coverage than the run's total coverage (AUC),
@@ -494,10 +494,10 @@ for j, s in enumerate(g3[0][1:], 1):
     if s == "SRR8249477":
         print(f"SRR8249477              : {raw} bases of gene coverage, "
               f"{SRA[s]['run_total_bases']} bases sequenced (SRA)")
-        assert raw > 1000 * int(SRA[s]["run_total_bases"])
+        if not (raw > 1000 * int(SRA[s]["run_total_bases"])): raise AssertionError
 print(f"mouse SRP170963         : {bad} of {len(g3[0]) - 1} columns exceed total AUC, "
       f"{quiet} more pass both checks and are still not usable")
-assert bad > 0 and quiet > 0
+if not (bad > 0 and quiet > 0): raise AssertionError
 
 # 5. Annotation versions are different keys. Same gene, different version suffix.
 def gene_ids(ann):
@@ -510,17 +510,17 @@ def gene_ids(ann):
             out[a["gene_id"]] = a["gene_name"]
     return out
 g26, g29 = gene_ids("G026"), gene_ids("G029")
-assert len(g26) == len(rows)
+if not (len(g26) == len(rows)): raise AssertionError
 tp53 = sorted(k for k in g26 if k.startswith("ENSG00000141510")) + sorted(k for k in g29 if k.startswith("ENSG00000141510"))
 print("TP53 in G026 / G029     :", tp53)
-assert tp53 == ["ENSG00000141510.16", "ENSG00000141510.17"]
+if not (tp53 == ["ENSG00000141510.16", "ENSG00000141510.17"]): raise AssertionError
 shared_v = len(set(g26) & set(g29))
 bare = lambda ids: {i.split(".")[0] for i in ids}
 print(f"G026 vs G029 shared ids : {shared_v} versioned, {len(bare(g26) & bare(g29))} after stripping the suffix")
 # Stripping the suffix is not free either: _PAR_Y twins collapse onto their X copy.
 par = {a: [k for k in ids if k.endswith("_PAR_Y")] for a, ids in (("G026", g26), ("G029", g29))}
 for a, ids in (("G026", g26), ("G029", g29)):
-    assert len(bare(ids)) == len(ids) - len(par[a])
+    if not (len(bare(ids)) == len(ids) - len(par[a])): raise AssertionError
 print(f"_PAR_Y rows G026 / G029 : {len(par['G026'])} / {len(par['G029'])} "
       "(collapse onto the X-copy id if you strip the suffix)")
 
@@ -531,7 +531,7 @@ ext = [r[1] for r in gp[1:]]
 stripped = [re.sub(r"\.\d+$", "", e) for e in ext]
 dup = len(stripped) - len(set(stripped))
 print(f"GTEx columns            : {len(ext)}; {dup} extra columns share a SAMPID with another column")
-assert all(re.search(r"\.\d+$", e) for e in ext) and dup > 0
+if not (all(re.search(r"\.\d+$", e) for e in ext) and dup > 0): raise AssertionError
 
 # 7. Junctions: ID file is rail_id, not run accession, and in a different order from
 #    gene_sums. Column sums of the MM matrix equal recount_qc junction_coverage (reads).
@@ -545,11 +545,11 @@ tot = [0] * n_samp
 for l in mm[1:]:
     i, j, v = l.split()
     tot[int(j) - 1] += int(v)
-assert len(mm) - 1 == n_nz and n_samp == len(ids) == 12
+if not (len(mm) - 1 == n_nz and n_samp == len(ids) == 12): raise AssertionError
 for rid, t in zip(ids, tot):
-    assert t == int(QC[rail_to_run[rid]]["junction_coverage"]), (rid, t)
+    if not (t == int(QC[rail_to_run[rid]]["junction_coverage"])): raise AssertionError((rid, t))
 print(f"junctions               : {n_junc} x {n_samp}, column sums == junction_coverage for all {n_samp}")
-assert [rail_to_run[r] for r in ids] != head[1:]
+if not ([rail_to_run[r] for r in ids] != head[1:]): raise AssertionError
 print("OK")
 ```
 

@@ -656,7 +656,7 @@ def fetch(core, q, fl, page=5000, **params):
         start += page
         if start >= total:
             break
-    assert len(rows) == total, f"{core}: got {len(rows)} of {total}"
+    if not (len(rows) == total): raise AssertionError(f"{core}: got {len(rows)} of {total}")
     return rows, total
 
 
@@ -902,30 +902,30 @@ url = f"{SOLR}/genotype-phenotype/select?q=marker_symbol:Bbs5&wt=json"
 with urllib.request.urlopen(url, timeout=120) as fh:
     body = json.loads(fh.read())
 n_bbs5 = body["response"]["numFound"]
-assert len(body["response"]["docs"]) == 10 < n_bbs5, body["response"]["numFound"]
+if not (len(body["response"]["docs"]) == 10 < n_bbs5): raise AssertionError(body["response"]["numFound"])
 print(f"Bbs5 default page      : {len(body['response']['docs'])} of {n_bbs5} calls")
 
 # 2. Identifier fields are strings. Case is not folded, and a wrong case is 0,
 #    not an error. Same for a colon or a space inside an unquoted value -- 400.
-assert get("genotype-phenotype", "marker_symbol:bbs5")[0] == 0
-assert get("genotype-phenotype", "marker_symbol:Bbs5")[0] == n_bbs5
+if not (get("genotype-phenotype", "marker_symbol:bbs5")[0] == 0): raise AssertionError
+if not (get("genotype-phenotype", "marker_symbol:Bbs5")[0] == n_bbs5): raise AssertionError
 for bad in ("mp_term_id:MP:0001262", "phenotyping_center:MRC Harwell"):
     try:
         get("genotype-phenotype", bad)
         raise AssertionError(f"{bad} should have been rejected")
     except urllib.error.HTTPError as exc:
-        assert exc.code == 400, exc.code
+        if not (exc.code == 400): raise AssertionError(exc.code)
 print("bbs5 / Bbs5            :", get("genotype-phenotype", "marker_symbol:bbs5")[0],
       "/", n_bbs5, "| unquoted colon and space both HTTP 400")
 
 # 3. Human symbol -> mouse gene, exact case, and one-to-many.
 FL = "marker_symbol,mgi_accession_id"
 _, arid = get("gene", "human_gene_symbol:ARID1B", rows=5, fl=FL)
-assert [d["marker_symbol"] for d in arid] == ["Arid1b"], arid
+if not ([d["marker_symbol"] for d in arid] == ["Arid1b"]): raise AssertionError(arid)
 n_hbb, hbb = get("gene", "human_gene_symbol:HBB", rows=5, fl=FL)
-assert n_hbb == 2, hbb
-assert get("gene", "human_gene_symbol:C9ORF72")[0] == 0
-assert get("gene", "human_gene_symbol:C9orf72")[0] == 1
+if not (n_hbb == 2): raise AssertionError(hbb)
+if not (get("gene", "human_gene_symbol:C9ORF72")[0] == 0): raise AssertionError
+if not (get("gene", "human_gene_symbol:C9orf72")[0] == 1): raise AssertionError
 print("ARID1B / HBB / C9orf72 :", arid[0]["marker_symbol"], "/",
       sorted(d["marker_symbol"] for d in hbb), "/ HGNC case required")
 
@@ -935,12 +935,12 @@ CALLS = "mp_term_name,zygosity,sex,p_value,phenotyping_center,procedure_name"
 n_arid, calls = get("genotype-phenotype", "marker_symbol:Arid1b", rows=200, fl=CALLS)
 hom = [c for c in calls if c["zygosity"] == "homozygote"]
 het = [c for c in calls if c["zygosity"] == "heterozygote"]
-assert len(hom) + len(het) == n_arid == len(calls)
-assert any("lethality" in c["mp_term_name"] for c in hom), hom
-assert het and not any("lethality" in c["mp_term_name"] for c in het)
+if not (len(hom) + len(het) == n_arid == len(calls)): raise AssertionError
+if not (any("lethality" in c["mp_term_name"] for c in hom)): raise AssertionError(hom)
+if not (het and not any("lethality" in c["mp_term_name"] for c in het)): raise AssertionError
 behav = sorted({c["mp_term_name"] for c in het
                 if c["mp_term_name"].split()[-1] in ("inhibition", "activity", "behavior")})
-assert behav, het
+if not (behav): raise AssertionError(het)
 print(f"Arid1b calls           : {n_arid} total, {len(hom)} homozygote, {len(het)} heterozygote")
 print(f"  heterozygote only    : {', '.join(behav)}")
 print(f"  by sex               : {facet('genotype-phenotype', 'marker_symbol:Arid1b', 'sex')}")
@@ -949,9 +949,10 @@ print(f"  by sex               : {facet('genotype-phenotype', 'marker_symbol:Ari
 #    which is a line-level call made by the centre rather than by the pipeline.
 n_loose, loose = get("genotype-phenotype", "resource_name:IMPC", rows=200,
                      fq="p_value:{0.0001 TO *]", fl="procedure_name,p_value")
-assert {d["procedure_name"] for d in loose} == {"Viability Primary Screen"}, loose[:3]
-assert all(c["p_value"] < 1e-4 for c in calls
-           if c["procedure_name"] != "Viability Primary Screen")
+if not ({d["procedure_name"] for d in loose} == {"Viability Primary Screen"}): raise AssertionError(loose[:3])
+if not (all(c["p_value"] < 1e-4 for c in calls
+           if c["procedure_name"] != "Viability Primary Screen")):
+    raise AssertionError
 print(f"IMPC calls over 1e-04  : {n_loose}, all from "
       f"{sorted({d['procedure_name'] for d in loose})[0]}")
 
@@ -961,9 +962,10 @@ for gene in ("Bbs5", "A4galt", "Ndufs4"):
     called, _ = get("genotype-phenotype", f"marker_symbol:{gene}")
     tested, _ = get("statistical-result", f"marker_symbol:{gene}", fq="status:Successful")
     print(f"{gene:9} calls={called:3} successful analyses={tested:4}")
-assert get("genotype-phenotype", "marker_symbol:A4galt")[0] == 0
-assert get("statistical-result", "marker_symbol:A4galt", fq="status:Successful")[0] > 0
-assert get("statistical-result", "marker_symbol:Ndufs4")[0] == 0
+if not (get("genotype-phenotype", "marker_symbol:A4galt")[0] == 0): raise AssertionError
+if not (get("statistical-result", "marker_symbol:A4galt", fq="status:Successful")[0] > 0):
+    raise AssertionError
+if not (get("statistical-result", "marker_symbol:Ndufs4")[0] == 0): raise AssertionError
 
 # 7. Cohorts are small, and `interaction_significant` is not a dimorphism filter.
 STAT = ("female_mutant_count,male_mutant_count,female_control_count,"
@@ -973,10 +975,11 @@ _, top = get("statistical-result",
              'marker_symbol:Arid1b AND mp_term_name:"decreased prepulse inhibition"',
              rows=10, fq="significant:true", fl=STAT)
 r = min(top, key=lambda x: x["p_value"])
-assert r["female_mutant_count"] < 20 and r["male_mutant_count"] < 20, r
-assert r["female_ko_effect_p_value"] < 1e-4 <= r["male_ko_effect_p_value"], r
-assert facet("statistical-result", "*:*", "interaction_significant") \
-    .keys() == {"true"}, "interaction_significant now has a false value"
+if not (r["female_mutant_count"] < 20 and r["male_mutant_count"] < 20): raise AssertionError(r)
+if not (r["female_ko_effect_p_value"] < 1e-4 <= r["male_ko_effect_p_value"]): raise AssertionError(r)
+if not (facet("statistical-result", "*:*", "interaction_significant") \
+    .keys() == {"true"}):
+    raise AssertionError("interaction_significant now has a false value")
 print(f"Arid1b PPI3 cohort     : {r['female_mutant_count']}F/{r['male_mutant_count']}M "
       f"mutant vs {r['female_control_count']}F/{r['male_control_count']}M control")
 print(f"  per-sex p            : female {r['female_ko_effect_p_value']:.2e}, "
@@ -1008,8 +1011,8 @@ for row in report:
     rep_call[row["Viability Phenotype HOMs/HEMIs"]] = \
         rep_call.get(row["Viability Phenotype HOMs/HEMIs"], 0) + 1
 
-assert api_total == len(report), (api_total, len(report))
-assert by_call["lethal"] == rep_call["lethal"], (by_call, rep_call)
+if not (api_total == len(report)): raise AssertionError((api_total, len(report)))
+if not (by_call["lethal"] == rep_call["lethal"]): raise AssertionError((by_call, rep_call))
 print(f"viability, API / release {REL} report : {api_total} / {len(report)} lines")
 print("  API    :", dict(sorted(by_call.items())))
 print("  report :", dict(sorted(rep_call.items())))

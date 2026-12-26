@@ -643,7 +643,7 @@ names, so the number is the download you are about to start. `get_source_h5ad_ur
 **The source H5AD** is the dataset as CELLxGENE Discover curated it, with the full gene space
 and every obs column — not the Census's harmonised subset. Check what lands against the
 `dataset_total_cell_count` the release declares rather than assuming they agree; that is what
-the `assert` below is for. Both datasets fetched here matched exactly.
+the check below is for. Both datasets fetched here matched exactly.
 
 ```python
 import json, os, anndata as ad, cellxgene_census
@@ -665,8 +665,8 @@ def fetch_source_h5ads(dataset_ids, outdir=OUT, version=VERSION):
         cellxgene_census.download_source_h5ad(did, to_path=dest, census_version=version,
                                               progress_bar=False)
         n_obs = ad.read_h5ad(dest, backed="r").n_obs
-        assert n_obs == row.dataset_total_cell_count, \
-            f"{did}: {n_obs} cells on disk, {row.dataset_total_cell_count} declared"
+        if not (n_obs == row.dataset_total_cell_count):
+            raise AssertionError(f"{did}: {n_obs} cells on disk, {row.dataset_total_cell_count} declared")
         manifest.append({"dataset_id": did, "title": row.dataset_title, "path": dest,
                          "cells": int(n_obs), "bytes": os.path.getsize(dest),
                          "citation": row.citation})
@@ -930,27 +930,39 @@ new_ds = datasets.set_index("dataset_id").soma_joinid
 shared = old_ds.index.intersection(new_ds.index)
 moved  = int((old_ds[shared] != new_ds[shared]).sum())
 
-assert data_obs + spatial_obs == int(summary["total_cell_count"]), "declared total covers both collections"
-assert data_obs != int(summary["total_cell_count"]), "census_data alone must not reconcile"
-assert mk_data + mk_spatial == mk_declared, "the two collections partition the declared count"
-assert mk_data < mk_declared / 4, "census_data alone hands back under a quarter of mouse kidney"
-assert ig_data == 0 and ig_spatial > 0, "a spatial-only tissue reads as empty from census_data"
-assert pbmc == 0, "an unknown VALUE returns an empty frame with no error"
-assert bad_column == "SOMAError", "an unknown COLUMN does raise"
-assert alz_eq < alz_all / 4, "== on disease misses the ' || ' multi-label cells"
-assert alz_in == alz_all, "enumerating the labels and using `in` recovers all of them"
-assert mean_nonzero > 100 * mean_true, "dividing by len(values) is a mean over expressing cells"
-assert presence_err == "TypeError", "get_presence_matrix has no var_value_filter"
-assert presence.shape[0] == len(datasets), "presence rows are datasets, indexed by soma_joinid"
-assert withdrawn == nonsense, "a withdrawn id is indistinguishable from a typo"
-assert moved > 0.9 * len(shared), "soma_joinid is release-local — do not persist it"
-assert ked_sum > 1.5 * ked_primary, "summing dataset_total_cell_count over a collection double-counts"
-assert ked_empty > 0, "compartment views of one object are wholly is_primary_data == False"
-assert ked_mouse > 0, "a collection titled 'Human …' carries a mouse dataset census_data/homo_sapiens never returns"
-assert (int(susp["cell"]), int(susp["nucleus"]), ked_donors) == (90_902, 92_259, 17), \
-    "the primary human subset must reconcile with the published atlas"
-assert stages_all > stages_here, "obs categoricals arrive with the release-wide dictionary"
-assert slice_.shape == (200, 14) and os.path.getsize("kedlian_muscle_200.h5ad") > 0, "the slice is on disk"
+if not (data_obs + spatial_obs == int(summary["total_cell_count"])):
+    raise AssertionError("declared total covers both collections")
+if not (data_obs != int(summary["total_cell_count"])):
+    raise AssertionError("census_data alone must not reconcile")
+if not (mk_data + mk_spatial == mk_declared):
+    raise AssertionError("the two collections partition the declared count")
+if not (mk_data < mk_declared / 4):
+    raise AssertionError("census_data alone hands back under a quarter of mouse kidney")
+if not (ig_data == 0 and ig_spatial > 0):
+    raise AssertionError("a spatial-only tissue reads as empty from census_data")
+if not (pbmc == 0): raise AssertionError("an unknown VALUE returns an empty frame with no error")
+if not (bad_column == "SOMAError"): raise AssertionError("an unknown COLUMN does raise")
+if not (alz_eq < alz_all / 4): raise AssertionError("== on disease misses the ' || ' multi-label cells")
+if not (alz_in == alz_all): raise AssertionError("enumerating the labels and using `in` recovers all of them")
+if not (mean_nonzero > 100 * mean_true):
+    raise AssertionError("dividing by len(values) is a mean over expressing cells")
+if not (presence_err == "TypeError"): raise AssertionError("get_presence_matrix has no var_value_filter")
+if not (presence.shape[0] == len(datasets)):
+    raise AssertionError("presence rows are datasets, indexed by soma_joinid")
+if not (withdrawn == nonsense): raise AssertionError("a withdrawn id is indistinguishable from a typo")
+if not (moved > 0.9 * len(shared)): raise AssertionError("soma_joinid is release-local — do not persist it")
+if not (ked_sum > 1.5 * ked_primary):
+    raise AssertionError("summing dataset_total_cell_count over a collection double-counts")
+if not (ked_empty > 0):
+    raise AssertionError("compartment views of one object are wholly is_primary_data == False")
+if not (ked_mouse > 0):
+    raise AssertionError("a collection titled 'Human …' carries a mouse dataset census_data/homo_sapiens never returns")
+if not ((int(susp["cell"]), int(susp["nucleus"]), ked_donors) == (90_902, 92_259, 17)):
+    raise AssertionError("the primary human subset must reconcile with the published atlas")
+if not (stages_all > stages_here):
+    raise AssertionError("obs categoricals arrive with the release-wide dictionary")
+if not (slice_.shape == (200, 14) and os.path.getsize("kedlian_muscle_200.h5ad") > 0):
+    raise AssertionError("the slice is on disk")
 
 print(f"release                            : {summary['census_build_date']} (schema {summary['census_schema_version']})")
 print(f"declared total / unique cells      : {int(summary['total_cell_count']):,} / {int(summary['unique_cell_count']):,}")

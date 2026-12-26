@@ -1217,7 +1217,7 @@ try:
     check([r["evidence_id"] for r in civic.read_tsv(f3, "acceptedEvidenceTsv")] == ["8"],
           "a changed nightly ETag triggers a fresh download")
     same = ("\t".join(hdr) + "\n" + row(9) + "\n").encode()                    # same size as `newer`
-    assert len(same) == len(newer) and same != newer
+    if not (len(same) == len(newer) and same != newer): raise AssertionError
     stub(ls(), Reply(b"", ctype="text/plain", length=len(newer)), Reply(newer, ctype="text/plain"))
     civic.download("nightly", "acceptedEvidenceTsv", dest="fresh")             # cached with no ETag or Last-Modified
     stub(ls(), Reply(b"", ctype="text/plain", length=len(newer)), Reply(same, ctype="text/plain"))

@@ -125,11 +125,12 @@ print("release 7 :", s7, r7)
 print("release 8 :", s8, r8)
 print("r8_beta   :", beta)
 
-assert any(f.endswith(".all.tsv.gz") for f in r7), "release 7 should ship bgzip TSV"
-assert any(f.endswith(".tbi") for f in r7), "release 7 should ship a tabix index"
-assert any(f.endswith(".all.parquet") for f in r8), "release 8 should ship parquet"
-assert not any(f.endswith(".tbi") for f in r8), "release 8 has no tabix index -- confirmed"
-assert beta == 404, "the pre-release directory was removed when release 8 landed"
+if not (any(f.endswith(".all.tsv.gz") for f in r7)): raise AssertionError("release 7 should ship bgzip TSV")
+if not (any(f.endswith(".tbi") for f in r7)): raise AssertionError("release 7 should ship a tabix index")
+if not (any(f.endswith(".all.parquet") for f in r8)): raise AssertionError("release 8 should ship parquet")
+if not (not any(f.endswith(".tbi") for f in r8)):
+    raise AssertionError("release 8 has no tabix index -- confirmed")
+if not (beta == 404): raise AssertionError("the pre-release directory was removed when release 8 landed")
 ```
 
 `GET /sumstats/` does return a listing — 42 `QTS…/` directories in release 7 — but the
@@ -246,9 +247,9 @@ def columns(url):
 
 cols = columns(URL)
 print(len(cols), cols)
-assert cols[:3] == ["molecular_trait_id", "chromosome", "position"]
-assert cols[-1] == "rsid", "strip \\r or the last column is named 'rsid\\r'"
-assert len(cols) == 19
+if not (cols[:3] == ["molecular_trait_id", "chromosome", "position"]): raise AssertionError
+if not (cols[-1] == "rsid"): raise AssertionError("strip \\r or the last column is named 'rsid\\r'")
+if not (len(cols) == 19): raise AssertionError
 ```
 
 One 64 KiB range request (`bytes=0-65535`, enough for the first bgzip block) is the whole
@@ -287,16 +288,16 @@ GTEX = f"{BASE}/QTS000015/QTD000116/QTD000116.all.tsv.gz"
 tb = pysam.TabixFile(BLUEPRINT)
 print("header carried by tabix:", tb.header)          # [] -- see Trap 2
 print("contigs:", len(tb.contigs), tb.contigs)
-assert tb.header == [], "tabix carries no column names on these files"
-assert "X" not in tb.contigs, "QTD000021 indexes autosomes only"
-assert "chr1" not in tb.contigs, "contigs are unprefixed"
+if not (tb.header == []): raise AssertionError("tabix carries no column names on these files")
+if not ("X" not in tb.contigs): raise AssertionError("QTD000021 indexes autosomes only")
+if not ("chr1" not in tb.contigs): raise AssertionError("contigs are unprefixed")
 
 print("GTEx adipose contigs:", len(pysam.TabixFile(GTEX).contigs))   # 23, X included
 
 # 0-based half-open, so the start must be one less than the variant position.
 print("fetch(20, 46120612, 46120613):", len(list(tb.fetch("20", 46120612, 46120613))))
 print("fetch(20, 46120611, 46120613):", len(list(tb.fetch("20", 46120611, 46120613))))
-assert list(tb.fetch("20", 46120612, 46120613)) == []
+if not (list(tb.fetch("20", 46120612, 46120613)) == []): raise AssertionError
 
 try:
     list(tb.fetch("chr20", 46120611, 46120613))
@@ -352,9 +353,9 @@ print(f"pairs duplicated by multiple rsids: {sum(1 for n in pairs.values() if n 
 dup = ("chr11_8600556_TAA_T", "ENSG00000166394")
 same = [r for r in rows if (r["variant"], r["molecular_trait_id"]) == dup]
 print("  rsids:", [r["rsid"] for r in same])
-assert len(same) == 3
-assert len({(r["pvalue"], r["beta"], r["se"]) for r in same}) == 1, \
-    "duplicated rows carry identical statistics -- the rsid is the only difference"
+if not (len(same) == 3): raise AssertionError
+if not (len({(r["pvalue"], r["beta"], r["se"]) for r in same}) == 1):
+    raise AssertionError("duplicated rows carry identical statistics -- the rsid is the only difference")
 
 # an/2 is the sample size behind this one autosomal variant. The metadata table's
 # sample_size is per dataset (BLUEPRINT ge: 191 monocyte, 196 neutrophil, 167 T-cell) and
@@ -401,7 +402,8 @@ cols = lines[0].rstrip("\r").split("\t")
 rows = [dict(zip(cols, ln.rstrip("\r").split("\t"))) for ln in lines[1:] if ln.strip()]
 print(len(cols), cols)
 print(f"{len(rows)} rows / {len({r['molecular_trait_object_id'] for r in rows})} objects")
-assert len(rows) == len({r["molecular_trait_object_id"] for r in rows}), "one row per object"
+if not (len(rows) == len({r["molecular_trait_object_id"] for r in rows})):
+    raise AssertionError("one row per object")
 
 lead = sorted(rows, key=lambda r: float(r["p_beta"]))[0]
 print("top eGene:", {k: lead[k] for k in
@@ -411,8 +413,9 @@ print("top eGene:", {k: lead[k] for k in
 floor = min(float(r["p_perm"]) for r in rows)
 tied = sum(1 for r in rows if float(r["p_perm"]) == floor)
 print(f"p_perm floors at {floor:.6f}; {tied} rows are tied there")
-assert abs(floor - 1 / 1001) < 1e-6, "p_perm cannot resolve below 1/(permutations+1)"
-assert float(lead["p_beta"]) < float(lead["p_perm"]), "p_beta resolves past that floor"
+if not (abs(floor - 1 / 1001) < 1e-6): raise AssertionError("p_perm cannot resolve below 1/(permutations+1)")
+if not (float(lead["p_beta"]) < float(lead["p_perm"])):
+    raise AssertionError("p_beta resolves past that floor")
 
 sig = [r for r in rows if float(r["p_beta"]) < 0.01]
 print(f"rows with p_beta < 0.01: {len(sig)} of {len(rows)}")
@@ -464,7 +467,7 @@ print("ontology prefixes:",
 
 worst = collections.Counter(r["tissue_label"] for r in rows).most_common(1)[0]
 print(f"busiest label {worst[0]!r} covers {worst[1]} datasets")
-assert worst[1] > 1, "a tissue_label is not a dataset key"
+if not (worst[1] > 1): raise AssertionError("a tissue_label is not a dataset key")
 
 mono = [r for r in rows if r["sample_group"] == "monocyte" and r["quant_method"] == "ge"]
 for r in sorted(mono, key=lambda r: r["dataset_id"]):
@@ -530,7 +533,7 @@ print("first row:", first)
 # A parquet file ends with <footer><4-byte footer length>PAR1. Prefixing the magic
 # bytes makes the footer alone a file pyarrow can read the schema from.
 trailer = fetch(R8, "bytes=-8")
-assert len(trailer) == 8 and trailer[4:] == b"PAR1", "not a parquet trailer"
+if not (len(trailer) == 8 and trailer[4:] == b"PAR1"): raise AssertionError("not a parquet trailer")
 footer_len = struct.unpack("<I", trailer[:4])[0]
 meta = pq.read_metadata(io.BytesIO(b"PAR1" + fetch(R8, f"bytes=-{footer_len + 8}")))
 cols8 = meta.schema.to_arrow_schema().names
@@ -540,9 +543,9 @@ docs = fetch(DOCS).decode()
 section = docs[docs.index("(*.credible_sets.parquet)"):docs.index("(*.lbf_variable.parquet)")]
 documented = re.findall(r"^\* \*\*([a-z0-9_]+)\*\*", section, re.M)
 
-assert set(cols7) < set(cols8), "release 8 adds columns; it drops none"
-assert cols8 == documented, "Columns.md now documents the release 8 file, in order"
-assert "region" in cols7 and "finemapped_region" not in cols7 + cols8
+if not (set(cols7) < set(cols8)): raise AssertionError("release 8 adds columns; it drops none")
+if not (cols8 == documented): raise AssertionError("Columns.md now documents the release 8 file, in order")
+if not ("region" in cols7 and "finemapped_region" not in cols7 + cols8): raise AssertionError
 print("release 8 only:", [c for c in cols8 if c not in cols7])
 ```
 
@@ -657,8 +660,8 @@ for r in rows:
         cur["rsid"].append(r["rsid"])
 assoc = sorted(by_variant.values(), key=lambda r: float(r["pvalue"]))
 print(f"{len(rows)} rows -> {len(assoc)} distinct variants for {GENE}")
-assert len(assoc) == int(prow["n_variants"]), \
-    f"got {len(assoc)} variants, the permutation tested {prow['n_variants']}"
+if not (len(assoc) == int(prow["n_variants"])):
+    raise AssertionError(f"got {len(assoc)} variants, the permutation tested {prow['n_variants']}")
 span = sorted(int(r["position"]) for r in assoc)
 
 out = [c for c in cols if c != "rsid"] + ["rsids"]
@@ -743,8 +746,8 @@ print(pf.schema_arrow)
 tbl = pf.read(columns=["molecular_trait_id", "chromosome", "position", "p_beta"])
 chroms = set(tbl.column("chromosome").to_pylist())
 print("chromosomes:", len(chroms), "X present:", "X" in chroms)
-assert "X" in chroms, "GTEx v10 in release 8 includes X-chromosome QTLs"
-assert str(tbl.schema.field("position").type) == "int32", "typed, not strings"
+if not ("X" in chroms): raise AssertionError("GTEx v10 in release 8 includes X-chromosome QTLs")
+if not (str(tbl.schema.field("position").type) == "int32"): raise AssertionError("typed, not strings")
 
 import pyarrow.compute as pc
 x = tbl.filter(pc.equal(tbl.column("chromosome"), "X"))
@@ -775,8 +778,8 @@ print(f"{len(rows)} rows in 11:8600000-8700000")
 # Trap 4 holds in release 8 too: one indel, three rsids, three identical rows.
 same = [r for r in rows if r[:2] == ("ENSG00000166394", "chr11_8600556_TAA_T")]
 print(same)
-assert sorted(r[2] for r in same) == ["rs397770102", "rs60307962", "rs754402784"]
-assert len({r[3:6] for r in same}) == 1
+if not (sorted(r[2] for r in same) == ["rs397770102", "rs60307962", "rs754402784"]): raise AssertionError
+if not (len({r[3:6] for r in same}) == 1): raise AssertionError
 print("r2 values in this region:", sorted({r[6] for r in rows}))
 ```
 
@@ -938,7 +941,7 @@ s7, s8 = ({r["study_id"] for r in t.values()} for t in (r7, r8))
 observe("r8 study ids: carried from r7, new", (len(s8 & s7), len(s8 - s7)), (42, 17))
 
 print(f"\n{sum(ok)}/{len(ok)} checks passed; {sum(drift)} of {len(drift)} observations drifted")
-assert all(ok), "eQTL Catalogue self-check failed"
+if not (all(ok)): raise AssertionError("eQTL Catalogue self-check failed")
 ```
 
 **Expect.** All checks `PASS` and a final `22/22 checks passed; 0 of 6 observations

@@ -97,6 +97,55 @@ export function runnableBlocks(md) {
 }
 
 
+// Every fence in one markdown document, with its language, including non-runnable ones.
+// Same scanner as runnableBlocks — list-item indentation, blockquotes, CRLF, `~~~`, 4+
+// backticks, unterminated final fence — so a rule built on this sees exactly the blocks
+// the count does. Returns [{ lang, body }], lang null for a fence with no info string or
+// one that is not a known language.
+export function codeFences(md) {
+  const out = [];
+  let open = null;
+  let buf = [];
+  const unquote = (line) => line.replace(/^(\s*>)+\s?/, '');
+  for (const rawCrlf of md.split('\n')) {
+    const line = unquote(rawCrlf.replace(/\r$/, ''));
+    if (open === null) {
+      const o = /^\s*(`{3,}|~{3,})\s*(.*)$/.exec(line);
+      if (!o) continue;
+      open = { char: o[1][0], len: o[1].length, lang: fenceLang(o[2]) };
+      buf = [];
+    } else {
+      const c = /^\s*(`{3,}|~{3,})\s*$/.exec(line);
+      if (c && c[1][0] === open.char && c[1].length >= open.len) {
+        out.push({ lang: open.lang, body: buf.join('\n') });
+        open = null;
+      } else {
+        buf.push(line);
+      }
+    }
+  }
+  if (open !== null) out.push({ lang: open.lang, body: buf.join('\n') });
+  return out;
+}
+
+// The python a reader actually runs from a page: python fences, plus the body of every
+// heredoc inside any other fence (`python3 - <<'PY' ... PY`, `cat > x.py <<'EOF' ... EOF`),
+// which is how most pages here ship their code. The heredoc opener may carry trailing
+// shell on the same line — `<<'TESTS_EOF' || exit 1` — so the tag match stops at the tag
+// and the rest of that line is ignored; missing that hid 19 statements on one page.
+const HEREDOC_RE = /<<-?\s*['"]?([A-Za-z_][A-Za-z0-9_]*)['"]?[^\n]*\n([\s\S]*?)\n[ \t]*\1[ \t]*$/gm;
+export function pythonRegions(md) {
+  const out = [];
+  for (const f of codeFences(md)) {
+    if (f.lang === 'python') { out.push(f.body); continue; }
+    HEREDOC_RE.lastIndex = 0;
+    let m;
+    while ((m = HEREDOC_RE.exec(f.body)) !== null) out.push(m[2]);
+  }
+  return out;
+}
+
+
 // Discovery vocabulary for `data` skills. `covers` is deliberately free text — tissue,
 // assay, organism, modality, whatever a reader would actually type. It is NOT rendered as
 // filter chips (that is what `tags` is for) and it is NOT loaded into session context, so

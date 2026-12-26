@@ -143,7 +143,7 @@ def median_expression(gencode_ids, tissues=None, dataset="gtex_v10"):
         p["tissueSiteDetailId"] = list(tissues)
     body = get("expression/medianGeneExpression", p)
     rows, total = body["data"], body["paging_info"]["totalNumberOfItems"]
-    assert len(rows) == total, f"page held {len(rows)} of {total} rows"
+    if not (len(rows) == total): raise AssertionError(f"page held {len(rows)} of {total} rows")
     return rows
 
 
@@ -275,8 +275,8 @@ def get_all(path, params, per_page=25000, cap=200_000):
     out = list(first["data"])
     for p in range(1, info["numberOfPages"]):
         out += get(path, dict(params, page=p))["data"]
-    assert len(out) == info["totalNumberOfItems"], \
-        f"collected {len(out)} of {info['totalNumberOfItems']}"
+    if not (len(out) == info["totalNumberOfItems"]):
+        raise AssertionError(f"collected {len(out)} of {info['totalNumberOfItems']}")
     return out
 
 
@@ -407,12 +407,12 @@ def median_rows(gencode_ids, dataset="gtex_v10"):
     body = get("expression/medianGeneExpression",
                {"gencodeId": ids, "datasetId": dataset, "itemsPerPage": 100000})
     rows, total = body["data"], body["paging_info"]["totalNumberOfItems"]
-    assert len(rows) == total, f"page held {len(rows)} of {total} rows"
+    if not (len(rows) == total): raise AssertionError(f"page held {len(rows)} of {total} rows")
     n_tissues = len(get("dataset/tissueSiteDetail",
                         {"datasetId": dataset, "itemsPerPage": 300})["data"])
     per_gene = {g: sum(r["gencodeId"] == g for r in rows) for g in ids}
     short = {g: n for g, n in per_gene.items() if n != n_tissues}
-    assert not short, f"{short} != {n_tissues} tissues each"
+    if not (not short): raise AssertionError(f"{short} != {n_tissues} tissues each")
     return rows
 
 
@@ -605,7 +605,7 @@ def get_all(path, params, per_page=1000, cap=100_000):
     out = list(first["data"])
     for p in range(1, pages):
         out += get(path, dict(params, page=p))["data"]
-    assert len(out) == total, f"collected {len(out)} of {total}"
+    if not (len(out) == total): raise AssertionError(f"collected {len(out)} of {total}")
     return out, info
 
 
@@ -667,8 +667,8 @@ def get_all(path, params, per_page=25000):
     out = list(first["data"])
     for p in range(1, info["numberOfPages"]):
         out += get(path, dict(params, page=p))["data"]
-    assert len(out) == info["totalNumberOfItems"], \
-        f"collected {len(out)} of {info['totalNumberOfItems']}"
+    if not (len(out) == info["totalNumberOfItems"]):
+        raise AssertionError(f"collected {len(out)} of {info['totalNumberOfItems']}")
     return out
 
 
@@ -690,7 +690,7 @@ tissues = {r["tissueSiteDetailId"]: r["eGeneCount"]
 for tissue in ("Heart_Left_Ventricle", "Testis"):
     egenes = get_all("association/egene",
                      {"tissueSiteDetailId": tissue, "datasetId": "gtex_v10"})
-    assert len(egenes) == tissues[tissue], (len(egenes), tissues[tissue])
+    if not (len(egenes) == tissues[tissue]): raise AssertionError((len(egenes), tissues[tissue]))
     hit = next((e for e in egenes if e["gencodeId"] == ERAP2), None)
     print(f"\n{tissue}")
     print(f"  eGenes in tissue : {len(egenes)} (table says {tissues[tissue]})")
@@ -778,7 +778,7 @@ def get_all(path, params, per_page=2000):
     rows = list(first["data"])
     for p in range(1, pages):
         rows += get(path, dict(params, page=p))[1]["data"]
-    assert len(rows) == total, f"{path}: collected {len(rows)} of {total}"
+    if not (len(rows) == total): raise AssertionError(f"{path}: collected {len(rows)} of {total}")
     return url, rows
 
 
@@ -901,7 +901,7 @@ def get_all(path, params, per_page=2000):
         pages = body["paging_info"]["numberOfPages"]
         rows += body["data"]
         p += 1
-    assert len(rows) == body["paging_info"]["totalNumberOfItems"]
+    if not (len(rows) == body["paging_info"]["totalNumberOfItems"]): raise AssertionError
     return rows
 
 
@@ -1001,7 +1001,7 @@ with gzip.open(gct, "rt") as fh:
     fh.readline()
     n_genes, n_cols = (int(x) for x in fh.readline().split())
     header = fh.readline().rstrip("\n").split("\t")
-    assert len(header) == n_cols + 2, (len(header), n_cols)
+    if not (len(header) == n_cols + 2): raise AssertionError((len(header), n_cols))
     tissues = header[2:]
     per_symbol, hits = collections.Counter(), {}
     for line in fh:
@@ -1009,8 +1009,8 @@ with gzip.open(gct, "rt") as fh:
         per_symbol[f[1]] += 1
         if f[0] in WANT_IDS:
             hits[f[0]] = dict(zip(tissues, (float(v) for v in f[2:])))
-assert sum(per_symbol.values()) == n_genes, (sum(per_symbol.values()), n_genes)
-assert set(hits) == set(WANT_IDS), sorted(set(WANT_IDS) - set(hits))
+if not (sum(per_symbol.values()) == n_genes): raise AssertionError((sum(per_symbol.values()), n_genes))
+if not (set(hits) == set(WANT_IDS)): raise AssertionError(sorted(set(WANT_IDS) - set(hits)))
 
 print(f"\n{n_genes:,} genes x {len(tissues)} columns; id cols {header[:2]}")
 print("symbols on two or more rows:", sum(1 for v in per_symbol.values() if v > 1))
@@ -1185,23 +1185,23 @@ def raw(path, **params):
 def get(path, **params):
     """Returns (rows, paging_info) and refuses to hand back a truncated page."""
     body = raw(path, **params)
-    assert set(body) == {"data", "paging_info"}, sorted(body)
-    assert body["paging_info"]["numberOfPages"] <= 1, f"{path}: {body['paging_info']}"
-    assert len(body["data"]) >= body["paging_info"]["totalNumberOfItems"], \
-        f"{path}: {len(body['data'])} rows of {body['paging_info']}"
+    if not (set(body) == {"data", "paging_info"}): raise AssertionError(sorted(body))
+    if not (body["paging_info"]["numberOfPages"] <= 1): raise AssertionError(f"{path}: {body['paging_info']}")
+    if not (len(body["data"]) >= body["paging_info"]["totalNumberOfItems"]):
+        raise AssertionError(f"{path}: {len(body['data'])} rows of {body['paging_info']}")
     return body["data"], body["paging_info"]
 
 
 # 1. Symbol -> versioned GENCODE id, for the build this dataset was built on.
 rows, _ = get("reference/gene", geneId=SYMBOL, gencodeVersion=GENCODE_FOR[DATASET])
 hits = [g for g in rows if g["geneSymbolUpper"] == SYMBOL.upper()]
-assert len(hits) == 1, [h["gencodeId"] for h in hits]
+if not (len(hits) == 1): raise AssertionError([h["gencodeId"] for h in hits])
 gid = hits[0]["gencodeId"]
-assert "." in gid, f"{gid} carries no version suffix"
+if not ("." in gid): raise AssertionError(f"{gid} carries no version suffix")
 # The same endpoint migrates a bare Ensembl id onto the build you ask for.
 byid, _ = get("reference/gene", geneId=gid.split(".")[0],
               gencodeVersion=GENCODE_FOR[DATASET])
-assert [g["gencodeId"] for g in byid] == [gid], byid
+if not ([g["gencodeId"] for g in byid] == [gid]): raise AssertionError(byid)
 print("gencodeId              :", gid, f"(GENCODE {GENCODE_FOR[DATASET]})")
 
 # 2. The trap. Every one of these is HTTP 200 with an empty list, not an error.
@@ -1211,16 +1211,17 @@ v8 = next(g["gencodeId"] for g in v8rows if g["geneSymbolUpper"] == SYMBOL.upper
 for bad in (SYMBOL, gid.split(".")[0], v8):
     empty, _ = get("expression/medianGeneExpression", gencodeId=bad,
                    datasetId=DATASET, tissueSiteDetailId="Heart_Left_Ventricle")
-    assert empty == [], (bad, len(empty))
+    if not (empty == []): raise AssertionError((bad, len(empty)))
 print("silently empty for     :", SYMBOL, "|", gid.split(".")[0], "|", v8)
 
 # 3. Median TPM in every tissue of the release.
 med, med_info = get("expression/medianGeneExpression", gencodeId=gid,
                     datasetId=DATASET, itemsPerPage=300)
 tis, _ = get("dataset/tissueSiteDetail", datasetId=DATASET, itemsPerPage=300)
-assert len(med) == med_info["totalNumberOfItems"]
-assert {r["tissueSiteDetailId"] for r in med} == {r["tissueSiteDetailId"] for r in tis}
-assert {r["unit"] for r in med} == {"TPM"}
+if not (len(med) == med_info["totalNumberOfItems"]): raise AssertionError
+if not ({r["tissueSiteDetailId"] for r in med} == {r["tissueSiteDetailId"] for r in tis}):
+    raise AssertionError
+if not ({r["unit"] for r in med} == {"TPM"}): raise AssertionError
 top = max(med, key=lambda r: r["median"])
 print(f"tissues / unit         : {len(med)} / TPM")
 print(f"highest median         : {top['tissueSiteDetailId']} {top['median']}")
@@ -1229,10 +1230,10 @@ print(f"highest median         : {top['tissueSiteDetailId']} {top['median']}")
 # _PAR_Y twin answers with a full-length, correctly-shaped, all-zero vector.
 par, _ = get("reference/gene", geneId="SLC25A6", gencodeVersion="v39")
 par_ids = [g["gencodeId"] for g in par if g["geneSymbolUpper"] == "SLC25A6"]
-assert len(par_ids) == 2 and par_ids[1].endswith("_PAR_Y"), par_ids
+if not (len(par_ids) == 2 and par_ids[1].endswith("_PAR_Y")): raise AssertionError(par_ids)
 zero, _ = get("expression/medianGeneExpression", gencodeId=par_ids[1],
               datasetId=DATASET, itemsPerPage=300)
-assert len(zero) == len(tis) and {r["median"] for r in zero} == {0.0}
+if not (len(zero) == len(tis) and {r["median"] for r in zero} == {0.0}): raise AssertionError
 print(f"SLC25A6 _PAR_Y twin    : {len(zero)} tissues, every median 0.0")
 
 # 3c. COUNTER-EXAMPLE, more than one gene. 5 x 54 = 270 rows, default page 250,
@@ -1241,15 +1242,15 @@ FIVE = [gid, "ENSG00000164308.17", "ENSG00000229807.13",
         "ENSG00000129824.16", "ENSG00000067048.17"]
 part = raw("expression/medianGeneExpression", gencodeId=FIVE, datasetId=DATASET)
 counts = sorted(sum(r["gencodeId"] == g for r in part["data"]) for g in FIVE)
-assert len(part["data"]) < part["paging_info"]["totalNumberOfItems"]
+if not (len(part["data"]) < part["paging_info"]["totalNumberOfItems"]): raise AssertionError
 # The stated claim is that the cut lands INSIDE one gene — four full, one short.
 # `counts[0] < len(tis)` alone would also pass if paging went tissue-major and cut
 # every gene evenly, which is the case the Expect bullet says is disproved.
-assert counts.count(len(tis)) == len(FIVE) - 1, counts
-assert counts[0] < len(tis), counts
+if not (counts.count(len(tis)) == len(FIVE) - 1): raise AssertionError(counts)
+if not (counts[0] < len(tis)): raise AssertionError(counts)
 full, full_info = get("expression/medianGeneExpression", gencodeId=FIVE,
                       datasetId=DATASET, itemsPerPage=100000)
-assert len(full) == full_info["totalNumberOfItems"] == len(FIVE) * len(tis)
+if not (len(full) == full_info["totalNumberOfItems"] == len(FIVE) * len(tis)): raise AssertionError
 print(f"5 genes unpaged / full : {len(part['data'])} rows (per gene {counts}) "
       f"/ {len(full)} rows")
 
@@ -1260,7 +1261,7 @@ n_rna = {r["tissueSiteDetailId"]: r["rnaSeqSampleSummary"]["totalCount"] for r i
 for t in HEART:
     groups = [r for r in expr if r["tissueSiteDetailId"] == t]
     vals = [v for g in groups for v in g["data"]]
-    assert len(vals) == n_rna[t], (t, len(vals), n_rna[t])
+    if not (len(vals) == n_rna[t]): raise AssertionError((t, len(vals), n_rna[t]))
     api_med = next(r["median"] for r in med if r["tissueSiteDetailId"] == t)
     print(f"{t:23}: n={len(vals)} in {len(groups)} brackets, "
           f"median {statistics.median(vals):.4f} vs API {api_med}")
@@ -1273,22 +1274,22 @@ print(f"subset rows / reported : {len(expr)} / {expr_info['totalNumberOfItems']}
 thin, _ = get("expression/geneExpression", gencodeId=gid, datasetId=DATASET,
               tissueSiteDetailId="Kidney_Medulla", attributeSubset="ageBracket")
 empty_brackets = [g["subsetGroup"] for g in thin if not g["data"]]
-assert empty_brackets, thin
+if not (empty_brackets): raise AssertionError(thin)
 one_sex, _ = get("expression/geneExpression", gencodeId=gid, datasetId=DATASET,
                  tissueSiteDetailId="Uterus", attributeSubset="sex")
 # The invariant is that the empty group is PRESENT, not how many donors the other
 # group has — 153 is a v10 number, and asserting it turns a GTEx rebuild into a
 # hard failure instead of the drift report it should be.
 sexes = sorted((g["subsetGroup"], len(g["data"])) for g in one_sex)
-assert [g for g, _ in sexes] == ["female", "male"], sexes
-assert dict(sexes)["male"] == 0 and dict(sexes)["female"] > 0, sexes
+if not ([g for g, _ in sexes] == ["female", "male"]): raise AssertionError(sexes)
+if not (dict(sexes)["male"] == 0 and dict(sexes)["female"] > 0): raise AssertionError(sexes)
 print(f"empty subset groups    : Kidney_Medulla {empty_brackets}, Uterus male n=0")
 
 # 5. Paging. The default page holds 250 rows and never claims to be everything.
 page0 = raw("association/singleTissueEqtl", gencodeId="ENSG00000164308.17",
             datasetId=DATASET, tissueSiteDetailId="Heart_Left_Ventricle")
 info = page0["paging_info"]
-assert len(page0["data"]) == info["maxItemsPerPage"] < info["totalNumberOfItems"]
+if not (len(page0["data"]) == info["maxItemsPerPage"] < info["totalNumberOfItems"]): raise AssertionError
 print(f"ERAP2 eQTL paging      : page 0 holds {len(page0['data'])} of "
       f"{info['totalNumberOfItems']} across {info['numberOfPages']} pages")
 
@@ -1297,8 +1298,8 @@ print(f"ERAP2 eQTL paging      : page 0 holds {len(page0['data'])} of "
 n_egene = {r["tissueSiteDetailId"]: r["eGeneCount"] for r in tis}
 cut = raw("association/egene", tissueSiteDetailId="Testis",
           datasetId=DATASET, itemsPerPage=20000)
-assert len(cut["data"]) == 20000 < cut["paging_info"]["totalNumberOfItems"]
-assert cut["paging_info"]["totalNumberOfItems"] == n_egene["Testis"]
+if not (len(cut["data"]) == 20000 < cut["paging_info"]["totalNumberOfItems"]): raise AssertionError
+if not (cut["paging_info"]["totalNumberOfItems"] == n_egene["Testis"]): raise AssertionError
 print(f"Testis eGenes          : {n_egene['Testis']}, a 20000-row request holds "
       f"{len(cut['data'])} across {cut['paging_info']['numberOfPages']} pages")
 
@@ -1308,16 +1309,17 @@ print(f"Testis eGenes          : {n_egene['Testis']}, a 20000-row request holds 
 RELEASES = {"gtex_v10": ("v39", "ENSG00000141510.18"),
             "gtex_v11": ("v47", "ENSG00000141510.19")}
 for ds, (gencode, want) in RELEASES.items():
-    assert GENCODE_FOR[ds] == gencode, (ds, GENCODE_FOR[ds])
+    if not (GENCODE_FOR[ds] == gencode): raise AssertionError((ds, GENCODE_FOR[ds]))
     ids, _ = get("reference/gene", geneId=SYMBOL, gencodeVersion=gencode)
-    assert [g["gencodeId"] for g in ids
-            if g["geneSymbolUpper"] == SYMBOL.upper()] == [want], (ds, ids)
+    if not ([g["gencodeId"] for g in ids
+            if g["geneSymbolUpper"] == SYMBOL.upper()] == [want]):
+        raise AssertionError((ds, ids))
     hit, _ = get("expression/medianGeneExpression", gencodeId=want,
                  datasetId=ds, tissueSiteDetailId="Heart_Left_Ventricle")
     other = next(w for d, (_, w) in RELEASES.items() if d != ds)
     miss, _ = get("expression/medianGeneExpression", gencodeId=other,
                   datasetId=ds, tissueSiteDetailId="Heart_Left_Ventricle")
-    assert miss == [], (ds, other, miss)
+    if not (miss == []): raise AssertionError((ds, other, miss))
     print(f"{ds} GENCODE {gencode:4}  : {want} LV {hit[0]['median']}, {other} -> []")
 ```
 

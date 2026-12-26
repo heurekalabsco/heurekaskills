@@ -493,19 +493,25 @@ files = {s["rfilename"] for s in meta["siblings"]}
 
 FIELDS = {"task_id", "task_name", "world_id", "domain", "seat", "desk", "prompt", "virtual_now",
           "expected_output", "deliverable", "surfaces", "gold_response", "rubric"}
-assert all(set(t) == FIELDS for t in tasks), "task schema changed; re-read the field table"
-assert all(set(r) == {"verifier_id", "criteria"} for t in tasks for r in t["rubric"]), "rubric item schema changed"
-assert meta["sha"] == REV and meta["gated"] is False, "revision moved or dataset became gated"
-assert meta["cardData"]["license"] == "cc-by-4.0" and "LICENSE" in files, "licence changed"
+if not (all(set(t) == FIELDS for t in tasks)):
+    raise AssertionError("task schema changed; re-read the field table")
+if not (all(set(r) == {"verifier_id", "criteria"} for t in tasks for r in t["rubric"])):
+    raise AssertionError("rubric item schema changed")
+if not (meta["sha"] == REV and meta["gated"] is False):
+    raise AssertionError("revision moved or dataset became gated")
+if not (meta["cardData"]["license"] == "cc-by-4.0" and "LICENSE" in files):
+    raise AssertionError("licence changed")
 
 # Every criterion belongs to its own task and every id is unique.
 ids = [r["verifier_id"] for t in tasks for r in t["rubric"]]
-assert len(ids) == len(set(ids)), "duplicate verifier_id"
-assert all(r["verifier_id"].startswith(t["task_id"] + "-R") for t in tasks for r in t["rubric"])
+if not (len(ids) == len(set(ids))): raise AssertionError("duplicate verifier_id")
+if not (all(r["verifier_id"].startswith(t["task_id"] + "-R") for t in tasks for r in t["rubric"])):
+    raise AssertionError
 # No reference answers ship: grading is rubric-only.
-assert all(t["gold_response"] is None for t in tasks)
+if not (all(t["gold_response"] is None for t in tasks)): raise AssertionError
 # Every desk a task names exists at this revision.
-assert all(t["desk"] in files for t in tasks), "a task names a desk that is not in the repo"
+if not (all(t["desk"] in files for t in tasks)):
+    raise AssertionError("a task names a desk that is not in the repo")
 
 # The trap: desks are keyed by task, not by employee. Two tasks share a seat
 # and still get different desks; two other pairs genuinely share one.
@@ -513,7 +519,7 @@ by_seat = collections.defaultdict(set)
 for t in tasks:
     by_seat[t["seat"]["employee_id"]].add(t["desk"])
 split = sorted(s for s, d in by_seat.items() if len(d) > 1)
-assert split, "no seat maps to two desks any more; the keying note is stale"
+if not (split): raise AssertionError("no seat maps to two desks any more; the keying note is stale")
 
 desks = {t["desk"] for t in tasks}
 lims = [t["task_id"] for t in tasks if "lims" in t["surfaces"]]

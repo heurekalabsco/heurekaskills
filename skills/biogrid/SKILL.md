@@ -160,7 +160,8 @@ def rows(zip_path):
         with z.open(name) as fh:
             for line in io.TextIOWrapper(fh, encoding="utf-8"):
                 if line.startswith("#"):
-                    assert line.split("\t")[TYPE] == "Experimental System Type", "not TAB 3.0"
+                    if not (line.split("\t")[TYPE] == "Experimental System Type"):
+                        raise AssertionError("not TAB 3.0")
                     continue
                 yield line.rstrip("\n").split("\t")
 
@@ -384,7 +385,7 @@ total = int(get(format="count").strip())         # ask how many first
 got = {}
 for start in range(0, total, 10000):             # max is capped at 10,000 per call, silently
     got.update(json.loads(get(format="json", start=start, max=10000)))
-assert len(got) == total, (len(got), total)       # JSON is keyed by BioGRID interaction id
+if not (len(got) == total): raise AssertionError((len(got), total))       # JSON is keyed by BioGRID interaction id
 print(f"{total} evidence rows for Entrez 7157 with human partners")
 ```
 
@@ -421,8 +422,8 @@ with tarfile.open(NAME) as tar:
                 scores[r["#SCREEN_ID"]].append(r)
 
 for sid, meta in index.items():                  # the index's own counts must match the rows
-    assert int(meta["SCORES_SIZE"]) == len(scores[sid])
-    assert int(meta["NUMBER_OF_HITS"]) == sum(r["HIT"] == "YES" for r in scores[sid])
+    if not (int(meta["SCORES_SIZE"]) == len(scores[sid])): raise AssertionError
+    if not (int(meta["NUMBER_OF_HITS"]) == sum(r["HIT"] == "YES" for r in scores[sid])): raise AssertionError
 partial = [s for s, m in index.items() if m["FULL_SIZE_AVAILABLE"] == "No"]
 print(f"ORCS {REL} mouse: {len(index)} screens; {len(partial)} publish only part of what was screened")
 m = index[partial[0]]
@@ -533,23 +534,24 @@ z = zipfile.ZipFile(io.BytesIO(fetch(
 (name,) = z.namelist()
 lines = z.read(name).decode().splitlines()
 header, rows = lines[0].split("\t"), [l.split("\t") for l in lines[1:]]
-assert header[0] == "#BioGRID Interaction ID" and header[12] == "Experimental System Type"
+if not (header[0] == "#BioGRID Interaction ID" and header[12] == "Experimental System Type"):
+    raise AssertionError
 print("release file       :", name, f"{len(rows):,} evidence rows", dict(collections.Counter(r[12] for r in rows)))
 
 # 2. rows are evidence, not interactions; pairs keyed on Entrez lose proteins that have none
 by_bg = {frozenset((r[3], r[4])) for r in rows}
 by_entrez = {frozenset((r[1], r[2])) for r in rows}
 no_entrez = sum("-" in (r[1], r[2]) for r in rows)
-assert len(rows) > len(by_bg) > len(by_entrez) and no_entrez > 0
+if not (len(rows) > len(by_bg) > len(by_entrez) and no_entrez > 0): raise AssertionError
 print("distinct pairs     :", f"{len(by_bg):,} by BioGRID id, {len(by_entrez):,} by Entrez id "
       f"({no_entrez:,} rows have no Entrez id on one side)")
 
 # 3. an organism filter on 'both sides in one taxon' deletes the virus-host interactions
 orf9b = "4383874"                      # BioGRID id; this viral protein has no Entrez id to key on
 mine = [r for r in rows if orf9b in (r[3], r[4])]
-assert {r[7] if r[3] == orf9b else r[8] for r in mine} == {"ORF9b"}
+if not ({r[7] if r[3] == orf9b else r[8] for r in mine} == {"ORF9b"}): raise AssertionError
 same = [r for r in mine if r[15] == r[16]]
-assert len(mine) - len(same) > len(same)
+if not (len(mine) - len(same) > len(same)): raise AssertionError
 print("SARS-CoV-2 ORF9b   :", f"{len(mine):,} rows, {len(same):,} with a same-species partner, "
       f"{len({r[4] if r[3] == orf9b else r[3] for r in mine}):,} distinct partners")
 
@@ -568,8 +570,8 @@ for n, t in tables.items():
             per_screen[r["#SCREEN_ID"]].append(r)
 for s in index:
     got = per_screen[s["#SCREEN_ID"]]
-    assert int(s["SCORES_SIZE"]) == len(got)
-    assert int(s["NUMBER_OF_HITS"]) == sum(r["HIT"] == "YES" for r in got)
+    if not (int(s["SCORES_SIZE"]) == len(got)): raise AssertionError
+    if not (int(s["NUMBER_OF_HITS"]) == sum(r["HIT"] == "YES" for r in got)): raise AssertionError
 print("ORCS", ORCS, "fly     :", [(s["#SCREEN_ID"], s["SCORES_SIZE"], s["NUMBER_OF_HITS"],
                                    s["SIGNIFICANCE_CRITERIA"]) for s in index])
 
@@ -579,7 +581,7 @@ try:
     raise AssertionError("REST answered without a key")
 except urllib.error.HTTPError as e:
     body = json.loads(e.read())
-    assert e.code == 401 and body["STATUS"] == "ERROR"
+    if not (e.code == 401 and body["STATUS"] == "ERROR"): raise AssertionError
     print("REST without a key :", e.code, body["TYPE"])
 ```
 

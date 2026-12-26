@@ -534,44 +534,46 @@ model = ADMETModel(drugbank_path=None)
 
 # --- invariant: the default route returns 52 properties and no percentiles ---
 one = model.predict(smiles=ASPIRIN)
-assert isinstance(one, dict), type(one)
-assert len(one) == 52, len(one)
-assert not [k for k in one if k.endswith("_percentile")]
-assert model.drugbank is None
+if not (isinstance(one, dict)): raise AssertionError(type(one))
+if not (len(one) == 52): raise AssertionError(len(one))
+if not (not [k for k in one if k.endswith("_percentile")]): raise AssertionError
+if not (model.drugbank is None): raise AssertionError
 
 # --- invariant: return type follows argument type; duplicates are kept in order ---
 many = model.predict(smiles=[ASPIRIN, "not_a_smiles", CAFFEINE, IBUPROFEN, CAFFEINE])
-assert isinstance(many, pd.DataFrame)
-assert list(many.index) == [ASPIRIN, CAFFEINE, IBUPROFEN, CAFFEINE]   # bad input dropped
-assert many.shape == (4, 52), many.shape
-assert not many.index.is_unique
-assert isinstance(many.loc[CAFFEINE, "logP"], pd.Series)              # not a scalar
+if not (isinstance(many, pd.DataFrame)): raise AssertionError
+if not (list(many.index) == [ASPIRIN, CAFFEINE, IBUPROFEN, CAFFEINE]): raise AssertionError   # bad input dropped
+if not (many.shape == (4, 52)): raise AssertionError(many.shape)
+if not (not many.index.is_unique): raise AssertionError
+if not (isinstance(many.loc[CAFFEINE, "logP"], pd.Series)): raise AssertionError              # not a scalar
 
 # --- invariant: the metadata table describes exactly what predict returns ---
 info = get_admet_info()
-assert set(info["id"]) == set(one), "metadata table and prediction keys disagree"
-assert int((info.category == "Physicochemical").sum()) == 11
-assert int((info.task_type == "classification").sum()) == 31
+if not (set(info["id"]) == set(one)): raise AssertionError("metadata table and prediction keys disagree")
+if not (int((info.category == "Physicochemical").sum()) == 11): raise AssertionError
+if not (int((info.task_type == "classification").sum()) == 31): raise AssertionError
 regression = info[(info.task_type == "regression") & (info.category != "Physicochemical")]
-assert len(regression) == 10, len(regression)
+if not (len(regression) == 10): raise AssertionError(len(regression))
 
 # --- invariant: classification heads are bounded, regression heads are not ---
 classification = list(info[info.task_type == "classification"]["id"])
-assert all(0.0 <= one[k] <= 1.0 for k in classification)
+if not (all(0.0 <= one[k] <= 1.0 for k in classification)): raise AssertionError
 bounded = regression[regression["minimum"] > float("-inf")]
-assert set(bounded["id"]) == {"PPBR_AZ", "VDss_Lombardo", "Half_Life_Obach",
-                              "Clearance_Hepatocyte_AZ", "Clearance_Microsome_AZ"}
+if not (set(bounded["id"]) == {"PPBR_AZ", "VDss_Lombardo", "Half_Life_Obach",
+                              "Clearance_Hepatocyte_AZ", "Clearance_Microsome_AZ"}):
+    raise AssertionError
 
 # --- invariant: the two endpoints this page refuses to report score below zero ---
 r2 = info.set_index("id")["R^2"]
-assert r2["Half_Life_Obach"] < 0 and r2["VDss_Lombardo"] < 0, "R2 caveat no longer applies"
+if not (r2["Half_Life_Obach"] < 0 and r2["VDss_Lombardo"] < 0):
+    raise AssertionError("R2 caveat no longer applies")
 
 # --- invariant: the percentile suffix helper tracks the ATC filter ---
-assert get_drugbank_suffix(None) == "drugbank_approved_percentile"
-assert get_drugbank_suffix("analgesics") == "drugbank_approved_analgesics_percentile"
+if not (get_drugbank_suffix(None) == "drugbank_approved_percentile"): raise AssertionError
+if not (get_drugbank_suffix("analgesics") == "drugbank_approved_analgesics_percentile"): raise AssertionError
 
 # --- invariant: identical input gives identical output in one process ---
-assert model.predict(smiles=ASPIRIN) == one
+if not (model.predict(smiles=ASPIRIN) == one): raise AssertionError
 
 # --- observed values, admet-ai 2.0.1, CPU, 2026-10-23 ---
 lo = regression.set_index("id")["minimum"]

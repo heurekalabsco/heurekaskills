@@ -119,7 +119,7 @@ print("MS1 only:", ms1.getNrSpectra())
 
 oms.MzMLFile().store("indexed_copy.mzML", exp)   # store() writes indexed mzML
 od = oms.OnDiscMSExperiment()
-assert od.openFile("indexed_copy.mzML")           # needs an *indexed* mzML
+if not (od.openFile("indexed_copy.mzML")): raise AssertionError           # needs an *indexed* mzML
 print("on disk:", od.getNrSpectra(), "| spectrum 1 has", od.getSpectrum(1).size(), "peaks")
 ```
 
@@ -582,13 +582,13 @@ after = (pl[0].getScoreType(), pl[0].isHigherScoreBetter(), sum(len(p.getHits())
 q = np.array([p.getHits()[0].getScore() for p in pl if p.getHits()])
 print("before FDR:", before, "| after:", after, "| PSMs at 1% FDR:", int((q <= 0.01).sum()))
 
-assert all(t.name == "UNKNOWN" for t, l in zip(declared, levels) if l == 1)   # setType on a copy did nothing
-assert [e.name for e, l in zip(estimated, levels) if l == 1] == ["PROFILE", "PROFILE"]
-assert all(b < a for (a, b), l in zip(sizes, levels) if l == 1)                # MS1 centroided
-assert all(b == a for (a, b), l in zip(sizes, levels) if l == 2)               # MS2 left alone
-assert all(n_feat > 0 for _, n_feat in counts.values())
-assert before[1] is True and after[0] == "q-value" and after[1] is False
-assert after[2] < before[2] and q.min() >= 0 and q.max() <= 1
+if not (all(t.name == "UNKNOWN" for t, l in zip(declared, levels) if l == 1)): raise AssertionError   # setType on a copy did nothing
+if not ([e.name for e, l in zip(estimated, levels) if l == 1] == ["PROFILE", "PROFILE"]): raise AssertionError
+if not (all(b < a for (a, b), l in zip(sizes, levels) if l == 1)): raise AssertionError                # MS1 centroided
+if not (all(b == a for (a, b), l in zip(sizes, levels) if l == 2)): raise AssertionError               # MS2 left alone
+if not (all(n_feat > 0 for _, n_feat in counts.values())): raise AssertionError
+if not (before[1] is True and after[0] == "q-value" and after[1] is False): raise AssertionError
+if not (after[2] < before[2] and q.min() >= 0 and q.max() <= 1): raise AssertionError
 print("all checks passed")
 ```
 

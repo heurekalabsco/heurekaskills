@@ -1074,8 +1074,9 @@ for m in GATED:
     val = next(iter(b))
     print(f"{m:24s} {len(a):8d}v {len(b):7d}v  {val:>12s}  "
           f"{'min' if f['higher'] else 'max'} {f['threshold']}")
-    assert len(b) == 1 and len(a) > 1
-    assert (float(val) >= f["threshold"]) if f["higher"] else (float(val) <= f["threshold"])
+    if not (len(b) == 1 and len(a) > 1): raise AssertionError
+    if not ((float(val) >= f["threshold"]) if f["higher"] else (float(val) <= f["threshold"])):
+        raise AssertionError
 
 on_threshold = {"Average_pLDDT": 0.8, "Average_i_pTM": 0.5, "Average_i_pAE": 0.35,
                 "Average_ShapeComplementarity": 0.6, "Average_n_InterfaceResidues": 7}
@@ -1085,11 +1086,13 @@ print(f"ShapeComplementarity 0.59           unmet: "
 print(f"ShapeComplementarity absent         unmet: "
       f"{check_filters({k: v for k, v in on_threshold.items() if 'Shape' not in k})}")
 
-assert check_filters(on_threshold) == []
-assert check_filters({**on_threshold, "Average_ShapeComplementarity": 0.59}) \
-       == ["Average_ShapeComplementarity"]
-assert check_filters({k: v for k, v in on_threshold.items() if "Shape" not in k}) == []
-assert len(runs["pyrosetta"]) == len(runs["freebindcraft"]) == 101
+if not (check_filters(on_threshold) == []): raise AssertionError
+if not (check_filters({**on_threshold, "Average_ShapeComplementarity": 0.59}) \
+       == ["Average_ShapeComplementarity"]):
+    raise AssertionError
+if not (check_filters({k: v for k, v in on_threshold.items() if "Shape" not in k}) == []):
+    raise AssertionError
+if not (len(runs["pyrosetta"]) == len(runs["freebindcraft"]) == 101): raise AssertionError
 print("\nOK")
 PY
 ```

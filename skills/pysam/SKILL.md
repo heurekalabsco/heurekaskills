@@ -402,9 +402,10 @@ pysam.index("tryit.bam")
 bam = pysam.AlignmentFile("tryit.bam")
 
 reads = list(bam.fetch(CHROM, START, STOP))
-assert all(r.reference_start < STOP for r in reads)
-assert all(r.is_unmapped or r.reference_end > START for r in reads)
-assert bam.count(CHROM, START, STOP) >= bam.count(CHROM, START, STOP, read_callback="all")
+if not (all(r.reference_start < STOP for r in reads)): raise AssertionError
+if not (all(r.is_unmapped or r.reference_end > START for r in reads)): raise AssertionError
+if not (bam.count(CHROM, START, STOP) >= bam.count(CHROM, START, STOP, read_callback="all")):
+    raise AssertionError
 
 acgt = np.array(bam.count_coverage(CHROM, START, STOP, quality_threshold=15))
 depth_pu = np.zeros(STOP - START, dtype=int)
@@ -412,7 +413,7 @@ for col in bam.pileup(CHROM, START, STOP, truncate=True, min_base_quality=15,
                       ignore_orphans=False, ignore_overlaps=False, max_depth=1_000_000):
     depth_pu[col.reference_pos - START] = sum(
         1 for p in col.pileups if not p.is_del and not p.is_refskip)
-assert (acgt.sum(axis=0) == depth_pu).all()
+if not ((acgt.sum(axis=0) == depth_pu).all()): raise AssertionError
 
 vcf = pysam.VariantFile(VCF)
 vcf.subset_samples(["HG00096"])

@@ -592,7 +592,7 @@ with open("openbind_fragalysis_catalogue.csv", "w", newline="") as fh:
         t = targets[title]
         page = get(f"site_observations/?format=json&target={t['id']}&limit=2000")
         obs = page["results"]
-        assert page["next"] is None and len(obs) == page["count"]
+        if not (page["next"] is None and len(obs) == page["count"]): raise AssertionError
         live = [o for o in obs if not o["superseded"]]
         for o in live:
             w.writerow([title, o["code"], o["longcode"], o["compound_code"],
@@ -768,7 +768,7 @@ class RangeFile(io.RawIOBase):
 # 1. The record: licence and version, read before any data moves.
 rec = json.loads(get(f"{ZEN}/{VERSION}", RDM)[0])
 lic = [r["id"] for r in rec["metadata"]["rights"]]
-assert rec["access"]["status"] == "open" and lic == ["cc0-1.0"], lic
+if not (rec["access"]["status"] == "open" and lic == ["cc0-1.0"]): raise AssertionError(lic)
 latest = json.loads(get(f"{ZEN}/20026660", RDM)[0])          # concept id -> latest
 entry = rec["files"]["entries"]["OpenBind_EV-A71_2A.zip"]
 print(f"record {VERSION}: v{rec['versions']['index']}, licence {lic[0]}, "
@@ -788,13 +788,14 @@ print(f"read {len(names):,} zip entries and {len(meta)} metadata rows "
 groups, smiles = defaultdict(list), defaultdict(set)
 for r in meta:
     g, ev = r["compound_group"], r["complex_name"]
-    assert ev.split("-")[1] in g.split("_"), (ev, g)
+    if not (ev.split("-")[1] in g.split("_")): raise AssertionError((ev, g))
     for suffix in ("complex_ref.pdb", "ligand_ref.sdf", "delig-desolv.pdb"):
-        assert f"OpenBind_EV-A71_2A/structures/{g}/{ev}/{ev}_{suffix}" in names, (ev, suffix)
+        if not (f"OpenBind_EV-A71_2A/structures/{g}/{ev}/{ev}_{suffix}" in names):
+            raise AssertionError((ev, suffix))
     groups[g].append(r)
     smiles[g].add(r["smiles"])
-assert len({r["complex_name"] for r in meta}) == len(meta)
-assert all(len(s) == 1 for s in smiles.values())
+if not (len({r["complex_name"] for r in meta}) == len(meta)): raise AssertionError
+if not (all(len(s) == 1 for s in smiles.values())): raise AssertionError
 
 # 4. pKD is -log10(KD in M), averaged over the curated GCI fits of the
 #    measured sample, and it belongs to the binding event, not the group.
@@ -804,16 +805,16 @@ ref = list(csv.DictReader(io.StringIO(
 fits = defaultdict(list)
 for r in rows:
     ka, kd, KD = float(r["ka (M-1s-1)"]), float(r["kd (s-1)"]), float(r["KD (M)"])
-    assert math.isclose(KD, kd / ka, rel_tol=0.02), r          # KD = kd / ka
+    if not (math.isclose(KD, kd / ka, rel_tol=0.02)): raise AssertionError(r)          # KD = kd / ka
     if r["Sample type"] == "Sample" and r["Used in analysis"] == "True":
         fits[r["SMILES"]].append(-math.log10(KD))
 by_event = {r["complex_name"]: r["experimental_pKD"] for r in meta}
 with_pkd = [r for r in meta if r["experimental_pKD"]]
-assert {r["fragalysis_code"] for r in ref} == {r["complex_name"] for r in with_pkd}
+if not ({r["fragalysis_code"] for r in ref} == {r["complex_name"] for r in with_pkd}): raise AssertionError
 for r in ref:
     mean = statistics.mean(fits[r["smiles"]])
-    assert abs(mean - float(r["experimental_pKD"])) < 1e-9, r                # reference
-    assert abs(mean - float(by_event[r["fragalysis_code"]])) < 1e-4, r      # metadata, 4 dp
+    if not (abs(mean - float(r["experimental_pKD"])) < 1e-9): raise AssertionError(r)                # reference
+    if not (abs(mean - float(by_event[r["fragalysis_code"]])) < 1e-4): raise AssertionError(r)      # metadata, 4 dp
 uneven = sum(len({x["experimental_pKD"] for x in v}) > 1 for v in groups.values())
 two_values = sum(len({x["experimental_pKD"] for x in v} - {""}) > 1 for v in groups.values())
 

@@ -172,12 +172,12 @@ def walk(path, **params):
         count = d["count"] if count is None else count
         rows += d["results"]
         url = d["next"]
-    assert len(rows) == count, (len(rows), count)        # a short walk is a silent truncation
+    if not (len(rows) == count): raise AssertionError((len(rows), count))        # a short walk is a silent truncation
     return rows
 
 core = walk("matrix/", collection="CORE")
 ids = [r["matrix_id"] for r in core]
-assert len(set(ids)) == len(ids)
+if not (len(set(ids)) == len(ids)): raise AssertionError
 print(len(ids), "CORE matrices,", len({r["base_id"] for r in core}), "base ids")
 ```
 
@@ -376,7 +376,7 @@ def fetch(url):
     name = url.rsplit("/", 1)[1]
     if not os.path.exists(name):
         code, body = get(url)
-        assert code == 200, (url, code)
+        if not (code == 200): raise AssertionError((url, code))
         open(name, "wb").write(body)
     return name
 
@@ -399,37 +399,38 @@ top = {}
 for mid in core_all:
     b, v = mid.split(".")
     top[b] = max(top.get(b, 0), int(v))
-assert set(core_nr) == {f"{b}.{v}" for b, v in top.items()}
-assert all(m.startswith("MA") for m in core_all) and all(m.startswith("UN") for m in unval_nr)
+if not (set(core_nr) == {f"{b}.{v}" for b, v in top.items()}): raise AssertionError
+if not (all(m.startswith("MA") for m in core_all) and all(m.startswith("UN") for m in unval_nr)):
+    raise AssertionError
 print(f"JASPAR {REL} files: CORE {len(core_all)} matrices / {len(core_nr)} base ids; UNVALIDATED nr {len(unval_nr)}")
 
 # 2. the REST API serves the newest release only; page_size is capped at 1000
 code, rel = api("releases/")
 print("API newest release:", rel["results"][0]["year"], "| total", rel["count"])
 code, d = api("matrix/", collection="CORE", page_size=5000)
-assert d["count"] == len(core_all) and len(d["results"]) == 1000 and d["next"]
+if not (d["count"] == len(core_all) and len(d["results"]) == 1000 and d["next"]): raise AssertionError
 code, d24 = api("matrix/", collection="CORE", release=2024, page_size=1)
-assert d24["count"] == len(core_all)          # release=2024 is silently ignored
+if not (d24["count"] == len(core_all)): raise AssertionError          # release=2024 is silently ignored
 code, _ = get(f"{API}/matrix/?format=json&collection=CORE&release=2020&page_size=1")
-assert code == 500                            # the one other year the docs name errors
+if not (code == 500): raise AssertionError                            # the one other year the docs name errors
 code, d22 = api("matrix/", collection="CORE", release=2022, page_size=1)
-assert d22["count"] < len(core_all)           # release=2022 is the one that really pins
+if not (d22["count"] < len(core_all)): raise AssertionError           # release=2022 is the one that really pins
 print("release= : 2022 pins at", d22["count"], "| 2024 ignored | 2020 is a 500")
 code, dall = api("matrix/", page_size=1)
 print("API matrix count: CORE", d["count"], "| no collection filter", dall["count"], "(CORE + UNVALIDATED)")
 
 # 3. a bare base id resolves to whatever is newest today
 code, bare = api("matrix/MA0106/")
-assert bare["matrix_id"] in core_nr and bare["matrix_id"].startswith("MA0106.")
+if not (bare["matrix_id"] in core_nr and bare["matrix_id"].startswith("MA0106.")): raise AssertionError
 print("MA0106 ->", bare["matrix_id"])
 
 # 4. API counts equal the release file for the same versioned id
 for mid in ["MA0106.3", "MA0002.1", "MA0001.1", next(iter(unval_nr))]:
     code, m = api(f"matrix/{mid}/")
     src = core_all.get(mid) or unval_nr[mid]
-    assert code == 200 and m["pfm"] == src[1], mid
+    if not (code == 200 and m["pfm"] == src[1]): raise AssertionError(mid)
 code, m = api("matrix/MA1153.1/")                  # fractional counts: the text file rounds them
-assert m["pfm"]["A"][0] == 88.235 and core_all["MA1153.1"][1]["A"][0] == 88.0
+if not (m["pfm"]["A"][0] == 88.235 and core_all["MA1153.1"][1]["A"][0] == 88.0): raise AssertionError
 
 # 5. UniProt joins from the SQL dump (SQLite syntax, loads with the standard library)
 sql_gz = fetch(FILES["sql"])                  # download before touching the db path
@@ -450,27 +451,27 @@ for b, v, a in db.execute("SELECT m.BASE_ID, m.VERSION, p.ACC FROM MATRIX m JOIN
 empty = db.execute("SELECT COUNT(DISTINCT ID) FROM MATRIX_PROTEIN WHERE ACC = ''").fetchone()[0]
 none = db.execute("SELECT COUNT(*) FROM MATRIX m WHERE NOT EXISTS "
                   "(SELECT 1 FROM MATRIX_PROTEIN p WHERE p.ID = m.ID)").fetchone()[0]
-assert db.execute("SELECT COUNT(*) FROM MATRIX").fetchone()[0] == dall["count"]
+if not (db.execute("SELECT COUNT(*) FROM MATRIX").fetchone()[0] == dall["count"]): raise AssertionError
 print("matrices with an empty-string accession", empty, "| with no protein row", none)
 
 human_runx1 = acc["Q01196"]                    # RUNX1, human
 by_name = [m for m, (n, _) in core_nr.items() if n.upper() == "RUNX1"]
 by_name_acc = {a for a, ms in acc.items() if set(by_name) & ms}
 print("Q01196 ->", sorted(human_runx1), "| name RUNX1 in nr ->", by_name, "->", sorted(by_name_acc))
-assert human_runx1 == {"MA0002.1"} and "Q01196" not in by_name_acc
-assert acc["P04637"] & set(core_nr) == {"MA0106.3"}
+if not (human_runx1 == {"MA0002.1"} and "Q01196" not in by_name_acc): raise AssertionError
+if not (acc["P04637"] & set(core_nr) == {"MA0106.3"}): raise AssertionError
 
 # 6. API latest-per-species is not the non-redundant file
 code, hs = api("matrix/", collection="CORE", tax_id=9606, version="latest", page_size=1000)
 ids = {r["matrix_id"] for r in hs["results"]}
-assert hs["count"] == len(ids) and "MA0002.1" in ids - set(core_nr)
+if not (hs["count"] == len(ids) and "MA0002.1" in ids - set(core_nr)): raise AssertionError
 print("API human latest", len(ids), "| of which superseded in the release file", len(ids - set(core_nr)))
 
 # 7. removed ids: 404 from the API, listed by matrix-history
 code, _ = api("matrix/MA0553.1/")
-assert code == 404
+if not (code == 404): raise AssertionError
 code, rm = api("matrix-history/", release=REL, change_status="removed", page_size=1000)
-assert "MA0553.1" in {r["matrix_id"] for r in rm["results"]}
+if not ("MA0553.1" in {r["matrix_id"] for r in rm["results"]}): raise AssertionError
 print("removed in", REL, ":", rm["count"], "| MA0553.1 -> 404")
 ```
 

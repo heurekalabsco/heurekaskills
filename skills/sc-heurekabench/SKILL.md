@@ -416,7 +416,7 @@ mcq, oeq = get("mcq_lite.json"), get("oeq_lite.json")
 # INVARIANT: the shipped string carries the answer. This is the whole trap.
 leaky = [(p, i) for p, ins in mcq.items() for i, r in ins.items()
          if re.search(r"\*\*Answer\d+:\*\*", r["mcq_question"])]
-assert len(leaky) == sum(len(v) for v in mcq.values()), "answers no longer inline"
+if not (len(leaky) == sum(len(v) for v in mcq.values())): raise AssertionError("answers no longer inline")
 print("mcq_lite records carrying an inline answer:", len(leaky), "of", len(leaky))
 
 # INVARIANT: the upstream split recovers every question marker present.
@@ -424,25 +424,25 @@ for name, doc, key, pat in [("mcq_lite", mcq, "mcq_question", MCQ_RE),
                             ("oeq_lite", oeq, "oe_question", OEQ_RE)]:
     raw = sum(len(QMARK.findall(r[key])) for p in doc.values() for r in p.values())
     got = sum(len(pat.findall(r[key])) for p in doc.values() for r in p.values())
-    assert raw == got, f"{name}: parser recovered {got} of {raw}"
+    if not (raw == got): raise AssertionError(f"{name}: parser recovered {got} of {raw}")
     print(f"{name}: {len(doc)} papers, {sum(len(v) for v in doc.values())} insights, "
           f"{raw} questions, parser recovered {got}")
 
 # INVARIANT: a gold answer may be multi-letter. Truncating it marks correct runs wrong.
 golds = [g for p in mcq.values() for r in p.values()
          for *_, g in MCQ_RE.findall(r["mcq_question"])]
-assert golds and all(re.fullmatch(r"[A-D](,[A-D])*", g) for g in golds)
+if not (golds and all(re.fullmatch(r"[A-D](,[A-D])*", g) for g in golds)): raise AssertionError
 print("multi-letter gold answers:", sum("," in g for g in golds), "of", len(golds))
 
 # INVARIANT: the prompt-safe stem must not contain the answer marker.
 stem = MCQ_RE.findall(mcq["paper2"][sorted(mcq["paper2"])[0]]["mcq_question"])[0][1]
-assert "**Answer" not in stem
+if not ("**Answer" not in stem): raise AssertionError
 print("prompt-safe stem:", stem[:70].replace("\n", " "), "...")
 
 # INVARIANT: data paths are relative to scheurekabench/ and point into scdata/.
 paths = {p for doc in (mcq, oeq) for pa in doc.values()
          for r in pa.values() for p in r["data"]}
-assert paths and all(p.startswith("benchmark/scdata/paper") for p in paths)
+if not (paths and all(p.startswith("benchmark/scdata/paper") for p in paths)): raise AssertionError
 print("distinct data files referenced by the lite sets:", len(paths))
 
 # OBSERVED 2026-09-18 — drift here means the benchmark changed, not that it broke.

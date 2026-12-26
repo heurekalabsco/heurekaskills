@@ -1138,8 +1138,8 @@ code, ghost = post(f"{REPO}/restrictionInformation",
 print(f"1  syn999999999 restrictionInformation -> HTTP {code}, "
       f"restrictionLevel={ghost['restrictionLevel']}, "
       f"canView={ghost['userEntityPermissions']['canView']}")
-assert code == 200 and ghost["restrictionLevel"] == "OPEN"
-assert ghost["userEntityPermissions"]["canView"] is False
+if not (code == 200 and ghost["restrictionLevel"] == "OPEN"): raise AssertionError
+if not (ghost["userEntityPermissions"]["canView"] is False): raise AssertionError
 
 # 2. bundle2 on the same id is honest about it.
 try:
@@ -1147,7 +1147,7 @@ try:
     raise AssertionError("expected 404 from bundle2")
 except urllib.error.HTTPError as e:
     print(f"2  syn999999999 bundle2 -> HTTP {e.code} {json.loads(e.read())['reason']}")
-    assert e.code == 404
+    if not (e.code == 404): raise AssertionError
 
 # 3. Three real ids in one namespace, three different tiers.
 for sid, expect in (("syn9890650", "OPEN"),
@@ -1162,10 +1162,10 @@ for sid, expect in (("syn9890650", "OPEN"),
           f"{str(ri['userEntityPermissions']['canDownload']):5} "
           f"openData={str(ri['userEntityPermissions']['isEntityOpenData']):5} "
           f"{kinds}")
-    assert ri["restrictionLevel"] == expect
-    assert ri["userEntityPermissions"]["canView"] is True
-    assert (len(ars) == 0) == (expect == "OPEN")
-    assert ri["hasUnmetAccessRequirement"] == (expect != "OPEN")
+    if not (ri["restrictionLevel"] == expect): raise AssertionError
+    if not (ri["userEntityPermissions"]["canView"] is True): raise AssertionError
+    if not ((len(ars) == 0) == (expect == "OPEN")): raise AssertionError
+    if not (ri["hasUnmetAccessRequirement"] == (expect != "OPEN")): raise AssertionError
 
 # 4. The one that is genuinely open downloads with no credential, and the bytes
 #    can be checked against the file handle rather than trusted.
@@ -1174,9 +1174,9 @@ url = get(f"{REPO}/entity/syn9890650/file?redirect=false").decode()
 blob = get(url)
 print(f"4  {fh['fileName']}  {len(blob):,} B  {fh['contentType']}  md5 ok="
       f"{hashlib.md5(blob).hexdigest() == fh['contentMd5']}")
-assert hashlib.md5(blob).hexdigest() == fh["contentMd5"]
-assert len(blob) == int(fh["contentSize"])       # str here, int there
-assert url.startswith("https://")
+if not (hashlib.md5(blob).hexdigest() == fh["contentMd5"]): raise AssertionError
+if not (len(blob) == int(fh["contentSize"])): raise AssertionError       # str here, int there
+if not (url.startswith("https://")): raise AssertionError
 
 # 5. The bulk route refuses the gated file with a 2xx and an error in the body.
 _, tok = post(f"{FILESVC}/file/bulk/async/start", {"requestedFiles": [
@@ -1191,9 +1191,9 @@ while True:
 summary = res["fileSummary"][0]
 print(f"5  bulk download -> HTTP {r.status} but status={summary['status']} "
       f"code={summary.get('failureCode')}")
-assert r.status < 300 and summary["status"] == "FAILURE"
-assert summary["failureCode"] == "UNAUTHORIZED"
-assert res.get("resultZipFileHandleId") is None
+if not (r.status < 300 and summary["status"] == "FAILURE"): raise AssertionError
+if not (summary["failureCode"] == "UNAUTHORIZED"): raise AssertionError
+if not (res.get("resultZipFileHandleId") is None): raise AssertionError
 
 
 def table_job(tid, query, mask):
@@ -1214,7 +1214,7 @@ def table_job(tid, query, mask):
 one = table_job("syn9738945", {"sql": "SELECT * FROM syn9738945"}, 0x1 | 0x2)
 kept, declared = len(one["queryResult"]["queryResults"]["rows"]), one["queryCount"]
 print(f"6  syn9738945 one request -> {kept} rows, table reports {declared}")
-assert kept < declared, "the view no longer paginates — re-verify the whole section"
+if not (kept < declared): raise AssertionError("the view no longer paginates — re-verify the whole section")
 
 rows, offset = [], 0
 while True:
@@ -1227,7 +1227,7 @@ while True:
         break
     offset += len(got)
 print(f"6  syn17083367 paged -> {len(rows)} rows, table reports {total}")
-assert len(rows) == total
+if not (len(rows) == total): raise AssertionError
 
 # 7. Free-text terms are ORed. Adding a term that matches nothing changes nothing.
 def found(*terms):
@@ -1241,7 +1241,7 @@ one_term, three, plus_junk = (found("alzheimers"),
                               found("alzheimers", "proteomics", "brain"),
                               found("alzheimers", "proteomics", "brain", "zzzznotaword"))
 print(f"7  search found: 1 term {one_term}, 3 terms {three}, 3 terms + a non-word {plus_junk}")
-assert three > one_term and plus_junk == three      # union, not intersection
+if not (three > one_term and plus_junk == three): raise AssertionError      # union, not intersection
 
 # 8. includeTypes has no default, and a Dataset's contents are not children.
 def kids(pid, types):
@@ -1264,8 +1264,8 @@ _, ds = post(f"{REPO}/entity/syn32140646/bundle2", {"includeEntity": True})
 ds_kids = kids("syn32140646", ("folder", "file", "table", "entityview", "dataset"))
 print(f"8  syn2580853 children: folder+file {len(naive)}, all types {len(every)}  |  "
       f"syn32140646 Dataset: children {len(ds_kids)}, items {len(ds['entity']['items'])}")
-assert len(every) > len(naive)
-assert ds_kids == [] and len(ds["entity"]["items"]) > 1000
+if not (len(every) > len(naive)): raise AssertionError
+if not (ds_kids == [] and len(ds["entity"]["items"]) > 1000): raise AssertionError
 
 # 9. A Link reports its own tier, not its target's.
 _, link = post(f"{REPO}/entity/syn3381264/bundle2",
@@ -1274,8 +1274,9 @@ tgt = link["entity"]["linksTo"]["targetId"]
 _, target = post(f"{REPO}/entity/{tgt}/bundle2", {"includeRestrictionInformation": True})
 print(f"9  link syn3381264 {link['restrictionInformation']['restrictionLevel']} "
       f"-> target {tgt} {target['restrictionInformation']['restrictionLevel']}")
-assert (link["restrictionInformation"]["restrictionLevel"]
-        != target["restrictionInformation"]["restrictionLevel"])
+if not (link["restrictionInformation"]["restrictionLevel"]
+        != target["restrictionInformation"]["restrictionLevel"]):
+    raise AssertionError
 
 # 10. /version pages at 10, and totalNumberOfResults is a has-more sentinel.
 bare = json.loads(get(f"{REPO}/entity/syn13363290/version"))
@@ -1288,8 +1289,8 @@ while True:
     off += len(d["results"])
 print(f"10 syn13363290 versions: bare call {len(bare['results'])} rows declaring "
       f"{bare['totalNumberOfResults']}, paged {len(allv)}")
-assert len(bare["results"]) == 10
-assert len(allv) > bare["totalNumberOfResults"]
+if not (len(bare["results"]) == 10): raise AssertionError
+if not (len(allv) > bare["totalNumberOfResults"]): raise AssertionError
 
 print("\nall assertions passed")
 ```

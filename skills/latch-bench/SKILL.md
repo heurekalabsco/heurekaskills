@@ -86,7 +86,7 @@ for repo, folder in REPOS.items():
     man = get_json(f"https://raw.githubusercontent.com/latchbio/{repo}/main/{folder}/manifest.json")
     ev = entries(man, folder)
     tree = get_json(f"https://api.github.com/repos/latchbio/{repo}/git/trees/main?recursive=1")
-    assert not tree.get("truncated"), f"{repo}: tree truncated, counts would be wrong"
+    if not (not tree.get("truncated")): raise AssertionError(f"{repo}: tree truncated, counts would be wrong")
     onfile = {b["path"] for b in tree["tree"] if b["type"] == "blob"
               and b["path"].startswith(folder + "/") and b["path"].endswith(".json")
               and not b["path"].endswith(("manifest.json", "vocabulary.json"))}
@@ -424,7 +424,7 @@ for repo, folder in REPOS.items():
         e = get_json(f"{RAW}/{repo}/main/{p}")
         evals[e["id"]] = e["grader"]["config"]
     tree = get_json(f"https://api.github.com/repos/latchbio/{repo}/git/trees/main?recursive=1")
-    assert not tree.get("truncated")
+    if not (not tree.get("truncated")): raise AssertionError
     runs = [b["path"] for b in tree["tree"]
             if b["type"] == "blob" and b["path"].endswith("/result.json")]
 
@@ -745,7 +745,7 @@ def fetch_resumable(url, dest, chunk=1 << 22, tries=6):
     with urllib.request.urlopen(
             urllib.request.Request(url, headers={"Range": "bytes=0-7"}), timeout=120) as fh:
         magic, total = fh.read(), int(fh.headers["content-range"].split("/")[1])
-    assert magic[:4] == b"\x89HDF", f"not an HDF5 container: {magic!r}"
+    if not (magic[:4] == b"\x89HDF"): raise AssertionError(f"not an HDF5 container: {magic!r}")
     have = os.path.getsize(dest) if os.path.exists(dest) else 0
     with open(dest, "ab") as out:
         while have < total:
@@ -874,24 +874,26 @@ def entries(man, folder):
 # Both manifest shapes must parse, or half the family reads as empty.
 sc = entries(get_json(f"{RAW}/scbench/main/evals/manifest.json"), "evals")
 vb = entries(get_json(f"{RAW}/variantbench/main/evals/manifest.json"), "evals")
-assert len(sc) == 6 and len(vb) == 8, (len(sc), len(vb))
+if not (len(sc) == 6 and len(vb) == 8): raise AssertionError((len(sc), len(vb)))
 
 evals = {}
 for p in sc:
     e = get_json(f"{RAW}/scbench/main/{p}")
-    assert {"id", "task", "metadata", "data_node"} <= set(e), sorted(e)
+    if not ({"id", "task", "metadata", "data_node"} <= set(e)): raise AssertionError(sorted(e))
     evals[e["id"]] = e
-assert all("canary" in e for e in evals.values()), "canary field gone -- recheck the policy"
+if not (all("canary" in e for e in evals.values())):
+    raise AssertionError("canary field gone -- recheck the policy")
 safe = {i: {k: v for k, v in e.items() if k not in GRADED} for i, e in evals.items()}
-assert not any(k in s for s in safe.values() for k in GRADED), "projection leaked a graded field"
+if not (not any(k in s for s in safe.values() for k in GRADED)):
+    raise AssertionError("projection leaked a graded field")
 
 # `type` is the field you would switch on, and it never varies -- while the keys that carry
 # the actual rule do. Reading `lower`/`upper` as literal bounds instead of as an asymmetric
 # offset from ground truth flips real verdicts, which the re-grade below demonstrates.
 tol = [t for e in evals.values() for t in e["grader"]["config"]["tolerances"].values()]
-assert {t["type"] for t in tol} == {"absolute"}, "a second tolerance type appeared"
+if not ({t["type"] for t in tol} == {"absolute"}): raise AssertionError("a second tolerance type appeared")
 shapes = {tuple(sorted(t)) for t in tol}
-assert shapes == {("type", "value"), ("lower", "type", "upper")}, shapes
+if not (shapes == {("type", "value"), ("lower", "type", "upper")}): raise AssertionError(shapes)
 
 EVAL_ID = "dr_05_pca_preprocessing_sentinels"      # the one using the lower/upper form
 cfg = evals[EVAL_ID]["grader"]["config"]
@@ -913,7 +915,7 @@ def grade(answer, cfg, naive=False):
     return all(v == 1.0 for v in scores.values()), scores
 
 tree = get_json("https://api.github.com/repos/latchbio/scbench/git/trees/main?recursive=1")
-assert not tree.get("truncated")
+if not (not tree.get("truncated")): raise AssertionError
 runs = sorted(b["path"] for b in tree["tree"] if b["type"] == "blob"
               and b["path"].startswith(f"trajectories/{EVAL_ID}/") and b["path"].endswith("/result.json"))
 
@@ -924,11 +926,13 @@ ok = naive_wrong = 0
 for r in results:
     graded = r["result"]["grader_result"]
     passed, scores = grade(r["result"]["agent_answer"], cfg)
-    assert passed == graded["passed"], "declared grader spec did not reproduce a recorded verdict"
-    assert scores == graded["field_scores"], "per-field scores did not reproduce"
+    if not (passed == graded["passed"]):
+        raise AssertionError("declared grader spec did not reproduce a recorded verdict")
+    if not (scores == graded["field_scores"]): raise AssertionError("per-field scores did not reproduce")
     ok += 1
     naive_wrong += grade(r["result"]["agent_answer"], cfg, naive=True)[0] != graded["passed"]
-assert naive_wrong > 0, "the naive tolerance reading no longer disagrees -- recheck the trap"
+if not (naive_wrong > 0):
+    raise AssertionError("the naive tolerance reading no longer disagrees -- recheck the trap")
 
 req = urllib.request.Request(SIGN, headers={"Content-Type": "application/json"},
                              data=json.dumps({"path": evals[EVAL_ID]["data_node"]}).encode())
@@ -936,7 +940,7 @@ url = json.loads(urllib.request.urlopen(req, timeout=90).read())["data"]["url"]
 probe = urllib.request.Request(url, headers={"Range": "bytes=0-7"})
 with urllib.request.urlopen(probe, timeout=120) as fh:
     magic, size = fh.read(), int(fh.headers["content-range"].split("/")[1])
-assert magic[:4] == b"\x89HDF", magic
+if not (magic[:4] == b"\x89HDF"): raise AssertionError(magic)
 
 print(f"manifest shapes parsed         : list={len(sc)} evals, object={len(vb)} evals")
 print(f"scbench evals, projected       : {len(safe)}  withheld {sorted(GRADED)}")

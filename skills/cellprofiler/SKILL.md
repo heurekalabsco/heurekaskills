@@ -184,8 +184,8 @@ billion — harmless, and enough to fail a naive equality check:
 
 ```python
 k, base = 2.5, 0.09860164672136307      # FinalThreshold at correction 1.0
-assert abs(0.24650411680340767 - k * base) < 1e-12          # passes
-assert abs(0.24650411680340767 - k * 0.09860165) < 1e-12    # fails by 8.2e-9
+if not (abs(0.24650411680340767 - k * base) < 1e-12): raise AssertionError          # passes
+if not (abs(0.24650411680340767 - k * 0.09860165) < 1e-12): raise AssertionError    # fails by 8.2e-9
 ```
 
 And a 40% increase in the threshold changed the count by nothing at all, while 2.5x removed
@@ -500,16 +500,17 @@ print("threshold     ", round(float(image["Threshold_FinalThreshold_Nuclei"]), 8
 print("source files  ", {k: v for k, v in image.items() if k.startswith("FileName_")})
 
 # Counts in Image.csv must agree with the rows actually exported.
-assert int(float(counts["Count_Nuclei"])) == len(nuclei)
-assert int(float(counts["Count_PH3"])) == len(ph3)
+if not (int(float(counts["Count_Nuclei"])) == len(nuclei)): raise AssertionError
+if not (int(float(counts["Count_PH3"])) == len(ph3)): raise AssertionError
 # Secondary and tertiary objects are derived one-per-primary.
-assert len(nuclei) == len(cells) == len(cyto)
+if not (len(nuclei) == len(cells) == len(cyto)): raise AssertionError
 # Every PH3 object points at a nucleus that exists.
 parents = {int(r["ObjectNumber"]) for r in nuclei}
-assert all(int(r["Parent_Nuclei"]) in parents for r in ph3)
+if not (all(int(r["Parent_Nuclei"]) in parents for r in ph3)): raise AssertionError
 # The correction factor is 1.0 in this pipeline, so the two thresholds coincide.
-assert abs(float(image["Threshold_FinalThreshold_Nuclei"])
-           - float(image["Threshold_OrigThreshold_Nuclei"])) < 1e-6
+if not (abs(float(image["Threshold_FinalThreshold_Nuclei"])
+           - float(image["Threshold_OrigThreshold_Nuclei"])) < 1e-6):
+    raise AssertionError
 print("OK")
 ```
 

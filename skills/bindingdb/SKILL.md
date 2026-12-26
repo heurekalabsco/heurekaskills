@@ -976,7 +976,7 @@ zf = zipfile.ZipFile(FILE)
 rd = io.TextIOWrapper(zf.open(member), encoding="utf-8", newline="")
 head = rd.readline().rstrip("\r\n").split("\t")
 col = {h: i for i, h in enumerate(head)}
-assert all(t in col for t in TYPES) and "Curation/DataSource" in col, "header changed"
+if not (all(t in col for t in TYPES) and "Curation/DataSource" in col): raise AssertionError("header changed")
 lines, blank, widths, by_rsid = 0, 0, Counter(), defaultdict(set)
 sources, rels, per_row, spaced = Counter(), Counter(), Counter(), 0
 for line in rd:
@@ -994,10 +994,11 @@ for line in rd:
     for t in filled:
         raw = f[col[t]]
         m = VALUE.fullmatch(raw)
-        assert m and float(m.group(2)) > 0, (t, raw)          # qualifier + positive nM, nothing else
+        if not (m and float(m.group(2)) > 0): raise AssertionError((t, raw))          # qualifier + positive nM, nothing else
         rels[(t.split()[0], m.group(1) or "=")] += 1
         spaced += bool(re.match(r"\s*[<>]\s+\d", raw))
-assert all(len(v) == 1 for v in by_rsid.values()), "a reactant set id carries two different rows"
+if not (all(len(v) == 1 for v in by_rsid.values())):
+    raise AssertionError("a reactant set id carries two different rows")
 dupe_lines = lines - len(by_rsid)
 
 # 3. The web service: an unknown accession and a known one give the same shape, and the
@@ -1009,20 +1010,20 @@ def svc(**p):
         return json.load(r)["getLindsByUniprotsResponse"]["affinities"]
 
 unknown = svc(uniprot="Q00000", cutoff=10000)
-assert unknown == []
+if not (unknown == []): raise AssertionError
 nik_all = svc(uniprot="Q99558")
 nik_cut = svc(uniprot="Q99558", cutoff=1000)
 leak = [r for r in nik_cut if r["affinity"].lstrip().startswith(">")]
-assert leak, "no censored row passed the cutoff"
-assert all(float(r["affinity"].lstrip("<> ")) <= 1000 for r in nik_cut)
-assert {r["affinity_type"] for r in nik_all} <= {"Ki", "IC50", "Kd", "EC50"}
+if not (leak): raise AssertionError("no censored row passed the cutoff")
+if not (all(float(r["affinity"].lstrip("<> ")) <= 1000 for r in nik_cut)): raise AssertionError
+if not ({r["affinity_type"] for r in nik_all} <= {"Ki", "IC50", "Kd", "EC50"}): raise AssertionError
 
 # 4. The identifier mapping: polymer id, accession, name, and no release in its file name.
 mapped = [l.split("\t") for l in open(MAP, encoding="utf-8").read().splitlines() if l.strip()]
-assert {len(r) for r in mapped} == {3}, "mapping is polymer id, accession, name"
+if not ({len(r) for r in mapped} == {3}): raise AssertionError("mapping is polymer id, accession, name")
 name_of = {acc: name for _, acc, name in mapped}
-assert "Q99558" in name_of, "NIK is absent from the published mapping"
-assert {r["query"] for r in nik_all} == {name_of["Q99558"]}   # service and mapping agree
+if not ("Q99558" in name_of): raise AssertionError("NIK is absent from the published mapping")
+if not ({r["query"] for r in nik_all} == {name_of["Q99558"]}): raise AssertionError   # service and mapping agree
 
 print(f"{member}: md5 ok; {lines} rows ({blank} blank lines), {len(head)} columns; widths {dict(widths)}")
 print(f"sources {dict(sources.most_common())}")

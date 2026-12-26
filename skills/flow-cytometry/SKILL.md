@@ -257,7 +257,7 @@ FlowKit applies the workspace's own compensation matrices and transforms:
 ```python
 wsp = fk.Workspace("8_color_ICS.wsp", fcs_samples=LSRII)
 print(wsp.get_sample_ids(), wsp.get_sample_groups())
-assert wsp.get_sample_ids(), "no FCS file matched the workspace — check file names"
+if not (wsp.get_sample_ids()): raise AssertionError("no FCS file matched the workspace — check file names")
 sid = wsp.get_sample_ids()[0]
 wsp.analyze_samples(sample_id=sid)
 rep = wsp.get_gating_results(sid).report
@@ -379,7 +379,7 @@ try:
     s.apply_compensation(s.metadata["spillover"])
     raise SystemExit("expected a label mismatch on Width")
 except ValueError as e:
-    assert "Width" in str(e)
+    if not ("Width" in str(e)): raise AssertionError
 s = fk.Sample("accuri.fcs", null_channel_list=["Width"])
 s.apply_compensation(s.metadata["spillover"])
 spill = s.compensation.matrix
@@ -402,12 +402,13 @@ print("calibur     :", d.version, d.event_count, "events; FL1-H PnE", d.text["p3
       "stored max", stored[:, 2].max(), "-> linear max", round(float(lin[:, 2].max()), 1),
       "| FSC-H gain", d.text["p1g"], "->", round(float(lin[:, 0].max()), 1))
 
-assert s.version == "3.1" and s.event_count == 1589 and spill.shape == (8, 8)
-assert (comp[:, fl] < 0).mean() > (raw[:, fl] < 0).mean()          # compensation subtracts
-assert -1 < x.min() and x.max() < 1.2                                 # logicle lands near 0-1
-assert d.version == "2.0" and stored[:, 2].max() <= 1023
-assert abs(lin[:, 2].max() - 10 ** (4 * stored[:, 2].max() / 1024)) < 1e-6 * lin[:, 2].max()
-assert abs(lin[:, 0].max() - stored[:, 0].max() / float(d.text["p1g"])) < 1e-6
+if not (s.version == "3.1" and s.event_count == 1589 and spill.shape == (8, 8)): raise AssertionError
+if not ((comp[:, fl] < 0).mean() > (raw[:, fl] < 0).mean()): raise AssertionError          # compensation subtracts
+if not (-1 < x.min() and x.max() < 1.2): raise AssertionError                                 # logicle lands near 0-1
+if not (d.version == "2.0" and stored[:, 2].max() <= 1023): raise AssertionError
+if not (abs(lin[:, 2].max() - 10 ** (4 * stored[:, 2].max() / 1024)) < 1e-6 * lin[:, 2].max()):
+    raise AssertionError
+if not (abs(lin[:, 0].max() - stored[:, 0].max() / float(d.text["p1g"])) < 1e-6): raise AssertionError
 print("all checks passed")
 ```
 

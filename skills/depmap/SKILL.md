@@ -1074,20 +1074,21 @@ def get_bytes(url, n=None, tries=4):
 # 1. INVARIANT. The portal API answers 200 with HTML, so the status code is not the
 #    signal. Anything routing DepMap through depmap.org is reading a challenge page.
 status, ctype, body = get_bytes("https://depmap.org/portal/api/download/files")
-assert status == 200, status
-assert ctype.startswith("text/html"), ctype
-assert b"<title>DepMap" in body, body[:120]
+if not (status == 200): raise AssertionError(status)
+if not (ctype.startswith("text/html")): raise AssertionError(ctype)
+if not (b"<title>DepMap" in body): raise AssertionError(body[:120])
 print(f"portal API           : HTTP {status}, {ctype.split(';')[0]} -- not a data route")
 
 # 2. INVARIANT. A pinned version answers with that version, under a versioned DOI,
 #    and states its licence in metadata. All three, or the pin means nothing.
 a = get_json(f"{API}/27993248/versions/1")
-assert a["version"] == 1, a["version"]
-assert a["doi"].endswith(".v1"), a["doi"]
-assert a["license"]["name"] == "CC BY 4.0", a["license"]
-assert a["title"] == "DepMap 24Q4 Public", a["title"]
+if not (a["version"] == 1): raise AssertionError(a["version"])
+if not (a["doi"].endswith(".v1")): raise AssertionError(a["doi"])
+if not (a["license"]["name"] == "CC BY 4.0"): raise AssertionError(a["license"])
+if not (a["title"] == "DepMap 24Q4 Public"): raise AssertionError(a["title"])
 files = {f["name"]: f for f in a["files"]}
-assert {"Model.csv", "CRISPRGeneEffect.csv", "README.txt"} <= set(files), sorted(files)[:5]
+if not ({"Model.csv", "CRISPRGeneEffect.csv", "README.txt"} <= set(files)):
+    raise AssertionError(sorted(files)[:5])
 print(f"pinned release       : {a['title']} v{a['version']}, {a['license']['name']}, "
       f"{len(files)} files")
 print(f"                       {a['doi']}")
@@ -1106,11 +1107,11 @@ _, _, raw = get_bytes(f"{DL}/{files['CRISPRGeneEffect.csv']['id']}", 900_000)
 lines = raw.decode("utf-8").split("\n")
 header, first = lines[0].split(","), lines[1].split(",")
 # A short window cuts the header mid-row and everything below still "works".
-assert len(first) == len(header), (len(first), len(header))
-assert header[0] in ("", "ModelID"), repr(header[0])
-assert re.fullmatch(r"ACH-\d{6}", first[0]), first[0]
+if not (len(first) == len(header)): raise AssertionError((len(first), len(header)))
+if not (header[0] in ("", "ModelID")): raise AssertionError(repr(header[0]))
+if not (re.fullmatch(r"ACH-\d{6}", first[0])): raise AssertionError(first[0])
 labelled = [g for g in header[1:] if re.fullmatch(r".+ \((\d+|ENSG\d+)\)", g)]
-assert len(labelled) == len(header) - 1, len(header) - 1 - len(labelled)
+if not (len(labelled) == len(header) - 1): raise AssertionError(len(header) - 1 - len(labelled))
 print(f"gene effect matrix   : {len(header) - 1} gene columns, index header "
       f"{header[0]!r}, first row {first[0]}")
 print(f"                       labels e.g. {header[1]!r}, {header[2]!r}")
@@ -1123,8 +1124,8 @@ scored = {header[i]: float(first[i]) for i in range(1, len(header))
           if first[i] not in ("", "NA")}
 hits = sorted(v for label, v in scored.items() if label in ess)
 median = hits[len(hits) // 2]
-assert -1.3 < median < -0.6, median
-assert len(scored) < len(header) - 1, "no NA at all -- unexpected"
+if not (-1.3 < median < -0.6): raise AssertionError(median)
+if not (len(scored) < len(header) - 1): raise AssertionError("no NA at all -- unexpected")
 print(f"chronos scale        : {first[0]} median over {len(hits)} common essentials "
       f"= {median:+.4f}, {len(header) - 1 - len(scored)} NA")
 
@@ -1134,7 +1135,7 @@ v1 = get_json(f"{API}/24667905/versions/1")
 v2 = get_json(f"{API}/24667905/versions/2")
 m1 = next(f for f in v1["files"] if f["name"] == "Model.csv")
 m2 = next(f for f in v2["files"] if f["name"] == "Model.csv")
-assert m1["computed_md5"] != m2["computed_md5"], "23Q4 v1 and v2 Model.csv now agree"
+if not (m1["computed_md5"] != m2["computed_md5"]): raise AssertionError("23Q4 v1 and v2 Model.csv now agree")
 rows1 = get_bytes(f"{DL}/{m1['id']}")[2].decode("utf-8").splitlines()
 print(f"23Q4 same name       : v1 Model.csv {m1['size']:,} B / {len(rows1) - 1} rows, "
       f"v2 {m2['size']:,} B -- {m2['size'] - m1['size']:+,} B")

@@ -422,11 +422,11 @@ dprec = codeine.get("precursor_mz") - morphine.get("precursor_mz")
 print("morphine/codeine: d precursor", round(dprec, 4), "| cosine", round(float(c["score"]), 3), int(c["matches"]),
       "| modified", round(float(m["score"]), 3), int(m["matches"]), "|", morphine.get("license"), codeine.get("license"))
 
-assert len(raw) == 76 and all(s.get("charge") == -1 for s in lib)        # sign fixed from ion mode
-assert np.allclose(S.diagonal(), 1.0)                                       # every spectrum matches itself
-assert thin.sum() > 0 and M[i, j] == 1 and S[i, j] > 0.7                    # one peak can make a high score
-assert abs(dprec - 14.01565) < 0.002                                        # one CH2
-assert float(m["score"]) > 0.9 > 0.1 > float(c["score"])                     # analog found only by modified cosine
+if not (len(raw) == 76 and all(s.get("charge") == -1 for s in lib)): raise AssertionError        # sign fixed from ion mode
+if not (np.allclose(S.diagonal(), 1.0)): raise AssertionError                                       # every spectrum matches itself
+if not (thin.sum() > 0 and M[i, j] == 1 and S[i, j] > 0.7): raise AssertionError                    # one peak can make a high score
+if not (abs(dprec - 14.01565) < 0.002): raise AssertionError                                        # one CH2
+if not (float(m["score"]) > 0.9 > 0.1 > float(c["score"])): raise AssertionError                     # analog found only by modified cosine
 print("all checks passed")
 ```
 

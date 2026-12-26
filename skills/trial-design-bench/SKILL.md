@@ -360,7 +360,7 @@ def table(name):
     return {r["nct_id"]: r for r in csv.DictReader(fetch(f"data/{name}").splitlines())}
 
 fields, ref = table("structured_fields.csv"), table("reference_standard.csv")
-assert set(fields) == set(ref), "the two tables no longer key the same trials"
+if not (set(fields) == set(ref)): raise AssertionError("the two tables no longer key the same trials")
 
 # Opaque case ids, derived exactly as upstream does: sorted NCT ids, numbered from 1.
 CASE_ID = {nct: f"CASE_{i:04d}" for i, nct in enumerate(sorted(ref), start=1)}
@@ -570,26 +570,28 @@ fld = {r["nct_id"]: r for r in fields}
 
 REF_COLS = {"nct_id", "status", "label_primary", "admissible_set", "ranked_tiers", "ai_ratio",
             "swing_case", "interval_basis", "late_onset_tier", "m2_gate", "tree_path", "note"}
-assert set(ref[0]) == REF_COLS, "reference-standard schema changed — recheck the column table"
-assert len(fields[0]) == 25, f"structured-fields width moved: {len(fields[0])}"
-assert set(by_id) == set(fld), "the two tables no longer key the same trials"
-assert all(r["nct_id"].startswith("NCT") and r["nct_id"][3:].isdigit() for r in ref), "bad NCT id"
+if not (set(ref[0]) == REF_COLS):
+    raise AssertionError("reference-standard schema changed — recheck the column table")
+if not (len(fields[0]) == 25): raise AssertionError(f"structured-fields width moved: {len(fields[0])}")
+if not (set(by_id) == set(fld)): raise AssertionError("the two tables no longer key the same trials")
+if not (all(r["nct_id"].startswith("NCT") and r["nct_id"][3:].isdigit() for r in ref)):
+    raise AssertionError("bad NCT id")
 
 labelled = [r for r in ref if r["status"] == "leaf"]
 oos = [r for r in ref if r["status"] == "out_of_scope"]
-assert len(labelled) + len(oos) == len(ref), "a third status value appeared"
-assert all(r["label_primary"] for r in labelled), "a labelled row has no label"
-assert all(not r["label_primary"] for r in oos), "an out-of-scope row carries a label"
-assert all(not r["admissible_set"] and not r["ranked_tiers"] for r in oos), \
-    "an out-of-scope row carries an admissible set"
+if not (len(labelled) + len(oos) == len(ref)): raise AssertionError("a third status value appeared")
+if not (all(r["label_primary"] for r in labelled)): raise AssertionError("a labelled row has no label")
+if not (all(not r["label_primary"] for r in oos)): raise AssertionError("an out-of-scope row carries a label")
+if not (all(not r["admissible_set"] and not r["ranked_tiers"] for r in oos)):
+    raise AssertionError("an out-of-scope row carries an admissible set")
 
 def tiers_of(row):
     return dict(e.partition(":")[::2] for e in row["ranked_tiers"].split("|"))
 
-assert all(set(tiers_of(r)) == set(r["admissible_set"].split("|")) for r in labelled), \
-    "admissible_set and ranked_tiers no longer list the same methods"
-assert all(sum(t == "Primary" for t in tiers_of(r).values()) == 1 for r in labelled), \
-    "a labelled row does not have exactly one Primary tier"
+if not (all(set(tiers_of(r)) == set(r["admissible_set"].split("|")) for r in labelled)):
+    raise AssertionError("admissible_set and ranked_tiers no longer list the same methods")
+if not (all(sum(t == "Primary" for t in tiers_of(r).values()) == 1 for r in labelled)):
+    raise AssertionError("a labelled row does not have exactly one Primary tier")
 
 # The three post-walk corrections. Each is a real, documented divergence: if a group empties,
 # the release has been rebuilt and the scoring guidance on this page needs re-deriving.
@@ -599,13 +601,14 @@ comb = [r for r in labelled if "mtd_comb_target=Single MTD" in r["tree_path"]
         and r["label_primary"] not in ("BOIN Comb", "Keyboard Comb")]
 reaudit = [r for r in oos if not r["tree_path"].endswith("Out of scope")]
 ids = [{r["nct_id"] for r in g} for g in (relabel, comb, reaudit)]
-assert not (ids[0] & ids[1] or ids[0] & ids[2] or ids[1] & ids[2]), "correction groups overlap"
-assert all(r["label_primary"] not in r["admissible_set"].split("|") for r in comb), \
-    "the combination correction no longer leaves the label outside the admissible set"
+if not (not (ids[0] & ids[1] or ids[0] & ids[2] or ids[1] & ids[2])):
+    raise AssertionError("correction groups overlap")
+if not (all(r["label_primary"] not in r["admissible_set"].split("|") for r in comb)):
+    raise AssertionError("the combination correction no longer leaves the label outside the admissible set")
 
 levels = {r["nct_id"]: fld[r["nct_id"]]["B3.dose_levels_count"] for r in relabel}
-assert all(v.isdigit() and int(v) < 3 for v in levels.values()), \
-    f"a 3+3 relabel without fewer than three dose levels: {sorted(set(levels.values()))}"
+if not (all(v.isdigit() and int(v) < 3 for v in levels.values())):
+    raise AssertionError(f"a 3+3 relabel without fewer than three dose levels: {sorted(set(levels.values()))}")
 
 print(f"trials / labelled / out of scope : {len(ref)} / {len(labelled)} / {len(oos)}")
 print(f"corrections  relabel/comb/scope  : {len(relabel)} / {len(comb)} / {len(reaudit)}")

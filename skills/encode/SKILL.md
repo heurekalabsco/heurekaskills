@@ -103,7 +103,7 @@ def search(type_, fields=(), **filters):
     if fields:
         params["field"] = list(fields)
     res = portal("/search/", **params)
-    assert len(res["@graph"]) == res["total"], (len(res["@graph"]), res["total"])
+    if not (len(res["@graph"]) == res["total"]): raise AssertionError((len(res["@graph"]), res["total"]))
     return res["@graph"]
 ```
 
@@ -387,9 +387,11 @@ REGISTRY_FILE = "ENCFF420VPZ"
 REGISTRY_MD5 = "ea1820bd71581ba01c94fc600fbf794d"
 reg = portal(f"/annotations/{REGISTRY}/")
 print(reg["accession"], reg["status"], reg["encyclopedia_version"], reg["assembly"])
-assert reg["status"] == "released" and reg["encyclopedia_version"] == ["ENCODE v4"], reg["encyclopedia_version"]
+if not (reg["status"] == "released" and reg["encyclopedia_version"] == ["ENCODE v4"]):
+    raise AssertionError(reg["encyclopedia_version"])
 bed = next(f for f in reg["files"] if f["accession"] == REGISTRY_FILE)
-assert bed["status"] == "released" and bed["md5sum"] == REGISTRY_MD5, (bed["status"], bed["md5sum"])
+if not (bed["status"] == "released" and bed["md5sum"] == REGISTRY_MD5):
+    raise AssertionError((bed["status"], bed["md5sum"]))
 print(bed["accession"], bed["md5sum"], bed["file_size"])
 ccre_path = download(bed, "encode_files")
 
@@ -574,13 +576,14 @@ def fetch(url, md5, dest):
     with urllib.request.urlopen(url, timeout=600) as r, open(dest, "wb") as out:
         for chunk in iter(lambda: r.read(1 << 20), b""):
             h.update(chunk); out.write(chunk)
-    assert h.hexdigest() == md5, (dest, h.hexdigest(), md5)
+    if not (h.hexdigest() == md5): raise AssertionError((dest, h.hexdigest(), md5))
     return dest
 
 # 0. the terms
 _, page = get("/help/citing-encode/")
-assert "freely download, analyze and publish results based on any ENCODE data without restrictions" \
-    in page["layout"]["blocks"][0]["body"]
+if not ("freely download, analyze and publish results based on any ENCODE data without restrictions" \
+    in page["layout"]["blocks"][0]["body"]):
+    raise AssertionError
 
 # 1. preferred_default is NOT unique; default_analysis makes it so
 _, exp = get("/experiments/ENCSR000EGM/", frame="object")
@@ -592,20 +595,22 @@ preferred = [f for f in res["@graph"] if f.get("preferred_default")]
 in_default = [f for f in preferred if exp["default_analysis"] in [a["@id"] for a in f["analyses"]]]
 print("preferred GRCh38 bed:", sorted((f["accession"], f["output_type"]) for f in preferred))
 print("in default analysis :", [(f["accession"], f["output_type"]) for f in in_default])
-assert len(preferred) >= 2 and len(in_default) == 1
+if not (len(preferred) >= 2 and len(in_default) == 1): raise AssertionError
 peaks = in_default[0]
-assert peaks["output_type"] == "IDR thresholded peaks" and peaks["biological_replicates"] == [1, 2]
+if not (peaks["output_type"] == "IDR thresholded peaks" and peaks["biological_replicates"] == [1, 2]):
+    raise AssertionError
 
 os.makedirs("encode_files", exist_ok=True)
 p = fetch(peaks["cloud_metadata"]["url"], peaks["md5sum"], "encode_files/" + peaks["accession"] + ".bed.gz")
 rows = [l.split("\t") for l in gzip.open(p, "rt")]
-assert all(len(r) == 10 and int(r[1]) < int(r[2]) for r in rows)
+if not (all(len(r) == 10 and int(r[1]) < int(r[2]) for r in rows)): raise AssertionError
 print(peaks["accession"], len(rows), "narrowPeak rows")
 
 # 2. some experiments have no preferred file at all
 _, many = get("/search/", type="File", dataset="/experiments/ENCSR160FPV/", status="released",
               assembly="GRCh38", limit="all", field=["preferred_default", "output_type"])
-assert many["total"] > 100 and not any(f.get("preferred_default") for f in many["@graph"])
+if not (many["total"] > 100 and not any(f.get("preferred_default") for f in many["@graph"])):
+    raise AssertionError
 print("ENCSR160FPV:", many["total"], "released files, none preferred")
 
 # 3. label is not identity
@@ -614,13 +619,13 @@ lab = get("/search/", type="Experiment", status="released", assay_title="TF ChIP
 gid = get("/search/", type="Experiment", status="released", assay_title="TF ChIP-seq",
           **{"target.genes.geneid": "10664"}, limit="0")[1]["total"]
 print("target.label=CTCF", lab, "| geneid 10664", gid)
-assert lab > gid
+if not (lab > gid): raise AssertionError
 
 # 4. the portal's quirks: zero hits is a 404 with a body; from= is a 403
 code, body = get("/search/", type="Experiment", **{"organism.scientific_name": "Homo sapiens"}, limit="0")
-assert code == 404 and body["total"] == 0
+if not (code == 404 and body["total"] == 0): raise AssertionError
 code, _ = get("/search/", type="Experiment", limit="5", **{"from": "5"})
-assert code == 403
+if not (code == 403): raise AssertionError
 try:
     get("/experiments/ENCSR000XXX/")
     raise AssertionError("a bogus accession must not read as an empty record")
@@ -631,9 +636,11 @@ print("zero-hit search -> 404 with total 0; from= -> 403; bogus accession -> rai
 # 5. the registry: V3 is tagged current, V4 is the one to pin
 _, v3 = get("/annotations/ENCSR487PRC/")
 _, v4 = get("/annotations/ENCSR800VNX/")
-assert "current" in v3["encyclopedia_version"] and v4["encyclopedia_version"] == ["ENCODE v4"]
+if not ("current" in v3["encyclopedia_version"] and v4["encyclopedia_version"] == ["ENCODE v4"]):
+    raise AssertionError
 bed = next(f for f in v4["files"] if f["accession"] == "ENCFF420VPZ")
-assert bed["status"] == "released" and bed["md5sum"] == "ea1820bd71581ba01c94fc600fbf794d"
+if not (bed["status"] == "released" and bed["md5sum"] == "ea1820bd71581ba01c94fc600fbf794d"):
+    raise AssertionError
 c = fetch(bed["cloud_metadata"]["url"], bed["md5sum"], "encode_files/" + bed["accession"] + ".bed.gz")
 reg = collections.defaultdict(list)
 for line in gzip.open(c, "rt"):
@@ -644,11 +651,12 @@ classes = collections.Counter(r[3] for v in reg.values() for r in v)
 _, tp53 = get("/genes/7157/", frame="object")
 loc = next(l for l in tp53["locations"] if l["assembly"] == "GRCh38")
 reg = dict(reg)
-assert loc["chromosome"] in reg and "17" not in reg          # names are chr-prefixed
+if not (loc["chromosome"] in reg and "17" not in reg): raise AssertionError          # names are chr-prefixed
 hits = [r for r in reg[loc["chromosome"]] if r[0] < loc["end"] + 10_000 and r[1] > loc["start"] - 10_000]
 print(bed["accession"], n, "cCREs;", len(classes), "classes; TP53 +/-10 kb:", len(hits))
-assert set(classes) == {"PLS", "pELS", "dELS", "CA-H3K4me3", "CA-CTCF", "CA-TF", "CA", "TF"}
-assert all(r[2].startswith("EH38E") for r in hits)
+if not (set(classes) == {"PLS", "pELS", "dELS", "CA-H3K4me3", "CA-CTCF", "CA-TF", "CA", "TF"}):
+    raise AssertionError
+if not (all(r[2].startswith("EH38E") for r in hits)): raise AssertionError
 ```
 
 **Expect**

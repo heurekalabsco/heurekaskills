@@ -648,8 +648,8 @@ for repo, want in [("biohub/ESMFold2", ["mit"]),
     m = hf(repo)
     lic = m["cardData"]["license"]
     lic = [lic] if isinstance(lic, str) else lic
-    assert m["gated"] is False, f"{repo} became gated"
-    assert lic == want, f"{repo} licence moved: {lic}"
+    if not (m["gated"] is False): raise AssertionError(f"{repo} became gated")
+    if not (lic == want): raise AssertionError(f"{repo} licence moved: {lic}")
     print(f"{repo:24s} gated={m['gated']!s:5s} licence={','.join(lic)}")
 
 # --- 2. each ESMFold2 checkpoint carries its own ESMC trunk -----------------------
@@ -658,17 +658,17 @@ for repo, want in [("biohub/ESMFold2", ["mit"]),
 # came from. So assert the trunk's SHAPE, which is what the download budget rests on.
 for repo in ("biohub/ESMFold2", "biohub/ESMFold2-Fast"):
     cfg = raw(repo, "config.json")
-    assert cfg["model_type"] == "esmfold2"
-    assert "esmc_id" not in cfg, f"{repo} names its trunk again: re-read Overview"
+    if not (cfg["model_type"] == "esmfold2"): raise AssertionError
+    if not ("esmc_id" not in cfg): raise AssertionError(f"{repo} names its trunk again: re-read Overview")
     trunk = cfg["esmc_config"]
-    assert trunk["model_type"] == "esmc", trunk["model_type"]
-    assert trunk["num_hidden_layers"] == 80, trunk["num_hidden_layers"]
+    if not (trunk["model_type"] == "esmc"): raise AssertionError(trunk["model_type"])
+    if not (trunk["num_hidden_layers"] == 80): raise AssertionError(trunk["num_hidden_layers"])
     print(f"{repo:24s} trunk={trunk['model_type']}/{trunk['num_hidden_layers']}L"
           f" msa_encoder={cfg['msa_encoder']['enabled']}")
 
 # the -Fast variant must NOT read MSAs; that asymmetry is the silent trap
-assert raw("biohub/ESMFold2", "config.json")["msa_encoder"]["enabled"] is True
-assert raw("biohub/ESMFold2-Fast", "config.json")["msa_encoder"]["enabled"] is False
+if not (raw("biohub/ESMFold2", "config.json")["msa_encoder"]["enabled"] is True): raise AssertionError
+if not (raw("biohub/ESMFold2-Fast", "config.json")["msa_encoder"]["enabled"] is False): raise AssertionError
 
 # --- 3. the files a local load needs are actually published, and what they weigh --
 # The weights are sharded, so no single `model.safetensors` exists; the index is what
@@ -677,9 +677,9 @@ assert raw("biohub/ESMFold2-Fast", "config.json")["msa_encoder"]["enabled"] is F
 for repo in ("biohub/ESMFold2", "biohub/ESMFold2-Fast"):
     sib = hf(repo)["siblings"]
     files = {s["rfilename"] for s in sib}
-    assert {"model.safetensors.index.json", "config.json"} <= files, sorted(files)
+    if not ({"model.safetensors.index.json", "config.json"} <= files): raise AssertionError(sorted(files))
     shards = sorted(f for f in files if f.endswith(".safetensors"))
-    assert shards, f"{repo} publishes no safetensors shards"
+    if not (shards): raise AssertionError(f"{repo} publishes no safetensors shards")
     total = sum(s.get("size") or 0 for s in sib)
     print(f"{repo:24s} {len(shards)} shard(s), {total / 1e9:.1f} GB in {len(sib)} files,"
           f" ccd.pkl={'ccd.pkl' in files}")
@@ -687,14 +687,16 @@ for repo in ("biohub/ESMFold2", "biohub/ESMFold2-Fast"):
 # Only the MSA-conditioned repo ships the chemical component dictionary. CCD codes are how
 # this page addresses ligands and modified residues, so the -Fast variant may not support
 # them -- the absence is measured, the runtime consequence is not tested here.
-assert "ccd.pkl" in {s["rfilename"] for s in hf("biohub/ESMFold2")["siblings"]}
-assert "ccd.pkl" not in {s["rfilename"] for s in hf("biohub/ESMFold2-Fast")["siblings"]}
+if not ("ccd.pkl" in {s["rfilename"] for s in hf("biohub/ESMFold2")["siblings"]}): raise AssertionError
+if not ("ccd.pkl" not in {s["rfilename"] for s in hf("biohub/ESMFold2-Fast")["siblings"]}):
+    raise AssertionError
 
 # --- 4. the transformers pin that breaks the model card's own quickstart ---------
 with urllib.request.urlopen("https://pypi.org/pypi/esm/json", timeout=45) as r:
     info = json.loads(r.read())["info"]
 pin = next(d for d in info["requires_dist"] if d.startswith("transformers"))
-assert "<5.0.0" in pin, f"pin changed: {pin} - re-check the import advice in section 7"
+if not ("<5.0.0" in pin):
+    raise AssertionError(f"pin changed: {pin} - re-check the import advice in section 7")
 print(f"esm {info['version']:8s} pins {pin}")
 ```
 

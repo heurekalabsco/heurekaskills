@@ -332,15 +332,15 @@ print("shape", df.shape, "structures", df.structure_id.nunique())
 implied = np.where(df.metric_rmsd_A < df.metric_rmsd_B, "A", "B")
 agree = (implied == df.correct).mean()
 print("label == closer-pose:", agree)
-assert agree == 1.0, "label no longer agrees with the RMSD columns"
+if not (agree == 1.0): raise AssertionError("label no longer agrees with the RMSD columns")
 
 # INVARIANT: the sets share no pair but do share structures, so a pooled frame
 # grouped by structure_id merges two differently composed sets per structure.
 shared_pairs = len(set(df.pair_id) & set(rnd.pair_id))
 shared_structures = len(set(df.structure_id) & set(rnd.structure_id))
 print("shared pairs:", shared_pairs, "| shared structures:", shared_structures)
-assert shared_pairs == 0, "the sets are no longer disjoint at the pair level"
-assert shared_structures > 0, "the sets no longer share structures"
+if not (shared_pairs == 0): raise AssertionError("the sets are no longer disjoint at the pair level")
+if not (shared_structures > 0): raise AssertionError("the sets no longer share structures")
 
 # INVARIANT: chance is 0.5 — the label is balanced across the pair.
 print("always-A per-pair:", round((df.correct == "A").mean(), 4))

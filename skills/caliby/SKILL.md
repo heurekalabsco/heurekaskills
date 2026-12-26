@@ -829,14 +829,14 @@ print("energy under ensemble conditioning: %.4f" % ens["U"][0])
 print("ensemble minus mean               : %.2e" % (ens["U"][0] - statistics.mean(per["U"])))
 
 # The whole file is model 1: the other nine are discarded without a word.
-assert abs(whole["U"][0] - per["U"][0]) < 1e-4
+if not (abs(whole["U"][0] - per["U"][0]) < 1e-4): raise AssertionError
 # Ensemble conditioning averages the Potts parameters, and the energy is linear in them,
 # so the ensemble energy of a fixed sequence IS the mean of the per-conformer energies.
-assert abs(ens["U"][0] - statistics.mean(per["U"])) < 1e-3
+if not (abs(ens["U"][0] - statistics.mean(per["U"])) < 1e-3): raise AssertionError
 # The conformers genuinely differ -- the equality above is not true because they are equal.
-assert max(per["U"]) - min(per["U"]) > 1.0
+if not (max(per["U"]) - min(per["U"]) > 1.0): raise AssertionError
 # Unresolved residues are dropped rather than padded, so there is never an X.
-assert "X" not in whole["seq"][0] and len(whole["seq"][0]) == 76
+if not ("X" not in whole["seq"][0] and len(whole["seq"][0]) == 76): raise AssertionError
 print("OK")
 PY
 ```

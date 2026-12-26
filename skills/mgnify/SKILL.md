@@ -508,7 +508,7 @@ for study in pages("studies/", biome_lineage=LINEAGE):
 try:
     for study, a in chosen:
         detail = mg(f"analyses/{a['accession']}")
-        assert detail["pipeline_version"] == VERSION
+        if not (detail["pipeline_version"] == VERSION): raise AssertionError
         d = os.path.join(OUT, a["accession"])
         os.makedirs(d, exist_ok=True)
         found, names = set(), set()
@@ -657,15 +657,16 @@ def pages(path, **params):
         yield from j["items"]
         got += len(j["items"])
         if not j["items"] or got >= j["count"]:
-            assert got == j["count"], (path, got, j["count"])
+            if not (got == j["count"]): raise AssertionError((path, got, j["count"]))
             return
         page += 1
 
 # 1. biome: real lineage finds studies; a plausible wrong one finds nothing, silently
 LINEAGE = "root:Host-associated:Human:Digestive system"
 studies = list(pages("studies/", biome_lineage=LINEAGE))
-assert studies and all(s["biome"]["lineage"].lower().startswith(LINEAGE.lower()) for s in studies)
-assert mg("studies/", biome_lineage="root:Host-associated:Human:Gut")["count"] == 0
+if not (studies and all(s["biome"]["lineage"].lower().startswith(LINEAGE.lower()) for s in studies)):
+    raise AssertionError
+if not (mg("studies/", biome_lineage="root:Host-associated:Human:Gut")["count"] == 0): raise AssertionError
 print("human digestive studies:", len(studies))
 
 # 2. one run, two pipeline versions: never pooled
@@ -673,62 +674,66 @@ by_v = collections.defaultdict(list)       # every analysis of each version: a r
 for a in pages("runs/SRR7760815/analyses/"):
     by_v[a["pipeline_version"]].append(a["accession"])
 runs = {"V4.1": "MGYA00363409", "V5": "MGYA00779426"}
-assert all(acc in by_v[v] for v, acc in runs.items()), dict(by_v)
+if not (all(acc in by_v[v] for v, acc in runs.items())): raise AssertionError(dict(by_v))
 ssu = {v: {r["organism"]: r["count"]
            for r in pages(f"analyses/{runs[v]}/annotations/taxonomies__ssu")}
        for v in ("V4.1", "V5")}
 # floors first: every assertion below is vacuously true on an empty profile
-assert all(len(t) > 100 and sum(t.values()) > 100_000 for t in ssu.values()), \
-    {v: (len(t), sum(t.values())) for v, t in ssu.items()}
-assert all(k.endswith("|4.1") for k in ssu["V4.1"]) and all(k.endswith("|5.0") for k in ssu["V5"])
-assert not set(ssu["V4.1"]) & set(ssu["V5"])          # no label is shared verbatim
-assert "Chloroplast|4.1" in ssu["V4.1"] and "Chloroplast|5.0" not in ssu["V5"]
+if not (all(len(t) > 100 and sum(t.values()) > 100_000 for t in ssu.values())):
+    raise AssertionError({v: (len(t), sum(t.values())) for v, t in ssu.items()})
+if not (all(k.endswith("|4.1") for k in ssu["V4.1"]) and all(k.endswith("|5.0") for k in ssu["V5"])):
+    raise AssertionError
+if not (not set(ssu["V4.1"]) & set(ssu["V5"])): raise AssertionError          # no label is shared verbatim
+if not ("Chloroplast|4.1" in ssu["V4.1"] and "Chloroplast|5.0" not in ssu["V5"]): raise AssertionError
 for v, t in ssu.items():
     print(f"SRR7760815 {v}: {sum(t.values())} SSU reads, {len(t)} taxa")
 by_v = collections.defaultdict(list)
 for a in pages("runs/SRR4070111/analyses/"):
     by_v[a["pipeline_version"]].append(a["accession"])
-assert {"V4.1", "V5", "V6"} <= set(by_v), dict(by_v)
+if not ({"V4.1", "V5", "V6"} <= set(by_v)): raise AssertionError(dict(by_v))
 three = {v: sorted(by_v[v])[0] for v in ("V4.1", "V5", "V6")}   # any one of a version will do
 labels = {v: set(r["organism"] for r in pages(f"analyses/{three[v]}/annotations/taxonomies__ssu"))
           for v in ("V4.1", "V5", "V6")}
-assert all(len(l) > 50 for l in labels.values()), {v: len(l) for v, l in labels.items()}
-assert not (labels["V4.1"] & labels["V5"] or labels["V5"] & labels["V6"] or labels["V4.1"] & labels["V6"])
+if not (all(len(l) > 50 for l in labels.values())):
+    raise AssertionError({v: len(l) for v, l in labels.items()})
+if not (not (labels["V4.1"] & labels["V5"] or labels["V5"] & labels["V6"] or labels["V4.1"] & labels["V6"])):
+    raise AssertionError
 print("SRR4070111:", {v: len(l) for v, l in labels.items()}, "taxa; 0 labels shared")
 
 # 3. functional profile: JSON loses the accession, the file keeps it
 detail = mg("analyses/MGYA01030663")
-assert detail["pipeline_version"] == "V6" and detail["experiment_type"] == "Assembly"
+if not (detail["pipeline_version"] == "V6" and detail["experiment_type"] == "Assembly"): raise AssertionError
 js = list(pages("analyses/MGYA01030663/annotations/pfams"))
-assert all("accession" not in r for r in js)
+if not (all("accession" not in r for r in js)): raise AssertionError
 descs = collections.Counter(r["description"] for r in js)
 url = next(d["url"] for d in detail["downloads"] if d["url"].endswith("_pfam_summary.tsv.gz"))
 rows = gzip.decompress(urllib.request.urlopen(url, timeout=300).read()).decode().splitlines()
-assert rows[0].split("\t") == ["pfam", "description", "count"]
+if not (rows[0].split("\t") == ["pfam", "description", "count"]): raise AssertionError
 pf = {r.split("\t")[0]: (r.split("\t")[1], int(r.split("\t")[2])) for r in rows[1:]}
 rt = "Reverse transcriptase (RNA-dependent DNA polymerase)"
-assert descs[rt] == 2 and pf["PF00078"][0] == pf["PF07727"][0] == rt
-assert len(pf) == len(js)
+if not (descs[rt] == 2 and pf["PF00078"][0] == pf["PF07727"][0] == rt): raise AssertionError
+if not (len(pf) == len(js)): raise AssertionError
 print(f"MGYA01030663: {len(pf)} Pfam families; '{rt[:20]}...' is PF00078 ({pf['PF00078'][1]})"
       f" and PF07727 ({pf['PF07727'][1]})")
 
 # 4. the alias is not the file name (V5)
 v5 = mg("analyses/MGYA00592887")
 ips = next(d for d in v5["downloads"] if d["url"].endswith(".summary.ips"))
-assert ips["alias"] != ips["url"].rsplit("/", 1)[1]
+if not (ips["alias"] != ips["url"].rsplit("/", 1)[1]): raise AssertionError
 print("alias", ips["alias"], "-> file", ips["url"].rsplit("/", 1)[1])
 
 # 5. genomes: a species rep, and one replaced in the current catalogue
 g = mg("genomes/MGYG000000001")
-assert g["catalogue_id"].startswith("human-gut") and g["taxon_lineage"].startswith("d__Bacteria")
+if not (g["catalogue_id"].startswith("human-gut") and g["taxon_lineage"].startswith("d__Bacteria")):
+    raise AssertionError
 try:
     mg("genomes/MGYG000000032"); raise AssertionError("MGYG000000032 is back")
 except urllib.error.HTTPError as e:
-    assert e.code == 404
+    if not (e.code == 404): raise AssertionError
 rep = urllib.request.urlopen("https://ftp.ebi.ac.uk/pub/databases/metagenomics/mgnify_genomes/"
                              "human-gut/v3.0/replaced_species_reps.tsv", timeout=120).read().decode()
 new = next(l.split("\t")[1] for l in rep.splitlines() if l.startswith("MGYG000000032\t"))
-assert mg(f"genomes/{new}")["accession"] == new
+if not (mg(f"genomes/{new}")["accession"] == new): raise AssertionError
 print("MGYG000000001", g["catalogue_id"], g["taxon_lineage"].split(";")[-1],
       "| MGYG000000032 -> 404, replaced by", new)
 ```

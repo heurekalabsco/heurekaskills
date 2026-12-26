@@ -65,7 +65,7 @@ print(repr(d))
 print("watson:", d.watson, "| crick:", d.crick)
 
 # crick is given 5'->3' on its own strand, so it is the reverse complement
-assert d.crick == "TTTGGATCC"
+if not (d.crick == "TTTGGATCC"): raise AssertionError
 
 rec = Dseqrecord("aaaGGATCCtttGGATCCggg")
 left, middle, right = rec.cut(BamHI)
@@ -73,8 +73,8 @@ print(repr(left.seq))
 print("five:", left.seq.five_prime_end(), "| three:", left.seq.three_prime_end())
 
 # a BamHI end is a 4-nt 5' overhang, and pydna says so rather than making you count
-assert left.seq.three_prime_end() == ("5'", "gatc")
-assert left.seq.five_prime_end() == ("blunt", "")
+if not (left.seq.three_prime_end() == ("5'", "gatc")): raise AssertionError
+if not (left.seq.five_prime_end() == ("blunt", "")): raise AssertionError
 ```
 
 The two strands are not a display detail. Everything below follows from the fact that
@@ -100,18 +100,18 @@ frags = linear.cut(BamHI)
 print("input:", len(linear), "| fragments:", [len(f) for f in frags], "| sum:", sum(len(f) for f in frags))
 
 # invariant: sum of fragment lengths = molecule + (cuts x overhang)
-assert [len(f) for f in frags] == [8, 13, 8]
-assert sum(len(f) for f in frags) == len(linear) + 2 * 4 == 29
+if not ([len(f) for f in frags] == [8, 13, 8]): raise AssertionError
+if not (sum(len(f) for f in frags) == len(linear) + 2 * 4 == 29): raise AssertionError
 
 # the arithmetic is bookkeeping, not lost DNA — religating restores the original exactly
 religated = frags[0] + frags[1] + frags[2]
-assert len(religated) == 21 and str(religated.seq) == str(linear.seq)
+if not (len(religated) == 21 and str(religated.seq) == str(linear.seq)): raise AssertionError
 
 # the same molecule as a circle has one fewer fragment for the same two cuts
 circle = Dseqrecord("aaaGGATCCtttGGATCCggg", circular=True)
 cfrags = circle.cut(BamHI)
-assert [len(f) for f in cfrags] == [13, 16]
-assert sum(len(f) for f in cfrags) == len(circle) + 2 * 4 == 29
+if not ([len(f) for f in cfrags] == [13, 16]): raise AssertionError
+if not (sum(len(f) for f in cfrags) == len(circle) + 2 * 4 == 29): raise AssertionError
 print("circular:", [len(f) for f in cfrags])
 ```
 
@@ -133,12 +133,12 @@ puc = parse("puc19.gb")[0]
 naive = Dseqrecord(str(puc.seq))            # topology discarded here
 
 print("parsed:", puc.circular, "| rebuilt:", naive.circular)
-assert puc.circular is True and naive.circular is False
+if not (puc.circular is True and naive.circular is False): raise AssertionError
 
 # pUC19 has a single EcoRI site: one cut linearises a circle, but splits a linear molecule
-assert len(EcoRI.search(puc.seq)) == 1
-assert len(puc.cut(EcoRI)) == 1              # linearised, still one molecule
-assert len(naive.cut(EcoRI)) == 2            # two fragments that were never real
+if not (len(EcoRI.search(puc.seq)) == 1): raise AssertionError
+if not (len(puc.cut(EcoRI)) == 1): raise AssertionError              # linearised, still one molecule
+if not (len(naive.cut(EcoRI)) == 2): raise AssertionError            # two fragments that were never real
 print("circular cut ->", len(puc.cut(EcoRI)), "| linear cut ->", len(naive.cut(EcoRI)))
 ```
 
@@ -158,16 +158,16 @@ from Bio.Restriction import EcoRI
 
 frag = parse("puc19.gb")[0].cut(EcoRI)[0]
 print("before:", frag.seq.five_prime_end(), frag.seq.three_prime_end())
-assert frag.seq.five_prime_end() == ("5'", "aatt")
+if not (frag.seq.five_prime_end() == ("5'", "aatt")): raise AssertionError
 
 frag.write("roundtrip.gb")
 back = parse("roundtrip.gb")[0]
 print("after :", back.seq.five_prime_end(), back.seq.three_prime_end())
 
 # same length, no ends — the overhangs are gone and nothing said so
-assert len(back) == len(frag) == 2690
-assert back.seq.five_prime_end() == ("blunt", "")
-assert frag.seq.five_prime_end() != back.seq.five_prime_end()
+if not (len(back) == len(frag) == 2690): raise AssertionError
+if not (back.seq.five_prime_end() == ("blunt", "")): raise AssertionError
+if not (frag.seq.five_prime_end() != back.seq.five_prime_end()): raise AssertionError
 ```
 
 Note the 2690 for a 2686 bp plasmid — that is trap 1 again, the EcoRI overhang counted at
@@ -190,8 +190,8 @@ backbone, = [f for f in puc.cut(EcoRI, BamHI) if len(f) > 1000]
 good = [f for f in Dseqrecord("ttttGAATTCatgAGCAAAGGTaaaGGATCCtttt").cut(EcoRI, BamHI) if 20 < len(f) < 60][0]
 bad  = [f for f in Dseqrecord("ttttAAGCTTatgAGCAAAGGTaaaAAGCTTtttt").cut(HindIII) if 15 < len(f) < 60][0]
 
-assert len(ligation_assembly([backbone, good], circular_only=True)) == 1
-assert ligation_assembly([backbone, bad], circular_only=True) == []    # no exception
+if not (len(ligation_assembly([backbone, good], circular_only=True)) == 1): raise AssertionError
+if not (ligation_assembly([backbone, bad], circular_only=True) == []): raise AssertionError    # no exception
 print("compatible ->", len(ligation_assembly([backbone, good], circular_only=True)),
       "| incompatible ->", len(ligation_assembly([backbone, bad], circular_only=True)))
 ```
@@ -210,7 +210,7 @@ import warnings
 with warnings.catch_warnings(record=True) as caught:
     warnings.simplefilter("always")
     import pydna.assembly                     # the old path
-assert any(w.category is DeprecationWarning for w in caught)
+if not (any(w.category is DeprecationWarning for w in caught)): raise AssertionError
 print([str(w.message) for w in caught][:1])
 
 from pydna.assembly2 import (                 # the current one
@@ -235,7 +235,7 @@ from Bio.Restriction import EcoRI, BamHI
 
 puc = parse("puc19.gb")[0]
 for enz in (EcoRI, BamHI):
-    assert len(enz.search(puc.seq)) == 1, f"{enz} is not unique in pUC19"
+    if not (len(enz.search(puc.seq)) == 1): raise AssertionError(f"{enz} is not unique in pUC19")
 
 # open the vector; keep the large fragment, discard the ~17 bp polylinker stuffer
 pieces = puc.cut(EcoRI, BamHI)
@@ -251,8 +251,8 @@ product, = ligation_assembly([backbone, insert], circular_only=True)
 print("product:", len(product), "bp, circular:", product.circular)
 
 # invariant: the two 4-nt overhangs are shared once each in the closed circle
-assert product.circular is True
-assert len(product) == len(backbone) + len(insert) - 2 * 4 == 2713
+if not (product.circular is True): raise AssertionError
+if not (len(product) == len(backbone) + len(insert) - 2 * 4 == 2713): raise AssertionError
 ```
 
 `circular_only=True` is worth making a habit. Without it you also get the linear
@@ -278,11 +278,11 @@ circle, = gibson_assembly([f1, f2, f3], limit=20)
 print("inputs:", [len(f) for f in (f1, f2, f3)], "-> circle", len(circle), circle.circular)
 
 # invariant: each of the three junctions consumes one duplicate copy of a 20 bp arm
-assert circle.circular is True
-assert len(circle) == sum(len(f) for f in (f1, f2, f3)) - 3 * 20 == 132
+if not (circle.circular is True): raise AssertionError
+if not (len(circle) == sum(len(f) for f in (f1, f2, f3)) - 3 * 20 == 132): raise AssertionError
 
 # raising limit above the real arm length finds nothing — a quiet [] again
-assert gibson_assembly([f1, f2, f3], limit=21) == []
+if not (gibson_assembly([f1, f2, f3], limit=21) == []): raise AssertionError
 print("limit=21 ->", gibson_assembly([f1, f2, f3], limit=21))
 ```
 
@@ -312,12 +312,12 @@ circle, = golden_gate_assembly([p1, p2, p3], [BsaI])
 print("parts:", [len(p) for p in (p1, p2, p3)], "-> circle", len(circle), circle.circular)
 
 # each 46 bp part contributes only its 4-nt overhang plus its 24 bp core
-assert circle.circular is True
-assert len(circle) == 3 * (4 + 24) == 84
+if not (circle.circular is True): raise AssertionError
+if not (len(circle) == 3 * (4 + 24) == 84): raise AssertionError
 
 # the overhangs are what close the circle — break one and the assembly disappears
 p3_wrong = Dseqrecord(part("GCAA", "CCCAAATTTGGGCCCAAATTTGGG", "TTAG"), name="p3_wrong")
-assert golden_gate_assembly([p1, p2, p3_wrong], [BsaI]) == []
+if not (golden_gate_assembly([p1, p2, p3_wrong], [BsaI]) == []): raise AssertionError
 print("mismatched overhang ->", golden_gate_assembly([p1, p2, p3_wrong], [BsaI]))
 ```
 
@@ -345,13 +345,13 @@ print("fwd:", fwd.seq, "%.2f C" % tm_default(str(fwd.seq)))
 print("rev:", rev.seq, "%.2f C" % tm_default(str(rev.seq)))
 print(amp.figure())
 
-assert len(amp) == 600
-assert abs(tm_default(str(fwd.seq)) - 58.0) < 2.0
-assert abs(tm_default(str(rev.seq)) - 58.0) < 2.0
+if not (len(amp) == 600): raise AssertionError
+if not (abs(tm_default(str(fwd.seq)) - 58.0) < 2.0): raise AssertionError
+if not (abs(tm_default(str(rev.seq)) - 58.0) < 2.0): raise AssertionError
 
 # re-amplifying with those primers must reproduce the same product
 again = pcr(fwd, rev, region)
-assert str(again.seq) == str(amp.seq)
+if not (str(again.seq) == str(amp.seq)): raise AssertionError
 print("pcr reproduces the amplicon:", len(again), "bp")
 
 # note the different convention — pcr RAISES when there is no single product,
@@ -392,11 +392,11 @@ integrant, = homologous_recombination_integration(chrom, [cassette], limit=40)
 print("chromosome:", len(chrom), "-> integrant", len(integrant), "circular:", integrant.circular)
 
 # the 20 bp original stuffer is replaced by the 30 bp cassette payload
-assert integrant.circular is False
-assert len(integrant) == len(chrom) - 20 + 30 == 110
+if not (integrant.circular is False): raise AssertionError
+if not (len(integrant) == len(chrom) - 20 + 30 == 110): raise AssertionError
 
 # arms shorter than `limit` are not recognised — [] again, not an error
-assert homologous_recombination_integration(chrom, [cassette], limit=41) == []
+if not (homologous_recombination_integration(chrom, [cassette], limit=41) == []): raise AssertionError
 print("limit=41 ->", homologous_recombination_integration(chrom, [cassette], limit=41))
 
 # the same event on a circular target is in_vivo_assembly, and the product stays circular
@@ -407,7 +407,7 @@ except ValueError as e:
     print("circular target rejected:", str(e)[:60])
 
 recombined, = in_vivo_assembly([plasmid, cassette], limit=40)
-assert recombined.circular is True and len(recombined) == 110
+if not (recombined.circular is True and len(recombined) == 110): raise AssertionError
 print("plasmid   :", len(plasmid), "-> recombinant", len(recombined), "circular:", recombined.circular)
 ```
 
@@ -434,16 +434,16 @@ print("as parsed:", puc.seguid())
 print("rotated  :", rotated.seguid())
 
 # same plasmid, different starting base — one identity
-assert puc.seguid().startswith("cdseguid=")
-assert rotated.seguid() == puc.seguid()
+if not (puc.seguid().startswith("cdseguid=")): raise AssertionError
+if not (rotated.seguid() == puc.seguid()): raise AssertionError
 
 # the linear reading is a different molecule and says so in the prefix
 linear = Dseqrecord(str(puc.seq))
-assert linear.seguid().startswith("ldseguid=")
-assert linear.seguid() != puc.seguid()
+if not (linear.seguid().startswith("ldseguid=")): raise AssertionError
+if not (linear.seguid() != puc.seguid()): raise AssertionError
 
 # and a linear checksum is NOT rotation-invariant, correctly
-assert Dseqrecord(str(puc.seq)[100:] + str(puc.seq)[:100]).seguid() != linear.seguid()
+if not (Dseqrecord(str(puc.seq)[100:] + str(puc.seq)[:100]).seguid() != linear.seguid()): raise AssertionError
 print("circular identity holds under rotation; linear identity does not")
 ```
 
@@ -487,11 +487,11 @@ puc = parse("puc19_tryit.gb")[0]
 print("parsed       :", puc.id, len(puc), "bp, circular:", puc.circular)
 
 # --- invariants: these hold across releases, a failure here means the skill is wrong ---
-assert puc.circular is True                                  # a plasmid record is a circle
-assert len(EcoRI.search(puc.seq)) == 1                       # unique sites in the polylinker
-assert len(BamHI.search(puc.seq)) == 1
-assert len(puc.cut(EcoRI)) == 1                              # one cut linearises a circle
-assert puc.seguid().startswith("cdseguid=")                  # topology-prefixed checksum
+if not (puc.circular is True): raise AssertionError                                  # a plasmid record is a circle
+if not (len(EcoRI.search(puc.seq)) == 1): raise AssertionError                       # unique sites in the polylinker
+if not (len(BamHI.search(puc.seq)) == 1): raise AssertionError
+if not (len(puc.cut(EcoRI)) == 1): raise AssertionError                              # one cut linearises a circle
+if not (puc.seguid().startswith("cdseguid=")): raise AssertionError                  # topology-prefixed checksum
 
 backbone, = [f for f in puc.cut(EcoRI, BamHI) if len(f) > 1000]
 insert,   = [f for f in Dseqrecord(
@@ -501,22 +501,22 @@ insert,   = [f for f in Dseqrecord(
 product, = ligation_assembly([backbone, insert], circular_only=True)
 print("backbone     :", len(backbone), "| insert:", len(insert), "| product:", len(product))
 
-assert product.circular is True
-assert len(product) == len(backbone) + len(insert) - 2 * 4   # overhangs shared once each
-assert product.seguid().startswith("cdseguid=")
-assert product.seguid() != puc.seguid()                      # it is not the empty vector
+if not (product.circular is True): raise AssertionError
+if not (len(product) == len(backbone) + len(insert) - 2 * 4): raise AssertionError   # overhangs shared once each
+if not (product.seguid().startswith("cdseguid=")): raise AssertionError
+if not (product.seguid() != puc.seguid()): raise AssertionError                      # it is not the empty vector
 
 # an incompatible insert returns [], it does not raise
 bad, = [f for f in Dseqrecord("ttttAAGCTTatgAGCAAAGGTaaaAAGCTTtttt").cut(HindIII)
         if 15 < len(f) < 60]
-assert ligation_assembly([backbone, bad], circular_only=True) == []
+if not (ligation_assembly([backbone, bad], circular_only=True) == []): raise AssertionError
 print("incompatible :", ligation_assembly([backbone, bad], circular_only=True), "(no exception)")
 
 # --- observed values, pydna 5.5.16 / biopython 1.88, 2026-10-03 ---
 # Drift here means the record or the library moved, not that the skill is broken.
-assert len(puc) == 2686
-assert len(backbone) == 2669 and len(insert) == 52 and len(product) == 2713
-assert puc.seguid() == "cdseguid=mCC0B3UMZfgLyh3Pl574MVjm30U"
+if not (len(puc) == 2686): raise AssertionError
+if not (len(backbone) == 2669 and len(insert) == 52 and len(product) == 2713): raise AssertionError
+if not (puc.seguid() == "cdseguid=mCC0B3UMZfgLyh3Pl574MVjm30U"): raise AssertionError
 print("construct    :", product.seguid())
 print("OK")
 ```

@@ -223,8 +223,8 @@ for name, (repo, fname, kind) in ARTIFACTS.items():
     print(f"{name:16} {repo:28} {code:>5} {size / 2**30:6.2f} GB  {alt}")
 print(f"\n{total / 2**30:.1f} GB for every artifact, all of it anonymous")
 
-assert all(probe(r, f, k)[0] == 200 for r, f, k in ARTIFACTS.values()), \
-    "every artifact the code resolves to must be fetchable without credentials"
+if not (all(probe(r, f, k)[0] == 200 for r, f, k in ARTIFACTS.values())):
+    raise AssertionError("every artifact the code resolves to must be fetchable without credentials")
 ```
 
 ```text
@@ -803,12 +803,12 @@ print("its metric_value      :", dict(sorted(vals.items())))
 
 # The binder chain the spec asked for is not in this file: check writes only residues
 # that already have coordinates, and nothing has been designed yet.
-assert "D" not in chains, "the designed chain should not be in a check output"
+if not ("D" not in chains): raise AssertionError("the designed chain should not be in a check output")
 # B-factor is 100 per designed residue plus 80 per declared binding-site residue.
-assert set(b) <= {0.0, 80.0, 100.0, 180.0}, "B-factor is a design/binding code"
+if not (set(b) <= {0.0, 80.0, 100.0, 180.0}): raise AssertionError("B-factor is a design/binding code")
 # The table is declared as pLDDT and holds the design colour weight times 100.
-assert set(vals) <= {80.0, 100.0}, "the pLDDT column carries a colour flag"
-assert vals[100.0] == 16, "one entry per residue named in binding:"
+if not (set(vals) <= {80.0, 100.0}): raise AssertionError("the pLDDT column carries a colour flag")
+if not (vals[100.0] == 16): raise AssertionError("one entry per residue named in binding:")
 print("\nOnly the target is written — the designed chain has no coordinates yet.")
 print("B_iso_or_equiv: 100 per designed residue + 80 per declared binding-site residue.")
 print("_ma_qa_metric_local is declared pLDDT and holds 100 for binding-site residues,")
@@ -1058,15 +1058,15 @@ c = report("12 CDR residues on a docked scaffold", n_target=T, n_binder=B,
 print(f"\ndesign_ptm survives the interface collapsing: {a['design_ptm'].item():.3f} -> "
       f"{b['design_ptm'].item():.3f}, while design_iptm goes "
       f"{a['design_iptm'].item():.3f} -> {b['design_iptm'].item():.3f}")
-assert b["design_ptm"] > 0.8, "design_ptm must not depend on the interface"
-assert b["design_iptm"] < 0.2, "design_iptm must collapse with the interface"
+if not (b["design_ptm"] > 0.8): raise AssertionError("design_ptm must not depend on the interface")
+if not (b["design_iptm"] < 0.2): raise AssertionError("design_iptm must collapse with the interface")
 
 print(f"design_iptm and design_to_target_iptm agree on a fully designed chain "
       f"({a['design_iptm'].item():.3f} / {a['design_to_target_iptm'].item():.3f}) and "
       f"diverge on a partly designed one "
       f"({c['design_iptm'].item():.3f} / {c['design_to_target_iptm'].item():.3f})")
-assert torch.isclose(a["design_iptm"], a["design_to_target_iptm"], atol=1e-4)
-assert not torch.isclose(c["design_iptm"], c["design_to_target_iptm"], atol=1e-2)
+if not (torch.isclose(a["design_iptm"], a["design_to_target_iptm"], atol=1e-4)): raise AssertionError
+if not (not torch.isclose(c["design_iptm"], c["design_to_target_iptm"], atol=1e-2)): raise AssertionError
 
 print(f"ipSAE is directional: design->target {c['design_to_target_ipsae'].item():.3f}, "
       f"target->design {c['target_to_design_ipsae'].item():.3f}, "
@@ -1173,9 +1173,9 @@ for path in ("4zqk.cif", "3hfm.cif"):
         print(f"{path}  id: {cid:<3} viewer chain {auth:<3} "
               f"{n:>4} indices, {len(resolved):>4} with coordinates")
 
-assert set(chains_of("3hfm.cif")) == {"A", "B", "C"}, "3HFM design ids are A/B/C"
-assert {v[0] for v in chains_of("3hfm.cif").values()} == {"H", "L", "Y"}, \
-    "3HFM viewer chains are H/L/Y — a spec written with those raises"
+if not (set(chains_of("3hfm.cif")) == {"A", "B", "C"}): raise AssertionError("3HFM design ids are A/B/C")
+if not ({v[0] for v in chains_of("3hfm.cif").values()} == {"H", "L", "Y"}):
+    raise AssertionError("3HFM viewer chains are H/L/Y — a spec written with those raises")
 
 # ---- 2. what pasting a viewer's residue numbers costs ------------------------------
 st = gemmi.read_structure("4zqk.cif"); st.setup_entities(); st.remove_ligands_and_waters()
@@ -1195,7 +1195,7 @@ print(f"\nPD-L1 interface, res_index : {','.join(map(str, site))}")
 print(f"PD-L1 interface, auth_seq  : {','.join(map(str, auth))}")
 overlap = set(site) & set(auth)
 print(f"pasting auth numbers selects {len(overlap)} of {len(site)} interface residues")
-assert len(overlap) == 0, "the two numberings must not be interchangeable here"
+if not (len(overlap) == 0): raise AssertionError("the two numberings must not be interchangeable here")
 
 # ---- 3. the spec validator, on a good spec and a bad one ---------------------------
 def expand(spec, n):
@@ -1251,7 +1251,7 @@ entities:
 """)
 print("\ngood spec :", validate(good) or "valid")
 print("bad spec  :", validate(bad)[0])
-assert not validate(good) and validate(bad)
+if not (not validate(good) and validate(bad)): raise AssertionError
 
 # ---- 4. are the weights still obtainable without credentials? ----------------------
 def probe(url):
@@ -1271,8 +1271,9 @@ for name in ("boltzgen1_ifold.ckpt", "boltzgen1_diverse.ckpt", "boltz2_conf_fina
 code, _ = probe("https://huggingface.co/boltzgen/boltzgen1_ifold/resolve/main/"
                 "boltzgen1_ifold.ckpt")
 print(f"boltzgen1_ifold          what the README names     {code}")
-assert probe("https://huggingface.co/boltzgen/boltzgen-1/resolve/main/"
-             "boltzgen1_ifold.ckpt")[0] == 200, "the public checkpoints must be reachable"
+if not (probe("https://huggingface.co/boltzgen/boltzgen-1/resolve/main/"
+             "boltzgen1_ifold.ckpt")[0] == 200):
+    raise AssertionError("the public checkpoints must be reachable")
 print("\nall assertions passed")
 PY
 

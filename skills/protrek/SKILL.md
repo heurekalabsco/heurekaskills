@@ -806,7 +806,7 @@ def call(fn, data, timeout=300):
 def search(query, in_type, out_type, db="Swiss-Prot", topk=5,
            subsection="Function", nprobe=1000):
     event, payload = call("search", [query, nprobe, topk, in_type, out_type, subsection, db])
-    assert event == "complete", event
+    if not (event == "complete"): raise AssertionError(event)
     frame = payload[3]
     if "value" not in frame:                  # silent empty — nothing ever raises
         return [], []
@@ -819,7 +819,7 @@ print("headers:", headers)
 for acc, seq, length, score in rows:
     print(f"  {acc:<12} {length:>4} aa  {score:8.4f}  {seq[:20]}...")
 hits = {r[0]: r for r in rows}
-assert "A0A0K8P6T7" in hits, sorted(hits)
+if not ("A0A0K8P6T7" in hits): raise AssertionError(sorted(hits))
 petase_seq = hits["A0A0K8P6T7"][1]
 petase_search_score = hits["A0A0K8P6T7"][3]
 
@@ -828,12 +828,12 @@ petase_search_score = hits["A0A0K8P6T7"][3]
 dead = search(PET_DESC, "text", "sequence", db="NCBI")
 typo = search(PET_DESC, "text", "sequence", db="NotADatabase")
 bad_sub = search(petase_seq, "sequence", "text", subsection="NotASubsection")
-assert dead == typo == bad_sub == ([], []), (dead, typo, bad_sub)
+if not (dead == typo == bad_sub == ([], [])): raise AssertionError((dead, typo, bad_sub))
 print(f"\nunserved db, invalid db and invalid subsection are indistinguishable -> {dead}")
 
 # 3. An empty query is not rejected either.
 _, empty_rows = search("", "text", "sequence", topk=5)
-assert len(empty_rows) == 5, len(empty_rows)
+if not (len(empty_rows) == 5): raise AssertionError(len(empty_rows))
 print(f"empty query -> {len(empty_rows)} hits, top {empty_rows[0][0]} at {empty_rows[0][3]:.4f}")
 
 # 4. Distinct accessions can share a sequence and a score.
@@ -842,7 +842,7 @@ by_seq = {}
 for acc, seq, _, score in fifty:
     by_seq.setdefault(seq, []).append(acc)
 dups = [v for v in by_seq.values() if len(v) > 1]
-assert len(fifty) == 50 and len(by_seq) < 50
+if not (len(fifty) == 50 and len(by_seq) < 50): raise AssertionError
 print(f"topk=50 -> {len(fifty)} rows, {len(by_seq)} distinct sequences; duplicated: "
       + ", ".join("/".join(g) for g in dups))
 
@@ -852,7 +852,7 @@ CONTROL = ("Voltage-gated potassium channel that mediates potassium ion transpor
 _, m = call("compute_score", ["sequence", petase_seq, "text", PET_DESC])
 _, c = call("compute_score", ["sequence", petase_seq, "text", CONTROL])
 match, control = float(m[0]["label"]), float(c[0]["label"])
-assert abs(match - petase_search_score) < 1e-3, (match, petase_search_score)
+if not (abs(match - petase_search_score) < 1e-3): raise AssertionError((match, petase_search_score))
 print(f"\ncompute_score  match {match:.4f}  control {control:.4f}  "
       f"(search reported {petase_search_score:.4f})")
 
@@ -870,13 +870,13 @@ remote = json.load(urllib.request.urlopen(up, timeout=300))[0]
 _, three_di = call("parse_pdb_file",
                    ["structure", {"path": remote, "meta": {"_type": "gradio.FileData"}}, "A"])
 three_di = three_di[0]
-assert len(three_di) == len(petase_seq) == 290, (len(three_di), len(petase_seq))
-assert set(three_di) <= set("acdefghiklmnpqrstvwy")
+if not (len(three_di) == len(petase_seq) == 290): raise AssertionError((len(three_di), len(petase_seq)))
+if not (set(three_di) <= set("acdefghiklmnpqrstvwy")): raise AssertionError
 headers, struc_rows = search(three_di, "structure", "sequence", topk=3)
 print(f"\n3Di from server-side foldseek, {len(three_di)} states: {three_di[:24]}...")
 for acc, _, length, score in struc_rows:
     print(f"  {acc:<12} {length:>4} aa  {score:8.4f}")
-assert struc_rows[0][0] == "A0A0K8P6T7", struc_rows[0][0]
+if not (struc_rows[0][0] == "A0A0K8P6T7"): raise AssertionError(struc_rows[0][0])
 
 # 7. The published index is a flat inner-product table of unit-norm 1024-d vectors.
 IDX = ("https://huggingface.co/datasets/westlake-repl/faiss_index/resolve/main/"
@@ -884,8 +884,8 @@ IDX = ("https://huggingface.co/datasets/westlake-repl/faiss_index/resolve/main/"
 blob = urllib.request.urlopen(urllib.request.Request(IDX, headers=UA), timeout=300).read()
 fourcc, dim, ntotal, _, _, trained, metric, ncodes = struct.unpack_from("<4siqqqBiq", blob, 0)
 head = struct.calcsize("<4siqqqBiq")
-assert (fourcc, dim, metric, trained) == (b"IxFI", 1024, 0, 1)
-assert ncodes == ntotal * dim and len(blob) == head + ncodes * 4
+if not ((fourcc, dim, metric, trained) == (b"IxFI", 1024, 0, 1)): raise AssertionError
+if not (ncodes == ntotal * dim and len(blob) == head + ncodes * 4): raise AssertionError
 vec = struct.unpack_from(f"<{dim}f", blob, head)
 norm = sum(x * x for x in vec) ** 0.5
 print(f"\n{fourcc.decode()}  d={dim}  ntotal={ntotal}  metric=INNER_PRODUCT  "

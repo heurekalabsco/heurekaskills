@@ -55,7 +55,7 @@ print(adata)
 
 X = adata.X
 vals = X.data if hasattr(X, "data") else np.asarray(X).ravel()
-assert np.allclose(vals, np.round(vals)) and vals.min() >= 0, "X is not raw counts"
+if not (np.allclose(vals, np.round(vals)) and vals.min() >= 0): raise AssertionError("X is not raw counts")
 ```
 
 For Cell Ranger output use `sc.read_10x_h5("filtered_feature_bc_matrix.h5")` or
@@ -79,7 +79,8 @@ Match case-insensitively and check the count.
 
 ```python
 adata.var["mt"] = adata.var_names.str.upper().str.startswith("MT-")
-assert adata.var["mt"].sum() > 0, "no mitochondrial genes found — check the gene naming"
+if not (adata.var["mt"].sum() > 0):
+    raise AssertionError("no mitochondrial genes found — check the gene naming")
 
 sc.pp.calculate_qc_metrics(adata, qc_vars=["mt"], percent_top=None, log1p=True, inplace=True)
 
@@ -124,7 +125,7 @@ adata.layers["counts"] = adata.X.copy()
 sc.pp.normalize_total(adata, target_sum=1e4)
 sc.pp.log1p(adata)
 
-assert adata.layers["counts"].max() > 50, "counts layer was overwritten"
+if not (adata.layers["counts"].max() > 50): raise AssertionError("counts layer was overwritten")
 ```
 
 The `.copy()` is not optional — see *Traps*. After this block `X` holds log-normalized
@@ -206,7 +207,7 @@ biological replicates, aggregate counts per sample and cluster and test the pseu
 ```python
 adata.write_h5ad("pbmc3k_processed.h5ad", compression="gzip")
 back = sc.read_h5ad("pbmc3k_processed.h5ad")
-assert back.layers["counts"].max() > 50 and "leiden" in back.obs
+if not (back.layers["counts"].max() > 50 and "leiden" in back.obs): raise AssertionError
 print(back)
 ```
 
@@ -313,18 +314,18 @@ markers = sc.get.rank_genes_groups_df(adata, group=None)
 
 # invariants
 c = adata.layers["counts"].data
-assert np.allclose(c, np.round(c)) and c.max() > 50, "counts layer was overwritten"
-assert int(adata.var["mt"].sum()) == 13
-assert int(adata.var["highly_variable"].sum()) == 2000
-assert adata.X.shape == adata.layers["counts"].shape
-assert np.allclose(np.expm1(adata.X).sum(axis=1), 1e4, rtol=1e-3)
-assert adata.obs["leiden"].notna().all()
+if not (np.allclose(c, np.round(c)) and c.max() > 50): raise AssertionError("counts layer was overwritten")
+if not (int(adata.var["mt"].sum()) == 13): raise AssertionError
+if not (int(adata.var["highly_variable"].sum()) == 2000): raise AssertionError
+if not (adata.X.shape == adata.layers["counts"].shape): raise AssertionError
+if not (np.allclose(np.expm1(adata.X).sum(axis=1), 1e4, rtol=1e-3)): raise AssertionError
+if not (adata.obs["leiden"].notna().all()): raise AssertionError
 top = markers.groupby("group", observed=True).head(10)
 b_cluster = top.loc[top["names"] == "CD79A", "group"].tolist()
-assert b_cluster, "no cluster has CD79A among its top markers"
+if not (b_cluster): raise AssertionError("no cluster has CD79A among its top markers")
 in_b = adata.obs["leiden"].isin(b_cluster).to_numpy()
 ms4a1 = adata[:, "MS4A1"].X.toarray().ravel()
-assert ms4a1[in_b].mean() > 3 * ms4a1[~in_b].mean()
+if not (ms4a1[in_b].mean() > 3 * ms4a1[~in_b].mean()): raise AssertionError
 
 print(f"cells: {n_raw} -> {adata.n_obs}; genes kept: {adata.n_vars}")
 print(f"clusters: {adata.obs['leiden'].nunique()}; B-cell cluster(s): {b_cluster}")

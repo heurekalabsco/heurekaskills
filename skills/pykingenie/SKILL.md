@@ -331,19 +331,19 @@ print("sensor      :", bli.sensor_names, "|", bli.exp_info[0]["InstrumentType"])
 print("steps       :", bli.no_steps, "| ASSOC steps:", len(assoc))
 print("conc in .frd:", bli.sample_conc)
 
-assert bli.no_sensors == 1 and bli.sensor_names == ["B1"]
-assert {"BASELINE", "LOADING", "ASSOC", "DISASSOC"} <= set(types)
-assert bli.sample_conc is None and bli.sample_plate_loaded is False
-assert len(bli.xs[0]) == bli.no_steps == 115
-assert len(bli.xs[0][assoc[0]]) == 1500
+if not (bli.no_sensors == 1 and bli.sensor_names == ["B1"]): raise AssertionError
+if not ({"BASELINE", "LOADING", "ASSOC", "DISASSOC"} <= set(types)): raise AssertionError
+if not (bli.sample_conc is None and bli.sample_plate_loaded is False): raise AssertionError
+if not (len(bli.xs[0]) == bli.no_steps == 115): raise AssertionError
+if not (len(bli.xs[0][assoc[0]]) == 1500): raise AssertionError
 
 bli.read_sample_plate_info("230309_ExpMethod.fmf")
 bli.generate_ligand_conc_df()
 conc_col = next(c for c in bli.ligand_conc_df.columns if "oncentration" in c)
 b1 = sorted(set(bli.ligand_conc_df[conc_col]))
 print("plate loaded:", bli.sample_plate_loaded, "| B1 concs µM:", b1)
-assert bli.sample_plate_loaded is True
-assert any(abs(c - 0.0692) < 1e-6 for c in b1)        # observed, run 230309
+if not (bli.sample_plate_loaded is True): raise AssertionError
+if not (any(abs(c - 0.0692) < 1e-6 for c in b1)): raise AssertionError        # observed, run 230309
 
 # --- the numerical core, against known truth -------------------------------
 KD, KOFF, SMAX = 0.050, 1.2e-2, 1.8
@@ -371,12 +371,12 @@ print("KD  : %.4f µM (true %.4f) = %.1f nM" % (kd, KD, kd * 1e3))
 print("koff: %.5f 1/s (true %.5f)" % (koff, KOFF))
 print("kon : %.4f 1/µM/s = %.2e 1/M/s" % (kon, kon * 1e6))
 
-assert np.isclose(kon, koff / kd)                 # k_on is derived, never fitted
-assert abs(kd - KD) / KD < 0.05
-assert abs(koff - KOFF) / KOFF < 0.05
-assert len(fit.fit_params_kinetics) == 1          # shared Smax -> one row
-assert not np.isclose(kd, fit.low_bounds[0], rtol=1e-6)   # a real fit is not at its bound
-assert fit.fit_params_ss is None                  # cleared by the kinetic fit
+if not (np.isclose(kon, koff / kd)): raise AssertionError                 # k_on is derived, never fitted
+if not (abs(kd - KD) / KD < 0.05): raise AssertionError
+if not (abs(koff - KOFF) / KOFF < 0.05): raise AssertionError
+if not (len(fit.fit_params_kinetics) == 1): raise AssertionError          # shared Smax -> one row
+if not (not np.isclose(kd, fit.low_bounds[0], rtol=1e-6)): raise AssertionError   # a real fit is not at its bound
+if not (fit.fit_params_ss is None): raise AssertionError                  # cleared by the kinetic fit
 
 # --- error path: the steady-state seed is mandatory ------------------------
 try:

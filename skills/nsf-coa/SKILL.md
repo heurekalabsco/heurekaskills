@@ -1158,9 +1158,11 @@ instr = [c.value for c in ws["A"] if c.row < 15 and isinstance(c.value, str) and
 print(f"template   {len(tbl)} tables, {len(instr)} instruction rows, sheet {ws.title!r}")
 for n in sorted(tbl):
     print(f"  Table {n}  {tbl[n].ref:<9} internal name {tbl[n].name!r}")
-assert len(tbl) == 5 and sorted(tbl) == list("12345"), "the template no longer ships five numbered tables"
-assert any("no longer required to be reported" in i for i in instr)
-assert any("48 months" in i for i in instr) and any("last 12 months" in i for i in instr)
+if not (len(tbl) == 5 and sorted(tbl) == list("12345")):
+    raise AssertionError("the template no longer ships five numbered tables")
+if not (any("no longer required to be reported" in i for i in instr)): raise AssertionError
+if not (any("48 months" in i for i in instr) and any("last 12 months" in i for i in instr)):
+    raise AssertionError
 
 # 2. A real, named, public author block: GW150914, Abbott et al., PRL 116, 061102 (2016).
 DOI = "10.1103/physrevlett.116.061102"
@@ -1185,8 +1187,9 @@ for a in au:
     if not a.get("family"): continue                 # a consortium line, not a person
     aff = tidy((a.get("affiliation") or [{}])[0].get("name", ""))[:255]
     rows.append({"code": "A:", "name": coa_name(a), "aff": aff, "last": "02/11/2016"})
-assert not any(re.search("[\u00a0\u2009\u202f]", r["name"]) for r in rows), "invisible space survived"
-assert all(re.match(r"^[^,]+(, \S.*)?$", r["name"]) for r in rows)
+if not (not any(re.search("[\u00a0\u2009\u202f]", r["name"]) for r in rows)):
+    raise AssertionError("invisible space survived")
+if not (all(re.match(r"^[^,]+(, \S.*)?$", r["name"]) for r in rows)): raise AssertionError
 print(f"  Table 4 rows built {len(rows)}   first {rows[0]['name']!r}   accented {sum(1 for r in rows if not r['name'].isascii())}")
 
 # 3. Write it. Clear every shipped example row and its hyperlink, insert bottom-up, then
@@ -1241,7 +1244,7 @@ for label, ok in [
     ("accents survived the round trip",     out.cell(h + 1 + rows.index(next(r for r in rows if not r["name"].isascii())), 2).value.isascii() is False),
 ]:
     print(f"  {'PASS' if ok else 'FAIL'}  {label}")
-    assert ok, label
+    if not (ok): raise AssertionError(label)
 print("\nTables 2, 3 and 5 are empty on purpose. No publication record names a spouse, a")
 print("Ph.D. advisee or an editorial board, and a guess in a compliance document is worse")
 print("than a blank. They are yours to fill.")
