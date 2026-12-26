@@ -61,6 +61,20 @@ const OK = (row, status = 200, extra = {}) => ({ row, state: 'ok', status, ...ex
   eq('authenticated 200 -> no recoveries', recovered, []);
 }
 
+{ // The surviving mutation from round 2: `authenticated` must be honoured whatever else the
+  // row carries. A recovery that reached a redirect target with a credential arrives with both
+  // `authenticated` and `via` set, and an earlier version of this file had no case where both
+  // were present -- so allowing a clear when `via` was set passed the whole suite.
+  const first = [D('a', 'https://h/x', 404, 'HTTP 404')];
+  const { merged, recovered } = applySettle(first, [OK(0, 200, { authenticated: true, via: 'https://cdn.h/x' })]);
+  eq('authenticated 200 with a via still clears nothing', merged.map((r) => r.state), ['dead']);
+  eq('authenticated 200 with a via reports no recovery', recovered, []);
+  // And the control: the same row WITHOUT the credential does clear, so the case above is
+  // about the credential and not about `via`.
+  eq('an anonymous 200 with a via does clear',
+     applySettle(first, [OK(0, 200, { via: 'https://cdn.h/x' })]).merged.map((r) => r.state), ['recovered']);
+}
+
 { // A death the settle pass never answered is untouched. If a candidate is dropped anywhere
   // between the passes, the finding must survive.
   const first = [D('a', 'https://h/x', 404, 'HTTP 404'), D('b', 'https://h/y', 404, 'HTTP 404')];

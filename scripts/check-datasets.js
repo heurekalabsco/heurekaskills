@@ -128,6 +128,13 @@ function nonNegativeInt(raw, fallback, name) {
     console.error(`${name} is blank; got "${raw}". Refusing to run -- set 0 if you mean to skip the wait.`);
     process.exit(2);
   }
+  // Require the digits before converting. `Number('-1e-324')` rounds to -0, which is >= 0 and
+  // passes Number.isInteger, so a negative value silently disabled the pass -- a setting that
+  // reads as a delay and means "skip it".
+  if (!/^\d+$/.test(String(raw).trim())) {
+    console.error(`${name} must be written as plain digits; got "${raw}". Refusing to run.`);
+    process.exit(2);
+  }
   const n = Number(raw);
   if (!Number.isInteger(n) || n < 0) {
     console.error(`${name} must be a non-negative integer; got "${raw}". Refusing to run.`);
@@ -312,7 +319,14 @@ async function once(url, method, { auth = false } = {}) {
   }
 }
 
-async function probeOnce(startUrl) {
+// `verb` is the method the FIRST request of each hop uses. The settle pass passes 'GET'.
+// A HEAD 200 short-circuits and returns ok without ever issuing a GET, and that is fine for a
+// first pass -- but it is NOT enough to overturn a finding. A URL whose HEAD says 200 and whose
+// GET says 404 was reported dead by the first pass on the strength of the GET, and clearing it
+// on a HEAD alone overturns stronger evidence with weaker: reproduced end to end, `dead` emptied
+// and the run exited 0 for a dataset a reader still could not download. A recovery has to be
+// established by at least the verb that established the failure.
+async function probeOnce(startUrl, { verb = 'HEAD' } = {}) {
   let url = startUrl;
   let authenticated = false; // sticky across hops: any authenticated hop marks the verdict
   for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
@@ -325,7 +339,7 @@ async function probeOnce(startUrl) {
 
     let res;
     try {
-      res = await once(u.href, 'HEAD');
+      res = await once(u.href, verb);
       // Plenty of hosts reject HEAD outright; a ranged GET is the cheap fallback.
       // 406 belongs here with 405: www.metabolomicsworkbench.org/rest/ answers HEAD with
       // 406 Not Acceptable and the identical URL with 200 application/json under GET.
@@ -342,7 +356,7 @@ async function probeOnce(startUrl) {
       // decides anything when the GET *succeeds*: a URL that is really gone answers 404 to
       // both verbs and is still reported dead. What it costs is one extra ranged GET on a
       // truly-404 URL, which is the cheap direction to be wrong in.
-      if ([400, 403, 404, 405, 406, 501].includes(res.status)) res = await once(u.href, 'GET');
+      if (verb !== 'GET' && [400, 403, 404, 405, 406, 501].includes(res.status)) res = await once(u.href, 'GET');
       // Limit 2 above: the token only ever answers a rate limit, never a first request.
       if (isRateLimited(u, res) && ghAuthHeader(u.href).Authorization) {
         res = await once(u.href, 'GET', { auth: true });
@@ -372,7 +386,11 @@ async function probeOnce(startUrl) {
         return {
           state: 'dead',
           status: res.status,
-          reason: `HTTP ${res.status} with an unparseable Location: ${String(loc).slice(0, 120)}`,
+          // The raw header is NOT reported. A Location can carry a ticket or a token in its
+          // query string, and this reason is published to a public issue by the scheduled run.
+          // The status and the hop that answered are what a reader needs; the header itself is
+          // in the run's own log if anyone has to see it.
+          reason: `HTTP ${res.status} with an unparseable Location header`,
           ...provenance(startUrl, u.href),
         };
       }
@@ -428,10 +446,10 @@ async function probeOnce(startUrl) {
   return { state: 'dead', reason: `more than ${MAX_REDIRECTS} redirects` };
 }
 
-async function probe(url) {
+async function probe(url, opts) {
   let last;
   for (let attempt = 0; attempt <= RETRIES; attempt++) {
-    last = await probeOnce(url);
+    last = await probeOnce(url, opts);
     if (last.state !== 'transient') return last;
     if (attempt < RETRIES) await new Promise((r) => setTimeout(r, 500 * 2 ** attempt));
   }
@@ -525,7 +543,8 @@ const { merged: probed, recovered } = await settlePass({
   // Identity only -- slug, url, row. Spreading the whole candidate carried its first-pass
   // `status` into the second result, so a second pass that threw came back as a checker error
   // wearing the first pass's 404. The row index is what the merge needs; nothing else is.
-  probeFn: (cands) => pool(cands, CONCURRENCY, async (j) => ({ slug: j.slug, url: j.url, row: j.row, ...(await probe(j.url)) })),
+  probeFn: (cands) => pool(cands, CONCURRENCY, async (j) =>
+    ({ slug: j.slug, url: j.url, row: j.row, ...(await probe(j.url, { verb: 'GET' })) })),
   onWait: (cands, ms) => console.error(`${cands.length} dataset${cands.length === 1 ? '' : 's'} answered as dead; `
     + `re-asking in ${Math.round(ms / 1000)}s before reporting`),
 });
