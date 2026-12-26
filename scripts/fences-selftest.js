@@ -155,61 +155,70 @@ for (const [src, what] of [
   ['assertions = 3', 'an identifier beginning with assert'],
 ]) eq(bareAssertLines(src), [], `not found: ${what}`);
 
-console.log('\nwrittenFiles: which heredocs write which file (#671)');
-// ACCEPT FIRST. The population was measured before this rule was written: across all 322
-// markdown files in the registry, 51 files are written twice and every one of the 51 pairs is
-// byte-identical, and nothing appends to a file at all. So these accept cases are not
-// hypothetical politeness — they are the shapes the registry actually contains, and the rule
-// has to keep taking all of them. Writing the guard first and the accept test after is how
-// the preceding rules each came back with a round of false refusals.
+console.log('\nwrittenFiles: the helper text a page publishes, by name (#671)');
+// ACCEPT FIRST, and the accept direction is the whole risk here: this rule runs unscoped on
+// all 237 skills, so one false refusal fails every unrelated PR in the repo. An external
+// review found three, all of them in this direction, and they are the first three cases below.
+// The population was measured before the rule was written — 51 duplicate-publish cases across
+// 322 markdown files, 0 divergent, 0 appends — and these are shapes that population contains.
 const w = (md) => [...writtenFiles(md)].map(([n, b]) => [n, b.length, new Set(b).size]);
 const sh = (lines) => `${T}bash\n${lines.join('\n')}\n${T}`;
 
-eq(w(sh(["cat > a.py <<'EOF'", 'x = 1', 'EOF'])), [['a.py', 1, 1]], 'one write is one entry');
+// A quoted name is taken whole. The first version's trailing quote was optional on both
+// sides, so `> 'x one'` matched the prefix `x` and two different files compared as one.
+eq(w(sh(["cat > 'x one' <<E", 'a', 'E', "cat > 'x two' <<E", 'b', 'E'])),
+   [['x one', 1, 1], ['x two', 1, 1]], 'two quoted names with spaces are two names, not one prefix');
+// An ASCII character class truncates at the first non-ASCII byte, which collapsed these to `caf`.
+eq(w(sh(['cat > café.py <<E', 'a', 'E', 'cat > cafè.py <<E', 'b', 'E'])),
+   [['café.py', 1, 1], ['cafè.py', 1, 1]], 'two names differing past an accented letter are two names');
+// bash gives this redirect to `echo`. Pairing it with the heredoc attributed the body to a
+// file that never received it.
+eq(w(sh(['echo hi > a.py ; cat <<E', 'a', 'E'])), [], 'a redirect belonging to another command on the line is not paired');
+// A fence inside a list item carries the list's indentation on every line. Compared raw, a
+// helper published once in a list and once at the top level differed by two spaces and the
+// page was refused; a markdown renderer strips that indentation, and so does the scanner.
+eq(w(`- step one:\n\n  ${T}bash\n  cat > a.py <<E\n  x = 1\n  E\n  ${T}\n\n${sh(['cat > a.py <<E', 'x = 1', 'E'])}`),
+   [['a.py', 2, 1]], 'the same helper in a list item and at the top level is one version, not two');
+
+eq(w(sh(["cat > a.py <<'EOF'", 'x = 1', 'EOF'])), [['a.py', 1, 1]], 'one publication is one entry');
 eq(w(sh(["cat > a.py <<'EOF'", 'x = 1', 'EOF', "cat > a.py <<'EOF'", 'x = 1', 'EOF'])),
-   [['a.py', 2, 1]], 'two identical copies: two writes, one distinct body');
+   [['a.py', 2, 1]], 'two identical copies: two publications, one version');
 eq(w(sh(["cat > a.py <<'EOF'", 'x = 1', 'EOF', "cat > a.py <<'EOF'", 'x = 2', 'EOF'])),
-   [['a.py', 2, 2]], 'two differing copies: two writes, two distinct bodies');
-// An append writes DIFFERENT content by design. Nothing in the registry appends today, so
-// this is the direction that keeps the first page that legitimately does from being refused.
+   [['a.py', 2, 2]], 'two differing copies: two publications, two versions');
+// An append publishes a continuation, not a second version. Nothing in the registry appends
+// today, so this keeps the first page that legitimately does from being refused.
 eq(w(sh(["cat > a.py <<'EOF'", 'x = 1', 'EOF', "cat >> a.py <<'EOF'", 'y = 2', 'EOF'])),
-   [['a.py', 1, 1]], 'an append is not a second copy');
-eq(w(sh(["python3 run.py 2> errors.py <<'EOF'", 'x', 'EOF'])), [], 'a 2> redirect is not a write');
-eq(w(sh(["python3 run.py &> out.py <<'EOF'", 'x', 'EOF'])), [], 'an &> redirect is not a write');
-// Both of the next two are written so that masking is the ONLY thing that saves them, and
-// what they protect is the ACCEPT direction. A first version of each passed with the masking
+   [['a.py', 1, 1]], 'an append is not a second version');
+eq(w(sh(["python3 run.py 2> errors.py <<'EOF'", 'x', 'EOF'])), [], 'a 2> redirect is not a publication');
+eq(w(sh(["python3 run.py &> out.py <<'EOF'", 'x', 'EOF'])), [], 'an &> redirect is not a publication');
+// Both of the next two are written so masking is the ONLY thing that saves them, and what
+// they protect is again the accept direction. A first version of each passed with the masking
 // deleted: one had no heredoc at all, so the single-opener requirement skipped it, and the
 // other was caught by the sibling filter rather than its own. Mutation found both.
-// A commented opener, left unmasked, swallows the real write's body looking for its own
-// terminator — so the real file is not recorded at all.
 eq(w(sh(["# cat > decoy.py <<'EOF'", "cat > real.py <<'EOF'", 'x = 1', 'EOF'])),
-   [['real.py', 1, 1]], 'a commented-out opener does not swallow the write below it');
-// A quoted `>` on the same line as a real write, left unmasked, makes two targets where
-// there is one, and the line is then skipped as ambiguous — losing the real write.
-eq(w(sh(['echo "writing: cat > decoy.py" ; cat > real.py <<\'EOF\'', 'x = 1', 'EOF'])),
+   [['real.py', 1, 1]], 'a commented-out opener does not swallow the publication below it');
+// The quoted `>` is followed by a SPACE, so the name matcher would accept it if masking did
+// not blank it: a first fixture put the quote straight after the name, which the matcher's own
+// terminator rule rejected anyway, and mutation showed the case could not fail.
+eq(w(sh(['echo "see > decoy.py for more" ; cat > real.py <<\'EOF\'', 'x = 1', 'EOF'])),
    [['real.py', 1, 1]], 'a redirect inside a printed string does not hide the real one');
-// Two openers on one line gives no way to say which body lands in the file. Skipped, not
-// guessed: that loses a finding, where guessing would invent one.
 eq(w(sh(["cat > a.py <<'A' <<'B'", '1', 'A', '2', 'B'])), [], 'two openers on one line are skipped, not guessed');
-eq(w(sh(["cat > a.py <<'EOF'", 'x', 'EOF', "cat > b.py <<'EOF'", 'x', 'EOF'])),
-   [['a.py', 1, 1], ['b.py', 1, 1]], 'different names are different files');
-
-// The two spellings the registry actually uses, both of which a line-anchored scanner missed:
-// 9 of the 51 cases open with `(set -o noclobber; cat > …`, and a filename may be quoted.
-eq(w(sh(["(set -o noclobber; cat > a.py <<'EOF'", 'x = 1', 'EOF', ') || true',
-         "cat > a.py <<'EOF'", 'x = 2', 'EOF'])),
-   [['a.py', 2, 2]], 'a noclobber-guarded write is the same write (9 of the registry\'s 51)');
-eq(w(sh(['cat > "a.py" <<\'EOF\'', 'x = 1', 'EOF', "cat > a.py <<'EOF'", 'x = 2', 'EOF'])),
-   [['a.py', 2, 2]], 'a quoted filename is the same file as an unquoted one');
-// A `<<-` write is found. NOT a test of the `dash` branch: the terminator is compared after
-// `.trim()`, which strips the tabs anyway, so deleting the `dash` replace changes nothing and
-// mutation confirmed no case here can fail on it. Stated rather than quietly asserted,
-// because a case that cannot fail reads exactly like one that holds.
-eq(w(sh(['cat > a.py <<-EOF', '\tx = 1', '\tEOF'])), [['a.py', 1, 1]], 'a <<- write is found');
-// Two unmasked targets on one line: bash writes to the LAST, and guessing the first would
-// attribute the body to a file that was never written. Skipped, like two openers.
 eq(w(sh(["cat > a.py > b.py <<'EOF'", 'x = 1', 'EOF'])), [],
    'two redirect targets on one line are skipped, not guessed');
+eq(w(sh(["cat > a.py <<'EOF'", 'x', 'EOF', "cat > b.py <<'EOF'", 'x', 'EOF'])),
+   [['a.py', 1, 1], ['b.py', 1, 1]], 'different names are different helpers');
+// The two spellings the registry actually uses, both missed by a line-anchored scanner: 9 of
+// the 51 open with `(set -o noclobber; cat > …`, and a name may be quoted.
+eq(w(sh(["(set -o noclobber; cat > a.py <<'EOF'", 'x = 1', 'EOF', ') || true',
+         "cat > a.py <<'EOF'", 'x = 2', 'EOF'])),
+   [['a.py', 2, 2]], 'a noclobber-guarded publication is the same publication (9 of the 51)');
+eq(w(sh(['cat > "a.py" <<\'EOF\'', 'x = 1', 'EOF', "cat > a.py <<'EOF'", 'x = 2', 'EOF'])),
+   [['a.py', 2, 2]], 'a quoted name is the same name as an unquoted one');
+// A `<<-` publication is found. NOT a test of the `dash` branch: the terminator is compared
+// after `.trim()`, which strips the tabs anyway, so deleting the `dash` replace changes
+// nothing and mutation confirmed no case here can fail on it. Stated rather than quietly
+// asserted, because a case that cannot fail reads exactly like one that holds.
+eq(w(sh(['cat > a.py <<-EOF', '\tx = 1', '\tEOF'])), [['a.py', 1, 1]], 'a <<- publication is found');
 
 console.log(failed ? `\n${failed} case(s) failed` : '\nall fence and detector cases pass');
 process.exit(failed ? 1 : 0);

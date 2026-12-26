@@ -217,28 +217,48 @@ function heredocBodies(src) {
   return out;
 }
 
-// Files a page writes from a heredoc, and the body written each time.
+// Remove the indentation every non-blank line shares, which is what a markdown renderer does
+// to a fence inside a list item.
+function dedent(text) {
+  const lines = text.split('\n');
+  let min = Infinity;
+  for (const l of lines) {
+    if (!l.trim()) continue;
+    min = Math.min(min, l.length - l.replace(/^[ \t]+/, '').length);
+  }
+  if (!Number.isFinite(min) || min === 0) return text;
+  return lines.map((l) => (l.trim() ? l.slice(min) : l)).join('\n');
+}
+
+// The helper text a page publishes, grouped by the name it is published under.
 //
-// 42 of the registry's 237 pages write their helper module TWICE: once under a heading where
-// a reader can see it, and again inside the `## Try it` block's heredoc so the block runs
-// cold. All 42 copies are byte-identical today and nothing has ever checked that they stay
-// so. The failure that matters is not the divergence itself but what it hides: on `mibig` at
-// 5423989 the Try it block defined its own `get`, its own download and its own extract rather
-// than importing the helper, and every one of the page's 14 helper functions could be
-// replaced with a function that raises on invocation while Try it still passed (#671).
+// 51 of the registry's 237 pages publish their helper module twice: once under a heading a
+// reader can see, and again inside the `## Try it` heredoc so that block runs cold. All 51
+// pairs are byte-identical today and nothing has ever checked that they stay so. What that
+// protects is visible on `mibig` at 5423989, where the Try it block restated `get`, the
+// download and the extract instead of importing the helper, and all 14 helper functions
+// could be replaced with functions that raise on invocation while Try it still passed (#671).
 //
-// Only TRUNCATING writes (`>`), never appends (`>>`): appending a second chunk to a file
-// writes different content by design, so it is not a second copy of anything. Zero pages in
-// the registry append today, so nothing is being grandfathered — the exclusion is there so
-// the first page that legitimately appends is not refused.
+// THIS IS ABOUT PUBLISHED TEXT, NOT ABOUT A FILE. The first version of this said two writes
+// of one filename are two copies of one file, and an external review showed that premise is
+// false for every case it covers: all 51 pages `cd` into a fresh `mktemp -d` before the
+// second write, so the two writes land on genuinely different files that never collide. The
+// filename is only how a reader tells which helper is which. So what is checked is that a
+// page does not publish two different helpers under one name — a claim that needs no shell
+// semantics, and that a `cd`, a subshell or a loop cannot falsify.
 //
-// A line carrying more than one heredoc opener is skipped rather than guessed at, because
-// `cmd > a.py <<A <<B` gives no way to say which body lands in the file. That direction loses
-// a finding; the other would invent one.
+// Only truncating writes (`>`), never appends (`>>`): an append publishes a continuation, not
+// a second version. Nothing in the registry appends today, so that exclusion is there for the
+// first page that legitimately does.
 export function writtenFiles(md) {
   const out = new Map();
   for (const f of codeFences(md)) {
-    const lines = f.body.split('\n');
+    // Dedented before anything else. A fence inside a list item carries the list's
+    // indentation in every line, so a helper published once at the top level and once inside
+    // a list compared as "  a" against "a" and a page with two identical helpers was refused —
+    // an external review reproduced that with pandoc, which extracts the same source from
+    // both. What a reader copies is the dedented text, so that is what is compared.
+    const lines = dedent(f.body).split('\n');
     let i = 0;
     while (i < lines.length) {
       const line = lines[i];
@@ -248,13 +268,17 @@ export function writtenFiles(md) {
       // the `<<`, and it is the operator that has to be unmasked, not its argument.
       const openers = [...line.matchAll(/<<(-?)[ \t]*(?:'([^'\n]+)'|"([^"\n]+)"|([A-Za-z_][A-Za-z0-9_]*))/g)]
         .filter((m) => shellMask[m.index] === '<')
-        .map((m) => ({ dash: m[1] === '-', tag: m[2] ?? m[3] ?? m[4] }));
-      // The redirect target. `(?<![>\d&])>(?!>)` excludes `>>`, `2>`, `1>` and `&>`; the
-      // target may be quoted, so it is read off the raw line and accepted only where the `>`
-      // itself survived masking — a `>` inside a comment or a printed example is not one.
-      const targets = [...line.matchAll(/(?<![>\d&])>(?!>)[ \t]*["']?([A-Za-z0-9_][A-Za-z0-9_./-]*)["']?/g)]
+        .map((m) => ({ at: m.index, dash: m[1] === '-', tag: m[2] ?? m[3] ?? m[4] }));
+      // The redirect target. `(?<![>\d&])>(?!>)` excludes `>>`, `2>`, `1>` and `&>`.
+      //
+      // A quoted name is taken WHOLE and an unquoted one must end at whitespace or a shell
+      // metacharacter: the first version's trailing `["']?` was optional on both sides, so
+      // `> "x one"` matched the prefix `x` and `> café.py` matched `caf`, and two different
+      // files were then compared as one. `\p{L}\p{N}` rather than `A-Za-z0-9` for the same
+      // reason — an ASCII class silently truncates at the first non-ASCII character.
+      const targets = [...line.matchAll(/(?<![>\d&])>(?!>)[ \t]*(?:'([^']+)'|"([^"]+)"|([\p{L}\p{N}_][\p{L}\p{N}_./-]*)(?=$|[\s;|&<>)]))/gu)]
         .filter((m) => shellMask[m.index] === '>')
-        .map((m) => m[1]);
+        .map((m) => ({ at: m.index, name: m[1] ?? m[2] ?? m[3] }));
       i++;
       const bodies = [];
       for (const { dash, tag } of openers) {
@@ -268,10 +292,18 @@ export function writtenFiles(md) {
         }
         bodies.push(buf.join('\n'));
       }
+      // One opener and one target on the line, AND nothing between them that starts a new
+      // command. `echo hi > a.py ; cat <<E` has one of each, and bash gives the redirect to
+      // `echo`, not to the heredoc — the first version paired them and attributed the
+      // heredoc's body to a file that never received it. More than one of either is skipped
+      // rather than guessed at: that loses a finding where guessing would invent one.
       if (openers.length === 1 && targets.length === 1) {
-        const name = targets[0];
-        if (!out.has(name)) out.set(name, []);
-        out.get(name).push(bodies[0]);
+        const [a, b] = [openers[0].at, targets[0].at].sort((x, y) => x - y);
+        if (!/[;|&]/.test(shellMask.slice(a, b))) {
+          const name = targets[0].name;
+          if (!out.has(name)) out.set(name, []);
+          out.get(name).push(bodies[0]);
+        }
       }
     }
   }

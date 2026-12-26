@@ -750,27 +750,37 @@ for (const slug of slugs) {
       + `that counts and reports (see skills/crop-ontology). First: ${shown.join(' | ')}`);
   }
 
-  // 4f-ter. A helper written twice must be written identically.
+  // 4f-ter. A page may not publish two different helpers under one name.
   //
-  //     51 of 237 pages write their helper module twice: once under a heading a reader can
-  //     see, and again inside the `## Try it` heredoc so the block runs cold. All 51 are
-  //     byte-identical today and nothing has ever checked that they stay so. The failure is
-  //     not the divergence but what it hides: on `mibig` at 5423989 the Try it block defined
-  //     its own `get`, its own download and its own extract instead of importing the helper,
-  //     and all 14 helper functions could be replaced with ones that raise on invocation
-  //     while Try it still passed — the page's own test exercising a copy of the page (#671).
+  //     51 of 237 pages publish their helper module twice: once under a heading a reader can
+  //     see, and again inside the `## Try it` heredoc so that block runs cold. All 51 pairs
+  //     are byte-identical today and nothing has ever checked that they stay so. What that
+  //     protects is visible on `mibig` at 5423989, where Try it restated `get`, the download
+  //     and the extract instead of importing the helper, and all 14 helper functions could be
+  //     replaced with ones that raise on invocation while Try it still passed (#671).
+  //
+  //     ABOUT PUBLISHED TEXT, NOT ABOUT A FILE. The first version of this rule said two writes
+  //     of one filename are two copies of one file, and an external review showed that premise
+  //     is false for every case the rule covers: all 51 pages `cd` into a fresh `mktemp -d`
+  //     before the second write, so the two writes land on different files that never collide.
+  //     A rule reasoning about files then refused valid pages — a page that writes two
+  //     genuinely different files under one name in two directories was rejected, as were
+  //     mutually exclusive `if` branches. Reasoning about the published text instead needs no
+  //     shell semantics, and a `cd`, a subshell or a loop cannot falsify it.
+  //
+  //     The cost is stated rather than hidden: a walkthrough that publishes a helper, runs it,
+  //     then republishes it deliberately changed under the same name is refused, and has to
+  //     name the second one differently. No page in the registry does that today.
   //
   //     Not scoped to changed skills, unlike the two rules above. They are scoped because 16
   //     pages carry a pre-existing #388 violation (#684) and would fail every unrelated PR.
-  //     This one has no pre-existing violation at all — measured across all 322 markdown
-  //     files in the registry — so it is binding everywhere from the day it lands, which is
-  //     the stronger guarantee and the reason not to copy the scoping out of habit.
+  //     This has no pre-existing violation at all — 0 divergent across all 322 markdown files
+  //     — so it is binding everywhere from the day it lands.
   //
   //     Per file, because that is where the measured population is: there are zero cases of
-  //     one filename being written from two DIFFERENT markdown files in one skill, so a
-  //     cross-file rule would guard an empty population and could only refuse something
-  //     nobody has written yet. A reference page showing a cut-down helper is a reasonable
-  //     thing to do, and this deliberately does not forbid it.
+  //     one name published from two DIFFERENT markdown files in one skill, so a cross-file
+  //     rule would guard an empty population. A reference page showing a cut-down helper is a
+  //     reasonable thing to do, and this does not forbid it.
   for (const rel of listSkillFiles(dir).filter((f) => f.toLowerCase().endsWith('.md'))) {
     let text;
     try { text = rel === 'SKILL.md' ? body : fs.readFileSync(path.join(dir, rel), 'utf8'); } catch { continue; }
@@ -779,12 +789,12 @@ for (const slug of slugs) {
       const distinct = new Set(bodies);
       if (distinct.size === 1) continue;
       const sizes = bodies.map((b) => b.length).join(', ');
-      err(slug, `${rel} writes ${name} ${bodies.length} times and the copies differ `
-        + `(${distinct.size} distinct versions, ${sizes} bytes) — whichever copy \`## Try it\` `
-        + `runs, it is then testing that copy and not the one a reader is shown. Make them `
-        + `byte-identical, or have Try it import the helper instead of restating it (see `
-        + `skills/mibig). If they are genuinely meant to be different files, name them `
-        + `differently.`);
+      err(slug, `${rel} publishes ${distinct.size} different versions of ${name} (${bodies.length} copies, `
+        + `${sizes} bytes) — a reader following one gets different code from a reader following `
+        + `the other, and \`## Try it\` then exercises whichever it happens to contain rather `
+        + `than the helper the page documents. Make them byte-identical, or have Try it import `
+        + `the helper instead of restating it (see skills/mibig). If they are meant to be `
+        + `different code, give them different names.`);
     }
   }
 
