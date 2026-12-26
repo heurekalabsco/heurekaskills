@@ -4,7 +4,7 @@ description: Design de novo protein binders against a target structure with PXDe
 category: models
 license: CC-BY-4.0
 author: Heureka Labs
-version: 1.0.0
+version: 1.0.1
 tags: [protein-design, protein-structure, structure-prediction, pae, plddt]
 datasets: [https://files.rcsb.org/download/5O45.cif, https://pxdesign.tos-cn-beijing.volces.com/release_model/pxdesign_v0.1.0.pt, https://storage.googleapis.com/alphafold/alphafold_params_2022-12-06.tar]
 allowed-tools: Read, Write, Edit, Bash
@@ -144,11 +144,11 @@ while True:
 print(f"\nalphafold_params_2022-12-06.tar: {len(members)} members, "
       f"{sum(s for _, s, _ in members)/2**30:.2f} GB")
 lic = [m for m in members if m[0] == "LICENSE"]
-assert lic, "no LICENSE member in the AlphaFold2 parameter archive"
+if not (lic): raise AssertionError("no LICENSE member in the AlphaFold2 parameter archive")
 name, size, body = lic[0]
 first = chunk(AF2, body, 200).decode("utf-8", "replace").splitlines()[0]
 print(f"LICENSE member: {size} bytes, first line: {first!r}")
-assert "Attribution 4.0" in first and "NonCommercial" not in first
+if not ("Attribution 4.0" in first and "NonCommercial" not in first): raise AssertionError
 print("-> the AlphaFold2 parameters are CC BY 4.0, read from the archive itself")
 ```
 
@@ -571,7 +571,7 @@ from px_audit import report
 cfg = yaml.safe_load(open("PXDesign/examples/PDL1_quick_start.yaml"))
 cfg["target"]["chains"]["A"]["msa"] = "PXDesign/examples/msa/PDL1/0"
 print("the shipped PD-L1 example, against the PDB copy of 5O45:")
-assert report(cfg, "5O45.cif") == []
+if not (report(cfg, "5O45.cif") == []): raise AssertionError
 ```
 
 ```
@@ -761,7 +761,8 @@ print(f"\n{shifted} of {len(SPECS)} chain specifications need renumbering, "
 
 # The shipped example is exactly this conversion, which is the check that the
 # mapping above is the one PXDesign's own authors applied.
-assert to_label("5O45", "A", [(17, 132)], [56, 115, 123])[:3] == ("A", ["1-116"], [40, 99, 107])
+if not (to_label("5O45", "A", [(17, 132)], [56, 115, 123])[:3] == ("A", ["1-116"], [40, 99, 107])):
+    raise AssertionError
 print("PD-L1 converts to the crop and hotspots in examples/PDL1_quick_start.yaml")
 ```
 
@@ -988,7 +989,7 @@ print(f"  af2_pAE  < 10 keeps {len(kept)}/{len(rows)} designs — af2_pAE is nei
       f"angstrom nor about the interface")
 print(f"  af2_ipAE < 10 keeps "
       f"{len([r for r in rows if float(r['af2_ipAE']) < 10])}/{len(rows)} — this is the column")
-assert len(kept) == len(rows)
+if not (len(kept) == len(rows)): raise AssertionError
 ```
 
 ```
@@ -1049,7 +1050,8 @@ from protenix.model.sample_confidence import (
 FORK = ("https://raw.githubusercontent.com/bytedance/Protenix/"
         "v0.5.0%2Bpxd/protenix/model/sample_confidence.py")
 remote = urllib.request.urlopen(FORK, timeout=60).read()
-assert hashlib.sha256(remote).digest() == hashlib.sha256(open(sc.__file__, "rb").read()).digest()
+if not (hashlib.sha256(remote).digest() == hashlib.sha256(open(sc.__file__, "rb").read()).digest()):
+    raise AssertionError
 print("sample_confidence.py is byte-identical between protenix 0.5.0 and the "
       "v0.5.0+pxd tag PXDesign pins\n")
 
@@ -1092,7 +1094,7 @@ print(f"  ptx_ptm          {s['ptm']:.4f}   whole complex")
 print(f"  ptx_iptm         {s['iptm']:.4f}   whole complex")
 print(f"  ptx_ptm_binder   {s['chain_ptm'][-1]:.4f}   chain_ptm[last]")
 print(f"  ptx_iptm_binder  {s['chain_iptm'][-1]:.4f}   chain_iptm[last]")
-assert abs(s["iptm"] - s["chain_iptm"][-1]) < 1e-6
+if not (abs(s["iptm"] - s["chain_iptm"][-1]) < 1e-6): raise AssertionError
 print("  with two chains, ptx_iptm and ptx_iptm_binder are the same number")
 
 s3 = score([116, 90, 70, 80], {(0, 3): BIND, (1, 3): FAR, (2, 3): FAR,
@@ -1102,7 +1104,7 @@ print(f"  ptx_iptm         {s3['iptm']:.4f}   reads like a good complex")
 print(f"  ptx_iptm_binder  {s3['chain_iptm'][-1]:.4f}   what the filter thresholds")
 print(f"  per chain pair: binder-A0 {s3['pair_iptm'][3][0]:.4f}  "
       f"binder-B0 {s3['pair_iptm'][3][1]:.4f}  binder-C0 {s3['pair_iptm'][3][2]:.4f}")
-assert abs(s3["chain_iptm"][-1] - sum(s3["pair_iptm"][3][:3]) / 3) < 1e-6
+if not (abs(s3["chain_iptm"][-1] - sum(s3["pair_iptm"][3][:3]) / 3) < 1e-6): raise AssertionError
 print("  chain_iptm[binder] is the mean of those three, so chains the binder never")
 print("  touches decide the score")
 print(f"  Protenix-basic (>0.8): {s3['chain_iptm'][-1] > 0.8}   "
@@ -1115,7 +1117,7 @@ for L in [16, 30, 50, 80, 120, 200]:
     r = score([116, L], {(0, 1): BIND})
     print(f"  {L:>9} {calculate_normalization(L):>7.3f} {r['chain_ptm'][-1]:>15.4f} "
           f"{str(r['chain_ptm'][-1] > 0.88):>6} {r['chain_iptm'][-1]:>16.4f}")
-    assert r["chain_ptm"][-1] > prev
+    if not (r["chain_ptm"][-1] > prev): raise AssertionError
     prev = r["chain_ptm"][-1]
 print("  chain_ptm normalises by the length of the chain it scores, so 0.88 is a")
 print("  different demand at every binder length")
@@ -1267,16 +1269,16 @@ for h in (40, 99, 107):
     print(f"  hotspot {h:>3} = {r['mon_id']} = auth {r['pdb_strand_id']}{r['pdb_seq_num']}")
 print(f"  crop 1-116 = auth {label[1]['pdb_seq_num']}-{label[116]['pdb_seq_num']}")
 
-assert offsets == {-16}
-assert [label[h]["mon_id"] for h in (40, 99, 107)] == ["TYR", "MET", "TYR"]
-assert [label[h]["pdb_seq_num"] for h in (40, 99, 107)] == ["56", "115", "123"]
-assert (label[1]["pdb_seq_num"], label[116]["pdb_seq_num"]) == ("17", "132")
+if not (offsets == {-16}): raise AssertionError
+if not ([label[h]["mon_id"] for h in (40, 99, 107)] == ["TYR", "MET", "TYR"]): raise AssertionError
+if not ([label[h]["pdb_seq_num"] for h in (40, 99, 107)] == ["56", "115", "123"]): raise AssertionError
+if not ((label[1]["pdb_seq_num"], label[116]["pdb_seq_num"]) == ("17", "132")): raise AssertionError
 
 # Two indices that pass `pxdesign check-input` and design the wrong thing.
 print(f"  hotspot 120 is inside the chain but outside the crop: "
       f"{120 in label and 120 > 116}")
 print(f"  hotspot 300 exists in this chain: {300 in label}")
-assert 120 in label and 300 not in label
+if not (120 in label and 300 not in label): raise AssertionError
 
 def head(url):
     try:
@@ -1291,7 +1293,7 @@ for url in ["https://pxdesign.tos-cn-beijing.volces.com/release_model/pxdesign_v
             "https://storage.googleapis.com/alphafold/alphafold_params_2022-12-06.tar"]:
     code, n = head(url)
     print(f"{url.rsplit('/', 1)[1]:38} {code}  {n / 2**30:5.2f} GB")
-    assert code == 200
+    if not (code == 200): raise AssertionError
 PY
 ```
 

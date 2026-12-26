@@ -4,7 +4,7 @@ description: Look up manually curated intrinsic protein disorder in DisProt (CC 
 category: data
 license: CC-BY-4.0
 author: Heureka Labs
-version: 1.0.0
+version: 1.0.1
 tags: [public-data, protein-disorder, structural-biology, curated-annotation]
 covers: [disprot, intrinsically disordered protein, intrinsic disorder, disordered region, idp, idr, disorder content, protein disorder, unstructured protein, random coil, molten globule, disorder to order transition, coupled folding and binding, molecular recognition feature, linear motif, entropic chain, protein binding region, idpo, eco, evidence code, caid, p53, tp53, human, yeast, nmr, x-ray crystallography, circular dichroism, cryo-em, uniprot]
 papers: [PMID:41249866, PMID:42921658, PMID:38507044, PMID:37904585, PMID:34850135, PMID:37621223]
@@ -904,19 +904,21 @@ ignored = d.search(term_id=TERM, page_size=1)["size"]
 print(f"release {d.RELEASE} total   {total}")
 print(f"idpo_id= (real filter)   {hits}")
 print(f"term_id= (ignored)       {ignored}")
-assert total > 0, "the unfiltered release is empty — check the release, not the filter"
-assert hits < total, "idpo_id did not narrow the result — check the parameter name"
-assert ignored == total, "term_id is being honoured now; re-read the table above"
+if not (total > 0):
+    raise AssertionError("the unfiltered release is empty — check the release, not the filter")
+if not (hits < total): raise AssertionError("idpo_id did not narrow the result — check the parameter name")
+if not (ignored == total): raise AssertionError("term_id is being honoured now; re-read the table above")
 
 # One obsolete-inclusive page proves the hits really hold the term, in one request.
 history = d.search(idpo_id=TERM, page=0, page_size=25, show_obsolete=True, show_ambiguous=True)
-assert len(history["data"]) == min(25, history["size"]), (
-    f"size says {history['size']} entries and the page delivered {len(history['data'])} — "
+if not (len(history["data"]) == min(25, history["size"])):
+    raise AssertionError(f"size says {history['size']} entries and the page delivered {len(history['data'])} — "
     "a positive count that returns no rows is a failure, and an empty page would pass "
     "every per-row check below without running one")
 without = [e["disprot_id"] for e in history["data"]
            if not any(r["term_id"] == TERM for r in e["regions"])]
-assert not without, f"{len(without)} returned entries never held {TERM} — the filter was ignored"
+if not (not without):
+    raise AssertionError(f"{len(without)} returned entries never held {TERM} — the filter was ignored")
 
 rows = [
     (e["disprot_id"], e["acc"], reg["region_id"], reg["start"], reg["end"],

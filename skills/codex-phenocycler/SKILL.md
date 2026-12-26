@@ -4,7 +4,7 @@ description: Take a CODEX or PhenoCycler image from pixels to a cell-by-marker t
 category: analysis
 license: CC-BY-4.0
 author: Heureka Labs
-version: 1.0.0
+version: 1.0.1
 tags: [microscopy, multiplex-imaging, segmentation, spatial, single-cell]
 datasets: [https://downloads.openmicroscopy.org/images/Vectra-QPTIFF/perkinelmer/PKI_fields/LuCa-7color_%5B13860%2C52919%5D_1x1component_data.tif]
 allowed-tools: Read, Write, Edit, Bash
@@ -494,17 +494,17 @@ print(means.round(2).to_string())
 print("highest cluster mean per marker:", means.max().round(2).to_dict())
 
 # DAPI is not channel 0, and the marker matrix excludes it and autofluorescence.
-assert index_of["DAPI"] != 0
-assert "DAPI" not in list(a.var_names) and "Autofluorescence" not in list(a.var_names)
-assert a.n_vars == len(channels) - 2
+if not (index_of["DAPI"] != 0): raise AssertionError
+if not ("DAPI" not in list(a.var_names) and "Autofluorescence" not in list(a.var_names)): raise AssertionError
+if not (a.n_vars == len(channels) - 2): raise AssertionError
 # One row per label, and labels are 1..N with no gaps.
-assert a.n_obs == int(labels.max()) == len(set(props["label"]))
+if not (a.n_obs == int(labels.max()) == len(set(props["label"]))): raise AssertionError
 # Coordinates are inside the crop, in micrometres.
-assert a.obsm["spatial"].min() >= 0
-assert a.obsm["spatial"].max() <= 700 * um_px
+if not (a.obsm["spatial"].min() >= 0): raise AssertionError
+if not (a.obsm["spatial"].max() <= 700 * um_px): raise AssertionError
 # CD8 separates into a cluster; CD68 does not rise above the noise anywhere.
-assert means["CD8"].max() > 5 * means["CD8"].median()
-assert means["CD68"].max() < means["CD8"].max()
+if not (means["CD8"].max() > 5 * means["CD8"].median()): raise AssertionError
+if not (means["CD68"].max() < means["CD8"].max()): raise AssertionError
 print("OK")
 ```
 

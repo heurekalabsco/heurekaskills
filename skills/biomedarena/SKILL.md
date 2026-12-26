@@ -4,7 +4,7 @@ description: BioMedArena is an MIT harness that puts 166 registered benchmark en
 category: data
 license: CC-BY-4.0
 author: Heureka Labs
-version: 1.0.0
+version: 1.0.1
 tags: [benchmark, agents, evaluation, licensing]
 covers: [biomedarena, benchmark, agent evaluation, harness, biomedical, clinical, medical qa, chemistry, protein, genomics, rna, drug, licensing, non-commercial, share-alike, gated dataset, huggingface, bixbench, lab-bench, medxpertqa, healthbench, medcalc, mmlu, pubmedqa, superchem, gpqa, contamination, reproducibility, leaderboard, data access]
 papers: [doi:10.48550/arXiv.2605.06177]
@@ -549,18 +549,20 @@ dedicated = [k for k in BENCHMARKS
              if k not in HF_VERIFIED_BENCHMARK_KEYS and k not in HF_DEPRECATED_ALIASES]
 print(f"CLI entries / generic-HF / dedicated / aliases : "
       f"{len(BENCHMARKS)} / {len(meta)} / {len(dedicated)} / {len(HF_DEPRECATED_ALIASES)}")
-assert len(BENCHMARKS) == len(meta) + len(dedicated) + len(HF_DEPRECATED_ALIASES)
+if not (len(BENCHMARKS) == len(meta) + len(dedicated) + len(HF_DEPRECATED_ALIASES)): raise AssertionError
 
 for field in ("gated", "license", "count"):
     values = collections.Counter(str(row[field]) for row in meta.values())
-    assert len(values) == 1, f"{field} now varies — the defaults may have been filled in"
+    if not (len(values) == 1):
+        raise AssertionError(f"{field} now varies — the defaults may have been filled in")
     print(f"{field:8} distinct values over {len(meta)} entries : {list(values)}")
 
 def card(repo):
     req = urllib.request.Request(f"https://huggingface.co/api/datasets/{repo}",
                                  headers={"User-Agent": "biomedarena-try-it"})
     with urllib.request.urlopen(req, timeout=60) as fh:
-        assert "application/json" in fh.headers.get("content-type", ""), f"{repo} answered non-JSON"
+        if not ("application/json" in fh.headers.get("content-type", "")):
+            raise AssertionError(f"{repo} answered non-JSON")
         body = json.loads(fh.read().decode())
     lic = (body.get("cardData") or {}).get("license")
     return ("|".join(lic) if isinstance(lic, list) else lic), body.get("gated")
@@ -572,7 +574,8 @@ for repo in ("futurehouse/BixBench", "futurehouse/lab-bench",
     print(f"{repo:30} licence={str(lic):16} gated={gated}")
 
 nc, _ = card("BioProBench/BioProBench")
-assert nc and "-nc" in nc, "BioProBench card no longer reads non-commercial — recheck before running it"
+if not (nc and "-nc" in nc):
+    raise AssertionError("BioProBench card no longer reads non-commercial — recheck before running it")
 print()
 print("all assertions passed")
 PY

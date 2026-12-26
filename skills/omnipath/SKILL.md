@@ -4,7 +4,7 @@ description: Query OmniPath signalling prior knowledge — directed, signed prot
 category: data
 license: CC-BY-4.0
 author: Heureka Labs
-version: 1.0.0
+version: 1.0.1
 tags: [public-data, protein-interaction, ppi, ligand]
 covers: [omnipath, signalling network, signaling network, prior knowledge, causal interaction, directed interaction, signed interaction, stimulation, inhibition, activation, kinase substrate, enzyme substrate, phosphorylation, phosphosite, post-translational modification, ptm, ligand receptor, cell-cell communication, intercellular signalling, footprint analysis, decoupler, liana, corneto, protein interaction, human, uniprot accession, commercial use, licence filter, pypath, saez-rodriguez]
 papers: [PMID:33749993, PMID:27898060]
@@ -910,10 +910,10 @@ import omnipath_api as op
 # ---- live: the licence table and the allowlist
 res, digest = op.resources()
 ok = op.allowed(res)
-assert len(res) >= 200, len(res)
-assert {"SIGNOR", "IntAct"} <= ok <= op.PRIMARY
+if not (len(res) >= 200): raise AssertionError(len(res))
+if not ({"SIGNOR", "IntAct"} <= ok <= op.PRIMARY): raise AssertionError
 for name in ("PhosphoSite", "HPRD", "DIP", "hprd_ProtMapper", "ProtMapper", "MIMP", "REACH_ProtMapper"):
-    assert name in res and name not in ok, name
+    if not (name in res and name not in ok): raise AssertionError(name)
 aggregators = {n.rsplit("_", 1)[1] for n in res if "_" in n and n.rsplit("_", 1)[1] in res}
 print(f"ok   licence table: {len(res)} resources, {len(ok)} named primaries on allowlisted licences; NC, ND, composites and aggregators excluded")
 
@@ -922,32 +922,38 @@ params = {"partners": "P04637", "datasets": "omnipath", "organisms": "9606", "ge
           "format": "json", "fields": "sources,references,evidences,ncbi_tax_id_source,ncbi_tax_id_target"}
 rows, dropped, _ = op.interactions(["P04637"], res)
 raw, _ = op.get("interactions", {**params, "license": "commercial"})
-assert rows and all(s in ok and s not in aggregators and "_" not in s for r in rows for s in r["sources"])
-assert all(ref.split(":", 1)[0] in r["sources"] for r in rows for ref in r["references"])
+if not (rows and all(s in ok and s not in aggregators and "_" not in s for r in rows for s in r["sources"])):
+    raise AssertionError
+if not (all(ref.split(":", 1)[0] in r["sources"] for r in rows for ref in r["references"])):
+    raise AssertionError
 by = {(r["source"], r["target"]): r for r in rows}
 rec = next(x for x in raw if (x["source"], x["target"]) == ("Q00987", "P04637"))
 kept = {k: [e for e in rec["evidences"][k] if e["dataset"] == "omnipath" and e["via"] is None and e["resource"] in ok]
         for k in op.KINDS}
 row = by[("Q00987", "P04637")]
-assert row["directed"] == bool(kept["positive"] or kept["negative"] or kept["directed"])
-assert row["inhibition"] == bool(kept["negative"]) and row["stimulation"] == bool(kept["positive"])
-assert row["sources"] == sorted({e["resource"] for k in op.KINDS for e in kept[k]})
-assert row["inhibition"] and not row["stimulation"] and "SIGNOR" in {e["resource"] for e in kept["negative"]}
+if not (row["directed"] == bool(kept["positive"] or kept["negative"] or kept["directed"])):
+    raise AssertionError
+if not (row["inhibition"] == bool(kept["negative"]) and row["stimulation"] == bool(kept["positive"])):
+    raise AssertionError
+if not (row["sources"] == sorted({e["resource"] for k in op.KINDS for e in kept[k]})): raise AssertionError
+if not (row["inhibition"] and not row["stimulation"] and "SIGNOR" in {e["resource"] for e in kept["negative"]}):
+    raise AssertionError
 bax = by[("P04637", "Q07812")]
-assert bax["directed"] and bax["stimulation"] and not bax["inhibition"]
+if not (bax["directed"] and bax["stimulation"] and not bax["inhibition"]): raise AssertionError
 print(f"ok   TP53: {len(raw)} records, {len(rows)} kept; MDM2 -| TP53 rebuilt from kept evidence (SIGNOR); TP53 -> BAX")
 
 # ---- live: enzyme-substrate, both ends, primaries only
 ez, _, url = op.enzsub(res, enzymes=["P06493"], substrates=["P04637"])
-assert "enzyme_substrate=AND" in url
-assert [(r["residue"], r["sources"], r["references"]) for r in ez if r["residue"] == "S315"] == \
-       [("S315", ["SIGNOR"], ["SIGNOR:24173284"])]
-assert all(r["enzyme"] == "P06493" and r["substrate"] == "P04637" for r in ez)
-assert all(s in ok for r in ez for s in r["sources"])
+if not ("enzyme_substrate=AND" in url): raise AssertionError
+if not ([(r["residue"], r["sources"], r["references"]) for r in ez if r["residue"] == "S315"] == \
+       [("S315", ["SIGNOR"], ["SIGNOR:24173284"])]):
+    raise AssertionError
+if not (all(r["enzyme"] == "P06493" and r["substrate"] == "P04637" for r in ez)): raise AssertionError
+if not (all(s in ok for r in ez for s in r["sources"])): raise AssertionError
 print("ok   CDK1 phosphorylates TP53 S315 per SIGNOR:24173284; no aggregator source")
 
 # ---- live: unknown vs none
-assert op.uniprot_status("P04637") == "active"
+if not (op.uniprot_status("P04637") == "active"): raise AssertionError
 try:
     op.uniprot_status("P99990")
     raise AssertionError("P99990 should be unknown")
@@ -959,7 +965,7 @@ print("ok   UniProt: P04637 active, P99990 unknown")
 q = {"partners": "P04637", "fields": "sources", "format": "json"}
 a = op.get("interactions", {**q, "license": "commercial"})[0]
 b = op.get("interactions", {**q, "license": "academic"})[0]
-assert a and b and all("source" in x for x in a + b)
+if not (a and b and all("source" in x for x in a + b)): raise AssertionError
 print(f"note server license=commercial vs academic identical over {len(a)} rows: {a == b} (True on 2026-12-15)")
 
 # ---- stubbed failures
@@ -1027,7 +1033,7 @@ try:
     serve(json.dumps(table).encode())
     fres, _ = op.resources()
     fok = op.allowed(fres)
-    assert fok == {"SIGNOR", "HuRI"}, fok
+    if not (fok == {"SIGNOR", "HuRI"}): raise AssertionError(fok)
     table["R7"] = {"name": "no licence record"}
     serve(json.dumps(table).encode())
     raises(op.OmniPathError, op.resources)
@@ -1052,12 +1058,14 @@ try:
                                               ev("SIGNOR", via="ProtMapper", refs=["9"]), ev("PhosphoSite")],
                 undirected=[ev("SIGNOR", refs=["24173284"])], positive=[ev("SIGNOR", dataset="pathwayextra")])])
     rows, dropped, _ = op.interactions(["P04637"], fres)
-    assert rows == [{"source": "Q00987", "target": "P04637", "source_genesymbol": None, "target_genesymbol": None,
+    if not (rows == [{"source": "Q00987", "target": "P04637", "source_genesymbol": None, "target_genesymbol": None,
                      "directed": False, "stimulation": False, "inhibition": False, "n_stimulation": 0,
-                     "n_inhibition": 0, "sources": ["SIGNOR"], "references": ["SIGNOR:24173284"]}], rows
-    assert dropped == {"ProtMapper": 1, "REACH_ProtMapper": 1, "SIGNOR_ProtMapper": 1, "PhosphoSite": 1}, dropped
+                     "n_inhibition": 0, "sources": ["SIGNOR"], "references": ["SIGNOR:24173284"]}]):
+        raise AssertionError(rows)
+    if not (dropped == {"ProtMapper": 1, "REACH_ProtMapper": 1, "SIGNOR_ProtMapper": 1, "PhosphoSite": 1}):
+        raise AssertionError(dropped)
     answer([rec("Q00987", "P04637", negative=[ev("PhosphoSite")])])
-    assert op.interactions(["P04637"], fres)[0] == []
+    if not (op.interactions(["P04637"], fres)[0] == []): raise AssertionError
     bad = rec("Q00987", "P04637", negative=[ev("SIGNOR")]); bad["evidences"]["negative"][0]["references"] = "24173284"
     bad2 = rec("Q00987", "P04637", negative=[ev("SIGNOR", refs=["PMID24173284"])])
     for data in ([rec("P0DP24", "P48995", negative=[ev("SIGNOR")])],
@@ -1077,7 +1085,8 @@ try:
             "references": "ProtMapper:9;PhosphoSite:8;SIGNOR:24173284"}
     answer([site])
     rows, dropped, _ = op.enzsub(fres, enzymes=["P06493"], substrates=["P04637"])
-    assert rows[0]["sources"] == ["SIGNOR"] and rows[0]["references"] == ["SIGNOR:24173284"], rows[0]
+    if not (rows[0]["sources"] == ["SIGNOR"] and rows[0]["references"] == ["SIGNOR:24173284"]):
+        raise AssertionError(rows[0])
     for patch in ({"substrate": "O15392"}, {"references": ["SIGNOR:1"]}, {"references": "SIGNOR:x"},
                   {"references": ":24173284"}, {"references": "SIGNOR:0"},
                   {"residue_type": "???", "residue_offset": -7}, {"residue_offset": "315"}, {"enzyme": "CDK1"}):

@@ -4,7 +4,7 @@ description: Look up UniProtKB proteins — fetch entries, search by gene, map I
 category: data
 license: CC-BY-4.0
 author: Heureka Labs
-version: 1.1.0
+version: 1.1.1
 tags: [public-data, uniprot, proteomics, sequences, fasta]
 covers: [uniprot, uniprotkb, swiss-prot, trembl, reviewed, protein sequence, protein annotation, accession, isoform, gene symbol, gene name, id mapping, identifier mapping, ensembl, pdb cross-reference, alphafold cross-reference, proteome, reference proteome, human, mouse, e. coli, all organisms, fasta, tsv, post-translational modification, phosphorylation, subcellular location, protein function, embl-ebi, sib]
 papers: [PMID:39552041]
@@ -417,7 +417,7 @@ for f in e["features"]:
     kind = f["description"].split(";")[0]
     if kind in residue:
         pos = f["location"]["start"]["value"]                  # 1-based, on the canonical sequence
-        assert seq[pos - 1] == residue[kind], (pos, kind, seq[pos - 1])
+        if not (seq[pos - 1] == residue[kind]): raise AssertionError((pos, kind, seq[pos - 1]))
         checked += 1
 dna = next(f for f in e["features"] if f["type"] == "DNA binding")
 print("DNA binding", loc(dna)[0]["value"], "-", loc(dna)[1]["value"], "| modified residues checked", checked)
@@ -693,7 +693,7 @@ def get(path, follow=True, **params):
 
 def total(query):
     code, h, _ = get("uniprotkb/search", query=query, size=0)
-    assert code == 200, (code, query)
+    if not (code == 200): raise AssertionError((code, query))
     return int(h["X-Total-Results"])
 
 
@@ -702,15 +702,16 @@ code, h, body = get("uniprotkb/P04637.json", fields="accession,gene_primary,leng
 p53 = json.loads(body)
 print("release        :", h["X-UniProt-Release"], h["X-UniProt-Release-Date"])
 print("P04637         :", p53["genes"][0]["geneName"]["value"], p53["sequence"]["length"], "aa")
-assert p53["sequence"]["length"] == len(p53["sequence"]["value"]) == 393
+if not (p53["sequence"]["length"] == len(p53["sequence"]["value"]) == 393): raise AssertionError
 
 # 2. a secondary accession: 303, and following it silently drops `fields`
 code, h, body = get("uniprotkb/Q15086.json", follow=False, fields="accession")
 moved = json.loads(body)["inactiveReason"]
-assert code == 303 and moved == {"inactiveReasonType": "MERGED", "mergeDemergeTo": ["P04637"]}
+if not (code == 303 and moved == {"inactiveReasonType": "MERGED", "mergeDemergeTo": ["P04637"]}):
+    raise AssertionError
 _, _, body = get("uniprotkb/Q15086.json", fields="accession")
 followed = json.loads(body)
-assert followed["primaryAccession"] == "P04637" and "comments" in followed
+if not (followed["primaryAccession"] == "P04637" and "comments" in followed): raise AssertionError
 print("Q15086         : 303 ->", h["Location"], "| followed body has",
       len(followed), "top-level keys although fields=accession was asked")
 
@@ -718,33 +719,34 @@ print("Q15086         : 303 ->", h["Location"], "| followed body has",
 for acc in ("P62988", "A0A5S6R8N3"):
     code, _, body = get(f"uniprotkb/{acc}.json")
     e = json.loads(body)
-    assert code == 200 and e["entryType"] == "Inactive"
+    if not (code == 200 and e["entryType"] == "Inactive"): raise AssertionError
     print(f"{acc:15}:", e["inactiveReason"]["inactiveReasonType"],
           e["inactiveReason"].get("mergeDemergeTo") or e["inactiveReason"].get("deletedReason"))
 
 # 4. operators are case-sensitive; lowercase `and` is a search word
 up, low = total("organism_id:9606 AND reviewed:true"), total("organism_id:9606 and reviewed:true")
 print("AND vs and     :", up, "vs", low)
-assert low != up
+if not (low != up): raise AssertionError
 
 # 5. gene_exact matches synonyms: ARP1 is a former name of four different human proteins
 code, _, body = get("uniprotkb/search", format="tsv", size=50, fields="accession,gene_primary",
                     query="gene_exact:ARP1 AND organism_id:9606 AND reviewed:true")
 rows = [ln.split("\t") for ln in body.decode().splitlines()[1:]]
 print("gene_exact:ARP1:", sorted(g for _, g in rows))
-assert len(rows) > 1 and "ARP1" not in {g for _, g in rows}
+if not (len(rows) > 1 and "ARP1" not in {g for _, g in rows}): raise AssertionError
 
 # 6. the stream returns every record, and X-Total-Results is the check on it
 q = "organism_id:9606 AND reviewed:true AND gene_exact:TP53"
 _, _, body = get("uniprotkb/stream", query=q, format="fasta", includeIsoform="true")
 records = [ln.split("|")[1] for ln in body.decode().splitlines() if ln.startswith(">")]
-assert total(q) == 1 and records[0] == "P04637" and all(r.startswith("P04637") for r in records)
+if not (total(q) == 1 and records[0] == "P04637" and all(r.startswith("P04637") for r in records)):
+    raise AssertionError
 print("TP53 + isoforms:", len(records), "FASTA records:", records[:4], "...")
 
 # 7. a malformed accession and a well-formed but absent one are different errors
 for acc, want in (("TP53", 400), ("Q00000", 404)):
     code, _, body = get(f"uniprotkb/{acc}.json")
-    assert code == want, (acc, code)
+    if not (code == want): raise AssertionError((acc, code))
     print(f"{acc:15}: {code}", json.loads(body)["messages"][0])
 
 # 8. catalytic activity. activities() is the parser from "Catalytic activity" above, copied
@@ -785,7 +787,8 @@ def lactate_rl(entry):
 
 _, _, body = get("uniprotkb/P00338.json", fields="accession,cc_catalytic_activity")
 ldha = json.loads(body)
-assert lactate_rl(ldha), "LDHA lactate reaction lacks a right-to-left direction at master + 2"
+if not (lactate_rl(ldha)):
+    raise AssertionError("LDHA lactate reaction lacks a right-to-left direction at master + 2")
 undirected = copy.deepcopy(ldha)
 for c in undirected["comments"]:
     c.pop("physiologicalReactions", None)
@@ -793,10 +796,12 @@ chebi_only = copy.deepcopy(ldha)
 for c in chebi_only["comments"]:
     c["reaction"]["reactionCrossReferences"] = [x for x in c["reaction"].get("reactionCrossReferences", [])
                                                 if x["database"] != "Rhea"]
-assert not lactate_rl(undirected) and not lactate_rl(chebi_only), "the check passes on broken data"
+if not (not lactate_rl(undirected) and not lactate_rl(chebi_only)):
+    raise AssertionError("the check passes on broken data")
 _, _, body = get("uniprotkb/P51668.json", fields="accession,cc_catalytic_activity")
 ub = activities(json.loads(body))
-assert any(a["rhea"] is None and a["ec"] for a in ub), "UBE2D1 has no Rhea-less activity with an EC number"
+if not (any(a["rhea"] is None and a["ec"] for a in ub)):
+    raise AssertionError("UBE2D1 has no Rhea-less activity with an EC number")
 lac = next(a for a in activities(ldha) if a["reaction"].startswith("(S)-lactate"))
 print("P00338 lactate :", lac["rhea"], [(d["direction"], d["rhea"]) for d in lac["directions"]],
       "| P51668 Rhea-less activities:", sum(a["rhea"] is None for a in ub))

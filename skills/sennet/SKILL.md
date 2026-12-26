@@ -4,7 +4,7 @@ description: Query the SenNet cellular senescence atlas — senescent-cell datas
 category: data
 license: CC-BY-4.0
 author: Heureka Labs
-version: 1.0.0
+version: 1.0.1
 tags: [sennet, senescence, consortium-data, public-data, single-cell]
 covers: [senescence, senescent cell, senotype, aging, sasp, lifespan, lung, liver, brain, pancreas, placenta, heart, kidney, ovary, adipose tissue, skeletal muscle, lymph node, large intestine, skin, bone marrow, thymus, human, mouse, rna-seq, atac-seq, spatial transcriptomics, xenium, visium, geomx, phenocycler]
 papers: [PMID:36936385, PMID:41727059, PMID:42527677, PMID:37400722]
@@ -281,7 +281,7 @@ def walk(index, body, page=500, sort_field="uuid.keyword"):
             yield h["_source"]
         seen += len(hits)
         after = hits[-1]["sort"]
-    assert seen == total, f"walked {seen} of {total} -- sort key is not unique"
+    if not (seen == total): raise AssertionError(f"walked {seen} of {total} -- sort key is not unique")
 
 
 rows = list(walk("entities", {
@@ -1278,26 +1278,26 @@ try:
     urllib.request.urlopen(f"{SEARCH}/entities/search", timeout=60)
     raise AssertionError("a GET should not have succeeded")
 except urllib.error.HTTPError as exc:
-    assert exc.code == 405, exc.code
+    if not (exc.code == 405): raise AssertionError(exc.code)
     print("GET /entities/search      :", exc.code)
 
 status, body = post("api", {"query": {"match_all": {}}})
-assert status == 400, status
+if not (status == 400): raise AssertionError(status)
 names = body["error"].split("Use one of the following: ")[1].split(",")
 queryable = [n for n in names if not n.startswith("logs-")]
-assert queryable == ["entities", "files", "cell-types", "senotypes"], queryable
+if not (queryable == ["entities", "files", "cell-types", "senotypes"]): raise AssertionError(queryable)
 print("index aliases             :", ", ".join(queryable))
 
 # 2. hits.total is a ceiling until you ask for the real number.
 capped = total("entities", {"match_all": {}}, exact=False)
-assert capped == {"relation": "gte", "value": 10000}, capped
+if not (capped == {"relation": "gte", "value": 10000}): raise AssertionError(capped)
 _, full = post("entities", {"size": 0, "track_total_hits": True,
                             "query": {"match_all": {}},
                             "aggs": {"k": {"terms": {"field": "entity_type.keyword"}}}})
-assert full["hits"]["total"]["relation"] == "eq"
+if not (full["hits"]["total"]["relation"] == "eq"): raise AssertionError
 counts = {b["key"]: b["doc_count"] for b in full["aggregations"]["k"]["buckets"]}
-assert set(counts) == {"Source", "Sample", "Dataset", "Collection"}, sorted(counts)
-assert sum(counts.values()) == full["hits"]["total"]["value"]
+if not (set(counts) == {"Source", "Sample", "Dataset", "Collection"}): raise AssertionError(sorted(counts))
+if not (sum(counts.values()) == full["hits"]["total"]["value"]): raise AssertionError
 print("public entities           :", full["hits"]["total"]["value"],
       "=", " + ".join(f"{k} {v}" for k, v in counts.items()))
 
@@ -1306,14 +1306,14 @@ _, one = post("entities", {"size": 1, "sort": [{"uuid.keyword": "asc"}],
                            "_source": ["sennet_id"], "query": {"match_all": {}}})
 physical = one["hits"]["hits"][0]["_index"]
 status, body = post(physical, {"query": {"match_all": {}}})
-assert status == 400 and physical in body["error"], body
+if not (status == 400 and physical in body["error"]): raise AssertionError(body)
 print("_index                    :", physical, "-> HTTP", status, "in the path")
 
 # 4. Free text over the whole document returns zero, and no error with it.
 loose = total("entities", {"query_string": {"query": "lung"}})
 named = total("entities", {"term": {"origin_samples.organ_hierarchy.keyword": "Lung"}})
-assert loose["value"] == 0, loose
-assert named["value"] > 1000, named
+if not (loose["value"] == 0): raise AssertionError(loose)
+if not (named["value"] > 1000): raise AssertionError(named)
 print("query_string 'lung'       :", loose["value"],
       "| term organ_hierarchy Lung:", named["value"])
 
@@ -1321,31 +1321,31 @@ print("query_string 'lung'       :", loose["value"],
 #    and the two sides sum to more than the deduplicated organ count.
 sides = {code: total("entities", {"term": {"origin_samples.organ.keyword": code}})["value"]
          for code in ("UBERON:0002048", "UBERON:0002167", "UBERON:0002168")}
-assert sides["UBERON:0002048"] == 0, sides
-assert min(sides["UBERON:0002167"], sides["UBERON:0002168"]) > 0, sides
-assert sides["UBERON:0002167"] + sides["UBERON:0002168"] >= named["value"], sides
+if not (sides["UBERON:0002048"] == 0): raise AssertionError(sides)
+if not (min(sides["UBERON:0002167"], sides["UBERON:0002168"]) > 0): raise AssertionError(sides)
+if not (sides["UBERON:0002167"] + sides["UBERON:0002168"] >= named["value"]): raise AssertionError(sides)
 print("lung whole/right/left     :", *sides.values())
 
 # 6. Both species are in here, and neither is the default.
 _, sp = post("entities", {"size": 0, "query": {"term": {"entity_type.keyword": "Source"}},
                           "aggs": {"s": {"terms": {"field": "source_type.keyword"}}}})
 species = {b["key"]: b["doc_count"] for b in sp["aggregations"]["s"]["buckets"]}
-assert set(species) == {"Human", "Mouse"}, sorted(species)
+if not (set(species) == {"Human", "Mouse"}): raise AssertionError(sorted(species))
 print("Source records by species :", species)
 
 # 7. Both SenNet-specific indices answer. Their counts are observed, not fixed.
 sizes = {ix: total(ix, {"match_all": {}})["value"] for ix in ("cell-types", "senotypes")}
-assert sizes["cell-types"] > 0, sizes
+if not (sizes["cell-types"] > 0): raise AssertionError(sizes)
 print("cell-types / senotypes    :", sizes["cell-types"], "/", sizes["senotypes"])
 
 # 8. A multi-assay component owns no files; its parent does.
 with urllib.request.urlopen(f"{ENTITY}/entities/SNT998.RFFC.236", timeout=90) as fh:
     child = json.loads(fh.read())
-assert child["creation_action"] == "Multi-Assay Split", child["creation_action"]
+if not (child["creation_action"] == "Multi-Assay Split"): raise AssertionError(child["creation_action"])
 parent = next(a for a in child["direct_ancestors"] if a["entity_type"] == "Dataset")
 n = {label: total("files", {"term": {"dataset_uuid.keyword": uuid}})["value"]
      for label, uuid in (("child", child["uuid"]), ("parent", parent["uuid"]))}
-assert n["child"] == 0 and n["parent"] > 0, n
+if not (n["child"] == 0 and n["parent"] > 0): raise AssertionError(n)
 print(f"{child['sennet_id']} files      : {n['child']}  ->  "
       f"{parent['sennet_id']} files: {n['parent']}")
 
@@ -1360,8 +1360,8 @@ with urllib.request.urlopen(
         f"{ASSETS}/692432868170e17942767205be022798/{entry['rel_path']}",
         timeout=120) as fh:
     blob = fh.read()
-assert len(blob) == entry["size"], (len(blob), entry["size"])
-assert hashlib.sha256(blob).hexdigest() == entry["sha256_checksum"]
+if not (len(blob) == entry["size"]): raise AssertionError((len(blob), entry["size"]))
+if not (hashlib.sha256(blob).hexdigest() == entry["sha256_checksum"]): raise AssertionError
 print("genome_build.json         :", entry["size"], "B, sha256 matches the index")
 print("                           ", json.loads(blob))
 
@@ -1370,8 +1370,8 @@ refused = {p: head(f"{ASSETS}/{p}") for p in (
     "c5489dc234a2f1567269ae464ea74222/metadata.json",
     "8a029b42e79e96d0f43526080b0ce0ad/metadata.json",
     "692432868170e17942767205be022798/no-such-file.json")}
-assert all(code >= 400 for code in refused.values()), refused
-assert len(set(refused.values())) > 1, refused
+if not (all(code >= 400 for code in refused.values())): raise AssertionError(refused)
+if not (len(set(refused.values())) > 1): raise AssertionError(refused)
 print("two protected + one typo  :", *refused.values())
 ```
 

@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url';
 import yaml from 'js-yaml';
 import {
   listSkillDirs, listSkillFiles, listSkillSymlinks, parseFrontmatterNaive, runnableBlocks,
+  pythonRegions, bareAssertLines,
   CATEGORIES, SLUG_RE, VERSION_RE, ALLOWED_EXTENSIONS,
   MAX_COVERS, MAX_PAPERS, ACCESS_LEVELS, PAPER_ID_RE, CLIENT_READ_KEYS,
   hasSection, sectionBody, rawSection,
@@ -684,6 +685,69 @@ for (const slug of slugs) {
         err(slug, `${rel} instructs "${hit[0].trim().slice(0, 48)}" — ${why}. Skills never tell a reader to escalate privilege; document the tool, not a way around its sandbox`);
       }
     }
+  }
+
+  // 4f-bis. No bare `assert` in the python a reader runs.
+  //
+  //     `python -O` and `PYTHONOPTIMIZE=1` remove every `assert` statement at compile time.
+  //     A page whose checks are bare asserts therefore runs its fetches, prints its output,
+  //     checks nothing, and exits 0 — it looks verified and is not. Two independent audits
+  //     reproduced exactly that: a genuine failure printed `OK` and exited 0 (#631 `pride`,
+  //     #679 `complexmpnn`), and a third found it again in a page under review (#683).
+  //
+  //     The reader's own shell is the smaller risk. The sharper case is ours: the nightly
+  //     routine runs these blocks when it refreshes a skill, and the dataset check runs them
+  //     in CI. If either environment ever acquired that variable, every refresh and every
+  //     check would pass vacuously and nothing in the output would show it. Rather than
+  //     audit those environments forever, remove the dependency.
+  //
+  //     Scope: python fences, plus the body of every heredoc inside any other fence, which
+  //     is how most pages here ship their code. `pythonRegions` is the same scanner the
+  //     block count uses, so this sees exactly the blocks `verified:` is bounded by. Prose
+  //     outside a fence is not scanned — two pages use "assert" as an ordinary verb at the
+  //     start of a line inside a narrative fence, and both are correct English.
+  //
+  //     Written to catch a compound statement too (`stmt; assert X`), because the line-start
+  //     regex that first measured this registry could not see them and undercounted by five.
+  //     Scoped to the skills a PR changes, the same scope as the #388 block-count gate it
+  //     sits beside, and for the same reason: 15 pages carry a pre-existing #388 violation
+  //     that gate has never been able to see, because it only ever ran on changed skills.
+  //     Converting those 15 means first settling their block declarations, which is a
+  //     different piece of work (#684). Scoping here keeps CI green on main while making
+  //     the rule binding on anything anyone edits — including, when their turn comes, those
+  //     15, which cannot be touched without clearing both gates.
+  //     Reference pages are scanned too. They are python a reader runs just as much as the
+  //     body is, and an external review of the first version of this rule — which read the
+  //     body only — found 13 live assert statements across 5 published reference files.
+  const assertLines = [];
+  if (CHANGED === null || CHANGED.has(slug)) {
+    //     Case-insensitively, because the extension and block-count checks accept `.MD` as
+    //     markdown and a rule that did not would be silently narrower than its neighbours.
+    //     Each read is guarded: an unreadable reference file is a problem with the checkout,
+    //     not a finding about the registry, and an uncaught ENOENT here would take down the
+    //     validation of all 237 skills.
+    const sources = [body];
+    for (const f of listSkillFiles(dir)) {
+      if (!/\.md$/i.test(f) || f === 'SKILL.md') continue;
+      try {
+        sources.push(fs.readFileSync(path.join(dir, f), 'utf8'));
+      } catch (e) {
+        err(slug, `could not read ${f} to check it for bare \`assert\` statements: ${e.message}`);
+      }
+    }
+    for (const md of sources) {
+      // Pushed one at a time: `push(...xs)` passes every element as an argument, and a page
+      // with ~116k statements — under the 1 MB file cap — overflowed the stack.
+      for (const src of pythonRegions(md)) for (const l of bareAssertLines(src)) assertLines.push(l);
+    }
+  }
+  if (assertLines.length) {
+    const shown = assertLines.slice(0, 3).map((l) => l.slice(0, 80));
+    err(slug, `uses ${assertLines.length} bare \`assert\` statement(s) in runnable python — `
+      + `these vanish under \`python -O\`/PYTHONOPTIMIZE=1, so the block would print its `
+      + `output and exit 0 having checked nothing. Use an explicit check that runs either `
+      + `way: \`if not (cond): raise AssertionError(msg)\`, or an \`ok(cond, what)\` helper `
+      + `that counts and reports (see skills/crop-ontology). First: ${shown.join(' | ')}`);
   }
 
   // 4g. `## Try it` has to run cold. The section exists so a reader — or a re-audit months

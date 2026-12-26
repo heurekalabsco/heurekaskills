@@ -4,7 +4,7 @@ description: Fetch genome assemblies and annotation packages (FASTA, GFF3, GTF, 
 category: data
 license: CC-BY-4.0
 author: Heureka Labs
-version: 1.0.0
+version: 1.0.1
 tags: [entrez, public-data, sequences, genomic-intervals]
 covers: [ncbi datasets, genome assembly, assembly accession, gcf, gca, refseq, genbank, grch38, grcm39, t2t-chm13, reference genome, genome fasta, gff3, gtf, protein fasta, cds fasta, annotation package, sequence report, chromosome names, assembly version, suppressed assembly, ncbi taxonomy, taxid, lineage, human, mouse, yeast, e. coli, bacteria, virus]
 papers: [PMID:38969627]
@@ -557,44 +557,50 @@ import hashlib, io, json, zipfile
 from ncbi_datasets import get, paged, assembly
 
 # 1. versions: old GRCh38 hidden by default, found with all_assemblies, unversioned = current
-assert assembly("GCA_000001405.15", all_versions=False) is None
+if not (assembly("GCA_000001405.15", all_versions=False) is None): raise AssertionError
 old = assembly("GCA_000001405.15")
-assert old["assembly_info"]["assembly_status"] == "previous" and old["assembly_info"]["assembly_name"] == "GRCh38"
+if not (old["assembly_info"]["assembly_status"] == "previous" and old["assembly_info"]["assembly_name"] == "GRCh38"):
+    raise AssertionError
 cur = assembly("GCF_000001405")
-assert cur["accession"].startswith("GCF_000001405.") and cur["assembly_info"]["assembly_status"] == "current"
-assert assembly("notanaccession") is None
+if not (cur["accession"].startswith("GCF_000001405.") and cur["assembly_info"]["assembly_status"] == "current"):
+    raise AssertionError
+if not (assembly("notanaccession") is None): raise AssertionError
 print("versions   :", old["accession"], "->", old["current_accession"], "| unversioned ->", cur["accession"])
 
 # 2. GCF/GCA: the pair is read, never built, and the sequence names differ
 pair = cur["paired_accession"]
-assert pair.split(".")[1] != cur["accession"].split(".")[1]           # versions do not line up
+if not (pair.split(".")[1] != cur["accession"].split(".")[1]): raise AssertionError           # versions do not line up
 f = paged(f"genome/accession/{cur['accession']}/sequence_reports")
 g = paged(f"genome/accession/{pair}/sequence_reports")
 chr1 = next(x for x in f if x["chr_name"] == "1" and x["role"] == "assembled-molecule")
-assert chr1["refseq_accession"].startswith("NC_") and chr1["genbank_accession"].startswith("CM")
+if not (chr1["refseq_accession"].startswith("NC_") and chr1["genbank_accession"].startswith("CM")):
+    raise AssertionError
 gb_only = {x["genbank_accession"] for x in g} - {x["genbank_accession"] for x in f}
-assert all(not x.get("refseq_accession") for x in g if x["genbank_accession"] in gb_only)
+if not (all(not x.get("refseq_accession") for x in g if x["genbank_accession"] in gb_only)):
+    raise AssertionError
 print("pair       :", cur["accession"], pair, "| chr1", chr1["refseq_accession"], chr1["genbank_accession"],
       chr1["ucsc_style_name"], "| GenBank-only", len(gb_only), "| sequences", len(f), len(g))
 
 # 3. paging: unpaged is 20, oversize is clamped, paged is complete
 one = get("genome/taxon/9606/dataset_report")
-assert len(one["reports"]) == 20 < one["total_count"]
-assert len(get("genome/taxon/9606/dataset_report", {"page_size": 5000})["reports"]) == 1000
+if not (len(one["reports"]) == 20 < one["total_count"]): raise AssertionError
+if not (len(get("genome/taxon/9606/dataset_report", {"page_size": 5000})["reports"]) == 1000):
+    raise AssertionError
 reps = paged("genome/taxon/9606/dataset_report")
-assert len(reps) == one["total_count"] and len({a["accession"] for a in reps}) == len(reps)
+if not (len(reps) == one["total_count"] and len({a["accession"] for a in reps}) == len(reps)):
+    raise AssertionError
 unpaired = get("genome/taxon/9606/dataset_report",
                {"filters.exclude_paired_reports": "true", "page_size": 1})["total_count"]
-assert unpaired < len(reps)
+if not (unpaired < len(reps)): raise AssertionError
 print("paging     :", len(reps), "records,", unpaired, "excluding pairs,",
       sum(a["assembly_info"]["assembly_status"] == "suppressed" for a in reps), "suppressed")
 
 # 4. taxonomy: Morus is two genera; the name query takes one of them
 morus = [n["taxonomy"]["tax_id"] for n in get("taxonomy/taxon/Morus")["taxonomy_nodes"]]
-assert sorted(morus) == [3497, 37577]
+if not (sorted(morus) == [3497, 37577]): raise AssertionError
 n_name = get("genome/taxon/Morus/dataset_report", {"page_size": 1})["total_count"]
 n_ids = [get(f"genome/taxon/{t}/dataset_report", {"page_size": 1})["total_count"] for t in (3497, 37577)]
-assert n_name in n_ids and n_name < sum(n_ids)
+if not (n_name in n_ids and n_name < sum(n_ids)): raise AssertionError
 print("taxonomy   : Morus ->", morus, "| by name", n_name, "| by id", n_ids)
 
 # 5. a package: checksums hold, the GCF and GCA E. coli sequences are identical under two names
@@ -604,18 +610,18 @@ for acc in ["GCF_000005845.2", "GCA_000005845.2"]:
                                        {"include_annotation_type": ["GENOME_FASTA"]}, raw=True)))
     for line in z.read("md5sum.txt").decode().splitlines():
         md5, name = line.split(maxsplit=1)
-        assert hashlib.md5(z.read(name)).hexdigest() == md5, name
+        if not (hashlib.md5(z.read(name)).hexdigest() == md5): raise AssertionError(name)
     fna = next(n for n in z.namelist() if n.endswith(".fna")).replace("\\", "/")
     text = z.read(fna).decode().split("\n")
     seqs[acc] = (text[0].split()[0][1:], hashlib.md5("".join(text[1:]).upper().encode()).hexdigest())
-assert seqs["GCF_000005845.2"][0] != seqs["GCA_000005845.2"][0]
-assert seqs["GCF_000005845.2"][1] == seqs["GCA_000005845.2"][1]
+if not (seqs["GCF_000005845.2"][0] != seqs["GCA_000005845.2"][0]): raise AssertionError
+if not (seqs["GCF_000005845.2"][1] == seqs["GCA_000005845.2"][1]): raise AssertionError
 print("package    :", seqs)
 
 # 6. an unannotated assembly: HTTP 200, no GFF in the zip
 z = zipfile.ZipFile(io.BytesIO(get("genome/accession/GCA_059792245.1/download",
                                    {"include_annotation_type": ["GENOME_GFF"]}, raw=True)))
-assert not any(n.endswith(".gff") for n in z.namelist()), z.namelist()
+if not (not any(n.endswith(".gff") for n in z.namelist())): raise AssertionError(z.namelist())
 print("no-annot   : GCA_059792245.1 GFF requested ->", len(z.namelist()), "files, no genomic.gff")
 ```
 

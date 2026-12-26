@@ -4,7 +4,7 @@ description: Score inorganic crystal structures for chemical plausibility and sy
 category: analysis
 license: CC-BY-4.0
 author: Heureka Labs
-version: 1.0.1
+version: 1.0.2
 tags: [crystal-structure, materials, plausibility, synthesizability, screening]
 allowed-tools: Read, Write, Edit, Bash
 datasets: []
@@ -345,17 +345,17 @@ import json
 rows = {r["file"]: r for r in json.load(open("verdicts.json"))}
 
 # --- INVARIANTS: a failure here means this skill is wrong ------------------
-assert rows["mgo.cif"]["verdict"] == "plausible"
-assert rows["mgo_squashed.cif"]["verdict"] == "implausible"
-assert rows["si.cif"]["verdict"] == "no verdict"
-assert "pss" not in rows["si.cif"]          # unjudged rows carry no score at all
-assert "reason" in rows["si.cif"]
+if not (rows["mgo.cif"]["verdict"] == "plausible"): raise AssertionError
+if not (rows["mgo_squashed.cif"]["verdict"] == "implausible"): raise AssertionError
+if not (rows["si.cif"]["verdict"] == "no verdict"): raise AssertionError
+if not ("pss" not in rows["si.cif"]): raise AssertionError          # unjudged rows carry no score at all
+if not ("reason" in rows["si.cif"]): raise AssertionError
 
 sq = rows["mgo_squashed.cif"]["laws"]
-assert sq["8"]["state"] == "fail"           # bond valence catches the squash
-assert sq["1"]["state"] == "pass"           # the distance floor does NOT
-assert rows["mgo_squashed.cif"]["sets"]["Set 4"]["unsatisfied"] == ["Law 8"]
-assert rows["mgo.cif"]["pss"] > rows["mgo_squashed.cif"]["pss"]
+if not (sq["8"]["state"] == "fail"): raise AssertionError           # bond valence catches the squash
+if not (sq["1"]["state"] == "pass"): raise AssertionError           # the distance floor does NOT
+if not (rows["mgo_squashed.cif"]["sets"]["Set 4"]["unsatisfied"] == ["Law 8"]): raise AssertionError
+if not (rows["mgo.cif"]["pss"] > rows["mgo_squashed.cif"]["pss"]): raise AssertionError
 
 # --- OBSERVED 2026-09-06: a mismatch here is drift, not a bug --------------
 for f, r in rows.items():

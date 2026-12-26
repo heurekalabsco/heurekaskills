@@ -4,7 +4,7 @@ description: Search and download SMaHT somatic mosaicism data — somatic varian
 category: data
 license: CC-BY-4.0
 author: Heureka Labs
-version: 1.0.1
+version: 1.0.2
 tags: [smaht, somatic-mosaicism, public-data, controlled-access, dbgap]
 covers: [somatic mosaicism, somatic mutation, mosaicism, post-mortem tissue, colo829, hapmap, whole genome sequencing, wgs, rna-seq, kinnex, duplex sequencing, nanoseq, codec, hidef-seq, fiber-seq, single-cell wgs, pta, tencats, retrotransposon, mobile element insertion, snv, indel, cram, vcf, brain, liver, lung, colon, skin, human]
 papers: [PMID:40604182, PMID:41279200, doi:10.1101/2025.10.13.681545, doi:10.1101/2025.10.07.680917]
@@ -1201,20 +1201,20 @@ def host(rec):
 # 1. Response shape. Every /search/ answer carries these, whatever the type.
 res = search("File", limit=1, fields=("accession",))
 for key in ("@graph", "total", "facets", "filters", "notification", "columns", "sort"):
-    assert key in res, f"missing {key}"
-assert res["notification"] == "Success"
-assert len(res["@graph"]) == 1 and res["@graph"][0]["@id"].startswith("/")
+    if not (key in res): raise AssertionError(f"missing {key}")
+if not (res["notification"] == "Success"): raise AssertionError
+if not (len(res["@graph"]) == 1 and res["@graph"][0]["@id"].startswith("/")): raise AssertionError
 print(f"shape ok — {res['total']} files, {len(res['facets'])} facets")
 
 # 2. An empty result set is a 404 carrying the ordinary envelope; a bad type is a 400.
 empty = search("File", limit=0, status="nonesuch")
-assert empty["total"] == 0 and empty["notification"] == "No results found"
-assert codes[0] == 404 and len(empty["facets"]) > 0
+if not (empty["total"] == 0 and empty["notification"] == "No results found"): raise AssertionError
+if not (codes[0] == 404 and len(empty["facets"]) > 0): raise AssertionError
 try:
     search("Files", limit=0)
     raise AssertionError("an invalid type should raise")
 except urllib.error.HTTPError as e:
-    assert e.code == 400, e.code
+    if not (e.code == 400): raise AssertionError(e.code)
 print(f"empty result -> HTTP {codes[0]} with total=0 and {len(empty['facets'])} facets; "
       f"invalid type -> HTTP 400")
 
@@ -1225,8 +1225,8 @@ allf = {r["accession"]: r for r in search("File", limit="all", fields=FF)["@grap
 n_open = sum(1 for r in allf.values() if r["status"] == "open")
 n_fas = sum(1 for r in allf.values() if r.get("file_access_status") == "Open")
 n_as = sum(1 for r in allf.values() if r.get("access_status") == "Open")
-assert n_fas == n_open, (n_fas, n_open)
-assert n_as < n_open, "access_status is a sample-level field and should undercount"
+if not (n_fas == n_open): raise AssertionError((n_fas, n_open))
+if not (n_as < n_open): raise AssertionError("access_status is a sample-level field and should undercount")
 print(f"status=open {n_open}; file_access_status=Open {n_fas} (agrees); "
       f"access_status=Open {n_as} (undercounts by {n_open - n_as})")
 
@@ -1234,23 +1234,25 @@ print(f"status=open {n_open}; file_access_status=Open {n_fas} (agrees); "
 by_host = {}
 for r in allf.values():
     by_host.setdefault((r["status"], host(r)), []).append(r)
-assert {k for k in by_host if k[0] == "open"} <= {("open", PUBLIC), ("open", "(none)")}
-assert {k for k in by_host if k[0] == "protected"} == {("protected", PROTECTED)}
+if not ({k for k in by_host if k[0] == "open"} <= {("open", PUBLIC), ("open", "(none)")}):
+    raise AssertionError
+if not ({k for k in by_host if k[0] == "protected"} == {("protected", PROTECTED)}): raise AssertionError
 n_prot_url = len(by_host[("protected", PROTECTED)])
 print(f"{n_prot_url} protected files carry an open_data_url — all on {PROTECTED}")
 
 # 5. The public bucket serves anonymously; the protected bucket does not.
 rec = allf[OPEN_FILE]
-assert host(rec) == PUBLIC and rec["status"] == "open"
+if not (host(rec) == PUBLIC and rec["status"] == "open"): raise AssertionError
 with urllib.request.urlopen(rec["open_data_url"], timeout=300) as r:
     blob = r.read()
-assert len(blob) == rec["file_size"] and hashlib.md5(blob).hexdigest() == rec["md5sum"]
-assert blob.startswith(b"##fileformat=VCF")
+if not (len(blob) == rec["file_size"] and hashlib.md5(blob).hexdigest() == rec["md5sum"]):
+    raise AssertionError
+if not (blob.startswith(b"##fileformat=VCF")): raise AssertionError
 try:
     urllib.request.urlopen(by_host[("protected", PROTECTED)][0]["open_data_url"], timeout=120)
     raise AssertionError("the protected bucket should refuse an anonymous read")
 except urllib.error.HTTPError as e:
-    assert e.code == 403, e.code
+    if not (e.code == 403): raise AssertionError(e.code)
     denied = e.code
 print(f"{OPEN_FILE} {rec['file_format']['display_title']} {len(blob):,} bytes, md5 matches; "
       f"protected bucket -> HTTP {denied}")

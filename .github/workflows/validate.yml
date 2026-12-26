@@ -49,6 +49,8 @@ jobs:
       - name: Selftest the Try it section extractor
         run: npm run section-selftest
 
+      - name: Fence and python-region extraction self-test
+        run: npm run fences-selftest
       # The alarm policy from #672: a dataset finding escalates only when the previous run
       # flagged the same skill and url. Its accept direction — a genuinely dead dataset still
       # reaching the alarm — is the case that must not rot, so it runs on every PR.

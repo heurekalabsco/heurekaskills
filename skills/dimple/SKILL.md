@@ -4,7 +4,7 @@ description: Design programmed missense, insertion and deletion variant librarie
 category: utility
 license: CC-BY-4.0
 author: Heureka Labs
-version: 1.0.0
+version: 1.0.1
 tags: [mutagenesis, library-design, golden-gate, indels, dms]
 datasets: [https://raw.githubusercontent.com/coywil26/DIMPLE/master/examples/Kir.fa]
 allowed-tools: Read, Write, Edit, Bash
@@ -284,14 +284,15 @@ print("mutation types    :", sorted({r["mutation_type"] for r in rows}))
 print("oligo length(s)   :", sorted(oligo_len))
 
 # Invariants — one variant per non-wildtype amino acid at every codon but the start.
-assert len(per) == 435 and set(per.values()) == {19}
-assert len(rows) == 435 * 19 == 8265
-assert (min(per), max(per)) == (2, 436)
-assert sorted({r["mutation_type"] for r in rows}) == ["M"]
+if not (len(per) == 435 and set(per.values()) == {19}): raise AssertionError
+if not (len(rows) == 435 * 19 == 8265): raise AssertionError
+if not ((min(per), max(per)) == (2, 436)): raise AssertionError
+if not (sorted({r["mutation_type"] for r in rows}) == ["M"]): raise AssertionError
 # Invariant — a pooled order needs one synthesis length, within the stated budget.
-assert len(oligo_len) == 1 and max(oligo_len) <= 230
+if not (len(oligo_len) == 1 and max(oligo_len) <= 230): raise AssertionError
 # Observed, seed 1, master 5befb95 — a different seed picks a different synonymous codon.
-assert [r["codon"] for r in rows if r["pos"] == "2" and r["mutation"] == "C"] == ["TGT"]
+if not ([r["codon"] for r in rows if r["pos"] == "2" and r["mutation"] == "C"] == ["TGT"]):
+    raise AssertionError
 print("OK")
 PY
 ```

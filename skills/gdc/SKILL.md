@@ -4,7 +4,7 @@ description: Query the NCI Genomic Data Commons (TCGA, TARGET, CPTAC) and downlo
 category: data
 license: CC-BY-4.0
 author: Heureka Labs
-version: 1.0.0
+version: 1.0.1
 tags: [cancer, public-data, controlled-access, multi-omics, rna-seq]
 covers: [gdc, genomic data commons, tcga, the cancer genome atlas, target, cptac, pan-cancer, tumor, tumour, somatic mutation, maf, star counts, gene expression, rna-seq, copy number, segment, methylation, clinical, survival, biospecimen, tcga barcode, sample type, gdc-client, wxs, breast, leukemia, lung, glioblastoma, neuroblastoma, human]
 papers: [PMID:27653561, PMID:33619384, PMID:33619257, PMID:29625048]
@@ -704,7 +704,7 @@ for data_type, workflow in WANTED:
                           field_in("data_type", [data_type]),
                           field_in("analysis.workflow_type", [workflow]),
                           field_in("access", ["open"])))
-assert all(h["access"] == "open" for h in hits)
+if not (all(h["access"] == "open" for h in hits)): raise AssertionError
 
 # The manifest gdc-client reads: id, filename, md5, size, state -- tab separated.
 manifest = f"{OUT}/{tag}/gdc_manifest.txt"
@@ -823,7 +823,7 @@ status = post("cases", {"filters": {"op": "in", "content": {
 warnings, hits = status["warnings"], status["data"]["hits"]
 if warnings:
     raise KeyError(f"unrecognised fields: {warnings}")
-assert len(hits) == status["data"]["pagination"]["total"], "raise size or page"
+if not (len(hits) == status["data"]["pagination"]["total"]): raise AssertionError("raise size or page")
 
 os.makedirs("Data/gdc", exist_ok=True)
 dest = f"Data/gdc/{PROJECT}_clinical.tsv"
@@ -1026,7 +1026,7 @@ def all_of(*clauses):
 
 def files(filters, **extra):
     status, raw = call("files", {"filters": filters, "size": 0, **extra})
-    assert status == 200, status
+    if not (status == 200): raise AssertionError(status)
     body = json.loads(raw)
     return body["data"], body["warnings"]
 
@@ -1034,8 +1034,8 @@ def files(filters, **extra):
 # 1. The release is a number the API reports; the Legacy Archive is gone.
 status, raw = call("status")
 release = json.loads(raw)["data_release_version"]
-assert status == 200 and isinstance(release["major"], int), raw[:200]
-assert call("legacy/files")[0] == 410
+if not (status == 200 and isinstance(release["major"], int)): raise AssertionError(raw[:200])
+if not (call("legacy/files")[0] == 410): raise AssertionError
 print(f"data release          : DR {release['major']}.{release['minor']} ({release['release_date']}); "
       f"/legacy -> 410")
 
@@ -1043,9 +1043,11 @@ print(f"data release          : DR {release['major']}.{release['minor']} ({relea
 brca = field_in("cases.project.project_id", ["TCGA-BRCA"])
 good, _ = files(brca)
 bad, warnings = files(field_in("cases.project.projectid", ["TCGA-BRCA"]))
-assert good["pagination"]["total"] > 0 and bad["pagination"]["total"] == 0 and not warnings
+if not (good["pagination"]["total"] > 0 and bad["pagination"]["total"] == 0 and not warnings):
+    raise AssertionError
 fields = set(json.loads(call("files/_mapping")[1])["fields"])
-assert "cases.project.project_id" in fields and "cases.project.projectid" not in fields
+if not ("cases.project.project_id" in fields and "cases.project.projectid" not in fields):
+    raise AssertionError
 print(f"silent filter typo    : right field {good['pagination']['total']} files, "
       f"typo 0 and warnings {warnings}")
 
@@ -1055,29 +1057,31 @@ tiers = {}
 for access in ("open", "controlled"):
     agg, _ = files(all_of(brca, WF, field_in("access", [access])), facets="data_type")
     tiers[access] = {b["key"]: b["doc_count"] for b in agg["aggregations"]["data_type"]["buckets"]}
-assert set(tiers["open"]) == {"Masked Somatic Mutation"}, tiers
-assert set(tiers["controlled"]) == {"Aggregated Somatic Mutation"}, tiers
+if not (set(tiers["open"]) == {"Masked Somatic Mutation"}): raise AssertionError(tiers)
+if not (set(tiers["controlled"]) == {"Aggregated Somatic Mutation"}): raise AssertionError(tiers)
 print(f"one workflow, 2 tiers : open {tiers['open']}  controlled {tiers['controlled']}")
 
 # 4. INVARIANT. A facet ignores the filter on its own field: filter to open,
 #    facet on access, and the controlled bucket is still there.
 agg, _ = files(all_of(brca, field_in("access", ["open"])), facets="access")
 buckets = {b["key"]: b["doc_count"] for b in agg["aggregations"]["access"]["buckets"]}
-assert agg["pagination"]["total"] == buckets["open"] and buckets.get("controlled", 0) > 0, buckets
+if not (agg["pagination"]["total"] == buckets["open"] and buckets.get("controlled", 0) > 0):
+    raise AssertionError(buckets)
 print(f"facet on filtered key : total {agg['pagination']['total']}, buckets {buckets}")
 
 # 5. INVARIANT. Controlled bytes need a token; the refusal is a 403 with JSON.
 status, raw = call(f"data/{MAF_RAW}")
-assert status == 403 and b"Not authorized" in raw, (status, raw[:120])
+if not (status == 403 and b"Not authorized" in raw): raise AssertionError((status, raw[:120]))
 print(f"controlled download   : HTTP {status} {json.loads(raw)['message'][:30]}…")
 
 # 6. INVARIANT. A superseded file: gone from /files, listed by /history, still
 #    served by /data -- under 203, not 200.
-assert call(f"files/{MAF_DR32}")[0] == 404
+if not (call(f"files/{MAF_DR32}")[0] == 404): raise AssertionError
 history = {h["uuid"]: h for h in json.loads(call(f"history/{MAF_DR32}")[1])}
-assert history[MAF_DR32]["file_change"] == "superseded" and history[MAF]["file_change"] == "released"
+if not (history[MAF_DR32]["file_change"] == "superseded" and history[MAF]["file_change"] == "released"):
+    raise AssertionError
 status, old = call(f"data/{MAF_DR32}")
-assert status == 203, status
+if not (status == 203): raise AssertionError(status)
 print(f"superseded file       : /files 404, /history -> {MAF[:8]}… (DR "
       f"{history[MAF]['data_release']}), /data HTTP {status}")
 
@@ -1085,25 +1089,25 @@ print(f"superseded file       : /files 404, /history -> {MAF[:8]}… (DR "
 _, raw = call(f"files/{MAF}?fields=cases.samples.submitter_id,cases.samples.sample_type,md5sum")
 meta = json.loads(raw)["data"]
 kinds = sorted(s["sample_type"] for c in meta["cases"] for s in c["samples"])
-assert kinds == ["Blood Derived Normal", "Primary Tumor"], kinds
+if not (kinds == ["Blood Derived Normal", "Primary Tumor"]): raise AssertionError(kinds)
 print(f"MAF's linked samples  : {kinds}")
 
 # 8. INVARIANT. STAR counts: comment line, 4 N_ rows, _PAR_Y copies; after dropping
 #    those, unversioned Ensembl ids are unique and cover every gene in the MAF.
 status, raw = call(f"data/{STAR}")
 lines = raw.decode().splitlines()
-assert lines[0].startswith("# gene-model: GENCODE"), lines[0]
+if not (lines[0].startswith("# gene-model: GENCODE")): raise AssertionError(lines[0])
 rows = list(csv.DictReader(lines[1:], delimiter="\t"))
 n_summary = sum(r["gene_id"].startswith("N_") for r in rows)
 n_par = sum(r["gene_id"].endswith("_PAR_Y") for r in rows)
 genes = [r["gene_id"].split(".")[0] for r in rows
          if r["gene_id"].startswith("ENSG") and not r["gene_id"].endswith("_PAR_Y")]
-assert n_summary == 4 and len(genes) == len(set(genes)), (n_summary, len(genes))
+if not (n_summary == 4 and len(genes) == len(set(genes))): raise AssertionError((n_summary, len(genes)))
 status, gz = call(f"data/{MAF}")
-assert status == 200 and hashlib.md5(gz).hexdigest() == meta["md5sum"]
+if not (status == 200 and hashlib.md5(gz).hexdigest() == meta["md5sum"]): raise AssertionError
 maf = [ln for ln in gzip.decompress(gz).decode().splitlines() if not ln.startswith("#")]
 maf_genes = {r["Gene"] for r in csv.DictReader(maf, delimiter="\t")}
-assert maf_genes <= set(genes), sorted(maf_genes - set(genes))[:5]
+if not (maf_genes <= set(genes)): raise AssertionError(sorted(maf_genes - set(genes))[:5])
 print(f"STAR counts           : {lines[0][2:]}, {len(genes)} genes, {n_summary} N_ rows, "
       f"{n_par} _PAR_Y rows dropped")
 print(f"masked MAF            : {len(maf) - 1} variants in {len(maf_genes)} genes, "

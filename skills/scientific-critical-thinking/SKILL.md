@@ -5,7 +5,7 @@ category: utility
 license: MIT
 author: K-Dense Inc. (adapted by Heureka Labs)
 attribution: https://github.com/K-Dense-AI/scientific-agent-skills
-version: 1.1.2
+version: 1.1.3
 tags: [evidence-appraisal, bias, confounding, grade, study-validity]
 datasets: []
 allowed-tools: Read, Write, Edit, Bash
@@ -197,8 +197,8 @@ print(f"   analytic FWER 1-(1-.05)^20  : {analytic:.4f}")
 print(f"   simulated, uncorrected      : {(p < alpha).any(axis=1).mean():.4f}")
 print(f"   simulated, Bonferroni       : {(p < alpha / k).any(axis=1).mean():.4f}")
 print(f"   mean 'hits' per study       : {(p < alpha).sum(axis=1).mean():.2f}")
-assert abs((p < alpha).any(axis=1).mean() - analytic) < 0.02
-assert (p < alpha / k).any(axis=1).mean() <= alpha
+if not (abs((p < alpha).any(axis=1).mean() - analytic) < 0.02): raise AssertionError
+if not ((p < alpha / k).any(axis=1).mean() <= alpha): raise AssertionError
 
 # 2. Simpson's paradox. Published counts, exact arithmetic, no RNG.
 tbl = {"small (<2 cm)": {"A": (81, 87), "B": (234, 270)},
@@ -208,13 +208,13 @@ for stratum, arm in tbl.items():
     ra, rb = arm["A"][0] / arm["A"][1], arm["B"][0] / arm["B"][1]
     print(f"   {stratum:14s} A {arm['A'][0]:3d}/{arm['A'][1]:3d} = {ra:.3f}"
           f"   B {arm['B'][0]:3d}/{arm['B'][1]:3d} = {rb:.3f}   A-B = {ra - rb:+.3f}")
-    assert ra > rb, "A wins in this stratum"
+    if not (ra > rb): raise AssertionError("A wins in this stratum")
 tot = {a: (sum(s[a][0] for s in tbl.values()), sum(s[a][1] for s in tbl.values()))
        for a in ("A", "B")}
 pa, pb = tot["A"][0] / tot["A"][1], tot["B"][0] / tot["B"][1]
 print(f"   {'pooled':14s} A {tot['A'][0]:3d}/{tot['A'][1]:3d} = {pa:.3f}"
       f"   B {tot['B'][0]:3d}/{tot['B'][1]:3d} = {pb:.3f}   A-B = {pa - pb:+.3f}")
-assert pa < pb, "B wins pooled — the reversal"
+if not (pa < pb): raise AssertionError("B wins pooled — the reversal")
 
 # 3. Regression to the mean. The treatment does exactly nothing: `follow` is drawn
 #    without any effect term at all.
@@ -232,8 +232,8 @@ print(f"   enrolled (worst decile at baseline) : {int(enrolled.sum())}")
 print(f"   single-arm pre-post, treated        : {d_t:+.3f}   p = {pval:.1e}")
 print(f"   same window, randomized controls    : {d_c:+.3f}")
 print(f"   controlled estimate (t - c)         : {d_t - d_c:+.3f}")
-assert d_t < -0.5 and pval < 1e-10
-assert abs(d_t - d_c) < 0.20
+if not (d_t < -0.5 and pval < 1e-10): raise AssertionError
+if not (abs(d_t - d_c) < 0.20): raise AssertionError
 
 print("\nall checks passed")
 ```

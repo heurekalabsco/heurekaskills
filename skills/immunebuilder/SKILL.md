@@ -4,7 +4,7 @@ description: Predict antibody, nanobody and TCR variable domains with ImmuneBuil
 category: models
 license: CC-BY-4.0
 author: Heureka Labs
-version: 1.0.1
+version: 1.0.2
 tags: [antibody, nanobody, tcr, protein-structure, immunebuilder]
 papers: [PMID:37248282, PMID:26424857]
 datasets: [https://files.rcsb.org/download/1N8Z.pdb, https://files.rcsb.org/download/1MEL.pdb, https://files.rcsb.org/download/1AO7.pdb, 'https://zenodo.org/records/7258553/files/antibody_model_1?download=1']
@@ -467,21 +467,22 @@ print("predicted error : min %.3f  mean %.3f  max %.3f A"
       % (per_residue.min(), per_residue.mean(), per_residue.max()))
 
 # --- invariants: these must hold on any version ---
-assert len(ab.atoms) == 4, "default is a four-model ensemble"
-assert len(ns["H"]) == 120 and len(ns["L"]) == 107
-assert ns["H"][-1][0][0] == 128 and ns["L"][-1][0][0] == 127   # IMGT numbering
-assert len(ca) == len(ns["H"]) + len(ns["L"]) == 227           # one CA per numbered residue
-assert (per_residue > 0).all(), "a real ensemble never reports zero error everywhere"
-assert np.allclose(bfac, np.round(per_residue, 2), atol=0.011), \
-    "the B-factor column is the per-residue predicted error in A, not pLDDT"
-assert any("OPENMM" in l for l in open("try_it.pdb")), "refinement REMARK is missing"
+if not (len(ab.atoms) == 4): raise AssertionError("default is a four-model ensemble")
+if not (len(ns["H"]) == 120 and len(ns["L"]) == 107): raise AssertionError
+if not (ns["H"][-1][0][0] == 128 and ns["L"][-1][0][0] == 127): raise AssertionError   # IMGT numbering
+if not (len(ca) == len(ns["H"]) + len(ns["L"]) == 227): raise AssertionError           # one CA per numbered residue
+if not ((per_residue > 0).all()): raise AssertionError("a real ensemble never reports zero error everywhere")
+if not (np.allclose(bfac, np.round(per_residue, 2), atol=0.011)):
+    raise AssertionError("the B-factor column is the per-residue predicted error in A, not pLDDT")
+if not (any("OPENMM" in l for l in open("try_it.pdb"))): raise AssertionError("refinement REMARK is missing")
 
 # --- a single model collapses the estimate to exactly zero, by construction ---
 one = ABodyBuilder2(model_ids=[1]).predict({"H": H, "L": L})
-assert float(one.error_estimates.max()) == 0.0
+if not (float(one.error_estimates.max()) == 0.0): raise AssertionError
 
 # --- observed 2026-10-10, ImmuneBuilder 1.2: drift to investigate, not a bug ---
-assert 0.05 < per_residue.mean() < 0.30, f"ensemble spread moved: {per_residue.mean():.3f}"
+if not (0.05 < per_residue.mean() < 0.30):
+    raise AssertionError(f"ensemble spread moved: {per_residue.mean():.3f}")
 print("OK")
 ```
 

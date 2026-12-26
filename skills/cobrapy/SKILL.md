@@ -4,7 +4,7 @@ description: Run constraint-based metabolic modeling in Python with COBRApy — 
 category: analysis
 license: CC-BY-4.0
 author: Heureka Labs
-version: 1.0.0
+version: 1.0.1
 tags: [metabolic-modeling, flux-balance-analysis, sbml, knockout, synthetic-biology]
 datasets: [https://raw.githubusercontent.com/SysBioChalmers/yeast-GEM/v9.1.1/model/yeast-GEM.xml]
 allowed-tools: Read, Write, Edit, Bash
@@ -70,7 +70,7 @@ print("boundary  :", len(m.exchanges), "exchanges", len(m.demands), "demands", l
 
 def exchange(model, label):                         # ids are r_####; look exchanges up by name
     hits = [r for r in model.exchanges if r.name == f"{label} exchange"]
-    assert len(hits) == 1, (label, hits)
+    if not (len(hits) == 1): raise AssertionError((label, hits))
     return hits[0]
 print({lab: exchange(m, lab).id for lab in ["D-glucose", "oxygen", "ethanol", "carbon dioxide"]})
 
@@ -160,7 +160,7 @@ from cobra.io import read_sbml_model
 m = read_sbml_model("yeast-GEM.xml")
 
 sol = m.optimize()
-assert sol.status == "optimal"
+if not (sol.status == "optimal"): raise AssertionError
 mu = sol.objective_value
 print(f"μ = {mu:.4f} /h, doubling {math.log(2) / mu:.2f} h, glucose {sol.fluxes['r_1714']}")
 print(m.summary())                                  # uptake/secretion table, signs flipped for reading
@@ -399,18 +399,18 @@ m = read_sbml_model("yeast-GEM.xml")
 
 def exchange(label):                      # yeast-GEM ids are r_####; look exchanges up by name
     hits = [r for r in m.exchanges if r.name == f"{label} exchange"]
-    assert len(hits) == 1, (label, hits)
+    if not (len(hits) == 1): raise AssertionError((label, hits))
     return hits[0]
 glc, o2 = exchange("D-glucose"), exchange("oxygen")
 
 # 1. the medium trap: editing the returned dict changes nothing
 m.medium[o2.id] = 0.0
-assert o2.lower_bound == -1000
+if not (o2.lower_bound == -1000): raise AssertionError
 print("model       :", m.id, len(m.reactions), "reactions,", len(m.genes), "genes; glucose uptake", m.medium[glc.id])
 
 # 2. FBA, status first; uptake is negative flux
 sol = m.optimize()
-assert sol.status == "optimal"
+if not (sol.status == "optimal"): raise AssertionError
 mu = sol.objective_value
 print("FBA         : growth", round(mu, 4), "/h, doubling", round(math.log(2) / mu, 1), "h, glucose flux", sol.fluxes[glc.id])
 
@@ -429,7 +429,7 @@ with m:
     bad = m.optimize()
     slim = m.slim_optimize()
     print("infeasible  : status", bad.status, "objective", bad.objective_value, "| slim", slim)
-assert bad.status == "infeasible" and math.isnan(slim)
+if not (bad.status == "infeasible" and math.isnan(slim)): raise AssertionError
 
 # 4. pFBA keeps the optimum and minimizes total flux
 p = pfba(m)
@@ -445,12 +445,16 @@ ko = single_gene_deletion(m, ["YML126C", "YGR192C", "YKL060C"]).assign(gene=lamb
 ko = ko.set_index("gene")
 print("knockouts   :", ko.growth.round(4).sort_index().to_dict(), ko.status.unique().tolist())
 
-assert abs(sol.fluxes[glc.id] + 1.0) < 1e-9
-assert mu10 / mu > 10 and abs((mu10 - mu) / 9 - yield_no_maint) < 1e-6
-assert abs(p.fluxes["r_2111"] - mu) < 1e-6 and p.objective_value <= sol.fluxes.abs().sum() + 1e-6
-assert abs(f100.loc[glc.id, "minimum"] + 1) < 1e-6 and abs(f100.loc[glc.id, "maximum"] + 1) < 1e-6
-assert f90.loc[o2.id, "maximum"] - f90.loc[o2.id, "minimum"] > f100.loc[o2.id, "maximum"] - f100.loc[o2.id, "minimum"]
-assert ko.loc["YML126C", "growth"] < 1e-6 and abs(ko.loc["YGR192C", "growth"] - mu) < 1e-6
+if not (abs(sol.fluxes[glc.id] + 1.0) < 1e-9): raise AssertionError
+if not (mu10 / mu > 10 and abs((mu10 - mu) / 9 - yield_no_maint) < 1e-6): raise AssertionError
+if not (abs(p.fluxes["r_2111"] - mu) < 1e-6 and p.objective_value <= sol.fluxes.abs().sum() + 1e-6):
+    raise AssertionError
+if not (abs(f100.loc[glc.id, "minimum"] + 1) < 1e-6 and abs(f100.loc[glc.id, "maximum"] + 1) < 1e-6):
+    raise AssertionError
+if not (f90.loc[o2.id, "maximum"] - f90.loc[o2.id, "minimum"] > f100.loc[o2.id, "maximum"] - f100.loc[o2.id, "minimum"]):
+    raise AssertionError
+if not (ko.loc["YML126C", "growth"] < 1e-6 and abs(ko.loc["YGR192C", "growth"] - mu) < 1e-6):
+    raise AssertionError
 print("all checks passed")
 ```
 

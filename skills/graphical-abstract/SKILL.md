@@ -4,7 +4,7 @@ description: Turn a paper or results summary into an accurate, accessible graphi
 category: communication
 license: CC-BY-4.0
 author: Heureka Labs
-version: 1.1.1
+version: 1.1.2
 tags: [graphical-abstract, figures, accessibility, svg, publishing]
 datasets: []
 allowed-tools: Read, Write, Edit, Bash
@@ -546,7 +546,7 @@ BG, INK, BASE, PERT, CONTEXT = "#ffffff", "#111111", "#1b4965", "#ca6702", "#d9d
 code, out = run("svg_lint.py", "figure.svg")
 print("1. svg_lint on a figure built to Step 4")
 print("   " + "\n   ".join(out.strip().splitlines()))
-assert code == 0, "a compliant figure must lint clean"
+if not (code == 0): raise AssertionError("a compliant figure must lint clean")
 
 # 2. The palette, meaning-bearing colours only: background first, then the three roles.
 code, out = run("palette_audit.py", BG, INK, BASE, PERT)
@@ -557,11 +557,12 @@ print(f"   ink vs white                              {ratio(out, INK + '  '):5.2
 print(f"   baseline vs white                         {ratio(out, BASE + '  '):5.2f}:1")
 print(f"   perturbation vs white                     {ratio(out, PERT + '  '):5.2f}:1")
 print(f"   worst pair, greyscale and both simulations {min(pairs):5.2f}:1")
-assert code == 0, "the documented default palette must pass its own audit"
-assert abs(ratio(out, INK + "  ") - 18.88) < 0.01
-assert abs(ratio(out, BASE + "  ") - 9.60) < 0.01
-assert abs(ratio(out, PERT + "  ") - 3.85) < 0.01
-assert abs(min(pairs) - 1.90) < 0.01, "Step 4 claims at least 1.90:1 between every pair"
+if not (code == 0): raise AssertionError("the documented default palette must pass its own audit")
+if not (abs(ratio(out, INK + "  ") - 18.88) < 0.01): raise AssertionError
+if not (abs(ratio(out, BASE + "  ") - 9.60) < 0.01): raise AssertionError
+if not (abs(ratio(out, PERT + "  ") - 3.85) < 0.01): raise AssertionError
+if not (abs(min(pairs) - 1.90) < 0.01):
+    raise AssertionError("Step 4 claims at least 1.90:1 between every pair")
 
 # 3. The trap, and it is a paste error rather than a tool error. svg_lint lists
 #    every hex in the FILE — for this figure that is four inks, and no #ffffff,
@@ -573,7 +574,7 @@ print("\n3. the same list with the background pasted in twice — the easy mista
 print(f"   context {CONTEXT} vs white                 {ratio(out, CONTEXT + '  '):5.2f}:1   (exempt by Step 4)")
 print(f"   background against itself                 {ratio(out, '  ' + BG + '  '):5.2f}:1")
 print(f"   exit {code} -- select the meaning-bearing colours, do not paste the list")
-assert code == 1, "the raw list must be shown failing, or nobody learns to filter it"
+if not (code == 1): raise AssertionError("the raw list must be shown failing, or nobody learns to filter it")
 
 # 4. The gate bites: the default categorical red/green of most plotting libraries.
 code, out = run("palette_audit.py", BG, "#d62728", "#2ca02c")
@@ -581,7 +582,7 @@ grey, deut = ratio(out, "#d62728 / #2ca02c"), ratio(out, "#d62728->#7f7f13")
 print("\n4. the red-green pair every plotting library hands you")
 print(f"   greyscale separation                      {grey:5.2f}:1")
 print(f"   after deuteranopia                        {deut:5.2f}:1   (one colour, not two)")
-assert code == 1 and grey < 1.5 and deut < 1.2
+if not (code == 1 and grey < 1.5 and deut < 1.2): raise AssertionError
 
 # 5. Invariants of the simulation itself. Both break if the matrix is applied to
 #    gamma-encoded values by mistake.
@@ -591,11 +592,11 @@ print("\n5. invariants")
 for kind in ("protanopia", "deuteranopia"):
     w, k = pa.simulate("#ffffff", kind), pa.simulate("#000000", kind)
     print(f"   {kind:13s} white -> {w}   black -> {k}")
-    assert (w, k) == ("#ffffff", "#000000")
+    if not ((w, k) == ("#ffffff", "#000000")): raise AssertionError
 print(f"   contrast(#ffffff, #000000) = {pa.contrast('#ffffff', '#000000'):.2f}:1")
 print(f"   3:1 on white caps relative luminance at L = {1.05 / 3 - 0.05:.2f}")
-assert round(pa.contrast("#ffffff", "#000000"), 2) == 21.00
-assert abs((1.05 / 3 - 0.05) - 0.30) < 1e-12
+if not (round(pa.contrast("#ffffff", "#000000"), 2) == 21.00): raise AssertionError
+if not (abs((1.05 / 3 - 0.05) - 0.30) < 1e-12): raise AssertionError
 
 print("\nall checks passed")
 ```

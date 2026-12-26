@@ -4,7 +4,7 @@ description: Search the PRIDE Archive at EMBL-EBI for public mass-spectrometry p
 category: data
 license: CC-BY-4.0
 author: Heureka Labs
-version: 1.4.1
+version: 1.4.2
 tags: [proteomics, mass-spectrometry, pride, public-data, multi-omics]
 covers: [proteomics, proteome, mass spectrometry, phosphoproteomics, lipidomics, immunopeptidomics, LC-MS/MS, shotgun proteomics, data-independent acquisition, TMT, SILAC, label-free, mzML, mzIdentML, mzTab, Orbitrap, timsTOF, MaxQuant, DIA-NN, PXD, ProteomeXchange, liver, heart, blood plasma, kidney, brain, human, mouse, hepatocellular carcinoma, aging]
 papers: [PMID:39494541, PMID:34723319, PMID:36370099, PMID:20716697, PMID:40915658]
@@ -13,7 +13,7 @@ datasets: ['https://www.ebi.ac.uk/pride/ws/archive/v3/search/projects?keyword=li
 allowed-tools: Read, Write, Edit, Bash
 verified:
   date: 2026-12-24
-  against: PRIDE Archive REST API v3, api-docs info.version 3.0, OpenAPI 3.0.1 / Python 3.14.6 standard library only / curl 8.7.1 / all 11 fenced blocks re-run 2026-12-22 in page order in one directory, plus `## Try it` alone in a fresh mktemp -d — exit 0 in 57 s, every assertion then in it passing. Re-run cold on 2026-12-25 from a fresh clone of the pushed branch in a fresh mktemp -d — exit 0 in 10,732 s (2,588 s on 2026-12-24), 62 of the block's 63 assertions executed and passed (63 counted from its own syntax tree, 60 at module level, 62 the most any run can reach), the embargo half on PXD089337, every printed line reproducing what is recorded below. On the same day blocks 0, 1, 4 and 8 and the download walkthrough (both accessions) were re-run live end to end, all reproducing their recorded output except where this pass changed a printed line or the archive moved a count; audit_listing was re-run one accession per process for the two projects whose printed lines changed, because /files/checksum/PXD055605 had not answered after 36 minutes. Nine of the eleven record an output beside them, and seven of those nine reproduce it byte for byte — including audit_listing and the download walkthrough, which EBI's throughput had prevented from completing on 2026-12-19. Of the other two, the resolver's table differs only where PAD000052's title ends in a space at its 60-character truncation and the page carries no trailing whitespace; and the transfer-roots block records only the first three of the thirteen lines it prints, which match, the rest being commands the prose describes rather than output. Search, facet, archive-scale and protein-index figures are re-stamped to 2026-12-22; measurements carrying an explicit 2026-12-19 date are past readings, not re-taken. Every failure path was mutation-tested by replaying injected 404, 429, 500, 503, HTML-at-200, bare null, bare list, empty-body, refused-connection, short-read and read-timeout responses through the page's own code, with a passing live control beside each — 23 cases on the accession resolver, 11 on the embargo scan, 9 on the checksum parsers, 9 on the protein lookup, 8 on the file classifier, 7 on the file-type assertions, 6 on the listing-completeness assertion, 5 on the published-MD5 assertion and 4 on the search header. A third pass added two guards to the resolver and re-ran its block live — a denial is not issued while PRIDE's own /status is down, and ProteomeCentral naming PRIDE as host against a PRIDE 404 is reported as the disagreement it is rather than as a public dataset; 6 further cases, 4 mutations and 2 controls. A second pass on 2026-12-19 added a positive control to the embargo scan and scaled the filter-count tolerance, each mutation-tested in both directions — 10 further cases on the embargo scan, including the uniform NOT_FOUND that passed before the control existed, and 6 on the filter counts. A fourth pass on 2026-12-22 re-reproduced each of the four defects this page was corrected for against the pre-fix text and re-tested every guard that fixed them in both directions — 28 further cases on the resolver (20 injected failures, 8 live controls), 10 on the file classifier, 10 on the PXD000001 omission set across both versions, 11 on the embargo scan including five shapes of unreadable band, 8 on the listing-completeness assertion replayed from the real 8,741-record response, and 2 that hand each example project the other's record and require the block to notice. The same pass added two guards, each mutation-tested in both directions — the download loop now retries a refused connection or a short read, re-raises an HTTP status as itself rather than retrying it, and keeps the MD5 check outside the retry, in 9 cases; and facets() refuses a body that is not a JSON object, in 8 cases. One mutation is NOT caught and is recorded rather than patched over — dropping interior names from /files/all and /files/count together, with the project directory left intact, satisfies check 9, because the converse of its directory reconciliation cannot be asserted on an archive where PXD000001 legitimately has more files on disk than in its index. A fifth pass on 2026-12-24 answered an external review; all 15 wrong answers were re-reproduced against the pre-fix text, replayed through the page's own functions from bodies captured live that day, then re-tested in BOTH directions with the accept case first — 48 cases, 25 accepting and 23 refusing. Accepting - five real project records spanning PXD, PRD and PAD and 2012 to 2026, an accession differing only in case, PROXI records from iProX, MassIVE and jPOST, the embargoed and never-issued states, the three example projects' file classifications, two real checksum manifests, an upper-case digest, a zero-byte manifest for an accession PRIDE does not hold, the real PXD000001 index-versus-manifest report, a protein record reached through a SECONDARY accession, a legitimately empty protein index, a real 404 beside a working control, and a download with and without a Content-Length. Refusing - a 200 carrying {} or an error envelope or another project's record, a PROXI 200 whose identifiers name another accession, a 32-character non-hexadecimal digest, an index listing files beside a zero-byte manifest, a 404 whose path names another route, a control serving HTML at 200, the control's own 404, a record for another protein, a project list padded with copies of one id, and an unsolicited 206 fragment. Three arithmetic conflicts were settled by measurement - PXD000004 has 31 indexed files, not thirty; the Try it block holds 63 assert statements of which at most 62 execute in any one run because the embargo check splits two against one across its branches; and the 360-project claim is WITHDRAWN rather than reconciled, because its stated total and its stated composition disagreed and a re-run was impossible in the window - a single 100-record /search/projects page did not answer inside 240 s filtered or 200 s unfiltered. Six over-eager guards were fixed in the accept direction rather than loosened by removal - URL-escaped directory hrefs are now decoded, a RESULT bucket spelled as zero is read as a count, a real narrowing is reported instead of floored, the unfiltered total is re-read beside the filtered ones instead of compared against a minutes-old reading, and the two refusals whose valid population is unmeasured now state the bound they rest on instead of asserting a cause. Check 9 no longer claims completeness - it reports the difference between the project directory and the index, which was empty in both directions on 2026-12-24 on the same 8,741 names, and asserts only the tail page the DIRECTORY's extent implies, replacing a loop that walked backward past an empty page and took an earlier one as the tail. A sixth pass on 2026-12-24 re-measured each figure live. The AFFINITY claim was WRONG - that tier has its own search index, and absences about it now name their route. facets() now requires every VALUE to be a term-count mapping, an error envelope being JSON too - 8 cases, accepts first. Both /projects 404 assertions now read the body for PRIDE's own sentence AND the accession, matching the protein control - 9 cases. The embargo scan's PRIVATE-collapse hole was reproduced through its own check 14, which reported an empty band over 60 accessions 31 of which answered PRIVATE live; it is STATED as a bound. Each method sits beside its code.
+  against: PRIDE Archive REST API v3, api-docs info.version 3.0, OpenAPI 3.0.1 / Python 3.14.6 standard library only / curl 8.7.1 / all 11 fenced blocks re-run 2026-12-22 in page order in one directory, plus `## Try it` alone in a fresh mktemp -d — exit 0 in 57 s, every assertion then in it passing. Re-run cold on 2026-12-25 from a fresh clone of the pushed branch in a fresh mktemp -d — exit 0 in 10,732 s (2,588 s on 2026-12-24), 62 of the block's 63 assertions executed and passed (63 counted from its own syntax tree, 60 at module level, 62 the most any run can reach), the embargo half on PXD089337, every printed line reproducing what is recorded below. On the same day blocks 0, 1, 4 and 8 and the download walkthrough (both accessions) were re-run live end to end, all reproducing their recorded output except where this pass changed a printed line or the archive moved a count; audit_listing was re-run one accession per process for the two projects whose printed lines changed, because /files/checksum/PXD055605 had not answered after 36 minutes. Nine of the eleven record an output beside them, and seven of those nine reproduce it byte for byte — including audit_listing and the download walkthrough, which EBI's throughput had prevented from completing on 2026-12-19. Of the other two, the resolver's table differs only where PAD000052's title ends in a space at its 60-character truncation and the page carries no trailing whitespace; and the transfer-roots block records only the first three of the thirteen lines it prints, which match, the rest being commands the prose describes rather than output. Search, facet, archive-scale and protein-index figures are re-stamped to 2026-12-22; measurements carrying an explicit 2026-12-19 date are past readings, not re-taken. Every failure path was mutation-tested by replaying injected 404, 429, 500, 503, HTML-at-200, bare null, bare list, empty-body, refused-connection, short-read and read-timeout responses through the page's own code, with a passing live control beside each — 23 cases on the accession resolver, 11 on the embargo scan, 9 on the checksum parsers, 9 on the protein lookup, 8 on the file classifier, 7 on the file-type assertions, 6 on the listing-completeness assertion, 5 on the published-MD5 assertion and 4 on the search header. A third pass added two guards to the resolver and re-ran its block live — a denial is not issued while PRIDE's own /status is down, and ProteomeCentral naming PRIDE as host against a PRIDE 404 is reported as the disagreement it is rather than as a public dataset; 6 further cases, 4 mutations and 2 controls. A second pass on 2026-12-19 added a positive control to the embargo scan and scaled the filter-count tolerance, each mutation-tested in both directions — 10 further cases on the embargo scan, including the uniform NOT_FOUND that passed before the control existed, and 6 on the filter counts. A fourth pass on 2026-12-22 re-reproduced each of the four defects this page was corrected for against the pre-fix text and re-tested every guard that fixed them in both directions — 28 further cases on the resolver (20 injected failures, 8 live controls), 10 on the file classifier, 10 on the PXD000001 omission set across both versions, 11 on the embargo scan including five shapes of unreadable band, 8 on the listing-completeness assertion replayed from the real 8,741-record response, and 2 that hand each example project the other's record and require the block to notice. The same pass added two guards, each mutation-tested in both directions — the download loop now retries a refused connection or a short read, re-raises an HTTP status as itself rather than retrying it, and keeps the MD5 check outside the retry, in 9 cases; and facets() refuses a body that is not a JSON object, in 8 cases. One mutation is NOT caught and is recorded rather than patched over — dropping interior names from /files/all and /files/count together, with the project directory left intact, satisfies check 9, because the converse of its directory reconciliation cannot be asserted on an archive where PXD000001 legitimately has more files on disk than in its index. A fifth pass on 2026-12-24 answered an external review; all 15 wrong answers were re-reproduced against the pre-fix text, replayed through the page's own functions from bodies captured live that day, then re-tested in BOTH directions with the accept case first — 48 cases, 25 accepting and 23 refusing. Accepting - five real project records spanning PXD, PRD and PAD and 2012 to 2026, an accession differing only in case, PROXI records from iProX, MassIVE and jPOST, the embargoed and never-issued states, the three example projects' file classifications, two real checksum manifests, an upper-case digest, a zero-byte manifest for an accession PRIDE does not hold, the real PXD000001 index-versus-manifest report, a protein record reached through a SECONDARY accession, a legitimately empty protein index, a real 404 beside a working control, and a download with and without a Content-Length. Refusing - a 200 carrying {} or an error envelope or another project's record, a PROXI 200 whose identifiers name another accession, a 32-character non-hexadecimal digest, an index listing files beside a zero-byte manifest, a 404 whose path names another route, a control serving HTML at 200, the control's own 404, a record for another protein, a project list padded with copies of one id, and an unsolicited 206 fragment. Three arithmetic conflicts were settled by measurement - PXD000004 has 31 indexed files, not thirty; the Try it block holds 63 checks of which at most 62 execute in any one run because the embargo check splits two against one across its branches; and the 360-project claim is WITHDRAWN rather than reconciled, because its stated total and its stated composition disagreed and a re-run was impossible in the window - a single 100-record /search/projects page did not answer inside 240 s filtered or 200 s unfiltered. Six over-eager guards were fixed in the accept direction rather than loosened by removal - URL-escaped directory hrefs are now decoded, a RESULT bucket spelled as zero is read as a count, a real narrowing is reported instead of floored, the unfiltered total is re-read beside the filtered ones instead of compared against a minutes-old reading, and the two refusals whose valid population is unmeasured now state the bound they rest on instead of asserting a cause. Check 9 no longer claims completeness - it reports the difference between the project directory and the index, which was empty in both directions on 2026-12-24 on the same 8,741 names, and asserts only the tail page the DIRECTORY's extent implies, replacing a loop that walked backward past an empty page and took an earlier one as the tail. A sixth pass on 2026-12-24 re-measured each figure live. The AFFINITY claim was WRONG - that tier has its own search index, and absences about it now name their route. facets() now requires every VALUE to be a term-count mapping, an error envelope being JSON too - 8 cases, accepts first. Both /projects 404 assertions now read the body for PRIDE's own sentence AND the accession, matching the protein control - 9 cases. The embargo scan's PRIVATE-collapse hole was reproduced through its own check 14, which reported an empty band over 60 accessions 31 of which answered PRIVATE live; it is STATED as a bound. Each method sits beside its code.
   executed: 11
   unverified: 0
 ---
@@ -1045,7 +1045,7 @@ def audit_listing(accession):
     unlisted = sorted((set(disk) - listed) - HOUSEKEEPING)   # on disk, not in the index
     no_md5 = sorted(listed - set(disk))                      # indexed, no manifest row
     covered = len(listed & set(disk))
-    assert len(listed) == declared, (len(listed), declared)
+    if not (len(listed) == declared): raise AssertionError((len(listed), declared))
     print(f"{accession}: indexed {len(listed)} (= /files/count {declared}) · "
           f"manifest {len(set(disk) - HOUSEKEEPING)} (housekeeping excluded)")
     if unlisted:
@@ -1891,7 +1891,7 @@ failure mode a URL check cannot see.
 **This block is a second implementation, not a test of the code above it.** It
 re-creates its own three-line `api`, `text` and `code` helpers and writes every check
 inline; it does not import or re-run `where_is`, `audit_listing`, `manifest`,
-`identifications` or `projects_reporting`. So the **63 `assert` statements** below —
+`identifications` or `projects_reporting`. So the **63 checks** below —
 counted from the block's own syntax tree, not sampled — say that the API this page is
 written against still behaves as described. They do not exercise the page's own
 failure paths. Those were covered separately, by replaying injected failures through
@@ -1981,19 +1981,19 @@ def code(url, timeout=90):
 # --- 1. the search response is a bare LIST and the hit count is a HEADER ---
 hits, hdr = api("/search/projects?" + urllib.parse.urlencode(
     {"keyword": "liver", "pageSize": 1}))
-assert isinstance(hits, list), type(hits)
+if not (isinstance(hits, list)): raise AssertionError(type(hits))
 total = int(hdr["total_records"])
-assert total > 1000, total
+if not (total > 1000): raise AssertionError(total)
 
 SEARCH_FIELDS = ["accession", "title", "projectDescription", "dataProcessingProtocol",
                  "sampleProcessingProtocol", "projectTags", "keywords", "doi",
                  "submissionType", "publicationDate", "updatedDate", "submissionDate"]
 missing = [f for f in SEARCH_FIELDS if f not in hits[0]]
-assert not missing, f"search record lost fields: {missing}"
+if not (not missing): raise AssertionError(f"search record lost fields: {missing}")
 
 # --- 2. pageSize is capped server-side; asking for more is silently truncated ---
 big, _ = api("/search/projects?keyword=liver&pageSize=1000")
-assert len(big) == 100, len(big)
+if not (len(big) == 100): raise AssertionError(len(big))
 
 # --- 3. an unknown filter FIELD is ignored, not rejected: same count as no filter ---
 # The unfiltered total is re-read HERE, beside the other two, instead of being compared
@@ -2012,18 +2012,18 @@ _, h_typo = api("/search/projects?" + urllib.parse.urlencode(
     {"keyword": "liver", "filter": "organism==Homo sapiens (human)", "pageSize": 1}))
 unfiltered = int(h_none["total_records"])
 narrowed, ignored = int(h_ok["total_records"]), int(h_typo["total_records"])
-assert abs(ignored - unfiltered) <= max(5, unfiltered // 100), (ignored, unfiltered)
+if not (abs(ignored - unfiltered) <= max(5, unfiltered // 100)): raise AssertionError((ignored, unfiltered))
 # How FAR the real filter narrows is a property of this keyword and this organism on
 # the day, not of the API: it is reported, not asserted. A floor on it refuses a
 # legitimately smaller slice, and the claim being checked here is only that the plural
 # field is honoured while the singular one is dropped.
-assert narrowed < ignored, (narrowed, ignored)
+if not (narrowed < ignored): raise AssertionError((narrowed, ignored))
 
 # --- 4. submissionType vocabulary, and PARTIAL outnumbering COMPLETE ---
 fac, _ = api("/facet/projects?keyword=liver&facetPageSize=10")
 st = fac["submissionType"]
-assert {"COMPLETE", "PARTIAL"} <= set(st), st
-assert st["PARTIAL"] > st["COMPLETE"], st
+if not ({"COMPLETE", "PARTIAL"} <= set(st)): raise AssertionError(st)
+if not (st["PARTIAL"] > st["COMPLETE"]): raise AssertionError(st)
 
 # --- 5. /projects/{acc} returns CvParam OBJECTS where search returned strings ---
 # Every claim below is about these two named projects, so the first thing checked is
@@ -2031,27 +2031,28 @@ assert st["PARTIAL"] > st["COMPLETE"], st
 # whole block green while it talked about two other datasets.
 partial, _ = api("/projects/PXD050610")
 complete, _ = api("/projects/PXD074038")
-assert partial["accession"] == "PXD050610", partial["accession"]
-assert complete["accession"] == "PXD074038", complete["accession"]
-assert isinstance(hits[0]["organisms"][0], str), "search organisms should be strings"
-assert partial["organisms"][0]["name"] == "Homo sapiens (human)", partial["organisms"]
-assert partial["submissionType"] == "PARTIAL", partial["submissionType"]
-assert complete["submissionType"] == "COMPLETE", complete["submissionType"]
+if not (partial["accession"] == "PXD050610"): raise AssertionError(partial["accession"])
+if not (complete["accession"] == "PXD074038"): raise AssertionError(complete["accession"])
+if not (isinstance(hits[0]["organisms"][0], str)): raise AssertionError("search organisms should be strings")
+if not (partial["organisms"][0]["name"] == "Homo sapiens (human)"): raise AssertionError(partial["organisms"])
+if not (partial["submissionType"] == "PARTIAL"): raise AssertionError(partial["submissionType"])
+if not (complete["submissionType"] == "COMPLETE"): raise AssertionError(complete["submissionType"])
 # Released dates do not move, and the GEO link is the paired transcriptomics this page
 # sends readers to. Both were substitutable without failing anything: 1900-01-01 and
 # GSE1 both passed. The GEO link is checked for MEMBERSHIP, not equality — PRIDE adds
 # cross-references to published projects (PXD055605 carries eight), and the claim here
 # is that this series is among them, not that it is the only one.
-assert partial["publicationDate"] == "2025-11-17", partial["publicationDate"]
-assert complete["publicationDate"] == "2026-05-20", complete["publicationDate"]
-assert "geo:GSE263566" in (partial["otherOmicsLinks"] or []), partial["otherOmicsLinks"]
+if not (partial["publicationDate"] == "2025-11-17"): raise AssertionError(partial["publicationDate"])
+if not (complete["publicationDate"] == "2026-05-20"): raise AssertionError(complete["publicationDate"])
+if not ("geo:GSE263566" in (partial["otherOmicsLinks"] or [])):
+    raise AssertionError(partial["otherOmicsLinks"])
 
 # --- 6. the top-level `doi` is PRIDE's dataset DOI, never the paper's ---
-assert partial["doi"] == "", repr(partial["doi"])
-assert complete["doi"] == "10.6019/PXD074038", complete["doi"]
+if not (partial["doi"] == ""): raise AssertionError(repr(partial["doi"]))
+if not (complete["doi"] == "10.6019/PXD074038"): raise AssertionError(complete["doi"])
 paper = partial["references"][0]
-assert paper["pubmedID"] == 40915658 and paper["doi"] == "10.1111/acel.70219", paper
-assert complete["references"][0]["pubmedID"] == 0, complete["references"]
+if not (paper["pubmedID"] == 40915658 and paper["doi"] == "10.1111/acel.70219"): raise AssertionError(paper)
+if not (complete["references"][0]["pubmedID"] == 0): raise AssertionError(complete["references"])
 
 # --- 7. RESULT and SEARCH are different FORMATS of processed identifications ---
 # Not "COMPLETE has identifications and PARTIAL has none": PRIDE requires SEARCH on
@@ -2068,23 +2069,23 @@ assert complete["references"][0]["pubmedID"] == 0, complete["references"]
 # extensions rather than inferred from the label.
 p_types, _ = api("/files/getCountOfFilesByType/PXD050610")
 c_types, _ = api("/files/getCountOfFilesByType/PXD074038")
-assert p_types.get("RESULT", 0) == 0, p_types
-assert isinstance(p_types.get("SEARCH"), int) and p_types["SEARCH"] >= 1, p_types
-assert isinstance(c_types.get("RESULT"), int) and c_types["RESULT"] >= 1, c_types
-assert sum(p_types.values()) == int(text("/projects/PXD050610/files/count")), p_types
-assert sum(c_types.values()) == int(text("/projects/PXD074038/files/count")), c_types
+if not (p_types.get("RESULT", 0) == 0): raise AssertionError(p_types)
+if not (isinstance(p_types.get("SEARCH"), int) and p_types["SEARCH"] >= 1): raise AssertionError(p_types)
+if not (isinstance(c_types.get("RESULT"), int) and c_types["RESULT"] >= 1): raise AssertionError(c_types)
+if not (sum(p_types.values()) == int(text("/projects/PXD050610/files/count"))): raise AssertionError(p_types)
+if not (sum(c_types.values()) == int(text("/projects/PXD074038/files/count"))): raise AssertionError(c_types)
 
 p_files, _ = api("/projects/PXD050610/files/all")
 c_files, _ = api("/projects/PXD074038/files/all")
 p_search = [f["fileName"] for f in p_files if f["fileCategory"]["value"] == "SEARCH"]
 c_result = [f["fileName"] for f in c_files if f["fileCategory"]["value"] == "RESULT"]
-assert len(p_search) == p_types["SEARCH"] and p_search, (p_search, p_types)
-assert len(c_result) == c_types["RESULT"] and c_result, (c_result, c_types)
+if not (len(p_search) == p_types["SEARCH"] and p_search): raise AssertionError((p_search, p_types))
+if not (len(c_result) == c_types["RESULT"] and c_result): raise AssertionError((c_result, c_types))
 # Distinct files, not a count filled with copies: five repeats of one mzIdentML
 # satisfied both the count and the suffix test.
-assert len(set(c_result)) == len(c_result), c_result
-assert not [f for f in p_files if f["fileCategory"]["value"] == "RESULT"], \
-    "the PARTIAL project's listing carries a RESULT file"
+if not (len(set(c_result)) == len(c_result)): raise AssertionError(c_result)
+if not (not [f for f in p_files if f["fileCategory"]["value"] == "RESULT"]):
+    raise AssertionError("the PARTIAL project's listing carries a RESULT file")
 # The COMPLETE project's RESULT really is mzIdentML, and the PARTIAL project's
 # SEARCH really is not a PSI format. `RESULT` alone would not have said either.
 # Compared on the same stem and the same suffix list that `identifications()` uses
@@ -2096,21 +2097,21 @@ PSI_SUFFIXES = (".mzid", ".mzidentml", ".mztab", "_mztab.txt", "_mztab.tsv", ".m
 def psi_stem(n):
     low = n.lower()
     return low[:-3] if low.endswith(".gz") else low
-assert all(psi_stem(n).endswith(".mzid") for n in c_result), c_result
-assert not any(psi_stem(n).endswith(PSI_SUFFIXES) for n in p_search), p_search
+if not (all(psi_stem(n).endswith(".mzid") for n in c_result)): raise AssertionError(c_result)
+if not (not any(psi_stem(n).endswith(PSI_SUFFIXES) for n in p_search)): raise AssertionError(p_search)
 
 # --- 8. file locations are ftp:// and Aspera only; MD5s live elsewhere ---
 files, _ = api("/projects/PXD074038/files/all")
 sdrf = next(f for f in files if f["fileName"].endswith(".sdrf.tsv"))
 protos = {v["name"] for v in sdrf["publicFileLocations"]}
-assert protos == {"FTP Protocol", "Aspera Protocol"}, protos
-assert sdrf["checksum"] == "", repr(sdrf["checksum"])
+if not (protos == {"FTP Protocol", "Aspera Protocol"}): raise AssertionError(protos)
+if not (sdrf["checksum"] == ""): raise AssertionError(repr(sdrf["checksum"]))
 cols = text("/files/checksum/PXD074038").splitlines()[1].split("\t")
 # 32 characters is not 32 hex characters: `!` repeated 32 times satisfied the length
 # test. And the row has to name a file this project actually has, or the manifest
 # being read is not this project's.
-assert len(cols) == 3 and re.fullmatch(r"[0-9a-fA-F]{32}", cols[1]), cols
-assert cols[0] in {f["fileName"] for f in files}, cols[0]
+if not (len(cols) == 3 and re.fullmatch(r"[0-9a-fA-F]{32}", cols[1])): raise AssertionError(cols)
+if not (cols[0] in {f["fileName"] for f in files}): raise AssertionError(cols[0])
 
 # --- 9. /files/all really is unpaginated, on a project of several thousand files ---
 # The absolute count is an OBSERVED value: PRIDE adds files to published projects
@@ -2127,17 +2128,18 @@ assert cols[0] in {f["fileName"] for f in files}, cols[0]
 # system, which is the only inventory here that is not derived from the API's index.
 HOUSEKEEPING = {"submission.px", "README.txt", "checksum.txt"}
 big_files, _ = api("/projects/PXD055605/files/all")
-assert isinstance(big_files, list), type(big_files)
+if not (isinstance(big_files, list)): raise AssertionError(type(big_files))
 big_declared = int(text("/projects/PXD055605/files/count"))
 big_names = {f["fileName"] for f in big_files}
-assert len(big_files) == big_declared, (len(big_files), big_declared)
-assert len(big_names) == len(big_files), \
-    f"/files/all returned {len(big_files)} records for only {len(big_names)} distinct names"
-assert len(big_files) > 100, (
-    f"PXD055605 returned {len(big_files)} files where it held 8,741 on 2026-12-24 — "
+if not (len(big_files) == big_declared): raise AssertionError((len(big_files), big_declared))
+if not (len(big_names) == len(big_files)):
+    raise AssertionError(f"/files/all returned {len(big_files)} records for only {len(big_names)} distinct names")
+if not (len(big_files) > 100):
+    raise AssertionError(f"PXD055605 returned {len(big_files)} files where it held 8,741 on 2026-12-24 — "
     f"either /files/all now stops at the paginated sibling's cap of 100, or this "
     f"project changed. The cap is what is being tested; check which it is.")
-assert len(api("/projects/PXD055605/files?pageSize=1000")[0]) == 100, "paginated sibling caps at 100"
+if not (len(api("/projects/PXD055605/files?pageSize=1000")[0]) == 100):
+    raise AssertionError("paginated sibling caps at 100")
 
 ftp_root = api("/projects/files-path/PXD055605")[0]["ftp"]
 with urllib.request.urlopen(
@@ -2150,9 +2152,9 @@ with urllib.request.urlopen(
 # against its own API record.
 on_disk = {urllib.parse.unquote(html.unescape(m))
            for m in re.findall(r'href="([^"?/]+)"', page)} - HOUSEKEEPING
-assert len(on_disk) >= big_declared, (len(on_disk), big_declared)
-assert big_names <= on_disk, (
-    f"indexed but not in the project directory: {sorted(big_names - on_disk)[:5]} — "
+if not (len(on_disk) >= big_declared): raise AssertionError((len(on_disk), big_declared))
+if not (big_names <= on_disk):
+    raise AssertionError(f"indexed but not in the project directory: {sorted(big_names - on_disk)[:5]} — "
     f"note that files under generated/ are indexed and are not in this top-level listing")
 # And the tail. The page to ask for is the one the DIRECTORY's extent implies, not the
 # index's: truncation that caps /files/all and /files/count together satisfies every
@@ -2161,12 +2163,13 @@ assert big_names <= on_disk, (
 # as the tail when the index stopped at 8,700 and the directory still held 8,741.
 last_page = (len(on_disk) - 1) // 100
 tail, _ = api(f"/projects/PXD055605/files?pageSize=100&page={last_page}")
-assert tail, (f"the project directory holds {len(on_disk)} files, so page {last_page} of "
+if not (tail):
+    raise AssertionError(f"the project directory holds {len(on_disk)} files, so page {last_page} of "
               f"the paginated sibling should not be empty — the index is short of the "
               f"directory, whatever /files/count says")
 tail_names = {f["fileName"] for f in tail}
-assert tail_names <= big_names, \
-    f"/files/all is missing the tail of the project: {sorted(tail_names - big_names)[:5]}"
+if not (tail_names <= big_names):
+    raise AssertionError(f"/files/all is missing the tail of the project: {sorted(tail_names - big_names)[:5]}")
 # What this does NOT establish is that the inventory is complete. The directory is the
 # only independent reference here and it is a SUPERSET, not an equal: PRIDE adds files
 # to published projects and the index lags, which is exactly what PXD000001 shows in
@@ -2182,8 +2185,8 @@ undermatched = sorted(on_disk - big_names)
 one_files, _ = api("/projects/PXD000001/files/all")
 one_names = {f["fileName"] for f in one_files}
 one_manifest = {l.split("\t")[0] for l in text("/files/checksum/PXD000001").splitlines()[1:] if l.strip()}
-assert len(one_names) == int(text("/projects/PXD000001/files/count")), len(one_names)
-assert len(one_manifest) > len(one_names), (len(one_manifest), len(one_names))
+if not (len(one_names) == int(text("/projects/PXD000001/files/count"))): raise AssertionError(len(one_names))
+if not (len(one_manifest) > len(one_names)): raise AssertionError((len(one_manifest), len(one_names)))
 unlisted = (one_manifest - one_names) - HOUSEKEEPING
 # Pin the NAMES, not just how many. Asserting the count plus one filename passed
 # even when three of the four omissions were swapped for other files, which is a
@@ -2192,8 +2195,9 @@ NOT_INDEXED = {"PRIDE_Exp_mzData_Ac_22134.xml.gz",
                "PXD000001_mztab.txt",
                "TMT_Erwinia_1uLSike_Top10HCD_isol2_45stepped_60min_01-20141210.mzML",
                "TMT_Erwinia_1uLSike_Top10HCD_isol2_45stepped_60min_01-20141210.mzXML"}
-assert unlisted == NOT_INDEXED, {"missing": sorted(NOT_INDEXED - unlisted),
-                                 "unexpected": sorted(unlisted - NOT_INDEXED)}
+if not (unlisted == NOT_INDEXED):
+    raise AssertionError({"missing": sorted(NOT_INDEXED - unlisted),
+                                 "unexpected": sorted(unlisted - NOT_INDEXED)})
 
 # --- 11. ...and files the index DOES list can have no published MD5 at all ---
 md5s = {c[0]: c[1] for c in (l.split("\t") for l in
@@ -2205,27 +2209,32 @@ generated = sorted(one_names - set(md5s))
 # arithmetic and nothing about PRIDE. What can fail is this: these two named files
 # absent from the manifest, while a sibling in the same listing carries a real
 # hexadecimal digest out of the same response.
-assert generated == ["PRIDE_Exp_Complete_Ac_22134.pride.mgf.gz",
-                     "PRIDE_Exp_Complete_Ac_22134.pride.mztab.gz"], generated
+if not (generated == ["PRIDE_Exp_Complete_Ac_22134.pride.mgf.gz",
+                     "PRIDE_Exp_Complete_Ac_22134.pride.mztab.gz"]):
+    raise AssertionError(generated)
 with_md5 = sorted(one_names & set(md5s))
-assert with_md5, "no indexed file has a published MD5 — the manifest is not covering this project"
-assert re.fullmatch(r"[0-9a-fA-F]{32}", md5s[with_md5[0]]), (with_md5[0], md5s[with_md5[0]])
+if not (with_md5):
+    raise AssertionError("no indexed file has a published MD5 — the manifest is not covering this project")
+if not (re.fullmatch(r"[0-9a-fA-F]{32}", md5s[with_md5[0]])):
+    raise AssertionError((with_md5[0], md5s[with_md5[0]]))
 
 # --- 12. the record's `checksum` is not always empty, and when set it is SHA-1 not MD5 ---
 legacy, _ = api("/projects/PRD000749")
-assert legacy["submissionType"] == "PRIDE", legacy["submissionType"]
+if not (legacy["submissionType"] == "PRIDE"): raise AssertionError(legacy["submissionType"])
 legacy_files, _ = api("/projects/PRD000749/files/all")
 digests = {len(f["checksum"]) for f in legacy_files}
-assert digests == {40}, f"legacy record checksums are 40-char SHA-1, got lengths {digests}"
-assert all(f["fileName"].endswith(".xml.gz") for f in legacy_files
-           if f["fileCategory"]["value"] == "RESULT"), "legacy RESULT is PRIDE XML, not mzIdentML"
+if not (digests == {40}):
+    raise AssertionError(f"legacy record checksums are 40-char SHA-1, got lengths {digests}")
+if not (all(f["fileName"].endswith(".xml.gz") for f in legacy_files
+           if f["fileCategory"]["value"] == "RESULT")):
+    raise AssertionError("legacy RESULT is PRIDE XML, not mzIdentML")
 
 # --- 13. AFFINITY is a PAD accession whose RESULT is not a PSI format ---
 aff, _ = api("/projects/PAD000052")
-assert aff["submissionType"] == "AFFINITY", aff["submissionType"]
+if not (aff["submissionType"] == "AFFINITY"): raise AssertionError(aff["submissionType"])
 aff_files, _ = api("/projects/PAD000052/files/all")
 aff_result = [f["fileName"] for f in aff_files if f["fileCategory"]["value"] == "RESULT"]
-assert aff_result and aff_result[0].endswith(".csv"), aff_result
+if not (aff_result and aff_result[0].endswith(".csv")): raise AssertionError(aff_result)
 
 # --- 14. EMBARGOED != NONEXISTENT, and PRIDE's own 404 cannot tell them apart ---
 # /status used to HANG on an accession PRIDE does not hold; since 2026-12-10 it answers
@@ -2236,11 +2245,11 @@ assert aff_result and aff_result[0].endswith(".csv"), aff_result
 # 60 and an empty one is REPORTED rather than failed — asserting over a valid state of the
 # archive is how a check starts crying wolf.
 never_code, never_body = code(f"{V3}/projects/PXD999999999")
-assert never_code == 404 and NO_PROJECT in never_body and "PXD999999999" in never_body, (
-    f"a never-issued accession 404s with PRIDE's own body naming it, not a gateway page: "
+if not (never_code == 404 and NO_PROJECT in never_body and "PXD999999999" in never_body):
+    raise AssertionError(f"a never-issued accession 404s with PRIDE's own body naming it, not a gateway page: "
     f"HTTP {never_code} {never_body[:80]!r}")
 NEVER = text("/status/PXD999999999", timeout=30).strip()
-assert NEVER == "NOT_FOUND", f"never issued: /status said {NEVER[:40]!r}"
+if not (NEVER == "NOT_FOUND"): raise AssertionError(f"never issued: /status said {NEVER[:40]!r}")
 
 # ...and the other end of the same instrument, on a fixed accession whose answer does not
 # move. A /status that said NOT_FOUND to EVERYTHING would answer all 60 with one of its
@@ -2253,8 +2262,8 @@ assert NEVER == "NOT_FOUND", f"never issued: /status said {NEVER[:40]!r}"
 # this block rather than guarded: the control that would close it asserts a fixed
 # accession stays embargoed, which the archive is entitled to break.
 RELEASED = text("/status/PXD050610", timeout=30).strip()
-assert RELEASED == "PUBLIC", \
-    f"/status no longer discriminates: a released project read {RELEASED[:40]!r}"
+if not (RELEASED == "PUBLIC"):
+    raise AssertionError(f"/status no longer discriminates: a released project read {RELEASED[:40]!r}")
 
 # A band NOBODY COULD READ is not an empty band: every accession has to come back with
 # one of /status's three documented words before "none embargoed" is reportable.
@@ -2293,16 +2302,17 @@ for n in range(int(newest[3:]) - 1, int(newest[3:]) - 61, -1):
         break
 if held:
     held_code, held_body = code(f"{V3}/projects/{held}")
-    assert held_code == 404 and NO_PROJECT in held_body and held in held_body, (
-        f"an embargoed project 404s like a bad accession, same PRIDE body: HTTP {held_code} {held_body[:80]!r}")
-    assert status_of(held) == "PRIVATE", "/status is the discriminator"
+    if not (held_code == 404 and NO_PROJECT in held_body and held in held_body):
+        raise AssertionError(f"an embargoed project 404s like a bad accession, same PRIDE body: HTTP {held_code} {held_body[:80]!r}")
+    if not (status_of(held) == "PRIVATE"): raise AssertionError("/status is the discriminator")
 else:
-    assert not unread, (
-        f"/status did not answer for {len(unread)} of the {scanned} accessions scanned "
+    if not (not unread):
+        raise AssertionError(f"/status did not answer for {len(unread)} of the {scanned} accessions scanned "
         f"({unread[:5]}) — the band was not read, so it cannot be reported empty")
 # NOT_FOUND spans 'another repository holds it' and 'never issued': PXD082693 is a
 # public iProX dataset and reads the same as the nonexistent accession above.
-assert text("/status/PXD082693", timeout=30).strip() == "NOT_FOUND", "other-repo reads NOT_FOUND"
+if not (text("/status/PXD082693", timeout=30).strip() == "NOT_FOUND"):
+    raise AssertionError("other-repo reads NOT_FOUND")
 
 print("search        : list of", len(hits), "| total_records header:", total)
 print("pageSize 1000 : server returned", len(big))

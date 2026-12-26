@@ -4,7 +4,7 @@ description: Get Human Phenotype Ontology terms and disease/gene annotations fro
 category: data
 license: CC-BY-4.0
 author: Heureka Labs
-version: 1.0.0
+version: 1.0.1
 tags: [public-data, human-genetics, phenotyping, rare-disease]
 covers: [human phenotype ontology, hpo, hp.obo, phenotype.hpoa, hpoa, genes_to_phenotype, phenotype annotation, rare disease, mendelian disease, monarch initiative, monarch kg, knowledge graph, mondo, omim, orphanet, orphadata, decipher, ncbi gene, hgnc, gene-disease association, disease-phenotype association, gene-phenotype association, not qualifier, negated, obsolete term, alt_id, ontology descendants, seizure, marfan syndrome, human]
 papers: [doi:10.1093/nar/gkad1005, doi:10.1093/nar/gkad1082]
@@ -337,7 +337,7 @@ print("diseases with a NOT row:", len(negated))
 print("label search 'seizure' :", len(labelled), "diseases | subtree diseases it misses:", len(deep - labelled))
 print("terms the label search adds from outside the subtree:",
       sorted(onto["terms"][t]["name"] for t in by_label - sub)[:5])
-assert exact < deep
+if not (exact < deep): raise AssertionError
 ```
 
 ```
@@ -387,8 +387,8 @@ print("genes_to_phenotype rows     :", len(shipped))
 print("rebuilt, NOT rows included  :", len(both), "| identical to the file:", both == shipped)
 print("rebuilt, NOT rows removed   :", len(positive))
 print("rows that exist only via NOT:", len(shipped - positive))
-assert both == shipped and positive < shipped
-assert ("2896", "HP:0001297", "ORPHA:100070") in shipped - positive      # GRN - Stroke
+if not (both == shipped and positive < shipped): raise AssertionError
+if not (("2896", "HP:0001297", "ORPHA:100070") in shipped - positive): raise AssertionError      # GRN - Stroke
 ```
 
 ```
@@ -761,11 +761,12 @@ def page_all(**q):                                 # every row, 500 at a time, c
     rows, off = [], 0
     while True:
         code, d = api("/association", limit=500, offset=off, **q)
-        assert code == 200, d
+        if not (code == 200): raise AssertionError(d)
         rows += d["items"]; off += 500
         if off >= d["total"] or not d["items"]:
             break
-    assert len(rows) == d["total"] == len({r["id"] for r in rows}), f"{len(rows)} of {d['total']}"
+    if not (len(rows) == d["total"] == len({r["id"] for r in rows})):
+        raise AssertionError(f"{len(rows)} of {d['total']}")
     return rows
 
 terms, alt, version, cur = {}, {}, None, None      # hp.obo, [Term] stanzas only
@@ -821,25 +822,26 @@ g2d = read_tsv(get("genes_to_disease.txt"))
 g2p = read_tsv(get("genes_to_phenotype.txt"))
 
 # 1. the release you think you have
-assert version == "hp/releases/2026-09-01"
+if not (version == "hp/releases/2026-09-01"): raise AssertionError
 
 # 2. obsolete and merged ids resolve; ambiguous and consider-only ones do not
-assert resolve("HP:0034653") == ("HP:0033303", "replaced_by")
-assert resolve("HP:0001425") == ("HP:0000005", "replaced_by")
-assert resolve("HP:0410382")[0] is None and resolve("HP:0000535")[0] is None
+if not (resolve("HP:0034653") == ("HP:0033303", "replaced_by")): raise AssertionError
+if not (resolve("HP:0001425") == ("HP:0000005", "replaced_by")): raise AssertionError
+if not (resolve("HP:0410382")[0] is None and resolve("HP:0000535")[0] is None): raise AssertionError
 
 # 3. exact term vs descendants
 sub = descendants("HP:0001250")
 pos = [r for r in hpoa if r["qualifier"] != "NOT"]
 exact = {r["database_id"] for r in pos if r["hpo_id"] == "HP:0001250"}
 deep = {r["database_id"] for r in pos if r["hpo_id"] in sub}
-assert exact < deep
+if not (exact < deep): raise AssertionError
 
 # 4. OMIM-IEA rows, which HPO says to clear with OMIM before reuse, are mixed into the file
 iea_omim = [r for r in hpoa if r["evidence"] == "IEA" and r["database_id"].startswith("OMIM:")]
-assert iea_omim and all(r["aspect"] for r in iea_omim)
+if not (iea_omim and all(r["aspect"] for r in iea_omim)): raise AssertionError
 stamped = sum(1 for r in iea_omim if "HPO:iea" in r["biocuration"])
-assert stamped < len(iea_omim), "biocuration does not identify every OMIM-IEA row; use evidence"
+if not (stamped < len(iea_omim)):
+    raise AssertionError("biocuration does not identify every OMIM-IEA row; use evidence")
 
 # 5. genes_to_phenotype.txt turns NOT annotations into positive rows
 genes = collections.defaultdict(set)
@@ -848,8 +850,8 @@ for r in g2d:
 both = {(g, r["hpo_id"], r["database_id"]) for r in hpoa for g in genes.get(r["database_id"], ())}
 positive = {(g, r["hpo_id"], r["database_id"]) for r in pos for g in genes.get(r["database_id"], ())}
 shipped = {(r["ncbi_gene_id"], r["hpo_id"], r["disease_id"]) for r in g2p}
-assert both == shipped
-assert ("2896", "HP:0001297", "ORPHA:100070") in shipped - positive
+if not (both == shipped): raise AssertionError
+if not (("2896", "HP:0001297", "ORPHA:100070") in shipped - positive): raise AssertionError
 
 # 6. Monarch: version, descendants by default, the 20-row default page, the 500 cap, paging
 code, v = api("/version")
@@ -857,24 +859,26 @@ CAT = "biolink:DiseaseToPhenotypicFeatureAssociation"
 t_direct = api("/association", object="HP:0001250", category=CAT, direct="true", limit=0)[1]["total"]
 t_deep = api("/association", object="HP:0001250", category=CAT, limit=0)[1]["total"]
 first = api("/association", object="HP:0001250", category=CAT)[1]
-assert t_deep > t_direct and len(first["items"]) == 20 < first["total"]
-assert api("/association", object="HP:0001250", limit=501)[0] == 422
+if not (t_deep > t_direct and len(first["items"]) == 20 < first["total"]): raise AssertionError
+if not (api("/association", object="HP:0001250", limit=501)[0] == 422): raise AssertionError
 rows = page_all(object="HP:0001250", category=CAT, direct="true")
-assert len(rows) == t_direct and all(r["object"] == "HP:0001250" for r in rows)
+if not (len(rows) == t_direct and all(r["object"] == "HP:0001250" for r in rows)): raise AssertionError
 neg = [r for r in rows if r["negated"] is True]
-assert neg, "Monarch returns negated has_phenotype rows; filter them"
+if not (neg): raise AssertionError("Monarch returns negated has_phenotype rows; filter them")
 
 # 7. the NOT row survives in Monarch as negated, on the MONDO id, not as a gene edge
 code, m = api("/mappings", object_id="Orphanet:100070", predicate_id="skos:exactMatch", limit=50)
-assert m["total"] == len(m["items"]) == 1, f"{m['total']} mappings — read them all before picking"
+if not (m["total"] == len(m["items"]) == 1):
+    raise AssertionError(f"{m['total']} mappings — read them all before picking")
 mondo = m["items"][0]["subject_id"]
 edge = api("/association", subject=mondo, object="HP:0001297", direct="true")[1]["items"]
-assert [e["negated"] for e in edge] == [True]
-assert api("/association", subject="HGNC:4601", object="HP:0001297", direct="true")[1]["total"] == 0
+if not ([e["negated"] for e in edge] == [True]): raise AssertionError
+if not (api("/association", subject="HGNC:4601", object="HP:0001297", direct="true")[1]["total"] == 0):
+    raise AssertionError
 
 # 8. prefixes: ORPHA: is not Orphanet:, OMIM is not a Monarch entity
-assert api("/mappings", object_id="ORPHA:100070")[1]["total"] == 0
-assert api("/entity/OMIM:619340")[0] == 404
+if not (api("/mappings", object_id="ORPHA:100070")[1]["total"] == 0): raise AssertionError
+if not (api("/entity/OMIM:619340")[0] == 404): raise AssertionError
 
 print("HPO", version, "| hpoa rows", len(hpoa), "| NOT", len(hpoa) - len(pos))
 print("seizure subtree", len(sub), "terms | diseases exact", len(exact), "| + descendants", len(deep))

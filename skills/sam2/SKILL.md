@@ -4,7 +4,7 @@ description: Segment and track objects with Meta's SAM 2.1 — point, box and ma
 category: models
 license: CC-BY-4.0
 author: Heureka Labs
-version: 1.0.0
+version: 1.0.1
 tags: [segmentation, image-analysis, microscopy, sam2, time-lapse]
 datasets: [https://raw.githubusercontent.com/CellProfiler/examples/master/ExampleHuman/images/AS_09125_050116030001_D03f00d0.tif, https://raw.githubusercontent.com/CellProfiler/examples/master/ExampleTrackObjects/images/Sequence1/DrosophilaEmbryo_GFPHistone_0000.tif, https://dl.fbaipublicfiles.com/segment_anything_2/092824/sam2.1_hiera_tiny.pt]
 allowed-tools: Read, Write, Edit, Bash
@@ -457,15 +457,15 @@ print("automatic (defaults): %d masks in %.0fs, median area %d"
 print("CellProfiler on this image: 289 nuclei")
 
 # Masks are binary float32 with a leading candidate axis, not bool.
-assert bg_m.shape == (3,) + plane.shape and bg_m.dtype == np.float32
-assert set(np.unique(bg_m)) <= {0.0, 1.0}
-assert bg_s.shape == (3,)
+if not (bg_m.shape == (3,) + plane.shape and bg_m.dtype == np.float32): raise AssertionError
+if not (set(np.unique(bg_m)) <= {0.0, 1.0}): raise AssertionError
+if not (bg_s.shape == (3,)): raise AssertionError
 # There is no "nothing here": the background prompt returns a large, confident mask.
-assert bg_m[int(np.argmax(bg_s))].sum() > 0.5 * plane.size
+if not (bg_m[int(np.argmax(bg_s))].sum() > 0.5 * plane.size): raise AssertionError
 # ...and it is more confident than anything it returned for the real nucleus.
-assert bg_s.max() > nu_s.max()
+if not (bg_s.max() > nu_s.max()): raise AssertionError
 # Automatic generation at defaults finds far fewer objects than the field contains.
-assert len(anns) < 200
+if not (len(anns) < 200): raise AssertionError
 print("OK")
 ```
 

@@ -4,7 +4,7 @@ description: Load AssayBench and AssayBench-Loop — 1,901 BioGRID ORCS CRISPR s
 category: data
 license: CC-BY-4.0
 author: Heureka Labs
-version: 1.0.0
+version: 1.0.1
 tags: [benchmark, crispr, evaluation, experimental-design, public-data]
 covers: [assaybench, assaybench-loop, assayloop, crispr screen, crispr knockout, crispri, crispra, pooled screen, genome-wide screen, biogrid orcs, hit discovery, adaptive screening, active learning, sequential experimental design, bayesian optimization, lab in the loop, enrichment factor, nauc, adjusted ndcg, virtual cell, fitness, proliferation, drug response, host-pathogen, infection, reporter, trafficking, gene ranking, hugging face, human]
 papers: [doi:10.48550/arXiv.2605.10876, doi:10.48550/arXiv.2609.11877]
@@ -190,22 +190,26 @@ from loop_eval import BIOGRID, ROUNDS, BATCH, load_set, run_policy, evaluate, ra
 meta = pq.read_table(BIOGRID, columns=["dataset_name", "yearfold0"]).to_pylist()
 folds = Counter(r["yearfold0"] for r in meta)
 print("entries", len(meta), dict(folds))
-assert len(meta) == 1901 and folds == {"train": 1349, "validation": 218, "test": 334}
+if not (len(meta) == 1901 and folds == {"train": 1349, "validation": 218, "test": 334}): raise AssertionError
 
 test, val = load_set("assayloop-test"), load_set("assayloop-validation")
-assert len(test) == len(val) == 20 and not {s.dataset_name for s in test} & {s.dataset_name for s in val}
+if not (len(test) == len(val) == 20 and not {s.dataset_name for s in test} & {s.dataset_name for s in val}):
+    raise AssertionError
 print("AssayBench-Loop screens:", folds["train"] + len(val) + len(test))       # 1,349 + 20 + 20
 
 man = load_manifest("assayloop-test")
 crit = man.selection_criteria
 for s, row in zip(test, man.screens):
-    assert row["num_hits"] == s.total_hits and row["num_genes"] == len(s.genes), s.dataset_name
-    assert crit["num_genes_min"] <= len(s.genes) <= crit["num_genes_max"], s.dataset_name
-    assert s.total_hits >= crit["num_hits_min"] and s.total_hits / len(s.genes) < crit["max_hit_rate"]
+    if not (row["num_hits"] == s.total_hits and row["num_genes"] == len(s.genes)):
+        raise AssertionError(s.dataset_name)
+    if not (crit["num_genes_min"] <= len(s.genes) <= crit["num_genes_max"]):
+        raise AssertionError(s.dataset_name)
+    if not (s.total_hits >= crit["num_hits_min"] and s.total_hits / len(s.genes) < crit["max_hit_rate"]):
+        raise AssertionError
 
 universe = gene_universe(test)
 print("candidate pool:", len(universe), "genes")
-assert len(universe) == 21147
+if not (len(universe) == 21147): raise AssertionError
 
 # EF exactly as defined: |G∩H| / ((N_L + N_hallucinated + N_unfilled) * |H|/|L|).
 # This checks the division; the four counts come from the package's own classifier, so it
@@ -215,7 +219,8 @@ picked = [g for b in run_policy(random_policy, s, universe, seed=0) for g in b]
 hits = [g for g, h in zip(s.genes, s.hits) if h]
 c = classify_acquisitions(picked, s.genes, hits, universe, ROUNDS * BATCH)
 by_hand = c.n_hits / ((c.n_in_library + c.n_out_of_universe + c.n_unfilled) * len(hits) / len(s.genes))
-assert abs(by_hand - enrichment_factor(picked, s.genes, hits, universe, ROUNDS * BATCH)) < 1e-12
+if not (abs(by_hand - enrichment_factor(picked, s.genes, hits, universe, ROUNDS * BATCH)) < 1e-12):
+    raise AssertionError
 print(f"{s.dataset_name}: {c.n_in_library} in library, {c.n_out_library_in_universe} forgiven, "
       f"{c.n_hits} hits, EF {by_hand:.3f}")
 
@@ -225,7 +230,7 @@ for seed in range(5):
     efs.append(mean["EF"])
     print(f"random seed {seed}: " + "  ".join(f"{k} {v:.3f}" for k, v in mean.items()))
 print(f"random EF, 5 seeds: mean {np.mean(efs):.3f}")
-assert 0.7 < np.mean(efs) < 1.3
+if not (0.7 < np.mean(efs) < 1.3): raise AssertionError
 EOF
 
 python get_files.py && python try_it.py
@@ -476,11 +481,11 @@ PIN = "fa2ed4195d2eea1e5ed570d1a67c21e47650962d"
 ds = AssayBenchDataset(dataset_name="biogrid", split_type="year", fold=0, novel_dataset_name="LaTest")
 train, val, test, latest = ds.get_train_test_split()
 resolved = ds.dataset["train"].cache_files[0]["filename"]
-assert PIN in resolved, f"main has moved past the pin: {resolved}"
+if not (PIN in resolved): raise AssertionError(f"main has moved past the pin: {resolved}")
 print(len(train), len(val), len(test), len(latest))
 
 screens = load_screens("assayloop-test")
-assert len(screens) == 20, len(screens)
+if not (len(screens) == 20): raise AssertionError(len(screens))
 print([s.dataset_name for s in screens[:3]])
 ```
 

@@ -4,7 +4,7 @@ description: Look up genes in NCBI Gene for any organism — resolve symbols and
 category: data
 license: CC-BY-4.0
 author: Heureka Labs
-version: 1.0.0
+version: 1.0.1
 tags: [entrez, public-data, sequences, genomic-intervals]
 covers: [ncbi gene, entrez gene, geneid, gene symbol, gene alias, hgnc, official symbol, discontinued gene, replaced gene, gene_info, gene_history, gene2refseq, gene2accession, gene orthologs, refseq, mane select, transcript, protein isoform, fasta, gene coordinates, grch38, t2t-chm13, e-utilities, ncbi datasets, human, mouse, yeast, bacteria, e. coli, model organisms]
 papers: [PMID:25355515, PMID:38969627]
@@ -438,7 +438,7 @@ import urllib.request, zlib
 def peek_gz(url, nbytes=65536, lines=2):
     req = urllib.request.Request(url, headers={"Range": f"bytes=0-{nbytes - 1}"})
     with urllib.request.urlopen(req, timeout=60) as r:
-        assert r.status == 206, f"server ignored the Range header ({r.status})"
+        if not (r.status == 206): raise AssertionError(f"server ignored the Range header ({r.status})")
         chunk = r.read()
     text = zlib.decompressobj(31).decompress(chunk).decode("utf-8", "replace")
     return text.split("\n")[:lines]
@@ -627,25 +627,26 @@ expected = {("TP53", 9606): "7157", ("Trp53", 10090): "22059",
             ("GAL4", 559292): "855828", ("lacZ", 511145): "945006"}
 for (sym, tax), gid in expected.items():
     exact, alias = gene_by_symbol(sym, tax)
-    assert [g["gene_id"] for g in exact] == [gid], (sym, tax, exact, alias)
+    if not ([g["gene_id"] for g in exact] == [gid]): raise AssertionError((sym, tax, exact, alias))
 print("symbol lookup  : 4/4 exact")
 
 # the traps
-assert gene_by_symbol("AIM1", 9606)[0] == [] and len(gene_by_symbol("AIM1", 9606)[1]) >= 2
-assert gene_by_symbol("NOTAGENE123", 9606) == ([], [])
-assert esearch("GAL4[sym] AND 4932[taxid]")[0] == 0           # species taxid misses the strain
-assert esearch("GAL4[sym] AND txid4932[orgn]")[1] == ["855828"]
+if not (gene_by_symbol("AIM1", 9606)[0] == [] and len(gene_by_symbol("AIM1", 9606)[1]) >= 2):
+    raise AssertionError
+if not (gene_by_symbol("NOTAGENE123", 9606) == ([], [])): raise AssertionError
+if not (esearch("GAL4[sym] AND 4932[taxid]")[0] == 0): raise AssertionError           # species taxid misses the strain
+if not (esearch("GAL4[sym] AND txid4932[orgn]")[1] == ["855828"]): raise AssertionError
 _, _, tr = esearch("human[orgn] AND NOT alive[prop]", retmax=0)
-assert "NOT" not in tr, tr                                    # rewritten to the opposite query
+if not ("NOT" not in tr): raise AssertionError(tr)                                    # rewritten to the opposite query
 both = esearch("HBD[pref] AND 9606[taxid]")[1]
-assert set(both) == {"3045", "100187828"}
-assert [g["gene_id"] for g in gene_by_symbol("HBD", 9606)[0]] == ["3045"]   # Datasets shows one
+if not (set(both) == {"3045", "100187828"}): raise AssertionError
+if not ([g["gene_id"] for g in gene_by_symbol("HBD", 9606)[0]] == ["3045"]): raise AssertionError   # Datasets shows one
 print("traps          : alias fan-out, empty {}, strain taxid, AND NOT, duplicate official symbol")
 
 # retired ids
-assert resolve("102724788")[:2] == ("5625", "live")
-assert resolve("373859")[:2] == ("352997", "discontinued")    # the chain ends dead
-assert resolve("999999999")[1] == "missing"
+if not (resolve("102724788")[:2] == ("5625", "live")): raise AssertionError
+if not (resolve("373859")[:2] == ("352997", "discontinued")): raise AssertionError    # the chain ends dead
+if not (resolve("999999999")[1] == "missing"): raise AssertionError
 print("resolve        : replaced->live, replaced->discontinued, missing")
 
 # coordinates: esummary is 0-based, Datasets 1-based
@@ -653,16 +654,17 @@ s = esummary(["7157"])["7157"]["genomicinfo"][0]
 g = datasets("gene/id/7157")["reports"][0]["gene"]
 grch38 = next(a for a in g["annotations"] if a["assembly_name"].startswith("GRCh38"))
 rng = grch38["genomic_locations"][0]["genomic_range"]
-assert int(rng["begin"]) == s["chrstop"] + 1 and int(rng["end"]) == s["chrstart"] + 1
-assert len(esummary(["6473"])["6473"]["genomicinfo"]) == 2    # SHOX on X and Y
+if not (int(rng["begin"]) == s["chrstop"] + 1 and int(rng["end"]) == s["chrstart"] + 1): raise AssertionError
+if not (len(esummary(["6473"])["6473"]["genomicinfo"]) == 2): raise AssertionError    # SHOX on X and Y
 print("coordinates    :", s["chraccver"], s["chrstop"], s["chrstart"], "->", rng["begin"], rng["end"])
 
 # the package drops a replaced id that the report endpoint follows
 rep = datasets("gene/id/102724788")["reports"][0]
-assert rep["gene"]["gene_id"] == "5625" and rep["warning"]["gene_warning_code"] == "REPLACED_GENE_ID"
+if not (rep["gene"]["gene_id"] == "5625" and rep["warning"]["gene_warning_code"] == "REPLACED_GENE_ID"):
+    raise AssertionError
 import zipfile
 z = zipfile.ZipFile(io.BytesIO(datasets("gene/download", raw=True, body={"gene_ids": [102724788]})))
-assert "ncbi_dataset/data/data_report.jsonl" not in z.namelist(), z.namelist()   # HTTP 200, no genes
+if not ("ncbi_dataset/data/data_report.jsonl" not in z.namelist()): raise AssertionError(z.namelist())   # HTTP 200, no genes
 print("download       : replaced id 102724788 -> empty package; resolve first")
 
 # organism table: yeast, live records only, keyed on the strain taxid
@@ -670,7 +672,7 @@ url = "https://ftp.ncbi.nlm.nih.gov/gene/DATA/GENE_INFO/Fungi/Saccharomyces_cere
 rows = list(csv.DictReader(io.TextIOWrapper(gzip.open(urllib.request.urlopen(url, timeout=120)),
                                             newline=""), delimiter="\t"))
 gal4 = next(r for r in rows if r["GeneID"] == "855828")
-assert gal4["#tax_id"] == "559292" and gal4["LocusTag"] == "YPL248C"
+if not (gal4["#tax_id"] == "559292" and gal4["LocusTag"] == "YPL248C"): raise AssertionError
 types = collections.Counter(r["type_of_gene"] for r in rows)
 print("yeast table    :", len(rows), "rows,", dict(types.most_common(3)))
 ```

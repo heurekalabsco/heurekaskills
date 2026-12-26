@@ -4,7 +4,7 @@ description: Resolve names, SMILES and InChIKeys to PubChem CIDs and parents; ba
 category: data
 license: CC-BY-4.0
 author: Heureka Labs
-version: 1.2.0
+version: 1.2.1
 tags: [public-data, cheminformatics, drug-discovery, smiles]
 covers: [pubchem, ncbi, pug-rest, pug-view, cid, sid, aid, compound, substance, bioassay, small molecule, chemical structure, smiles, inchikey, inchi, iupac name, synonyms, cas number, molecular weight, xlogp, tpsa, lipinski, similarity search, substructure search, tanimoto, salt, parent compound, high-throughput screening, tox21]
 papers: [PMID:39558165, PMID:29718389]
@@ -718,9 +718,9 @@ def refuses(f, kinds=(ValueError, KeyError, TypeError, LookupError)):
 # 1. Names resolve to one CID each; the salt and the parent are different compounds.
 imatinib = cids(get("compound/name/cids/JSON", data={"name": "imatinib"}))
 salt = [c for c in cids(get("compound/name/cids/JSON", data={"name": "imatinib mesylate"})) if c not in imatinib]
-assert imatinib == [5291] and salt == [123596] and parent(salt[0]) == 5291
+if not (imatinib == [5291] and salt == [123596] and parent(salt[0]) == 5291): raise AssertionError
 #    Family heads are their own parent: aspirin, and its deuterated form (an isotopologue).
-assert parent(2244) == 2244 and parent(46780045) == 46780045
+if not (parent(2244) == 2244 and parent(46780045) == 46780045): raise AssertionError
 #    No parent (sodium chloride, co-trimoxazole) and an own parent with no relatives (101695)
 #    look the same on PubChem's pages, so all three are Undetermined, never "no parent".
 for c in (5234, 358641, 101695):
@@ -734,7 +734,7 @@ try:
     parent(999999999)
     raise SystemExit("an unknown CID read as an answer")
 except LookupError as e:
-    assert str(e) == "404 application/json PUGVIEW.NotFound No record found", e
+    if not (str(e) == "404 application/json PUGVIEW.NotFound No record found"): raise AssertionError(e)
 
 #    Stubbed replies. Fetch level: only the exact documented 404 means "no such section".
 import email.message, io
@@ -746,23 +746,27 @@ def raising(err):
         raise err
     return getter
 no_data = b'{"Fault": {"Code": "PUGVIEW.NotFound", "Message": "No data found"}}'
-assert view(7, "Parent Compound", raising(http_error(404, "application/json", no_data))) is None
+if not (view(7, "Parent Compound", raising(http_error(404, "application/json", no_data))) is None):
+    raise AssertionError
 for code, ctype in ((500, "application/json"), (503, "application/json"), (404, "text/html")):
-    assert refuses(lambda: view(7, "Parent Compound", raising(http_error(code, ctype, no_data)))), code
-assert refuses(lambda: view(7, "Parent Compound", lambda *a, **k: None))           # a 200 with JSON null
+    if not (refuses(lambda: view(7, "Parent Compound", raising(http_error(code, ctype, no_data))))):
+        raise AssertionError(code)
+if not (refuses(lambda: view(7, "Parent Compound", lambda *a, **k: None))): raise AssertionError           # a 200 with JSON null
 for body in (b'{"Fault": {"Code": "PUGREST.NotFound", "Message": "No data found"}}',  # the other service
              b'{"Fault": {"Message": "No data found"}}'):                             # no Code
-    assert refuses(lambda: view(7, "Parent Compound", raising(http_error(404, "application/json", body)))), body
+    if not (refuses(lambda: view(7, "Parent Compound", raising(http_error(404, "application/json", body))))):
+        raise AssertionError(body)
 #    Record level: each malformed answer raises; none is read as "no parent".
 rec = lambda n, infos, kind="CID": {"Record": {"RecordType": kind, "RecordNumber": n, "Section": [
       {"TOCHeading": "Related Records", "Section": [{"TOCHeading": "Related Compounds", "Information": infos}]}]}}
 num = lambda name, v: {"Name": name, "Value": {"Number": v}}
 conn, exact = num("Same Connectivity Count", [3]), num("Same Parent, Exact Count", [4])
 stub = lambda reply: (lambda cid, heading: None if heading == "Parent Compound" else checked(reply, cid))
-assert parent(7, stub(rec(7, [conn, exact]))) == 7
-assert parent(7, stub(rec(7, [conn, num("Same Parent, Connectivity Count", [9])]))) == 7
+if not (parent(7, stub(rec(7, [conn, exact]))) == 7): raise AssertionError
+if not (parent(7, stub(rec(7, [conn, num("Same Parent, Connectivity Count", [9])]))) == 7):
+    raise AssertionError
 undetermined = lambda reply: refuses(lambda: parent(7, stub(reply)), Undetermined)
-assert undetermined(rec(7, [conn])) and undetermined(rec(7, []))
+if not (undetermined(rec(7, [conn])) and undetermined(rec(7, []))): raise AssertionError
 for bad in (rec(8, [conn, exact]),                                         # another CID
             rec(7, [conn, exact], kind="SID"),                             # another namespace
             rec(7, [conn, num("Same Parent, Exact Count", [0])]),          # zero
@@ -770,42 +774,44 @@ for bad in (rec(8, [conn, exact]),                                         # ano
             rec(7, [conn, num("Same Parent, Exact Count", None)]),         # null Number
             rec(7, [conn, {"Name": "Same Parent, Exact Count", "Value": {}}]),  # no Number
             rec(7, [conn, {"Name": "Same Parent, Exact Count"}])):         # no Value
-    assert refuses(lambda: parent(7, stub(bad))), bad
+    if not (refuses(lambda: parent(7, stub(bad)))): raise AssertionError(bad)
 moved = {"Record": {"RecordType": "CID", "RecordNumber": 7, "Section": [{"TOCHeading": "Related Records",
          "Section": [{"TOCHeading": "Related Compounds", "Information": [conn],
                       "Section": [{"TOCHeading": "Other", "Information": [exact]}]}]}]}}
-assert undetermined(moved)                     # a row outside the known path is not read
-assert refuses(lambda: parent(7, lambda cid, heading: None), Undetermined)     # no Related Compounds at all
+if not (undetermined(moved)): raise AssertionError                     # a row outside the known path is not read
+if not (refuses(lambda: parent(7, lambda cid, heading: None), Undetermined)): raise AssertionError     # no Related Compounds at all
 two = rec(7, [conn, exact]); two["Record"]["Section"][0]["Section"] *= 2
-assert refuses(lambda: parent(7, stub(two)))                                    # two sections
+if not (refuses(lambda: parent(7, stub(two)))): raise AssertionError                                    # two sections
 pcrec = lambda n, texts: {"Record": {"RecordType": "CID", "RecordNumber": n, "Section": [
         {"TOCHeading": "Related Records", "Section": [{"TOCHeading": "Parent Compound",
          "Information": [{"Value": {"StringWithMarkup": [{"String": t} for t in texts]}}]}]}]}}
 pcstub = lambda reply: (lambda cid, heading: checked(reply, cid))
-assert parent(7, pcstub(pcrec(7, ["CID 5 (X)"]))) == 5
-assert refuses(lambda: parent(7, pcstub(pcrec(7, ["CID 5 (X)", "CID 6 (Y)"]))))           # two parents
-assert refuses(lambda: parent(7, pcstub(pcrec(7, ["no identifier"]))))                    # none named
+if not (parent(7, pcstub(pcrec(7, ["CID 5 (X)"]))) == 5): raise AssertionError
+if not (refuses(lambda: parent(7, pcstub(pcrec(7, ["CID 5 (X)", "CID 6 (Y)"]))))): raise AssertionError           # two parents
+if not (refuses(lambda: parent(7, pcstub(pcrec(7, ["no identifier"]))))): raise AssertionError                    # none named
 
 # 2. A SMILES PubChem has never seen is not an error: it returns CID 0.
 unseen = cids(get("compound/smiles/cids/JSON", data={"smiles": "C" * 40 + "N(C)C(=O)c1ccccc1F"}))
-assert unseen == [0], unseen
+if not (unseen == [0]): raise AssertionError(unseen)
 
 # 3. The old SMILES property names are accepted but answered under the new keys,
 #    and some numbers come back as strings.
 p = get("compound/cid/2244/property/CanonicalSMILES,IsomericSMILES,MolecularWeight,XLogP/JSON")["PropertyTable"]["Properties"][0]
-assert set(p) == {"CID", "ConnectivitySMILES", "SMILES", "MolecularWeight", "XLogP"}, sorted(p)
-assert isinstance(p["MolecularWeight"], str) and isinstance(p["XLogP"], float)
+if not (set(p) == {"CID", "ConnectivitySMILES", "SMILES", "MolecularWeight", "XLogP"}):
+    raise AssertionError(sorted(p))
+if not (isinstance(p["MolecularWeight"], str) and isinstance(p["XLogP"], float)): raise AssertionError
 
 # 4. A batch lookup does not keep your order, so join back on a returned key.
 keys = ["KTUFNOKKBVMGRW-UHFFFAOYSA-N", "BSYNRYMUTXBXSQ-UHFFFAOYSA-N"]      # imatinib, aspirin
 batch = cids(get("compound/inchikey/cids/JSON", data={"inchikey": ",".join(keys)}))
 table = get("compound/inchikey/property/InChIKey/JSON", data={"inchikey": ",".join(keys)})["PropertyTable"]["Properties"]
 by_key = {r["InChIKey"]: r["CID"] for r in table}
-assert set(batch) == set(by_key.values()) and [by_key[k] for k in keys] == [imatinib[0], 2244]
+if not (set(batch) == set(by_key.values()) and [by_key[k] for k in keys] == [imatinib[0], 2244]):
+    raise AssertionError
 
 # 5. Fast searches stop at MaxRecords and do not say so.
 capped = cids(get(f"compound/fastsimilarity_2d/cid/{imatinib[0]}/cids/JSON", Threshold=90, MaxRecords=100))
-assert len(capped) == 100
+if not (len(capped) == 100): raise AssertionError
 
 active = get("compound/cid/2244/aids/JSON", aids_type="active")["InformationList"]["Information"][0]["AID"]
 print(f"imatinib CID {imatinib[0]}; 'imatinib mesylate' CID {salt[0]}, parent {parent(salt[0])}; aspirin parent {parent(2244)}; aspirin-d4 parent {parent(46780045)}; 5234, 358641, 101695 undetermined")

@@ -4,7 +4,7 @@ description: Search UK Biobank's openly published field catalogue — 11,821 var
 category: data
 license: CC-BY-4.0
 author: Heureka Labs
-version: 1.2.0
+version: 1.2.1
 tags: [uk-biobank, cohort, epidemiology, controlled-access, public-data]
 covers: [uk biobank, biobank, cohort, nmr metabolomics, plasma proteomics, olink, ukb-ppp, gwas, imaging, brain mri, cardiac mri, abdominal mri, liver fat, dxa, accelerometer, spirometry, blood biochemistry, whole exome sequencing, whole genome sequencing, polygenic risk score, icd10, hospital inpatient records, cancer registry, death registry, type 2 diabetes, dementia, coronary artery disease, breast cancer, aging, data dictionary]
 papers: [PMID:25826379, PMID:30305743, PMID:32457287, PMID:34662886, PMID:36737450, PMID:37794186, PMID:38057571]
@@ -1448,22 +1448,26 @@ def schema(sid, encoding, key):
     raw = urllib.request.urlopen(f"{SHOWCASE}/scdown.cgi?fmt=txt&id={sid}", timeout=180).read()
     # Every one of these guards stops a failed download from arriving as an empty table.
     # scdown.cgi answers HTTP 200 with an HTML error page for a table id it does not know.
-    assert raw.strip(), f"schema {sid}: empty body with HTTP 200"
-    assert raw.lstrip()[:1] != b"<", f"schema {sid}: HTML, not TSV"
+    if not (raw.strip()): raise AssertionError(f"schema {sid}: empty body with HTTP 200")
+    if not (raw.lstrip()[:1] != b"<"): raise AssertionError(f"schema {sid}: HTML, not TSV")
     # scdown.cgi output always ends in a newline; a body that does not was cut short.
-    assert raw.endswith(b"\n"), f"schema {sid}: no trailing newline — truncated download"
+    if not (raw.endswith(b"\n")):
+        raise AssertionError(f"schema {sid}: no trailing newline — truncated download")
     text = raw.decode(encoding)
     # QUOTE_NONE: 8,756 literal double-quote characters live inside titles and notes.
     rows = list(csv.DictReader(io.StringIO(text), delimiter="\t", quoting=csv.QUOTE_NONE))
-    assert rows, f"schema {sid}: header row only — truncated download"
-    assert key in rows[0], f"schema {sid}: no {key!r} column; got {list(rows[0])[:4]}"
-    assert not any(v is None for v in rows[-1].values()), f"schema {sid}: last row truncated"
+    if not (rows): raise AssertionError(f"schema {sid}: header row only — truncated download")
+    if not (key in rows[0]): raise AssertionError(f"schema {sid}: no {key!r} column; got {list(rows[0])[:4]}")
+    if not (not any(v is None for v in rows[-1].values())):
+        raise AssertionError(f"schema {sid}: last row truncated")
     # A whitespace-only line parses as a row with a blank key and counts toward the floor.
     bad = next((r[key] for r in rows if not (r[key] or "").strip().isdigit()), None)
-    assert bad is None, f"schema {sid}: a row's {key} is {bad!r}, not an id — padded body"
+    if not (bad is None):
+        raise AssertionError(f"schema {sid}: a row's {key} is {bad!r}, not an id — padded body")
     # A well-formed prefix of the table clears every check above. Only a size expectation
     # from outside the body catches that, and this host sends no Content-Length.
-    assert len(rows) >= FLOOR[sid], f"schema {sid}: {len(rows):,} rows, under the floor"
+    if not (len(rows) >= FLOOR[sid]):
+        raise AssertionError(f"schema {sid}: {len(rows):,} rows, under the floor")
     return raw, rows
 
 raw_fields, fields = schema(1, "utf-8",  "field_id")     # data-field properties — UTF-8
@@ -1483,14 +1487,14 @@ except UnicodeDecodeError:
 print("schema 3 encoding       :", "pure ASCII (cp1252 and UTF-8 agree)" if cats_ascii
       else ("VALID UTF-8 with non-ASCII — cp1252 is now the wrong decoder" if cats_utf8
             else "cp1252, not UTF-8, as documented"))
-assert cats_ascii or not cats_utf8, "schema 3 is now valid UTF-8 with non-ASCII bytes"
+if not (cats_ascii or not cats_utf8): raise AssertionError("schema 3 is now valid UTF-8 with non-ASCII bytes")
 
 COLUMNS = ["field_id", "title", "availability", "stability", "private", "value_type",
            "base_type", "item_type", "strata", "instanced", "arrayed", "sexed", "units",
            "main_category", "encoding_id", "instance_id", "instance_min", "instance_max",
            "array_min", "array_max", "notes", "debut", "version", "num_participants",
            "item_count", "showcase_order", "cost_do", "cost_on", "cost_sc"]
-assert list(fields[0].keys()) == COLUMNS, list(fields[0].keys())
+if not (list(fields[0].keys()) == COLUMNS): raise AssertionError(list(fields[0].keys()))
 
 cat_name = {c["category_id"]: c["title"] for c in cats}
 
@@ -1508,9 +1512,11 @@ print("largest num_participants:", max(n))
 # every -1 had become a real number, or one truncated to a third of the cohort, passed.
 # -1 specifically. `any(v < 0)` passes if every -1 became -2, and this page says -1 is the
 # sentinel in four places; a second negative value would mean a code this skill cannot read.
-assert -1 in n, "no -1 counts — the documented sentinel value is gone"
-assert set(v for v in n if v < 0) == {-1}, f"undocumented negative counts: {sorted(set(v for v in n if v < 0))}"
-assert max(n) > 400_000, f"largest count is {max(n):,} — truncated file or mis-aligned columns"
+if not (-1 in n): raise AssertionError("no -1 counts — the documented sentinel value is gone")
+if not (set(v for v in n if v < 0) == {-1}):
+    raise AssertionError(f"undocumented negative counts: {sorted(set(v for v in n if v < 0))}")
+if not (max(n) > 400_000):
+    raise AssertionError(f"largest count is {max(n):,} — truncated file or mis-aligned columns")
 
 # main_category is an integer id, and not every id used by a field exists in schema 3.
 orphan = sorted({f["main_category"] for f in fields} - set(cat_name))
@@ -1520,8 +1526,9 @@ print("main_category ids used but absent from schema 3:", orphan)
 # tolerate misses — but those three passages become wrong and need rewriting.
 # `1000` by name. A schema 3 that defined 1000 while some other category went orphaned
 # left `orphan` non-empty, so the generic check passed while three passages here went stale.
-assert orphan, "every main_category now resolves; the orphan-category passages are stale"
-assert "1000" in orphan, f"1000 now resolves; the orphan category is {orphan}"
+if not (orphan):
+    raise AssertionError("every main_category now resolves; the orphan-category passages are stale")
+if not ("1000" in orphan): raise AssertionError(f"1000 now resolves; the orphan category is {orphan}")
 
 inst_codes = Counter(f["instanced"] for f in fields)
 arr_codes  = Counter(f["arrayed"] for f in fields)
@@ -1529,9 +1536,9 @@ print("instanced:", dict(sorted(inst_codes.items())),
       " arrayed:", dict(sorted(arr_codes.items())))
 # The documented code sets. A new code is the thing to catch, so assert a subset rather
 # than equality — UK Biobank dropping a code in use is drift, not a broken skill.
-assert set(inst_codes) <= {"0", "1", "2"}, dict(inst_codes)
-assert set(arr_codes) <= {"0", "1"}, dict(arr_codes)
-assert len(inst_codes) > 1 and len(arr_codes) > 1, "the two columns no longer vary"
+if not (set(inst_codes) <= {"0", "1", "2"}): raise AssertionError(dict(inst_codes))
+if not (set(arr_codes) <= {"0", "1"}): raise AssertionError(dict(arr_codes))
+if not (len(inst_codes) > 1 and len(arr_codes) > 1): raise AssertionError("the two columns no longer vary")
 
 # The orphan category is half LINKED and half UNLINKED — the distinction that decides
 # whether an imaging file can be joined to a participant at all.
@@ -1545,8 +1552,8 @@ print("category 1000 titles    :", dict(prefixes))
 # field must use it, so the assertion above already guarantees this group is non-empty. An
 # assertion that cannot fail is not a check, and leaving one in makes the count of checks
 # a lie about the coverage.
-assert set(prefixes) == {"EMBARGOED UNLINKED", "EMBARGOED LINKED"}, dict(prefixes)
-assert len(set(prefixes.values())) == 1, dict(prefixes)
+if not (set(prefixes) == {"EMBARGOED UNLINKED", "EMBARGOED LINKED"}): raise AssertionError(dict(prefixes))
+if not (len(set(prefixes.values())) == 1): raise AssertionError(dict(prefixes))
 # NOT `len(orphans) == 126`. UK Biobank adds imaging fields, and a pair added under both
 # prefixes preserves everything this check defends while failing a fixed total — a false
 # alarm on a benign rebuild. The structural claim is the twinning: each `1…` UNLINKED id
@@ -1556,7 +1563,7 @@ linked   = {f["field_id"] for f in orphans if f["title"].startswith("EMBARGOED L
 twinless = sorted(u for u in unlinked if not (u[:1] == "1" and "2" + u[1:] in linked))
 print("orphan id twins         :", f"{len(unlinked) - len(twinless)}/{len(unlinked)} "
       f"UNLINKED ids have a LINKED twin")
-assert not twinless, f"UNLINKED ids with no LINKED twin: {twinless[:5]}"
+if not (not twinless): raise AssertionError(f"UNLINKED ids with no LINKED twin: {twinless[:5]}")
 
 # RETIRED FIELDS ARE IN THE DOWNLOAD AND NOT ON THE WEBSITE. A search that ignores
 # `availability` silently offers dead field ids, sometimes under the live field's own title.
@@ -1566,21 +1573,24 @@ shadowed = sorted((f["field_id"] for f in retired if f["title"] in live_titles),
 print("availability            :", dict(sorted(Counter(f["availability"] for f in fields).items())))
 print("retired fields          :", len(retired))
 print("retired under a live field's exact title:", len(shadowed), shadowed[:4], "...")
-assert shadowed, "no superseded titles — re-check availability before trusting a shortlist"
+if not (shadowed):
+    raise AssertionError("no superseded titles — re-check availability before trusting a shortlist")
 # 189 and 22189 are both 'Townsend deprivation index at recruitment' at n=501,315, and only
 # 189 is retired. `"22189" not in shadowed` is satisfied just as well by 22189 having left
 # the catalogue altogether, which would destroy the pair without failing anything — so
 # assert the pair itself: both present, same title, same n, exactly one of them retired.
 by_id = {f["field_id"]: f for f in fields}
-assert "189" in shadowed, "the retired half of the Townsend pair is gone"
-assert "22189" in by_id, "the live half of the Townsend pair has left the catalogue"
-assert by_id["22189"]["availability"] != "4", "22189 is now retired too"
-assert by_id["189"]["title"] == by_id["22189"]["title"], "the pair no longer shares a title"
+if not ("189" in shadowed): raise AssertionError("the retired half of the Townsend pair is gone")
+if not ("22189" in by_id): raise AssertionError("the live half of the Townsend pair has left the catalogue")
+if not (by_id["22189"]["availability"] != "4"): raise AssertionError("22189 is now retired too")
+if not (by_id["189"]["title"] == by_id["22189"]["title"]):
+    raise AssertionError("the pair no longer shares a title")
 # Equality alone is satisfied by both halves carrying -1, and this page quotes n=501,315
 # for both — so require a published count first, then require the two to agree.
 pair_n = {k: int(by_id[k]["num_participants"]) for k in ("189", "22189")}
-assert all(v > 0 for v in pair_n.values()), f"the pair's count is not published: {pair_n}"
-assert pair_n["189"] == pair_n["22189"], pair_n
+if not (all(v > 0 for v in pair_n.values())):
+    raise AssertionError(f"the pair's count is not published: {pair_n}")
+if not (pair_n["189"] == pair_n["22189"]): raise AssertionError(pair_n)
 # No `assert "22189" not in shadowed` here. `shadowed` holds retired fields only, and the
 # line above already requires 22189 to be live, so that assertion could never fail — dead
 # weight that made the check count overstate the coverage.
@@ -1599,7 +1609,7 @@ print(f"category 126 Liver MRI  : schema 1 has {len(in_cat)}, its Showcase page 
 # Compare the ids. Equal counts also hold if the page listed a retired field and dropped a
 # live one, and that substitution is the thing worth catching — it would mean `label.cgi`
 # had stopped being ground truth for what is live.
-assert listed == live_ids, sorted(listed ^ live_ids)
+if not (listed == live_ids): raise AssertionError(sorted(listed ^ live_ids))
 
 # 126 passes with either method, so it cannot detect the method rotting. On 2026-12-18 a
 # `field.cgi?id=` scrape returned 29 and 7 on 149 and 150 against a true 28 and 5.
@@ -1613,12 +1623,12 @@ for cat in ("149", "150"):
     print(f"category {cat:<3}             : table {len(tbl)} == live {len(live)} (same ids), "
           f"prose scrape says {len(scraped)}")
     # The invariant is this one: the listing table IS the set of live ids.
-    assert tbl == live, (cat, sorted(tbl ^ live))
+    if not (tbl == live): raise AssertionError((cat, sorted(tbl ^ live)))
     # NOT `len(scraped) > len(live)`. UK Biobank editing a cross-reference out of a
     # category description is a benign change that would collapse the scrape to the
     # listing and fail that test while nothing was wrong. What must always hold is
     # containment: every listed field is linked on its own page.
-    assert scraped >= tbl, (cat, sorted(tbl - scraped))
+    if not (scraped >= tbl): raise AssertionError((cat, sorted(tbl - scraped)))
     if len(scraped) == len(tbl):
         print(f"{'':25}  (cat {cat} no longer has prose cross-references — the two methods "
               f"agree here now, so use 150 or another category to show the difference)")
@@ -1639,18 +1649,18 @@ except urllib.error.HTTPError as e:
 header = csv.DictReader(io.StringIO(body.decode()), delimiter="\t").fieldnames
 print(f"scdown.cgi?id=9999      : HTTP {bad_status}, {bad_ctype}, "
       f"parses as {len(header)} column named {header[0]!r}")
-assert bad_status == 200, bad_status
-assert body.lstrip()[:9].lower().startswith(b"<!doctype"), body[:60]
+if not (bad_status == 200): raise AssertionError(bad_status)
+if not (body.lstrip()[:9].lower().startswith(b"<!doctype")): raise AssertionError(body[:60])
 
 # The two deliverables: where NMR metabolomics and Olink proteomics actually live.
 for probe in ("NMR metabolomics", "Protein biomarkers"):
     ids = [cid for cid, t in cat_name.items() if t == probe]
-    assert len(ids) == 1, (probe, ids)
+    if not (len(ids) == 1): raise AssertionError((probe, ids))
     hits = [f for f in fields if f["main_category"] in ids]
-    assert hits, f"category {ids} is empty — the deliverable has moved"
+    if not (hits): raise AssertionError(f"category {ids} is empty — the deliverable has moved")
     # Only published counts can produce a maximum; a sentinel is not a small number.
     counted = [f for f in hits if int(f["num_participants"]) >= 0]
-    assert counted, f"{probe}: no field in it carries a published count"
+    if not (counted): raise AssertionError(f"{probe}: no field in it carries a published count")
     best = max(counted, key=lambda f: int(f["num_participants"]))
     print(f"{probe:20} category {ids} | {len(hits):4} fields | "
           f"max n = {int(best['num_participants']):,} (field {best['field_id']})")
@@ -1669,17 +1679,20 @@ print(f"Protein biomarkers shape: {len(ppp)} fields, {len(records)} of them reco
 # 30900 and leaving 30904 passed a test written as "a record field is present", while the
 # thing this page describes — NPX reachable as a portal table — had gone.
 npx = next((f for f in ppp if f["field_id"] == "30900"), None)
-assert npx is not None, "field 30900 has left Protein biomarkers — it is the route to NPX"
-assert npx["item_type"] == "30", f"30900 is now item_type {npx['item_type']}, not a record field"
+if not (npx is not None):
+    raise AssertionError("field 30900 has left Protein biomarkers — it is the route to NPX")
+if not (npx["item_type"] == "30"):
+    raise AssertionError(f"30900 is now item_type {npx['item_type']}, not a record field")
 # 100 is two orders of magnitude under the 2,923 proteins coding 143 lists, so ordinary
 # metadata additions never reach it and a per-protein layout could not stay under it.
-assert len(ppp) < 100, f"Protein biomarkers holds {len(ppp)} fields — check for a per-protein layout"
+if not (len(ppp) < 100):
+    raise AssertionError(f"Protein biomarkers holds {len(ppp)} fields — check for a per-protein layout")
 ```
 
 **Expect**
 
 Invariants — these hold across rebuilds, and a failure means this skill is wrong. **Every
-bullet here is asserted in the block above**; a bullet with no `assert` behind it is
+bullet here is checked in the block above**; a bullet with no check behind it is
 decoration, so if you add one, add the assertion with it. Two things are deliberately
 *observations* rather than assertions, and are marked as such below: the prose-scrape count,
 and whether schema 3 happens to be pure ASCII. Neither can break this skill, and a check

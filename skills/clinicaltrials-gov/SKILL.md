@@ -4,7 +4,7 @@ description: Search ClinicalTrials.gov through its v2 API by condition, interven
 category: data
 license: CC-BY-4.0
 author: Heureka Labs
-version: 1.0.0
+version: 1.0.1
 tags: [clinical-trials, public-data, drug-discovery, epidemiology]
 covers: [clinicaltrials.gov, clinical trial, clinical trials, trial registry, nct number, nct id, ctgov, nlm, fdaaa 801, results database, posted results, adverse events, primary outcome, randomized controlled trial, phase 1, phase 2, phase 3, phase 4, enrollment, sponsor, intervention, drug, device, condition, cancer, oncology, pembrolizumab, mesothelioma, essie, eudract]
 papers: [PMID:21366476, PMID:27635471, PMID:29802130]
@@ -701,7 +701,7 @@ while True:
     else:
         p["countTotal"] = "true"
     code, d = call("/studies", p)
-    assert code == 200, (code, d)
+    if not (code == 200): raise AssertionError((code, d))
     total = d.get("totalCount", total)
     studies += d["studies"]
     n_pages += 1
@@ -710,20 +710,20 @@ while True:
         break
 
 ids = [s["protocolSection"]["identificationModule"]["nctId"] for s in studies]
-assert all(re.fullmatch(r"NCT\d{8}", i) for i in ids), ids
-assert len(ids) == len(set(ids)), "pageToken paging returned a duplicate"
-assert len(ids) == total, (len(ids), total)
+if not (all(re.fullmatch(r"NCT\d{8}", i) for i in ids)): raise AssertionError(ids)
+if not (len(ids) == len(set(ids))): raise AssertionError("pageToken paging returned a duplicate")
+if not (len(ids) == total): raise AssertionError((len(ids), total))
 print(f"paging: {total} studies in {n_pages} pages of <=10, no duplicates")
 
 # 2. hasResults and resultsSection agree, both ways, on full records.
 with_res = [s for s in studies if s["hasResults"]]
 without = [s for s in studies if not s["hasResults"]]
-assert with_res and without
+if not (with_res and without): raise AssertionError
 for s in with_res[:3] + without[:3]:
     nct = s["protocolSection"]["identificationModule"]["nctId"]
     code, full = call(f"/studies/{nct}")
-    assert code == 200
-    assert ("resultsSection" in full) == full["hasResults"], nct
+    if not (code == 200): raise AssertionError
+    if not (("resultsSection" in full) == full["hasResults"]): raise AssertionError(nct)
 done_no_res = [s for s in without
                if s["protocolSection"]["statusModule"]["overallStatus"] == "COMPLETED"]
 print(f"results posted: {len(with_res)}; COMPLETED without results: {len(done_no_res)}")
@@ -731,26 +731,27 @@ print(f"results posted: {len(with_res)}; COMPLETED without results: {len(done_no
 # 3. Phase is a list; enrollment carries its own ACTUAL/ESTIMATED type; dates may be partial.
 for s in studies:
     de = s["protocolSection"].get("designModule", {})
-    assert isinstance(de.get("phases", []), list)
-    assert de.get("enrollmentInfo", {}).get("type", "ACTUAL") in ("ACTUAL", "ESTIMATED")
+    if not (isinstance(de.get("phases", []), list)): raise AssertionError
+    if not (de.get("enrollmentInfo", {}).get("type", "ACTUAL") in ("ACTUAL", "ESTIMATED")):
+        raise AssertionError
     sd = s["protocolSection"]["statusModule"].get("startDateStruct")
     if sd:
-        assert re.fullmatch(r"\d{4}-\d{2}(-\d{2})?", sd["date"]), sd
+        if not (re.fullmatch(r"\d{4}-\d{2}(-\d{2})?", sd["date"])): raise AssertionError(sd)
 multi = sorted({"|".join(s["protocolSection"]["designModule"]["phases"]) for s in studies
                 if len(s["protocolSection"].get("designModule", {}).get("phases", [])) > 1})
 print("multi-phase values:", multi)
 
 # 4. An alias NCT ID redirects to the current record.
 code, rec = call("/studies/NCT00797173", {"fields": "NCTId"})
-assert code == 200
-assert rec["protocolSection"]["identificationModule"]["nctId"] == "NCT00080912"
-assert "NCT00797173" in rec["protocolSection"]["identificationModule"]["nctIdAliases"]
+if not (code == 200): raise AssertionError
+if not (rec["protocolSection"]["identificationModule"]["nctId"] == "NCT00080912"): raise AssertionError
+if not ("NCT00797173" in rec["protocolSection"]["identificationModule"]["nctIdAliases"]): raise AssertionError
 print("alias NCT00797173 -> NCT00080912; fields dropped by the redirect:",
       "statusModule" in rec["protocolSection"])
 
 # 5. Misspelt parameters fail loudly instead of being ignored.
 code, body = call("/studies", {"query.condition": "mesothelioma"})
-assert code == 400, code
+if not (code == 400): raise AssertionError(code)
 print("query.condition ->", code, body.strip())
 
 # 6. COMPLETED is not "results available", registry-wide.
@@ -763,10 +764,10 @@ def count(adv=None, status=None):
     return call("/studies", p)[1]["totalCount"]
 
 c_all, c_res = count(status="COMPLETED"), count("AREA[HasResults]true", "COMPLETED")
-assert 0 < c_res < c_all
+if not (0 < c_res < c_all): raise AssertionError
 p2_any, p2_only = count("AREA[Phase]PHASE2"), count(
     "AREA[Phase]PHASE2 AND NOT AREA[Phase]PHASE1 AND NOT AREA[Phase]PHASE3")
-assert p2_any > p2_only
+if not (p2_any > p2_only): raise AssertionError
 print(f"COMPLETED: {c_all}, with results: {c_res} ({c_res / c_all:.1%})")
 print(f"AREA[Phase]PHASE2: {p2_any}; PHASE2 alone: {p2_only}")
 PY

@@ -4,7 +4,7 @@ description: Score variants from deep mutational scanning and other selection ex
 category: analysis
 license: CC-BY-4.0
 author: Heureka Labs
-version: 1.1.0
+version: 1.1.1
 tags: [deep-mutational-scanning, variant-effect, selection, enrich2, regression]
 datasets: []
 allowed-tools: Read, Write, Edit, Bash
@@ -278,14 +278,14 @@ for k in c0:
                 - math.log((c0[k] + 0.5) / (T0 + 0.5)))
     worst = max(worst, abs(expected - scores.loc[k, "score"]))
 print(f"max |recomputed - reported| = {worst:.2e}")
-assert worst < 1e-12, "log-ratio definition no longer matches"
+if not (worst < 1e-12): raise AssertionError("log-ratio definition no longer matches")
 
 # Invariant: score equals logratio for this method, and SE rises as counts fall.
-assert (scores["score"] == scores["logratio"]).all()
-assert scores.loc["var_E", "SE"] > scores.loc["var_A", "SE"]
+if not ((scores["score"] == scores["logratio"]).all()): raise AssertionError
+if not (scores.loc["var_E", "SE"] > scores.loc["var_A", "SE"]): raise AssertionError
 # Invariant: the half-count shrinks every score toward zero vs the naive ratio.
 naive_A = math.log(c1["var_A"] / T1) - math.log(c0["var_A"] / T0)
-assert abs(scores.loc["var_A", "score"]) < abs(naive_A)
+if not (abs(scores.loc["var_A", "score"]) < abs(naive_A)): raise AssertionError
 
 print(scores[["score", "SE"]].round(4).to_string())
 print("ordered A>B>C>D>E:", list(scores["score"].sort_values(ascending=False).index))

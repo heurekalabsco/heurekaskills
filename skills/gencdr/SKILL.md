@@ -4,7 +4,7 @@ description: Generate antibody, nanobody and paired heavy-light CDRs on a framew
 category: models
 license: CC-BY-4.0
 author: Heureka Labs
-version: 1.0.0
+version: 1.0.1
 tags: [antibody, nanobody, protein-language-model, protein-design, model-weights]
 covers: [antibody, nanobody, VHH, single-domain antibody, CDR, CDR3, complementarity-determining region, framework, variable domain, Fv, VH, VL, heavy chain, light chain, antibody design, CDR grafting, de novo design, germline, OAS, Observed Antibody Space, INDI, protein language model, autoregressive, llama, DPO, preference optimization, developability, humanisation, AstraZeneca, human]
 papers: [doi:10.64898/2026.09.06.749721]
@@ -136,7 +136,7 @@ AA = set("ACDEFGHIKLMNPQRSTVWY")
 digests = getattr(checkpoints, "_MODEL_SHA256", None)
 print("release:", checkpoints.RELEASE_TAG, "| cache:", cache_root(),
       "| digests:", len(digests) if digests else "private name moved — check upstream")
-assert checkpoints.RELEASE_TAG == "v1.0.0"
+if not (checkpoints.RELEASE_TAG == "v1.0.0"): raise AssertionError
 
 fw = json.load(urllib.request.urlopen(FW))
 frameworks = {k: fw[k] for k in ("fr1", "fr2", "fr3", "fr4")}
@@ -158,8 +158,9 @@ for d in usable[:3]:
 # `non_canonical_aa_in_*` to `issues`, and `parsed_ok` is `len(issues) == 0`), so no
 # parsed_ok design can carry one. Check the alphabet that guard uses instead — that is
 # falsifiable, and it fails if upstream ever widens it:
-assert set(CANONICAL_AA_ALPHABET) == AA, "upstream changed its residue alphabet"
-assert len(usable) < len(parsed), "every parsed_ok design had three CDRs — see silence 1"
+if not (set(CANONICAL_AA_ALPHABET) == AA): raise AssertionError("upstream changed its residue alphabet")
+if not (len(usable) < len(parsed)):
+    raise AssertionError("every parsed_ok design had three CDRs — see silence 1")
 
 # 2. `scheme` is a no-op unless the generator was built with include_scheme_token=True.
 #    An unknown scheme name is accepted in silence by the default loader.
@@ -167,13 +168,15 @@ a = gen.generate_cdrs_from_frameworks(chain_type="H", frameworks=frameworks, n_s
                                       scheme="imgt", seed=1)
 b = gen.generate_cdrs_from_frameworks(chain_type="H", frameworks=frameworks, n_samples=2,
                                       scheme="not-a-scheme", seed=1)
-assert [d["text"] for d in a] == [d["text"] for d in b], "scheme reached the prompt after all"
+if not ([d["text"] for d in a] == [d["text"] for d in b]):
+    raise AssertionError("scheme reached the prompt after all")
 print('scheme="imgt" and scheme="not-a-scheme" are byte-identical with the default loader')
 
 keyed = GenCDRGenerator.from_pretrained("iggencdr", device="cpu", include_scheme_token=True)
 c = keyed.generate_cdrs_from_frameworks(chain_type="H", frameworks=frameworks, n_samples=2,
                                         scheme="imgt", seed=1)
-assert [d["text"] for d in c] != [d["text"] for d in a], "the scheme token changed nothing"
+if not ([d["text"] for d in c] != [d["text"] for d in a]):
+    raise AssertionError("the scheme token changed nothing")
 for bad in (None, "not-a-scheme"):
     try:
         keyed.generate_cdrs_from_frameworks(chain_type="H", frameworks=frameworks,
@@ -191,7 +194,8 @@ wrong = gen.generate_paired_cdrs_from_frameworks(
     n_samples=2, seed=0)
 print("paired call on the single-chain checkpoint:",
       [(d["parsed_ok"], d["H"]["cdr3"], d["L"]["cdr3"]) for d in wrong])
-assert any(d["parsed_ok"] for d in wrong), "upstream added a guard — good news, update this page"
+if not (any(d["parsed_ok"] for d in wrong)):
+    raise AssertionError("upstream added a guard — good news, update this page")
 
 # A design's likelihood under the model, split by region.
 item = dict(chain_type="H", fr1=frameworks["fr1"], cdr1=usable[0]["cdr1"],
@@ -200,7 +204,8 @@ item = dict(chain_type="H", fr1=frameworks["fr1"], cdr1=usable[0]["cdr1"],
 # reduction defaults to "mean", so these are per-residue averages, not sequence totals.
 regions = gen.batch_log_likelihood_regions_from_segments([item])
 print("mean per-residue log-likelihood:", {k: round(v[0], 4) for k, v in regions.items()})
-assert set(regions) == {"full", "framework", "cdr"} and all(v[0] < 0 for v in regions.values())
+if not (set(regions) == {"full", "framework", "cdr"} and all(v[0] < 0 for v in regions.values())):
+    raise AssertionError
 EOF
 
 python gencdr_try.py

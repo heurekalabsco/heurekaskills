@@ -4,7 +4,7 @@ description: Get WikiPathways community pathways as pinned monthly GMT gene sets
 category: data
 license: CC-BY-4.0
 author: Heureka Labs
-version: 1.0.0
+version: 1.0.1
 tags: [public-data, entrez, metabolites, enrichment]
 covers: [wikipathways, pathway, pathways, gene set, gene sets, gmt, gpml, pathvisio, sparql, rdf, linked data, community curation, metabolite, metabolites, chebi, entrez, ncbi gene, ensembl, hgnc, wikidata, human, mouse, rat, yeast, zebrafish, arabidopsis, adverse outcome pathway, rare disease, lipids, signaling]
 papers: [PMID:37941138]
@@ -185,14 +185,14 @@ except urllib.error.HTTPError as e:   # a missing or aged-out file answers 503, 
 rec = json.loads(fetch(f"https://zenodo.org/api/records/{ZENODO}"))
 expected = next(f["checksum"] for f in rec["files"] if f["key"] == NAME)
 md5 = "md5:" + hashlib.md5(raw).hexdigest()
-assert md5 == expected, (md5, expected)
+if not (md5 == expected): raise AssertionError((md5, expected))
 open(NAME, "wb").write(raw)
 
 rows, sets = [], 0
 for line in raw.decode().splitlines():
     f = line.split("\t")
     name, rel, wpid, organism = f[0].split("%")
-    assert rel == f"WikiPathways_{RELEASE}" and "_r" not in wpid
+    if not (rel == f"WikiPathways_{RELEASE}" and "_r" not in wpid): raise AssertionError
     genes = sorted(set(f[2:]), key=int)              # sets can list a gene twice
     sets += 1
     rows += [(wpid, name, organism, RELEASE, g) for g in genes]
@@ -399,7 +399,7 @@ def sparql(q):
          "PREFIX dcterms: <http://purl.org/dc/terms/>\nPREFIX void: <http://rdfs.org/ns/void#>\n" + q)
     code, body = get("https://sparql.wikipathways.org/sparql?" + urllib.parse.urlencode({"query": q}),
                      dict(UA, Accept="text/csv"))
-    assert code == 200, code
+    if not (code == 200): raise AssertionError(code)
     return list(csv.DictReader(io.StringIO(body.decode())))
 
 
@@ -407,13 +407,14 @@ def sparql(q):
 code, raw = get(f"https://zenodo.org/records/{ZENODO}/files/{NAME}")
 meta = json.loads(get(f"https://zenodo.org/api/records/{ZENODO}")[1])
 expected = next(f["checksum"] for f in meta["files"] if f["key"] == NAME)   # records can hold several months
-assert code == 200 and "md5:" + hashlib.md5(raw).hexdigest() == expected
+if not (code == 200 and "md5:" + hashlib.md5(raw).hexdigest() == expected): raise AssertionError
 gmt = {}
 for line in raw.decode().splitlines():
     f = line.split("\t")
     name, rel, wpid, org = f[0].split("%")
-    assert rel == "WikiPathways_" + RELEASE and org == "Homo sapiens" and "_r" not in wpid
-    assert all(g.isdigit() for g in f[2:])
+    if not (rel == "WikiPathways_" + RELEASE and org == "Homo sapiens" and "_r" not in wpid):
+        raise AssertionError
+    if not (all(g.isdigit() for g in f[2:])): raise AssertionError
     gmt[wpid] = set(f[2:])
 dups = sum(1 for line in raw.decode().splitlines() if len(line.split("\t")[2:]) != len(set(line.split("\t")[2:])))
 print("GMT              :", len(gmt), "human sets,", dups, "with a duplicated gene; md5 ok", meta["doi"])
@@ -427,26 +428,26 @@ def entrez(wp):
     return {r["pw"].rsplit("/", 1)[1] for r in rows}, {r["e"].rsplit("/", 1)[1] for r in rows}
 rev254, e254 = entrez("WP254")
 rev5434, e5434 = entrez("WP5434")
-assert all(r.startswith("WP254_r") for r in rev254)
-assert gmt["WP5434"] <= e5434 and len(e5434) > len(gmt["WP5434"])
+if not (all(r.startswith("WP254_r") for r in rev254)): raise AssertionError
+if not (gmt["WP5434"] <= e5434 and len(e5434) > len(gmt["WP5434"])): raise AssertionError
 if served.endswith(RELEASE):
-    assert e254 == gmt["WP254"]
+    if not (e254 == gmt["WP254"]): raise AssertionError
 print("SPARQL           :", served, "| WP254", rev254, len(e254), "= GMT", len(gmt["WP254"]),
       "| WP5434 SPARQL", len(e5434), "> GMT", len(gmt["WP5434"]))
 
 # 3. metabolite-only pathways have no GMT line but do have ChEBI ids
 chebi = sparql('SELECT (COUNT(DISTINCT ?c) AS ?n) WHERE { ?pw a wp:Pathway ; dcterms:identifier "WP3602" . '
                '?m a wp:Metabolite ; dcterms:isPartOf ?pw ; wp:bdbChEBI ?c . }')[0]["n"]
-assert "WP3602" not in gmt and int(chebi) > 0
+if not ("WP3602" not in gmt and int(chebi) > 0): raise AssertionError
 print("WP3602           : not in GMT;", chebi, "ChEBI ids in SPARQL")
 
 # 4. retired endpoints stay dead; the replacements answer
 dead = {u: get(u)[0] for u in (
     "https://webservice.wikipathways.org/getPathway?pwId=WP254&format=json",
     "https://www.wikipathways.org/instance/WP254_r117018")}
-assert all(c == 404 for c in dead.values()), dead
+if not (all(c == 404 for c in dead.values())): raise AssertionError(dead)
 code, gpml = get("https://www.wikipathways.org/wikipathways-assets/pathways/WP254/WP254.gpml")
-assert code == 200 and b'Version="WP254_r' in gpml
+if not (code == 200 and b'Version="WP254_r' in gpml): raise AssertionError
 print("legacy           :", sorted(set(dead.values())), "| GPML asset 200")
 
 # 5. the default Python User-Agent (an observation, not an invariant)

@@ -4,7 +4,7 @@ description: Plan a protein-engineering campaign — how many designs to order f
 category: utility
 license: CC-BY-4.0
 author: Heureka Labs
-version: 1.0.0
+version: 1.0.1
 tags: [protein-design, study-design, sample-size, statistics]
 datasets: [https://raw.githubusercontent.com/adaptyvbio/egfr_competition_2/main/results/result_summary.csv]
 allowed-tools: Read, Write, Edit, Bash
@@ -478,15 +478,16 @@ best = min(itertools.permutations(assays), key=cost)
 print(f"ratio rule {cost(rule):.2f} vs brute-force optimum {cost(best):.2f}")
 
 # drift guards - a failure means the release moved, not that the skill is wrong
-assert len(rows) >= 390,                       "release shrank - re-read the source"
-assert 0.005 < p < 0.06,                       "composite rate moved - re-size"
+if not (len(rows) >= 390): raise AssertionError("release shrank - re-read the source")
+if not (0.005 < p < 0.06): raise AssertionError("composite rate moved - re-size")
 
 # invariants - a failure means this skill is wrong
 stage_rates = [len(expressed)/len(rows), len(bound)/len(expressed), len(tight)/len(bound)]
-assert p < min(stage_rates),                   "a composite cannot exceed any stage"
-assert stats.binom.sf(want-1, det, p) < 0.75,  "n/p is NOT a confident plan"
-assert abs(cost(rule) - cost(best)) < 1e-9,    "c/(1-p) must attain the optimum"
-assert stats.beta.ppf(0.95, 0.5, 54.5) < 3/54, "Jeffreys bound must sit under rule of three"
+if not (p < min(stage_rates)): raise AssertionError("a composite cannot exceed any stage")
+if not (stats.binom.sf(want-1, det, p) < 0.75): raise AssertionError("n/p is NOT a confident plan")
+if not (abs(cost(rule) - cost(best)) < 1e-9): raise AssertionError("c/(1-p) must attain the optimum")
+if not (stats.beta.ppf(0.95, 0.5, 54.5) < 3/54):
+    raise AssertionError("Jeffreys bound must sit under rule of three")
 print("2 drift guards and 4 invariants hold")
 ```
 

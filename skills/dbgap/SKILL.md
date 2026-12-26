@@ -4,7 +4,7 @@ description: Find controlled-access human cohorts in the dbGaP study catalogue b
 category: data
 license: CC-BY-4.0
 author: Heureka Labs
-version: 1.2.0
+version: 1.2.1
 tags: [dbgap, controlled-access, gwas, human-genetics, public-data]
 covers: [dbgap, phs accession, controlled access, data access committee, consent groups, GRU, HMB, data use limitation, data use certification, research use statement, genotype, phenotype, gwas, whole genome sequencing, whole exome sequencing, longitudinal cohort, case-control, aging, InCHIANTI, BLSA, SardiNIA, Framingham, Million Veteran Program, macular degeneration, cataract, Alzheimer disease, frailty, sarcopenia, DNA methylation, serum iron]
 papers: [PMID:17898773, PMID:24297256, PMID:11129752, PMID:19880490, PMID:19303062, PMID:10588299]
@@ -1369,10 +1369,10 @@ def reachable_subjects(phs, ver):
     if groups:
         print(f"   {'sum of consent groups':24} n = {total:>9,}   dbGaP declares {declared:,}"
               f"   not consented (NRUP) {whole - total:,}")
-        assert total == declared, (total, declared)
+        if not (total == declared): raise AssertionError((total, declared))
     else:
         print(f"   single consent group — no .cN rows exist; dbGaP declares {declared:,}")
-        assert whole == declared, (whole, declared)
+        if not (whole == declared): raise AssertionError((whole, declared))
 
 for phs, ver in [("phs000001", "phs000001.v3.p1"), ("phs000313", "phs000313.v4.p2"),
                  ("phs000853", "phs000853.v2.p2"), ("phs000215", "phs000215.v2.p1")]:
@@ -3151,7 +3151,8 @@ dec401, cons401 = declared(cat["phs000401"]), consents(cat["phs000401"])
 # 14 were on the 2026-08-18 sweep. That the record exists at all, and that its accession is
 # this study's rather than another's, is settled in catalogue() above for all three studies;
 # repeating either here would be an assertion that can no longer fail.
-assert vnum(ver401) < vnum(dec401), ("the tree must be BEHIND the catalogue here", ver401, dec401)
+if not (vnum(ver401) < vnum(dec401)):
+    raise AssertionError(("the tree must be BEHIND the catalogue here", ver401, dec401))
 x401 = ET.fromstring(read(f"{FTP}/phs000401/{ver401}/GapExchange_{ver401}.xml"))
 ftp401 = [p.findtext("ConsentAbbrev") for p in x401.iter("ParticipantSet")]
 
@@ -3197,48 +3198,59 @@ print("4c var_reports    : %d in %s, in a listing of %d .xsl stylesheets"
 print("4d phs000313      : whole-study row %d, groups %s sum %d, dbGaP declares %d subjects"
       % (whole313, grp313, sum(grp313.values()), subjects(cat["phs000313"])))
 
-assert cfg_groups == [], "Configuration/ConsentGroups is empty here — AuthorizedAccess must be read too"
-assert aa_groups == ["GRU"] == consents(cat[PHS]), (aa_groups, consents(cat[PHS]))
+if not (cfg_groups == []):
+    raise AssertionError("Configuration/ConsentGroups is empty here — AuthorizedAccess must be read too")
+if not (aa_groups == ["GRU"] == consents(cat[PHS])): raise AssertionError((aa_groups, consents(cat[PHS])))
 # No separate blank-code assertion for THIS study: the line above pins both routes to
 # the exact value "GRU", so a blank could never reach a later check. Where a blank can
 # reach one — the phs000401 comparison, and the UseLimitation list — it is tested there.
-assert len(limits) == len(aa_groups) and not any(map(blank, limits)), (
-    "every group carries a UseLimitation — blank counts as missing", limits)
-assert 1 <= int(pol.findtext("YearsUntilRenewal")) <= 3, "schema bounds YearsUntilRenewal 1-3"
-assert 1 <= int(pol.findtext("WeeksCancelRequest")) <= 8, "schema bounds WeeksCancelRequest 1-8"
-assert 0 <= int(pol.findtext("EmbargoLength")) <= 12, "schema bounds EmbargoLength 0-12 months"
-assert pol.findtext("DisplayResearchStatement") in ("yes", "no"), "must be present to be read"
-assert 0 < n_pubmed < n_pubs, ("fewer Pubmed ELEMENTS than Publication elements — counting "
+if not (len(limits) == len(aa_groups) and not any(map(blank, limits))):
+    raise AssertionError((
+    "every group carries a UseLimitation — blank counts as missing", limits))
+if not (1 <= int(pol.findtext("YearsUntilRenewal")) <= 3):
+    raise AssertionError("schema bounds YearsUntilRenewal 1-3")
+if not (1 <= int(pol.findtext("WeeksCancelRequest")) <= 8):
+    raise AssertionError("schema bounds WeeksCancelRequest 1-8")
+if not (0 <= int(pol.findtext("EmbargoLength")) <= 12):
+    raise AssertionError("schema bounds EmbargoLength 0-12 months")
+if not (pol.findtext("DisplayResearchStatement") in ("yes", "no")):
+    raise AssertionError("must be present to be read")
+if not (0 < n_pubmed < n_pubs):
+    raise AssertionError(("fewer Pubmed ELEMENTS than Publication elements — counting "
                                "distinct PMIDs instead passes when two entries repeat one",
-                               n_pubmed, n_pmids, n_pubs)
-assert ver == declared(cat[PHS]), "agree with the catalogue before you trust the tree"
-assert versioned == [], ("a versioned _id is a silent miss", versioned)
+                               n_pubmed, n_pmids, n_pubs))
+if not (ver == declared(cat[PHS])): raise AssertionError("agree with the catalogue before you trust the tree")
+if not (versioned == []): raise AssertionError(("a versioned _id is a silent miss", versioned))
 # 4b's ordering assertion ran above, before the XML it governs was read. What is left is the
 # consent disagreement, which needs BOTH sides to carry actual codes: an empty list differs
 # from any non-empty one, so `set(a) != set(b)` passes on a route that published nothing —
 # and a list is truthy whatever is in it, so [None] and [""] pass a bare `if ftp401`.
-assert ftp401 and not any(map(blank, ftp401)), (
+if not (ftp401 and not any(map(blank, ftp401))):
+    raise AssertionError((
     "the tree must publish real consent codes here; None, empty, whitespace and "
     "zero-width are all absence",
-    ftp401)
-assert cons401 and not any(map(blank, cons401)), (
-    "the catalogue must publish real consent codes here", cons401)
-assert set(ftp401) != set(cons401), "and they must disagree about consent"
+    ftp401))
+if not (cons401 and not any(map(blank, cons401))):
+    raise AssertionError((
+    "the catalogue must publish real consent codes here", cons401))
+if not (set(ftp401) != set(cons401)): raise AssertionError("and they must disagree about consent")
 # 4c: the absence is the claim. `listing()` has already established that the body IS this
 # directory's index, so zero var_reports is a fact about the study. The stylesheet count is
 # reported, not asserted: an index with no stylesheets at all is still a real empty index.
-assert reports == [], ("phs000215 publishes no var_report", reports)
+if not (reports == []): raise AssertionError(("phs000215 publishes no var_report", reports))
 # The bash blocks carry the same origin rule written in another language, so each side checks
 # the spellings the other accepts — otherwise "one rule" is two rules that happen to agree.
 # These two are controls on the rule, not observations about dbGaP.
-assert within("https://DBGAP-API.NCBI.NLM.NIH.GOV.:443/fhir/x1?x", FHIR_ROOT), \
-    "a trailing dot with an explicit port is the same origin"
-assert not within("https://dbgap-api.ncbi.nlm.nih.gov.evil.example/fhir/x1", FHIR_ROOT), \
-    "a host that merely starts with ours is not the same origin"
+if not (within("https://DBGAP-API.NCBI.NLM.NIH.GOV.:443/fhir/x1?x", FHIR_ROOT)):
+    raise AssertionError("a trailing dot with an explicit port is the same origin")
+if not (not within("https://dbgap-api.ncbi.nlm.nih.gov.evil.example/fhir/x1", FHIR_ROOT)):
+    raise AssertionError("a host that merely starts with ours is not the same origin")
 # 4d asserts a sum, so it must have rows to sum: `0 == 0 < 4718` satisfies the chain while
 # proving nothing. Require the per-group rows to exist and to be non-empty first.
-assert grp313 and all(n > 0 for n in grp313.values()), ("no non-empty .cN rows parsed", grp313)
-assert sum(grp313.values()) == subjects(cat["phs000313"]) < whole313, (grp313, whole313)
+if not (grp313 and all(n > 0 for n in grp313.values())):
+    raise AssertionError(("no non-empty .cN rows parsed", grp313))
+if not (sum(grp313.values()) == subjects(cat["phs000313"]) < whole313):
+    raise AssertionError((grp313, whole313))
 print("\nMetadata only. No individual-level genotype or phenotype data was requested.")
 ```
 

@@ -175,10 +175,11 @@ print(f"Metadata shape: {metadata.shape}")  # Should be (samples, variables)
 print(f"Indices match: {all(counts_df.index == metadata.index)}")
 
 # Check for negative values
-assert (counts_df >= 0).all().all(), "Counts must be non-negative"
+if not ((counts_df >= 0).all().all()): raise AssertionError("Counts must be non-negative")
 
 # Check for non-integer values
-assert counts_df.applymap(lambda x: x == int(x)).all().all(), "Counts must be integers"
+if not (counts_df.applymap(lambda x: x == int(x)).all().all()):
+    raise AssertionError("Counts must be integers")
 ```
 
 ---

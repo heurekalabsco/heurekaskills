@@ -4,7 +4,7 @@ description: Score pathway-pathway association by PCA to k components then first
 category: analysis
 tags: [cca, pathway-coessentiality]
 author: Pol Castellano-Escuder
-version: 1.3.1
+version: 1.3.2
 license: CC-BY-4.0
 datasets: []
 verified:
@@ -233,15 +233,15 @@ for w in (5, 10, 25, 50, 80):
     raw_curve.append(np.mean([x[0] for x in r]))
     red_curve.append(np.mean([x[1] for x in r]))
     print(f"   set width {w:3d} features   raw CC1 = {raw_curve[-1]:.3f}   k=4 CC1 = {red_curve[-1]:.3f}")
-assert np.all(np.diff(raw_curve) > 0), "raw CC1 must chase set size"
-assert raw_curve[-1] > 0.9 > raw_curve[0], "raw CC1 must reach the top of the scale"
-assert np.ptp(red_curve) < 0.05, "k=4 CC1 must be flat across set size"
+if not (np.all(np.diff(raw_curve) > 0)): raise AssertionError("raw CC1 must chase set size")
+if not (raw_curve[-1] > 0.9 > raw_curve[0]): raise AssertionError("raw CC1 must reach the top of the scale")
+if not (np.ptp(red_curve) < 0.05): raise AssertionError("k=4 CC1 must be flat across set size")
 
 # Past width = n/2 the raw score is not even statistics: two subspaces of more than half
 # the sample dimension must intersect, so CC1 is exactly 1 by dimension counting.
 wide = cc1(rng.standard_normal((N, N // 2)), rng.standard_normal((N, N // 2)))
 print(f"   set width {N // 2:3d} features   raw CC1 = {wide:.3f}   (exactly 1 by dimension counting)")
-assert wide > 1 - 1e-9
+if not (wide > 1 - 1e-9): raise AssertionError
 
 # 2. The k = 4 null is not a constant — it falls with sample count.
 print("\n2. k = 4 null for unrelated sets, by cohort size")
@@ -251,7 +251,7 @@ for n in (50, 200, 1100):
          for _ in range(60)]
     null[n] = float(np.mean(v))
     print(f"   n = {n:5d}   mean CC1 = {null[n]:.3f}   sd = {np.std(v):.3f}")
-assert null[50] > null[200] > null[1100], "the null must fall as n grows"
+if not (null[50] > null[200] > null[1100]): raise AssertionError("the null must fall as n grows")
 
 # 3. Invariants, and the two failures that are silent.
 print("\n3. invariants and silent failures")
@@ -268,8 +268,8 @@ print(f"   set of 3 features under k = 4  -> {block(M[:, :3]).shape[1]} componen
       f"CC1 = {cc1(block(M[:, :3]), b3):.3f}")
 print(f"   rows of one block permuted     = {cc1(b1, b2[rng.permutation(150)]):.3f}  "
       "(no exception raised)")
-assert abs(cc1(b1, b1) - 1) < 1e-12 and cc1(b1, b2) > cc1(b1, b3)
-assert 0.0 <= cc1(b1, b3) <= 1.0
+if not (abs(cc1(b1, b1) - 1) < 1e-12 and cc1(b1, b2) > cc1(b1, b3)): raise AssertionError
+if not (0.0 <= cc1(b1, b3) <= 1.0): raise AssertionError
 
 # 4. The confounding trap. One global axis loaded onto every feature — proliferation,
 #    purity, batch — and disjoint unrelated sets stop being distinguishable from real ones.
@@ -289,7 +289,8 @@ for label, g in (("no global factor ", 0.0), ("moderate global  ", 1.0)):
     if g == 0.0:
         clean = np.mean(scores)
     else:
-        assert np.mean(scores) > 0.8 > clean, "a global axis must inflate unrelated pairs"
+        if not (np.mean(scores) > 0.8 > clean):
+            raise AssertionError("a global axis must inflate unrelated pairs")
 ```
 
 **Expect**

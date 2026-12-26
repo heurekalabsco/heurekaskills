@@ -4,7 +4,7 @@ description: Find every protein carrying a domain family (InterPro, Pfam, SMART,
 category: data
 license: CC-BY-4.0
 author: Heureka Labs
-version: 1.0.0
+version: 1.0.1
 tags: [public-data, pfam, uniprot, gene-ontology, protein-domains]
 covers: [interpro, pfam, pfam-a, protein domain, protein family, domain family, domain architecture, homologous superfamily, repeat, active site, conserved site, smart, prosite, panther, cath-gene3d, superfamily, cdd, ncbifam, member database, interpro2go, gene ontology, go term, protein2ipr, domain coordinates, swiss-prot, trembl, human, all organisms, protein kinase, embl-ebi]
 papers: [PMID:39565202, PMID:39540428, PMID:33125078, PMID:19744993]
@@ -648,29 +648,29 @@ def walk(url):
     rows, counts, rels, pages = [], set(), set(), 0
     while url:
         code, d, rel = get(url)
-        assert code == 200, (code, url)
+        if not (code == 200): raise AssertionError((code, url))
         counts.add(d["count"]); rels.add(rel); rows += d["results"]; url = d["next"]; pages += 1
-    assert len(counts) == 1 and len(rels) == 1
+    if not (len(counts) == 1 and len(rels) == 1): raise AssertionError
     return rows, counts.pop(), rels.pop(), pages
 
 # 1. pagination: rows collected must equal the declared count
 rows, count, rel, pages = walk(f"{API}/protein/reviewed/entry/pfam/PF00085/taxonomy/uniprot/9606/?page_size=10")
 accs = [r["metadata"]["accession"] for r in rows]
-assert len(rows) == count == len(set(accs)), (len(rows), count)
-assert pages == -(-count // 10)
+if not (len(rows) == count == len(set(accs))): raise AssertionError((len(rows), count))
+if not (pages == -(-count // 10)): raise AssertionError
 spans = [(r["metadata"]["length"], f["start"], f["end"]) for r in rows for e in r["entries"]
          for loc in e["entry_protein_locations"] for f in loc["fragments"]]
-assert all(1 <= s <= e <= L for L, s, e in spans)
+if not (all(1 <= s <= e <= L for L, s, e in spans)): raise AssertionError
 copies = max(len(e["entry_protein_locations"]) for r in rows for e in r["entries"])
-assert copies > 1                                    # some proteins carry several copies
+if not (copies > 1): raise AssertionError                                    # some proteins carry several copies
 print(f"PF00085 human reviewed: {len(rows)} of {count} over {pages} pages, "
       f"{len(spans)} domain copies, max {copies} on one protein | InterPro {rel}")
 
 # 2. member signature vs InterPro entry: SRC's kinase domain is PF07714, not PF00069
 code, d, _ = get(f"{API}/entry/all/protein/uniprot/P12931/?page_size=200")
 on_src = {r["metadata"]["accession"] for r in d["results"]}
-assert d["next"] is None and len(d["results"]) == d["count"]
-assert {"PF07714", "IPR000719", "IPR001245"} <= on_src and "PF00069" not in on_src
+if not (d["next"] is None and len(d["results"]) == d["count"]): raise AssertionError
+if not ({"PF07714", "IPR000719", "IPR001245"} <= on_src and "PF00069" not in on_src): raise AssertionError
 print(f"P12931: {d['count']} entries; PF07714 yes, PF00069 no, IPR000719 yes")
 
 # 3. 204 means three things; deleted InterPro entries answer 410
@@ -678,10 +678,10 @@ for path in ["protein/reviewed/entry/pfam/PF00936/taxonomy/uniprot/9606/",   # r
              "protein/reviewed/entry/pfam/PF99999/taxonomy/uniprot/9606/",   # never existed
              "protein/reviewed/entry/interpro/IPR001440/taxonomy/uniprot/9606/",  # deleted
              "entry/pfam/PF00138/"]:                                        # killed Pfam family
-    assert get(f"{API}/{path}")[0] == 204, path
-assert get(f"{API}/entry/pfam/PF00936/")[0] == 200
+    if not (get(f"{API}/{path}")[0] == 204): raise AssertionError(path)
+if not (get(f"{API}/entry/pfam/PF00936/")[0] == 200): raise AssertionError
 code, tomb, _ = get(f"{API}/entry/interpro/IPR001440/")
-assert code == 410 and tomb["history"]["signatures"]["pfam"] == {"PF00515": "TPR_1"}
+if not (code == 410 and tomb["history"]["signatures"]["pfam"] == {"PF00515": "TPR_1"}): raise AssertionError
 print("204 x4 (empty / missing / deleted / killed); IPR001440 -> 410, deleted", tomb["deletion_date"][:10])
 
 # 4. GO join on ids with descendants, not on label text
@@ -690,7 +690,7 @@ code, m, _ = get(f"{API}/entry/interpro/{IPR}/")
 go = {g["identifier"]: g["name"] for g in m["metadata"]["go_terms"]}
 grows, gcount, _, _ = walk(f"{API}/protein/reviewed/entry/interpro/{IPR}/taxonomy/uniprot/9606/?page_size=200")
 gaccs = sorted(r["metadata"]["accession"] for r in grows)
-assert len(gaccs) == gcount
+if not (len(gaccs) == gcount): raise AssertionError
 tsv = urllib.request.urlopen("https://rest.uniprot.org/uniprotkb/search?format=tsv&size=500&fields=accession,go&query="
                              + urllib.parse.quote(" OR ".join(f"accession:{a}" for a in gaccs)), timeout=120).read().decode()
 labels = dict(line.split("\t", 1) for line in tsv.splitlines()[1:])
@@ -705,9 +705,9 @@ while True:                                          # QuickGO pages too: 200 ro
     if page >= d["pageInfo"]["total"]:
         break
     page += 1
-assert len(ann) == d["numberOfHits"]
+if not (len(ann) == d["numberOfHits"]): raise AssertionError
 by_id = {a["geneProductId"].split(":")[1] for a in ann if a["assignedBy"] != "InterPro"}
-assert len(by_id) > len(by_label)
+if not (len(by_id) > len(by_label)): raise AssertionError
 print(f"{IPR} -> {list(go)}: {gcount} proteins; label match {len(by_label)}, "
       f"id+descendants (not InterPro-assigned) {len(by_id)}; unexplained {sorted(set(gaccs) - by_id)}")
 ```

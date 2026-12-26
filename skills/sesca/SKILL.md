@@ -4,7 +4,7 @@ description: Predict a protein's far-UV circular dichroism spectrum from a PDB s
 category: analysis
 license: CC-BY-4.0
 author: Heureka Labs
-version: 1.0.0
+version: 1.0.1
 tags: [circular-dichroism, secondary-structure, protein-structure, protein-design, spectroscopy]
 covers: [circular dichroism, CD spectrum, CD spectroscopy, far-UV CD, SRCD, synchrotron radiation circular dichroism, secondary structure estimation, secondary structure content, CD deconvolution, CD prediction, mean residue ellipticity, MRE, kMRE, delta epsilon, millidegrees, alpha helix, beta sheet, random coil, basis spectra, DISICL, DSSP, HBSS, model validation, folded check, designed protein, intrinsically disordered, Bayesian secondary structure, lysozyme, myoglobin]
 papers: [doi:10.1021/acs.jctc.9b00203, doi:10.1007/s00249-020-01457-6, doi:10.1016/j.cpc.2021.108022]
@@ -407,26 +407,26 @@ dc_w, _ = read("deconv.out")
 print("1MBN weights:", mb_w)
 print("1TEN weights:", fn_w)
 print("grid: %g-%g nm, %d points" % (min(mb), max(mb), len(mb)))
-assert min(mb) == 175 and max(mb) == 269 and len(mb) == 95
-assert abs(sum(mb_w.values()) - 1) < 0.01 and abs(sum(fn_w.values()) - 1) < 0.01
+if not (min(mb) == 175 and max(mb) == 269 and len(mb) == 95): raise AssertionError
+if not (abs(sum(mb_w.values()) - 1) < 0.01 and abs(sum(fn_w.values()) - 1) < 0.01): raise AssertionError
 
 a = local_min(mb, 204, 212); b = local_min(mb, 218, 226)
 mid = max(mb[w] for w in mb if a[0] < w < b[0])
 peak = max((w for w in mb if 185 <= w <= 200), key=mb.get)
 print("1MBN minima: %g nm %.2f, %g nm %.2f | highest point between: %.2f | max %g nm %.2f"
       % (a + b + (mid, peak, mb[peak])))
-assert mb_w["Alpha"] > max(mb_w["Beta"], 0.5)
-assert mid > max(a[1], b[1]) and mb[peak] > 0 and a[1] < -10 and b[1] < -10
+if not (mb_w["Alpha"] > max(mb_w["Beta"], 0.5)): raise AssertionError
+if not (mid > max(a[1], b[1]) and mb[peak] > 0 and a[1] < -10 and b[1] < -10): raise AssertionError
 
 c = local_min(fn, 200, 230)
 print("1TEN minimum: %g nm %.2f | at 222 nm: 1MBN %.2f vs 1TEN %.2f" % (c + (mb[222], fn[222])))
-assert fn_w["Beta"] > fn_w["Alpha"] and 212 <= c[0] <= 220
-assert abs(mb[222]) > 3 * abs(fn[222])
+if not (fn_w["Beta"] > fn_w["Alpha"] and 212 <= c[0] <= 220): raise AssertionError
+if not (abs(mb[222]) > 3 * abs(fn[222])): raise AssertionError
 
 frac = {k: dc_w[k] for k in ("Alpha", "Beta", "Coil")}
 print("lysozyme deconvolution:", frac, "| scaling factor", dc_w["Scaling factor from weight normalization"])
-assert abs(sum(frac.values()) - 1) < 0.01
-assert abs(frac["Alpha"] - 0.349) < 0.10 and frac["Coil"] > frac["Beta"]
+if not (abs(sum(frac.values()) - 1) < 0.01): raise AssertionError
+if not (abs(frac["Alpha"] - 0.349) < 0.10 and frac["Coil"] > frac["Beta"]): raise AssertionError
 print("all invariants hold")
 EOF
 ```

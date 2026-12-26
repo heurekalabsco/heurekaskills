@@ -4,7 +4,7 @@ description: Design proteins with RFdiffusion3 and predict structures with RoseT
 category: models
 license: CC-BY-4.0
 author: Heureka Labs
-version: 1.0.0
+version: 1.0.1
 tags: [protein-design, structure-prediction, protein-structure, plddt, pae]
 platform: foundry
 datasets: [https://files.ipd.uw.edu/pub/rfd3/rfd3_foundry_2025_12_01_remapped.ckpt, https://raw.githubusercontent.com/RosettaCommons/foundry/production/models/rf3/tests/data/inference_regression_tests/5vht_from_file/5vht_from_file_summary_confidences.json]
@@ -638,9 +638,10 @@ for seq, ct in [("AAAA", "polypeptide(L)"), ("GATTACA", "polypeptide(L)"),
     got = polymer_of({"seq": seq, "chain_id": "A", "chain_type": ct})
     print(f"  seq={seq!r:12} chain_type={ct:26} -> {got}")
 
-assert polymer_of({"seq": "AAAA", "chain_id": "A"}) == "RNA"
-assert polymer_of({"seq": "AAAA", "chain_id": "A",
-                   "chain_type": "polypeptide(L)"}) == "protein"
+if not (polymer_of({"seq": "AAAA", "chain_id": "A"}) == "RNA"): raise AssertionError
+if not (polymer_of({"seq": "AAAA", "chain_id": "A",
+                   "chain_type": "polypeptide(L)"}) == "protein"):
+    raise AssertionError
 print("\na tetra-alanine peptide written as AAAA is modelled as RNA unless you say otherwise")
 ```
 
@@ -742,21 +743,21 @@ for k, v in s.items():
 
 # 1. the scale. pLDDT bins run 0..1 (50 bins, max_value 1.0), not 0..100.
 print(f"\noverall_plddt = {s['overall_plddt']} -- on 0-1, so the AlphaFold bands are /100")
-assert 0.0 <= s["overall_plddt"] <= 1.0
+if not (0.0 <= s["overall_plddt"] <= 1.0): raise AssertionError
 
 # 2. chain_ptm is not pTM. It is the per-chain mean pLDDT.
 mean_chain_ptm = sum(s["chain_ptm"]) / len(s["chain_ptm"])
 print(f"chain_ptm     = {s['chain_ptm']}, mean {mean_chain_ptm:.4f}")
 print(f"overall_plddt = {s['overall_plddt']}   <- the same number")
 print(f"ptm           = {s['ptm']:.4f}   <- not that number")
-assert abs(mean_chain_ptm - s["overall_plddt"]) < 0.01
-assert abs(mean_chain_ptm - s["ptm"]) > 0.05
+if not (abs(mean_chain_ptm - s["overall_plddt"]) < 0.01): raise AssertionError
+if not (abs(mean_chain_ptm - s["ptm"]) > 0.05): raise AssertionError
 
 # 3. chain_pair matrices are upper-triangular with nulls elsewhere.
 m = s["chain_pair_pae"]
 print(f"\nchain_pair_pae = {m}")
 print(f"  [0][1] = {m[0][1]}   [1][0] = {m[1][0]}   diagonal = {m[0][0]}")
-assert m[1][0] is None and m[0][0] is None
+if not (m[1][0] is None and m[0][0] is None): raise AssertionError
 
 # 4. ranking_score, from RF3's own function.
 print("\nranking_score = 0.8*ipTM + 0.2*pTM - 100*has_clash, ipTM falling back to pTM")
@@ -771,9 +772,10 @@ for label, iptm, ptm, clash in [
     r = compute_ranking_score(iptm, ptm, clash)
     print(f"{label:34} {str(iptm)[:6]:>6} {ptm:6.2f} {str(clash):>6} {r:9.3f}")
 
-assert abs(compute_ranking_score(s["iptm"], s["ptm"], s["has_clash"])
-           - s["ranking_score"]) < 5e-4
-assert abs(compute_ranking_score(None, 0.91, False) - 0.91) < 1e-9
+if not (abs(compute_ranking_score(s["iptm"], s["ptm"], s["has_clash"])
+           - s["ranking_score"]) < 5e-4):
+    raise AssertionError
+if not (abs(compute_ranking_score(None, 0.91, False) - 0.91) < 1e-9): raise AssertionError
 ```
 
 Observed 2026-08-28, against the prediction of PDB 5VHT that the project commits as a
@@ -904,8 +906,8 @@ print(f"the same file with one CA moved 1 A: {len(r2['bad'])} implausible bonds"
 for row in r2["bad"]:
     print("   ", row)
 
-assert len(r["bad"]) == 0
-assert len(r2["bad"]) > 0
+if not (len(r["bad"]) == 0): raise AssertionError
+if not (len(r2["bad"]) > 0): raise AssertionError
 ```
 
 Observed 2026-08-28:
@@ -1027,14 +1029,14 @@ print(f"\nrfd3 inputs -> {type(json.load(open('designs.json'))).__name__}"
 print(f"rf3  inputs -> {type(json.load(open('fold.json'))).__name__}"
       f", each item carries name+components")
 
-assert probe(CHECKPOINTS["rfd3"])[0] == 200, "the RFdiffusion3 checkpoint is gone"
-assert probe(CHECKPOINTS["rf3"])[0] == 200, "the RoseTTAFold3 checkpoint is gone"
-assert 0.0 <= s["overall_plddt"] <= 1.0, "RF3 pLDDT is on 0-1, not 0-100"
-assert abs(chain_mean - s["overall_plddt"]) < 0.01, "chain_ptm is no longer pLDDT"
-assert abs(chain_mean - s["ptm"]) > 0.05, "chain_ptm now tracks pTM"
-assert s["chain_pair_pae"][1][0] is None and s["chain_pair_pae"][0][0] is None
-assert abs(ranking - s["ranking_score"]) < 5e-4
-assert isinstance(rfd3_job, dict) and isinstance(rf3_job, list)
+if not (probe(CHECKPOINTS["rfd3"])[0] == 200): raise AssertionError("the RFdiffusion3 checkpoint is gone")
+if not (probe(CHECKPOINTS["rf3"])[0] == 200): raise AssertionError("the RoseTTAFold3 checkpoint is gone")
+if not (0.0 <= s["overall_plddt"] <= 1.0): raise AssertionError("RF3 pLDDT is on 0-1, not 0-100")
+if not (abs(chain_mean - s["overall_plddt"]) < 0.01): raise AssertionError("chain_ptm is no longer pLDDT")
+if not (abs(chain_mean - s["ptm"]) > 0.05): raise AssertionError("chain_ptm now tracks pTM")
+if not (s["chain_pair_pae"][1][0] is None and s["chain_pair_pae"][0][0] is None): raise AssertionError
+if not (abs(ranking - s["ranking_score"]) < 5e-4): raise AssertionError
+if not (isinstance(rfd3_job, dict) and isinstance(rf3_job, list)): raise AssertionError
 print("\nall assertions passed")
 ```
 

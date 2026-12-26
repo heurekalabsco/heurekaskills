@@ -4,7 +4,7 @@ description: Turn a decision letter and the author's own decisions into a point-
 category: communication
 license: CC-BY-4.0
 author: Heureka Labs
-version: 1.0.0
+version: 1.0.1
 tags: [publishing, peer-review, manuscript]
 covers: [rebuttal letter, response to reviewers, response to referees, point-by-point response, revision, revised manuscript, decision letter, major revision, minor revision, reviewer comments, referee report, resubmission, essential revisions, transparent peer review, elife]
 datasets: [https://raw.githubusercontent.com/elifesciences/elife-article-xml/master/articles/elife-61909-v3.xml]
@@ -1153,21 +1153,21 @@ for label, mutate in [
         ('bad reason', lambda d: d['unassigned'][0].update(reason='not a request')),
         ('other, unexplained', lambda d: d['unassigned'].append({'text': d['comments'].pop(5)['text'], 'reason': 'other'}))]:
     d = copy.deepcopy(data); mutate(d)
-    assert run('check', 'decision.txt', dump(d, 'mut.json')).returncode != 0, label
+    if not (run('check', 'decision.txt', dump(d, 'mut.json')).returncode != 0): raise AssertionError(label)
 open('abc.txt', 'w').write('Reviewer 1\nA\nB\nC\nD\nA\nB\nC\n')
 abc = {'comments': [{'id': f'R1.{i}', 'line': n, 'reviewer': 'Reviewer 1', 'text': t} for i, (n, t) in
                     enumerate([(2, 'A\nB'), (4, 'C\nD'), (6, 'A\nB\nC')], 1)],
        'unassigned': [{'line': 1, 'text': 'Reviewer 1', 'reason': 'heading'}]}
-assert run('check', 'abc.txt', dump(abc, 'abc.json')).returncode == 0       # repeated text, matched in order
+if not (run('check', 'abc.txt', dump(abc, 'abc.json')).returncode == 0): raise AssertionError       # repeated text, matched in order
 
 # Identity is the start line plus the hash, so an answer cannot slide onto an identically worded comment.
 open('typo.txt', 'w').write('Reviewer 1\nTypo.\n\nTypo.\n')
 ty = {'comments': [{'id': 'R1.1', 'line': 2, 'reviewer': 'Reviewer 1', 'text': 'Typo.'},
                    {'id': 'R1.2', 'line': 4, 'reviewer': 'Reviewer 1', 'text': 'Typo.'}],
       'unassigned': [{'line': 1, 'text': 'Reviewer 1', 'reason': 'heading'}]}
-assert run('notes', dump(ty, 'ty.json'), 'typo.txt', 'ty-notes.json').returncode == 0
+if not (run('notes', dump(ty, 'ty.json'), 'typo.txt', 'ty-notes.json').returncode == 0): raise AssertionError
 tn = json.load(open('ty-notes.json'))
-assert [v['identity'][:3] for v in tn['responses'].values()] == ['L2:', 'L4:']
+if not ([v['identity'][:3] for v in tn['responses'].values()] == ['L2:', 'L4:']): raise AssertionError
 tn.update(editor='Dr. Okafor', title='T')
 tn['responses']['R1.1'].update(action='noted', response='Thanks.')
 ty2 = {'comments': [{'id': 'R1.1', 'line': 4, 'reviewer': 'Reviewer 1', 'text': 'Typo.'}],   # now the second one
@@ -1175,47 +1175,53 @@ ty2 = {'comments': [{'id': 'R1.1', 'line': 4, 'reviewer': 'Reviewer 1', 'text': 
                       {'line': 2, 'text': 'Typo.', 'reason': 'other', 'explanation': 'duplicate of line 4'}]}
 tn['responses'].pop('R1.2')
 r = run('build', 'typo.txt', dump(ty2, 'ty2.json'), dump(tn, 'tn.json'), 'never')
-assert r.returncode != 0 and 'different comment' in r.stderr, r.stderr
+if not (r.returncode != 0 and 'different comment' in r.stderr): raise AssertionError(r.stderr)
 
 # A form feed and trailing tabs inside a comment are kept; a UTF-16 letter with a BOM is read.
 FF = 'See page 3\x0cand page 4.\tn\t12\t'
 open('ff.txt', 'w', encoding='utf-16').write('Reviewer 1\n' + FF + '\n')
 ff = {'comments': [{'id': 'R1.1', 'line': 2, 'reviewer': 'Reviewer 1', 'text': FF}],
       'unassigned': [{'line': 1, 'text': 'Reviewer 1', 'reason': 'heading'}]}
-assert run('notes', dump(ff, 'ff.json'), 'ff.txt', 'ff-notes.json').returncode == 0
+if not (run('notes', dump(ff, 'ff.json'), 'ff.txt', 'ff-notes.json').returncode == 0): raise AssertionError
 fn = json.load(open('ff-notes.json')); fn.update(editor='Dr. Okafor', title='T')
 fn['responses']['R1.1'].update(action='noted', response='Thanks.')
-assert run('build', 'ff.txt', 'ff.json', dump(fn, 'fn.json'), 'ffout').returncode == 0
-assert '> ' + FF + '\n' in open('ffout/letter.txt', newline='').read()
-assert list(csv.reader(open('ffout/table.csv', newline='')))[1][3] == FF
+if not (run('build', 'ff.txt', 'ff.json', dump(fn, 'fn.json'), 'ffout').returncode == 0): raise AssertionError
+if not ('> ' + FF + '\n' in open('ffout/letter.txt', newline='').read()): raise AssertionError
+if not (list(csv.reader(open('ffout/table.csv', newline='')))[1][3] == FF): raise AssertionError
 
 # Editing the decision letter after the notes were written stops the build.
 open('dec-edited.txt', 'w').write(open('decision.txt').read() + '\nP.S. One more thing.\n')
 d = copy.deepcopy(data)
 d['unassigned'].append({'line': 27, 'text': 'P.S. One more thing.', 'reason': 'other', 'explanation': 'test'})
 r = run('build', 'dec-edited.txt', dump(d, 'm.json'), 'notes.json', 'never')
-assert r.returncode != 0 and 'decision letter changed' in r.stderr and not os.path.exists('never'), r.stderr
+if not (r.returncode != 0 and 'decision letter changed' in r.stderr and not os.path.exists('never')):
+    raise AssertionError(r.stderr)
 
 # 2. The table, cell by cell (two rows written out by hand, the rest by id, reviewer and section).
 rows = list(csv.reader(open('out/table.csv')))
-assert rows[0] == ['id', 'reviewer', 'section', 'comment', 'action', 'response', 'where changed']
-assert rows[2] == ['R1.2', 'Reviewer 1', '', '1. The increase in Figure 2 rests on one antibody; confirm it by mass '
+if not (rows[0] == ['id', 'reviewer', 'section', 'comment', 'action', 'response', 'where changed']):
+    raise AssertionError
+if not (rows[2] == ['R1.2', 'Reviewer 1', '', '1. The increase in Figure 2 rests on one antibody; confirm it by mass '
                    'spectrometry.\n    (a) Which antibody lot was used?', 'changed', 'We quantified acetyl-lysine '
                    'peptides by LC-MS/MS in the same livers; the increase matches the blots.',
-                   'new Fig. 2d; Supplementary Fig. 3']
-assert rows[5] == ['R2.1', 'Reviewer 2', '', 'Like Reviewer 1, I doubt the single-antibody blots.', 'see',
-                   'Please see our response to Reviewer 1, comment R1.2.', '']
-assert [r[:3] for r in rows[1:]] == [['R1.1', 'Reviewer 1', ''], ['R1.2', 'Reviewer 1', ''], ['R1.3', 'Reviewer 1', ''],
+                   'new Fig. 2d; Supplementary Fig. 3']):
+    raise AssertionError
+if not (rows[5] == ['R2.1', 'Reviewer 2', '', 'Like Reviewer 1, I doubt the single-antibody blots.', 'see',
+                   'Please see our response to Reviewer 1, comment R1.2.', '']):
+    raise AssertionError
+if not ([r[:3] for r in rows[1:]] == [['R1.1', 'Reviewer 1', ''], ['R1.2', 'Reviewer 1', ''], ['R1.3', 'Reviewer 1', ''],
     ['R1.4', 'Reviewer 1', 'Minor points'], ['R2.1', 'Reviewer 2', ''], ['R2.2', 'Reviewer 2', ''],
-    ['R2.3', 'Reviewer 2', ''], ['E.1', 'Editor', '']]
+    ['R2.3', 'Reviewer 2', ''], ['E.1', 'Editor', '']]):
+    raise AssertionError
 summary = open('out/summary.txt').read()
-assert '[heading]\n    Reviewer II:' in summary and '[salutation]\n    Dear Dr. Rivera,' in summary
+if not ('[heading]\n    Reviewer II:' in summary and '[salutation]\n    Dear Dr. Rivera,' in summary):
+    raise AssertionError
 
 # 3. An existing output directory is refused and left alone.
 before = {f: open(f'out/{f}').read() for f in os.listdir('out')}
 r = run('build', 'decision.txt', 'comments.json', 'notes.json', 'out')
-assert r.returncode != 0 and 'already exists' in r.stderr, r.stderr
-assert {f: open(f'out/{f}').read() for f in os.listdir('out')} == before
+if not (r.returncode != 0 and 'already exists' in r.stderr): raise AssertionError(r.stderr)
+if not ({f: open(f'out/{f}').read() for f in os.listdir('out')} == before): raise AssertionError
 
 # 4. Binding and answers: each of these is refused, and no output directory appears.
 for label, mutate, msg in [
@@ -1229,19 +1235,24 @@ for label, mutate, msg in [
         ('reason', lambda d, n: n['responses']['R2.2'].update(reason='  '), 'R2.2: says disagree but gives no reason')]:
     d, n = copy.deepcopy(data), copy.deepcopy(notes); mutate(d, n)
     r = run('build', 'decision.txt', dump(d, 'm.json'), dump(n, 'n.json'), 'never')
-    assert r.returncode != 0 and msg in r.stderr and not os.path.exists('never'), (label, r.stderr)
+    if not (r.returncode != 0 and msg in r.stderr and not os.path.exists('never')):
+        raise AssertionError((label, r.stderr))
 
 # 5. A comment with no decision is left blank and named.
 n = copy.deepcopy(notes); n['responses']['R2.2'].update(action='', response='', reason='')
-assert run('build', 'decision.txt', 'comments.json', dump(n, 'n.json'), 'part').returncode == 0
-assert {r[0]: r for r in csv.reader(open('part/table.csv'))}['R2.2'][4:] == ['', '', '']
-assert 'Blank, because the author gave no decision: R2.2.' in open('part/summary.txt').read()
+if not (run('build', 'decision.txt', 'comments.json', dump(n, 'n.json'), 'part').returncode == 0):
+    raise AssertionError
+if not ({r[0]: r for r in csv.reader(open('part/table.csv'))}['R2.2'][4:] == ['', '', '']):
+    raise AssertionError
+if not ('Blank, because the author gave no decision: R2.2.' in open('part/summary.txt').read()):
+    raise AssertionError
 
 # 6. A real CC-BY decision letter: eLife 61909, every block, fingerprinted on its exact text.
 xml = urllib.request.urlopen('https://raw.githubusercontent.com/elifesciences/elife-article-xml/'
                              'master/articles/elife-61909-v3.xml', timeout=60).read()
 root = ET.fromstring(xml)
-assert root.find('.//license').get('{http://www.w3.org/1999/xlink}href').endswith('/by/4.0/')
+if not (root.find('.//license').get('{http://www.w3.org/1999/xlink}href').endswith('/by/4.0/')):
+    raise AssertionError
 body = next(s for s in root.iter('sub-article') if s.get('article-type') == 'decision-letter').find('body')
 blocks = [''.join(b.itertext()) for b in body]
 # Stand-in for the agent's reading: each block's role, pinned to its exact text.
@@ -1252,8 +1263,8 @@ SPLIT = [('editor boilerplate', '4be68e91a3b9'), ('heading', 'e7e0210741f7'),
          ('other: introduces the essential revisions below', 'b1e49a634ff2'), ('heading', '7854aadbf87b'),
          ('E.1', '196ae019783e'), ('E.2', '15c63be9ead1'), ('E.3', '0fb4dbaab0c4'), ('E.4', '13e2728a4089'),
          ('other: closing remark with no request', '83e09c815636')]
-assert [hashlib.sha256(b.encode()).hexdigest()[:12] for b in blocks] == [h for _, h in SPLIT], \
-    'the published decision letter changed; re-read it and update SPLIT'
+if not ([hashlib.sha256(b.encode()).hexdigest()[:12] for b in blocks] == [h for _, h in SPLIT]):
+    raise AssertionError('the published decision letter changed; re-read it and update SPLIT')
 open('elife.txt', 'w', encoding='utf-8').write('\n\n'.join(blocks) + '\n')
 el = {'comments': [], 'unassigned': []}
 for k, ((role, _), b) in enumerate(zip(SPLIT, blocks)):
@@ -1266,10 +1277,10 @@ for k, ((role, _), b) in enumerate(zip(SPLIT, blocks)):
         el['unassigned'].append(dict({'line': line, 'text': b, 'reason': reason},
                                      **({'explanation': why} if why else {})))
 r = run('check', 'elife.txt', dump(el, 'elife.json'))
-assert r.returncode == 0, r.stderr
+if not (r.returncode == 0): raise AssertionError(r.stderr)
 print('eLife 61909:', r.stdout.strip())
 gone = copy.deepcopy(el); gone['comments'].pop(1)
-assert run('check', 'elife.txt', dump(gone, 'g.json')).returncode != 0
+if not (run('check', 'elife.txt', dump(gone, 'g.json')).returncode != 0): raise AssertionError
 print('all checks passed')
 PY
 ```

@@ -4,7 +4,7 @@ description: Retrieve the Virtual Metabolic Human (VMH) human reconstruction (Re
 category: data
 license: CC-BY-4.0
 author: Heureka Labs
-version: 1.1.0
+version: 1.1.1
 tags: [metabolic-modeling, public-data, metabolites]
 covers: [vmh, virtual metabolic human, recon3d, recon3.1, recon, human metabolic reconstruction, genome-scale metabolic model, gem, metabolic network, gene-protein-reaction, gpr, stoichiometry, metabolite, reaction, subsystem, chebi, hmdb, kegg, inchikey, metanetx, hgnc, entrez, sparql, inborn errors of metabolism, cobra json, human, homo sapiens]
 papers: [PMID:30371894, PMID:29457794]
@@ -197,7 +197,8 @@ print(comps)
 # A metabolite id is <VMH abbreviation>_<compartment>; split on the LAST underscore,
 # because abbreviations contain underscores themselves (glc_D, 10fthf5glu).
 abbr = {m["id"]: m["id"].rsplit("_", 1)[0] for m in M}
-assert all(m["id"].rsplit("_", 1)[1] == m["compartment"] and m["compartment"] in comps for m in M)
+if not (all(m["id"].rsplit("_", 1)[1] == m["compartment"] and m["compartment"] in comps for m in M)):
+    raise AssertionError
 print("compartment-aware", len(M), "| collapsed", len(set(abbr.values())))
 print("reactions with a GPR:", sum(bool(r.get("gene_reaction_rule")) for r in R),
       "| objective set:", any(r.get("objective_coefficient") for r in R),
@@ -482,10 +483,10 @@ def call(endpoint, params=None, data=None, headers=UA):
 
 # 1. the full reconstruction, one call
 code, recon, left = call("getHumanReconstruction", {"type": "recon_x"})
-assert code == 200
+if not (code == 200): raise AssertionError
 R, M, G = recon["reactions"], recon["metabolites"], recon["genes"]
 comps = {c["id"] for c in recon["compartments"]}
-assert all(m["id"].rsplit("_", 1)[1] == m["compartment"] in comps for m in M)
+if not (all(m["id"].rsplit("_", 1)[1] == m["compartment"] in comps for m in M)): raise AssertionError
 
 # 2. GPRs: tokenize, because Recon3.1 mixes OR/or and has hyphenated symbols
 def gpr(rule):
@@ -536,14 +537,17 @@ print("default agent    :", code_ua, body_ua)
 print("SPARQL genes     :", len(sp["results"]["bindings"]), "rows | PKM", "PKM" in syms, "| TPI1", "TPI1" in syms)
 print("calls left       :", left)
 
-assert not (tokens - gene_ids)                                   # every GPR token is a listed gene
-assert upper > 0 and hyphen                                      # the spellings that break ast.parse
-assert active(hadh, {"HADHA"}) and not active(hadh, {"ACAA2", "HADHA"})
-assert parse(lhs) == {m for m, c in hex1.items() if c < 0} and parse(rhs) == {m for m, c in hex1.items() if c > 0}
-assert "metaboliteData" not in md and met["cheBlId"].isdigit() and met["lipidmaps"] is None and met["isHuman"] == 1
-assert code_prev == 404 and gene["entrez_id"] == "5315" and gene["ensembl_gene_id"] == "ENSG00000067225"
-assert code_ua == 403 and b"1010" in body_ua
-assert len(sp["results"]["bindings"]) == 30000 and "TPI1" not in syms
+if not (not (tokens - gene_ids)): raise AssertionError                                   # every GPR token is a listed gene
+if not (upper > 0 and hyphen): raise AssertionError                                      # the spellings that break ast.parse
+if not (active(hadh, {"HADHA"}) and not active(hadh, {"ACAA2", "HADHA"})): raise AssertionError
+if not (parse(lhs) == {m for m, c in hex1.items() if c < 0} and parse(rhs) == {m for m, c in hex1.items() if c > 0}):
+    raise AssertionError
+if not ("metaboliteData" not in md and met["cheBlId"].isdigit() and met["lipidmaps"] is None and met["isHuman"] == 1):
+    raise AssertionError
+if not (code_prev == 404 and gene["entrez_id"] == "5315" and gene["ensembl_gene_id"] == "ENSG00000067225"):
+    raise AssertionError
+if not (code_ua == 403 and b"1010" in body_ua): raise AssertionError
+if not (len(sp["results"]["bindings"]) == 30000 and "TPI1" not in syms): raise AssertionError
 print("all checks passed")
 ```
 

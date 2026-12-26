@@ -4,7 +4,7 @@ description: Read the Human-GEM genome-scale metabolic model from a pinned relea
 category: data
 license: CC-BY-4.0
 author: Heureka Labs
-version: 1.0.0
+version: 1.0.1
 tags: [metabolic-modeling, public-data, sbml, ensembl, metabolites]
 covers: [human-gem, human1, human2, genome-scale metabolic model, gem, metabolic network, metabolic reconstruction, stoichiometric matrix, gene-protein-reaction, gpr, isozyme, enzyme complex, subsystem, metabolic pathway, compartment, mitochondria, cytosol, peroxisome, hub metabolite, currency metabolite, branch point, ensembl, chebi, hmdb, kegg, metanetx, recon3d, metabolic atlas, human, homo sapiens]
 papers: [PMID:32209698, PMID:41950094]
@@ -134,7 +134,8 @@ for name in FILES:
 with open(os.path.join(OUT, "Human-GEM.yml"), encoding="utf-8") as fh:
     head = fh.read(3000)
 v = TAG.lstrip("v")
-assert f"version: {v}\n" in head or f'version: "{v}"' in head, "yml version does not match the tag"
+if not (f"version: {v}\n" in head or f'version: "{v}"' in head):
+    raise AssertionError("yml version does not match the tag")
 with open(os.path.join(OUT, "manifest.json"), "w") as fh:
     json.dump(manifest, fh, indent=2)
 print(f"{TAG} at {sha[:12]} -> {OUT}")
@@ -238,9 +239,9 @@ print(gem["meta"]["version"], len(gem["rxns"]), "reactions,", len(gem["mets"]), 
       len(gem["genes"]), "genes,", len(gem["compartments"]), "compartments")
 print("short rows:", gem["short_rows"])
 # The annotation tables are keyed on the same ids as the model; check before joining.
-assert {g["genes"] for g in gem["genes_tsv"]} == {g["id"] for g in gem["genes"]}
-assert {m["mets"] for m in gem["metabolites_tsv"]} == {m["id"] for m in gem["mets"]}
-assert {r["rxns"] for r in gem["reactions_tsv"]} == {r["id"] for r in gem["rxns"]}
+if not ({g["genes"] for g in gem["genes_tsv"]} == {g["id"] for g in gem["genes"]}): raise AssertionError
+if not ({m["mets"] for m in gem["metabolites_tsv"]} == {m["id"] for m in gem["mets"]}): raise AssertionError
+if not ({r["rxns"] for r in gem["reactions_tsv"]} == {r["id"] for r in gem["rxns"]}): raise AssertionError
 ```
 
 ## The stoichiometric matrix
@@ -264,7 +265,7 @@ def stoichiometric_matrix(gem):
 
 S, met_ids, rxn_ids = stoichiometric_matrix(gem)
 print(S.shape, S.nnz, "non-zeros; max |coefficient|", abs(S).max())
-assert S.nnz == sum(len(r["metabolites"]) for r in gem["rxns"])
+if not (S.nnz == sum(len(r["metabolites"]) for r in gem["rxns"])): raise AssertionError
 ```
 
 v2.1.1: shape `(8374, 12748)`, 54,325 non-zeros, maximum coefficient **77,243**.
@@ -301,7 +302,7 @@ own `compartments` section, never a table you remember:
 from collections import Counter
 
 nocomp = {m["mets"]: m["metsNoComp"] for m in gem["metabolites_tsv"]}
-assert all(m["compartment"] in gem["compartments"] for m in gem["mets"])
+if not (all(m["compartment"] in gem["compartments"] for m in gem["mets"])): raise AssertionError
 suffix_disagrees = [m["id"] for m in gem["mets"] if m["id"][-1] != m["compartment"]]
 print("id suffix disagrees with compartment field:", suffix_disagrees)
 per_comp = Counter(m["compartment"] for m in gem["mets"])
@@ -356,7 +357,7 @@ CURRENCY = {"MAM02039": "H+", "MAM02040": "H2O", "MAM01371": "ATP", "MAM01285": 
             "MAM02046": "HCO3-", "MAM02578": "NH3", "MAM02519": "Na+"}
 named = {nocomp[m]: name[m] for m in met_ids}
 wrong = {k: (v, named.get(k)) for k, v in CURRENCY.items() if named.get(k) != v}
-assert not wrong, f"currency ids no longer carry the expected names: {wrong}"
+if not (not wrong): raise AssertionError(f"currency ids no longer carry the expected names: {wrong}")
 
 SKIP_SUBSYSTEMS = {"Transport reactions", "Exchange/demand reactions",
                    "Artificial reactions", "Pool reactions"}
@@ -471,8 +472,9 @@ def gpr_active(rule, absent):
     return True if t is None else ev(t)
 
 # precedence: A or (B and C)
-assert ast.dump(gpr_tree("A or B and C")) == ast.dump(gpr_tree("A or (B and C)"))
-assert gpr_active("A or B and C", {"B"}) and not gpr_active("A or B and C", {"A", "B"})
+if not (ast.dump(gpr_tree("A or B and C")) == ast.dump(gpr_tree("A or (B and C)"))): raise AssertionError
+if not (gpr_active("A or B and C", {"B"}) and not gpr_active("A or B and C", {"A", "B"})):
+    raise AssertionError
 
 sym = {g["genes"]: g["geneSymbols"] for g in gem["genes_tsv"]}
 mpc = rx["MAR04926"]                      # pyruvate transport, cytosol to mitochondria
@@ -522,7 +524,7 @@ disagree = sum(model.reactions.get_by_id(r["id"]).gpr.eval({g}) != gpr_active(r[
 from cobra.util.array import create_stoichiometric_matrix
 C = sparse.csr_matrix(create_stoichiometric_matrix(model, array_type="lil"))
 print("GPR disagreements:", disagree, "| max |S - S_cobra|:", abs(C - S).max())
-assert disagree == 0 and abs(C - S).max() == 0
+if not (disagree == 0 and abs(C - S).max() == 0): raise AssertionError
 ```
 
 ## Which subsystems contain a gene
@@ -654,7 +656,7 @@ for f in ["Human-GEM.yml", "genes.tsv", "metabolites.tsv"]:
     urllib.request.urlretrieve(BASE + f, f)
 
 doc = yaml.load(open("Human-GEM.yml", encoding="utf-8"), Loader=getattr(yaml, "CSafeLoader", yaml.SafeLoader))
-assert isinstance(doc, list)                 # !!omap: a list of (key, value) pairs, not a dict
+if not (isinstance(doc, list)): raise AssertionError                 # !!omap: a list of (key, value) pairs, not a dict
 doc = dict(doc)
 meta = dict(doc["metaData"])
 mets = [dict(m) for m in doc["metabolites"]]
@@ -681,7 +683,7 @@ CURRENCY = {"MAM02039": "H+", "MAM02040": "H2O", "MAM01371": "ATP", "MAM01285": 
             "MAM02553": "NADH", "MAM02554": "NADP+", "MAM02555": "NADPH", "MAM01802": "FAD",
             "MAM01803": "FADH2", "MAM01597": "CoA", "MAM02630": "O2", "MAM01596": "CO2",
             "MAM02046": "HCO3-", "MAM02578": "NH3", "MAM02519": "Na+"}
-assert all(name[k + "c"] == v for k, v in CURRENCY.items())
+if not (all(name[k + "c"] == v for k, v in CURRENCY.items())): raise AssertionError
 order = [met_ids[i] for i in deg.argsort()[::-1]]
 top_raw = order[0]
 top_non = next(m for m in order if m[:-1] not in CURRENCY)
@@ -724,17 +726,18 @@ print("retinal          :", retinal)
 print("short rows       :", short)
 
 # invariants
-assert meta["version"] == "2.1.1"
-assert not short                             # no row missing a field (v2.0.0 had ISCA1, FDX1)
-assert {g["genes"] for g in G} == {dict(g)["id"] for g in doc["genes"]}
-assert {m["mets"] for m in M} == set(met_ids)
-assert S.nnz == sum(len(r["metabolites"]) for r in rxns)
-assert all(m["metsNoComp"] == m["mets"][:-1] for m in M)
-assert top_raw[:-1] in CURRENCY and top_non[:-1] not in CURRENCY
-assert ast.dump(tree("A or B and C")) == ast.dump(tree("A or (B and C)"))
-assert not active(mpc, {ens["MPC2"]}) and active(mpc, {ens["MPC1"]}) and active(mpc, {ens["MPC1L"]})
-assert ens["CPS1"] not in cps1_alias_of
-assert len({m for m, _ in retinal}) == 2 and len({c for _, c in retinal}) == 2
+if not (meta["version"] == "2.1.1"): raise AssertionError
+if not (not short): raise AssertionError                             # no row missing a field (v2.0.0 had ISCA1, FDX1)
+if not ({g["genes"] for g in G} == {dict(g)["id"] for g in doc["genes"]}): raise AssertionError
+if not ({m["mets"] for m in M} == set(met_ids)): raise AssertionError
+if not (S.nnz == sum(len(r["metabolites"]) for r in rxns)): raise AssertionError
+if not (all(m["metsNoComp"] == m["mets"][:-1] for m in M)): raise AssertionError
+if not (top_raw[:-1] in CURRENCY and top_non[:-1] not in CURRENCY): raise AssertionError
+if not (ast.dump(tree("A or B and C")) == ast.dump(tree("A or (B and C)"))): raise AssertionError
+if not (not active(mpc, {ens["MPC2"]}) and active(mpc, {ens["MPC1"]}) and active(mpc, {ens["MPC1L"]})):
+    raise AssertionError
+if not (ens["CPS1"] not in cps1_alias_of): raise AssertionError
+if not (len({m for m, _ in retinal}) == 2 and len({c for _, c in retinal}) == 2): raise AssertionError
 print("all checks passed")
 ```
 

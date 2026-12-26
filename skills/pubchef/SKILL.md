@@ -4,7 +4,7 @@ description: Look up what a compound has been reported to do — PubCheF pairs P
 category: data
 license: CC-BY-4.0
 author: Heureka Labs
-version: 1.0.0
+version: 1.0.1
 tags: [pubchef, chemical-function, literature-mining, pubchem, cheminformatics]
 covers: [pubchef, chemical function, compound function, drug repurposing, mechanism of action, bioactivity, pubmed, literature mining, text mining, pubchem, cid, smiles, inchikey, zinc20, chembl, open targets, small molecule, cheminformatics, anticancer, antibiotic, antiviral, antifungal, antimalarial, cytotoxic, anti-inflammatory, neuroprotective, function labels, benchmark, virtual screening, ligand]
 papers: [doi:10.64898/2026.08.09.743788, PMID:38873033, PMID:38106612]
@@ -352,7 +352,7 @@ ot = list(csv.DictReader(io.StringIO(
 index, canonical = {}, set()
 for row in bench:
     mol = Chem.MolFromSmiles(row["smiles"])
-    assert mol is not None, row["id"]
+    if not (mol is not None): raise AssertionError(row["id"])
     index.setdefault(Chem.MolToInchiKey(mol), []).append(row)
     canonical.add(Chem.MolToSmiles(mol))
 
@@ -376,21 +376,23 @@ print("opentargets rows  :", len(ot),
 print("label overlap     :", len(bench_labels & ot_labels))
 
 # --- invariants: true of any PubCheF release ---
-assert all(isinstance(ast.literal_eval(r["ground_truth"]), set) for r in bench[:500])
-assert all(isinstance(ast.literal_eval(r["ground_truth"]), list) for r in ot[:500])
-assert bench_labels <= set(vocab), "benchmark asks for a label the vocabulary does not define"
-assert not (bench_labels & ot_labels), "the two ground-truth vocabularies have converged"
-assert len(index) == len(bench), "InChIKey is no longer one-to-one on the benchmark"
-assert min(vocab.values()) >= 50, "the vocabulary cutoff moved"
-assert all(r["id"].isdigit() for r in bench)
-assert all(r["id"].startswith("CHEMBL") for r in ot)
+if not (all(isinstance(ast.literal_eval(r["ground_truth"]), set) for r in bench[:500])): raise AssertionError
+if not (all(isinstance(ast.literal_eval(r["ground_truth"]), list) for r in ot[:500])): raise AssertionError
+if not (bench_labels <= set(vocab)):
+    raise AssertionError("benchmark asks for a label the vocabulary does not define")
+if not (not (bench_labels & ot_labels)):
+    raise AssertionError("the two ground-truth vocabularies have converged")
+if not (len(index) == len(bench)): raise AssertionError("InChIKey is no longer one-to-one on the benchmark")
+if not (min(vocab.values()) >= 50): raise AssertionError("the vocabulary cutoff moved")
+if not (all(r["id"].isdigit() for r in bench)): raise AssertionError
+if not (all(r["id"].startswith("CHEMBL") for r in ot)): raise AssertionError
 
 # --- observed 2026-09-29, rdkit 2026.03.6: drift here is a version bump, not a bug ---
-assert len(vocab) == 5215, f"vocabulary is now {len(vocab)} labels"
-assert (len(bench), len(ot)) == (10311, 6677)
-assert (len(bench_labels), len(ot_labels)) == (3191, 2177)
-assert missed == 23, f"{missed} rows are non-canonical under this RDKit, was 23"
-assert labels == {"Antitumor"}
+if not (len(vocab) == 5215): raise AssertionError(f"vocabulary is now {len(vocab)} labels")
+if not ((len(bench), len(ot)) == (10311, 6677)): raise AssertionError
+if not ((len(bench_labels), len(ot_labels)) == (3191, 2177)): raise AssertionError
+if not (missed == 23): raise AssertionError(f"{missed} rows are non-canonical under this RDKit, was 23")
+if not (labels == {"Antitumor"}): raise AssertionError
 print("\nOK")
 ```
 

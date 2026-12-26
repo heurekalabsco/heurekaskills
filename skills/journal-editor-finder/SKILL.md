@@ -4,7 +4,7 @@ description: Find which of a journal's handling editors have recently handled pa
 category: utility
 license: CC-BY-4.0
 author: Heureka Labs
-version: 1.0.1
+version: 1.0.2
 tags: [publishing, manuscript, peer-review, bibliometrics]
 covers: [handling editor, academic editor, associate editor, reviewing editor, editorial board, editor matching, preferred editor, cover letter, manuscript submission, conflict of interest, coi, crossref, europe pmc, jats, editor assignment, peer review]
 datasets: ['https://api.crossref.org/journals?query=PLOS+Biology&rows=3', https://api.crossref.org/works/10.1371/journal.pbio.3003843, 'https://www.ebi.ac.uk/europepmc/webservices/rest/search?query=JOURNAL%3A%22eLife%22&format=json&pageSize=1']
@@ -898,20 +898,22 @@ print(f"actual handling editor      : {actual}  ->  ranked #"
       f"{[fold(r['name']) for r in rows].index(fold(actual)) + 1}")
 
 # --- invariants: a failure here means the skill is wrong ------------------------------
-assert "Nature" not in names, "the journal search now returns Nature - relax the warning"
-assert count("1544-9173") == 0 < count("1545-7885"), "the ISSN trap has changed shape"
-assert count("1545-7885", TITLE + " " + ABSTRACT) < min(widths.values()), \
-    "the whole abstract is no longer self-defeating - re-check the query advice"
-assert max(sizes) >= 8, "NEJM stopped depositing a masthead - re-check the guard"
-assert sum(v for k, v in sizes.items() if k > 2) > 0
-assert held_seen, "the held-out paper was not retrieved, so nothing was held out"
-assert rows and fold(rows[0]["name"]) == fold(actual), \
-    "the paper's real handling editor is no longer ranked first from the other papers"
-assert rows[0]["n"] >= 2, "top editor rests on a single paper - the ranking is not evidenced"
+if not ("Nature" not in names):
+    raise AssertionError("the journal search now returns Nature - relax the warning")
+if not (count("1544-9173") == 0 < count("1545-7885")): raise AssertionError("the ISSN trap has changed shape")
+if not (count("1545-7885", TITLE + " " + ABSTRACT) < min(widths.values())):
+    raise AssertionError("the whole abstract is no longer self-defeating - re-check the query advice")
+if not (max(sizes) >= 8): raise AssertionError("NEJM stopped depositing a masthead - re-check the guard")
+if not (sum(v for k, v in sizes.items() if k > 2) > 0): raise AssertionError
+if not (held_seen): raise AssertionError("the held-out paper was not retrieved, so nothing was held out")
+if not (rows and fold(rows[0]["name"]) == fold(actual)):
+    raise AssertionError("the paper's real handling editor is no longer ranked first from the other papers")
+if not (rows[0]["n"] >= 2):
+    raise AssertionError("top editor rests on a single paper - the ranking is not evidenced")
 # Nothing that could be used to contact anyone may reach the output.
-assert not any("@" in r["name"] for r in rows)
+if not (not any("@" in r["name"] for r in rows)): raise AssertionError
 # Names are never merged across strings, so a variant stays its own row.
-assert len({r["name"] for r in rows}) == len(rows)
+if not (len({r["name"] for r in rows}) == len(rows)): raise AssertionError
 print("\nall assertions passed")
 ```
 
