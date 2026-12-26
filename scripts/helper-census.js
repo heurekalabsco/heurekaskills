@@ -52,12 +52,19 @@ const notComparable = [];
 
 // An absent registry root is a read failure, not a clean zero. Without this the census printed
 // "0 divergent" for a tree it never found, which is the most confident wrong answer available.
-if (!fs.existsSync(SKILLS_DIR)) {
-  console.error(`no skills directory at ${SKILLS_DIR} -- nothing was scanned, so this is not a result`);
+// ONE guarded read, not existsSync followed by a separate walk. The two-call form reported a
+// clean empty census when the root vanished between them, and an ENOTDIR or EACCES on the root
+// came out as an uncaught exception rather than a refusal.
+let roots;
+try {
+  roots = listSkillDirs(SKILLS_DIR);
+  if (!roots.length) throw new Error('no skill directories found');
+} catch (e) {
+  console.error(`cannot read ${SKILLS_DIR} (${e.code || e.message}) -- nothing was scanned, so this is not a result`);
   process.exit(2);
 }
 
-for (const slug of listSkillDirs(SKILLS_DIR)) {
+for (const slug of roots) {
   for (const rel of mdFiles(SKILLS_DIR, slug)) {
     const abs = path.join(SKILLS_DIR, slug, rel);
     let text;

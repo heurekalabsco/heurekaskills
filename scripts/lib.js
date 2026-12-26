@@ -75,13 +75,15 @@ export function runnableBlocks(md) {
   for (const rawCrlf of md.split('\n')) {
     const line = unquote(rawCrlf.replace(/\r$/, ''));
     if (open === null) {
-      const o = /^\s*(`{3,}|~{3,})\s*(.*)$/.exec(line);
-      if (!o) continue;
-      open = { char: o[1][0], len: o[1].length, keep: fenceLang(o[2]) !== null };
+      const o = FENCE.exec(line);
+      // Groups are (leading whitespace, marker, info). A backtick fence may hold no backtick in
+      // its info string -- CommonMark, so that inline code is not read as an opener.
+      if (!o || (o[2][0] === '`' && o[3].includes('`'))) continue;
+      open = { char: o[2][0], len: o[2].length, keep: fenceLang(o[3].trim()) !== null };
       buf = [];
     } else {
-      const c = /^\s*(`{3,}|~{3,})\s*$/.exec(line);
-      if (c && c[1][0] === open.char && c[1].length >= open.len) {
+      const c = FENCE.exec(line);
+      if (c && c[3].trim() === '' && c[2][0] === open.char && c[2].length >= open.len) {
         if (open.keep) out.push(buf.join('\n'));
         open = null;
       } else if (open.keep) {
@@ -96,6 +98,12 @@ export function runnableBlocks(md) {
   return out;
 }
 
+
+// See the note inside codeFences: the same regex as the original, with `[^]*` in place of
+// `\s*(.*)$` so it cannot backtrack. Shared with runnableBlocks, which had its own copy of the
+// quadratic form -- `codeFences` finished a 32k-space opener in under 1 ms while the block
+// counter still took 1.8 s on the same input, and the counter runs on every skill in CI.
+const FENCE = /^(\s*)(`{3,}|~{3,})([^]*)$/;
 
 // Every fence in one markdown document, with its language, including non-runnable ones.
 // Same scanner as runnableBlocks — list-item indentation, blockquotes, CRLF, `~~~`, 4+
@@ -121,20 +129,27 @@ export function codeFences(md) {
     return out.replace(/^ /, '');
   };
   const quoted = (line) => /^[ \t]*>/.test(line);
-  // Scanned, not matched with a regex. `/^\s*(`{3,}|~{3,})\s*(.*)$/` backtracks quadratically
-  // when the info string holds a character `.` cannot cross -- a U+2028 line separator, which
-  // `\s` matches and `.` does not -- so N leading spaces cost N^2: 1.6s at 32k spaces and over
-  // 3.5s approaching 1 MiB, on input pandoc accepts as an ordinary fence. Reported while this
-  // scanner was being read over all 322 pages at once for the first time.
+  // The opener and closer regex, made linear rather than rewritten by hand.
+  //
+  // The original `/^\s*(`{3,}|~{3,})\s*(.*)$/` backtracks quadratically when the info string
+  // holds a character `.` cannot cross -- a U+2028 line separator, which `\s` matches and `.`
+  // does not -- so N leading spaces cost N^2: 99 ms at 8k, 1.6 s at 32k, 97 s at 250k, on input
+  // pandoc accepts as an ordinary fence. `[^]*` matches to end of line INCLUDING separators, so
+  // there is nothing to backtrack over: the same three inputs take 1 ms, 0 ms and 0 ms.
+  //
+  // It is otherwise the SAME regex, deliberately. Replacing it with a hand-written scanner that
+  // skipped only space and tab looked equivalent -- it agreed across the whole 322-page corpus
+  // and 68,600 generated fence combinations -- and still broke three valid pages, because `\s`
+  // also matches NBSP, vertical tab and U+2028, and a closing marker indented with one of those
+  // was load-bearing. A regex's character classes are part of its meaning; port it by copying.
   const fenceAt = (line) => {
-    let i = 0;
-    while (i < line.length && (line[i] === ' ' || line[i] === '\t')) i++;
-    const ch = line[i];
-    if (ch !== '`' && ch !== '~') return null;
-    let n = 0;
-    while (line[i + n] === ch) n++;
-    if (n < 3) return null;
-    return { char: ch, len: n, info: line.slice(i + n) };
+    const m = FENCE.exec(line);
+    if (!m) return null;
+    // CommonMark forbids a backtick anywhere in a BACKTICK fence's info string, so that inline
+    // code cannot be read as a fence opener. The old regex rejected such a line as a side effect
+    // of `.` not crossing a separator; this says it outright.
+    if (m[2][0] === '`' && m[3].includes('`')) return null;
+    return { char: m[2][0], len: m[2].length, info: m[3] };
   };
   for (const rawCrlf of md.split('\n')) {
     const rawLine = rawCrlf.replace(/\r$/, '');
@@ -579,7 +594,12 @@ function dedent(text) {
     min = Math.min(min, l.length - l.replace(/^[ \t]+/, '').length);
   }
   const cut = Number.isFinite(min) ? min : 0;
-  return lines.map((l) => (l.trim() ? l.slice(cut) : '')).join('\n');
+  // Every line loses exactly the computed indent and KEEPS what is left. Flattening a
+  // whitespace-only line to '' made a payload of "  \n" compare equal to "\n" -- bash writes
+  // 20 20 0a for the first and 0a for the second, so the census called two different files
+  // identical. A line shorter than the cut (a blank line in an indented block) slices to ''
+  // anyway, which is the same answer the old code gave for it.
+  return lines.map((l) => l.slice(cut)).join('\n');
 }
 
 // One publication of a helper, written exactly the way this registry writes them. Matched on
@@ -663,7 +683,10 @@ export function writtenFiles(md) {
       // for a heredoc with no lines AND for one holding a single blank line -- 0 bytes and 1
       // byte, reported as the same text.
       const body = buf.map((l) => `${l}\n`).join('');
-      out.get(name).push({ body, expands: !literal && /[$`]|\\$/m.test(body) });
+      // `$`, a backtick, a trailing backslash, OR adjacent backslashes: an unquoted heredoc
+      // writes `left\\right` as `left\right` and the quoted form writes it unchanged, so two
+      // publications with identical captured text put different bytes on disk.
+      out.get(name).push({ body, expands: !literal && /[$`]|\\$|\\\\/m.test(body) });
     }
   }
   return out;

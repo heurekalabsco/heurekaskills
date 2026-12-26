@@ -13,7 +13,7 @@
 //   2. Call the production predicate, never a copy of it. Its first version inlined the
 //      validator's regex; changing the real rule to match at line start left this green
 //      while the validator started accepting `x = 1; assert False`.
-import { codeFences, pythonRegions, bareAssertLines } from './lib.js';
+import { codeFences, pythonRegions, bareAssertLines, runnableBlocks } from './lib.js';
 
 let failed = 0;
 const eq = (got, want, what) => {
@@ -172,6 +172,37 @@ for (const [src, what] of [
   ['mock.assert_called_once()', 'assert_called_once'],
   ['assertions = 3', 'an identifier beginning with assert'],
 ]) eq(bareAssertLines(src), [], `not found: ${what}`);
+
+
+// A `~~~` line inside a backtick fence is content, not a closer. Removing the marker-type check
+// hid the statement after it, and both suites still passed until this case existed.
+eq(found('```python\nmessage = \x22\x22\x22\n~~~\n\x22\x22\x22\nassert condition == 1\n```\n'),
+   ['assert condition == 1'],
+   'a tilde line inside a backtick fence does not close it');
+// NBSP is in `\s`, and a closing marker indented with one was load-bearing: a hand-written
+// scanner skipping only space and tab left this fence open and swallowed the prose after it.
+eq(found('- Item\n\n  ```python\n  x = 1\n ```\n\nassert this is prose.\n'), [],
+   'a closing marker indented with NBSP still closes the fence');
+// CommonMark forbids a backtick in a backtick fence's info string, so this opens nothing.
+// The statement is NOT inside a python fence: the first line opens nothing, so `assert x` is
+// prose. (The trailing marker does open a fence, which CommonMark closes at end of document --
+// that is why this asserts on the statements found, not on the fence count.)
+eq(found('```python title=a`b\nassert x\n```\n'), [],
+   'a backtick in a backtick-fence info string opens no python fence');
+
+
+// runnableBlocks has its own scan and its own closer check, and nothing exercised the
+// marker-type half of it: dropping `c[2][0] === open.char` truncated this block at the `~~~`
+// line and both suites still passed. It shares the fence regex with codeFences now, so a change
+// to that regex reaches the block counter too, and the counter gates every PR via the #388 floor.
+eq(runnableBlocks('```python\nmessage = \x22\x22\x22\n~~~\n\x22\x22\x22\nx = 1\n```\n'),
+   ['message = \x22\x22\x22\n~~~\n\x22\x22\x22\nx = 1'],
+   'runnableBlocks: a tilde line inside a backtick block does not close it');
+eq(runnableBlocks('```python\nx = 1\n``` python\nx = 2\n```\n'),
+   ['x = 1\n``` python\nx = 2'],
+   'runnableBlocks: a closer carrying an info string does not close');
+eq(runnableBlocks('- Item\n\n  ```python\n  x = 1\n ```\n\n  prose\n').length, 1,
+   'runnableBlocks: an NBSP-indented closer still closes');
 
 console.log(failed ? `\n${failed} case(s) failed` : '\nall fence and detector cases pass');
 process.exit(failed ? 1 : 0);

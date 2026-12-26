@@ -104,6 +104,17 @@ eq([...writtenFiles(sh(["cat > a.txt <<E", 'trailing \\', 'E']))].map(([n, p]) =
 eq([...writtenFiles(['1. Item', '', '   > ' + T + 'bash', "   > cat > a.fa <<'F'", '   > >entry', '   > ACGT', '   > F', '   > ' + T].join('\n'))].map(([n, p]) => [n, p.map((x) => x.body)]),
    [['a.fa', ['>entry\nACGT\n']]], 'a > beyond the fence\'s own quote depth is payload, not a quote marker');
 
+// A space-only payload line is not an empty line: bash writes 20 20 0a for one and 0a for the
+// other. `dedent` used to flatten every whitespace-only line to '' and the two compared equal.
+eq([...writtenFiles(sh(["cat > a.txt <<'E'", '  ', 'E', "cat > a.txt <<'E'", '', 'E']))].map(([n, p]) => [n, p.map((x) => x.body)]),
+   [['a.txt', ['  \n', '\n']]], 'a space-only payload line differs from a blank one');
+// Adjacent backslashes are rewritten by an unquoted heredoc and not by a quoted one, so the
+// captured text matching proves nothing about the bytes on disk.
+eq([...writtenFiles(sh(['cat > a.txt <<E', 'left\\\\right', 'E']))].map(([n, p]) => [n, p.map((x) => x.expands)]),
+   [['a.txt', [true]]], 'adjacent backslashes in an unquoted body are marked');
+eq([...writtenFiles(sh(["cat > a.txt <<'E'", 'left\\\\right', 'E']))].map(([n, p]) => [n, p.map((x) => x.expands)]),
+   [['a.txt', [false]]], 'adjacent backslashes in a QUOTED body are literal, so not marked');
+
 console.log('\nknown mis-reads: shapes this detector gets WRONG (recorded, not endorsed)');
 // These five were found by the round-3 audit of PR #690, each reproduced against real `bash`
 // and `pandoc` output. They are why that PR was closed rather than merged: as a validator rule
