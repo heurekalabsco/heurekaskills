@@ -432,10 +432,13 @@ are refused rather than mis-scored.
 - **`scarify` drops the altLoc flag but keeps both alternates.** This is the one to watch.
   Menin 4GQ6 carries 78 altLoc-flagged atom records; the `scar.pdb` written from it has
   **8 residues with duplicated atom names** — two `CA`, two `CB` and so on, all with a
-  blank altLoc column. Nothing downstream can untangle that, and the `deleteAltB` in the
-  ADFRsuite recipe cannot either, because the flag it keys on is gone. Filter the
-  wild-type PDB first, as the cysteine example above does. Verified: 8 affected residues
-  before, 0 after. Structures with no alternates, 3DZ5 among them, are unaffected.
+  blank altLoc column. Meeko's receptor prep refuses such a structure outright, naming the
+  first offending residue. Filter the wild-type PDB **before** `scarify`, as the cysteine
+  example above does; filtering afterwards cannot help, because the column that identifies
+  an alternate is already blank — which is also why the `deleteAltB` step in the ADFRsuite
+  recipe looks unlikely to rescue it, though ADFRsuite was not available here to confirm
+  that. Verified: 8 affected residues before the pre-filter, 0 after. Structures with no
+  alternates, 3DZ5 among them, are unaffected.
 - **`--action to_gly` leaves a stray `HG` atom on the new glycine.** Measured on 4GQ6,
   whose deposited coordinates contain no hydrogens at all. Receptor preparation drops it,
   so it is harmless on the documented route — but a parser that validates residue
