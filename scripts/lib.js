@@ -713,3 +713,122 @@ export function writtenFiles(md) {
   }
   return out;
 }
+
+// A dataset check that reports a brief outage as a dead dataset trains people to ignore it.
+// Four of the first five alarms this check raised were EBI or NIH hosts answering HTTP 404
+// for a few minutes; every one returned 200 on a manual retry, and two more turned out to be
+// defects in the probe rather than outages at all. `probe()`'s own retry does not help here,
+// because it only retries `transient` — 429 and 5xx. A 404 becomes `dead` on the first answer
+// and is never asked again.
+//
+// So a host-answered dead result is asked once more, after a delay long enough to outlast the
+// outages actually observed. Only a URL dead on BOTH passes is reported as dead.
+//
+// Which results qualify: a dead result carrying a numeric `status` is one a host answered, and
+// a host can answer differently a minute later. A dead result with no status is deterministic
+// — a malformed declaration, a redirect loop, a checker crash — so asking again cannot change
+// it, and it is reported at once rather than holding the run open for a delay that buys
+// nothing. This also keeps the two classes of fault apart: ours and the host's.
+export function settleCandidates(probed) {
+  // `row` is the index in the first pass, and it is how the second answer finds its way back.
+  // An earlier version keyed on the (slug, url) pair, which is NOT unique over rows: a skill
+  // declaring the same URL twice produces two rows with one key, so a single clean answer
+  // cleared both -- including a row that was never a candidate, which breaks the rule that our
+  // own faults are reported on the first pass. An index is unique by construction and nothing
+  // in a URL or a slug can forge one.
+  return probed
+    .map((r, row) => ({ ...r, row }))
+    .filter((r) => r.state === 'dead' && typeof r.status === 'number');
+}
+
+// Merge a settle pass back over the first pass.
+//
+// The settle pass can ONLY EXONERATE. If the second answer is `ok` the finding is a flap and
+// becomes `recovered`; any other second answer leaves the first pass's finding exactly as it
+// was, reason and all. That is deliberate: the first pass is the claim the report makes, and
+// letting a second 503 rewrite a first 404 would mean the reported reason is whichever
+// failure happened to land last. It also makes this function total — there is no third
+// outcome to decide — and keeps the rule that governs this whole script: a false green is
+// worse than a false red, so a second answer that is not a clean fetch clears nothing.
+//
+// The pass itself, with its probe and its clock injected.
+//
+// This exists as a function rather than a handful of lines inside check-datasets.js so that the
+// WIRING can be tested, not just the two pure helpers it calls. The helpers are covered by
+// their own cases; the risk that remains is the join between them -- whether the merged list is
+// what the rest of the script goes on to read, whether a second pass that throws loses the
+// first pass's findings, whether the delay is actually awaited rather than merely started.
+// None of that is reachable from outside with a real network, because the checker refuses
+// private addresses, so there is no local host to make flap. Injecting `probeFn` and `sleepFn`
+// makes it reachable.
+//
+// `probeFn` throwing for one URL is caught per URL by the caller's pool, so a throw arrives
+// here as a `dead` row and simply clears nothing. A `probeFn` that rejects outright propagates,
+// because a settle pass that failed as a whole must not read as "all clear".
+//
+// It runs the FIRST pass too, rather than being handed its results, and that is the point. When
+// the caller held both lists, every line downstream had a choice of which to read, and reading
+// the pre-settle one was a silent regression no test could see -- an audit found the suite still
+// green with the script wired that way. Taking the first pass as a thunk means the caller never
+// holds it: there is one list afterwards, and "read the pre-settle list" is not a thing the
+// calling code can express. The composition is also now drivable end to end from a test, which
+// it was not before, because reaching it through the CLI would need DNS and fetch stubbed.
+export async function settlePass({ firstPassFn, probeFn, settleMs, sleepFn = (ms) => new Promise((r) => setTimeout(r, ms)), onWait, onFirstPass } = {}) {
+  const firstPass = await firstPassFn();
+  // Before the wait, not after it: a finding with no HTTP status is never deferred, so holding
+  // its diagnostic behind a two-minute sleep tells the operator nothing while they wait.
+  //
+  // Isolated, because it is a diagnostic. A throwing callback rejected this whole function
+  // before the sleep or the second probe, so a bug in a print statement discarded the report —
+  // the one outcome this check exists to prevent.
+  if (onFirstPass) {
+    try { onFirstPass(firstPass); } catch (e) { console.error(`first-pass diagnostic failed: ${e && e.message}`); }
+  }
+  const candidates = settleCandidates(firstPass);
+  if (!(settleMs > 0) || !candidates.length) return { merged: firstPass, recovered: [], candidates };
+  // Isolated for the same reason as onFirstPass below: a throwing diagnostic must not be able to
+  // discard the report. A throw here exited before the sleep and produced nothing at all.
+  if (onWait) {
+    try { onWait(candidates, settleMs); } catch (e) { try { console.error(`settle notice failed: ${e && e.message}`); } catch {} }
+  }
+  await sleepFn(settleMs);
+  const second = await probeFn(candidates);
+  return { ...applySettle(firstPass, second), candidates };
+}
+
+// A clean answer clears the row it came from, found by the `row` index settleCandidates
+// attached. Identity is positional, not textual, so nothing a URL or a slug contains can send
+// a second answer to the wrong row -- and a second answer with no usable `row` clears nothing,
+// which is the right outcome if a probe wrapper ever drops the field.
+//
+// AN AUTHENTICATED 200 DOES NOT CLEAR AN ANONYMOUS FAILURE. `probe()` retries api.github.com
+// with a token when an anonymous request is rate-limited, and marks any such verdict
+// `authenticated`. A reader following the page has no token, so a URL that answers 404 to the
+// world and 200 to a credential is still unreachable for them. This is the rule the script
+// already states for its first pass; it has to hold on the second too, or the pass becomes a
+// way to launder a credential into a clean report.
+export function applySettle(probed, settled) {
+  const cleared = new Map();
+  for (const s of settled) {
+    if (s.state !== 'ok' || s.authenticated) continue;
+    // No integer check on `s.row`. Map keys compare strictly, so a missing, fractional or
+    // string row simply never matches an index and clears nothing -- which is already the
+    // right answer. A guard here could not change the outcome for any value, and a guard that
+    // cannot fire is one more thing to read and nothing to rely on. The self-test asserts the
+    // outcome instead, for undefined, null, '0', 0.5 and NaN.
+    cleared.set(s.row, s);
+  }
+  const recovered = [];
+  const merged = probed.map((r, row) => {
+    if (r.state !== 'dead') return r;
+    const s = cleared.get(row);
+    if (!s) return r;
+    // `firstStatus` is carried, not just the reason, because a corroborator asks whether this
+    // vantage saw a BLANKET failure -- one status repeated across unrelated hosts, which is how
+    // an egress proxy looks. A recovered row was part of that blanket, so dropping its first
+    // status would let the settle pass hide the very pattern that guard exists to catch.
+    recovered.push({ slug: r.slug, url: r.url, firstStatus: r.status, firstReason: r.reason, settledStatus: s.status });
+    return { ...r, state: 'recovered', settledStatus: s.status };
+  });
+  return { merged, recovered };
+}

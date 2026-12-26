@@ -47,6 +47,17 @@ expect 1 "3 unrelated hosts, all 404, both agree -> dead"   path404-ours.json  p
 # But not outright exempt: a shared CDN or proxy can 404 every name. At six unrelated hosts a
 # path-level status counts as a blanket like any other.
 expect 2 "6 unrelated hosts, all 404 -> refused as a blanket"  path404x6-ours.json path404x6-theirs.json
+# A report carrying `recovered` rows (see #691) must be read exactly as one without them. The
+# settle pass publishes recoveries for a human to see; corroboration's blanket-failure guard
+# deliberately does NOT count them. Counting them was tried and withdrawn: it refused deaths
+# that BOTH vantages had independently confirmed, because three real 404s plus three unrelated
+# flaps cross the six-host threshold and the whole night's verdict was thrown away. Suppressing
+# confirmed deaths is a worse failure than missing a partly-cleared blanket, and the second is
+# now filed with its evidence rather than half-fixed. These two fixtures differ only by the
+# presence of the `recovered` key and must give the SAME answer.
+expect 0 "a report carrying recovered rows reads like one without" agree-ours.json settled-blanket-theirs.json
+expect 0 "the same report with the recovered key absent"           agree-ours.json settled-blanket-hidden-theirs.json
+
 # Exit 1 is also what an uncaught exception gives, so check the 3-host case said what it should.
 node scripts/corroborate.js --ours "$TMP/path404-ours.json" --theirs "$TMP/path404-theirs.json" >"$TMP/p404.txt" 2>&1
 if grep -q 'Corroborated 3 dead' "$TMP/p404.txt"; then

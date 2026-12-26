@@ -405,6 +405,17 @@ API change and is treated the same way — `npm run check-datasets` probes every
 dataset in the registry, the nightshift runs it before choosing a target, and CI runs it
 nightly besides. A dead dataset is drift, and it becomes work.
 
+A URL that answered as dead is asked a second time, two minutes later, and is only reported if
+it fails both times. The reason is that the first alarms this check raised were all brief
+outages — EBI and NIH hosts answering HTTP 404 for a few minutes, every one of them fetching
+normally on a manual retry — and an alarm that is usually wrong is one people learn to ignore.
+The second ask can only clear a finding, never create one, so nothing a host does on the second
+pass can turn a healthy dataset into drift. A death that clears is still printed, as a flap,
+because a URL that flaps repeatedly is a real problem with a declaration. Faults that are ours
+rather than a host's — a malformed URL, a redirect loop, a checker crash — are reported on the
+first pass, because asking again cannot change them. Set `DATASET_CHECK_SETTLE_MS=0` to skip
+the wait when you want an answer about one URL right now.
+
 **Declare the dataset in frontmatter, not just in prose:**
 
 ```yaml

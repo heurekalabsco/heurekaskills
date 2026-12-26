@@ -52,6 +52,15 @@ jobs:
       - name: Fence and python-region extraction self-test
         run: npm run fences-selftest
 
+      - name: Self-test the dataset settle pass
+        run: npm run settle-selftest
+
+      # What the settle pass ASKS a host, and what it accepts back. Stubs fetch, because the
+      # checker refuses private addresses and there is no local host to make flap -- and three
+      # silencing paths lived in exactly this region.
+      - name: Self-test the settle probe's request and recovery rules
+        run: npm run settle-probe-selftest
+
       # The census itself is NOT a gate — see the note above writtenFiles in lib.js. Its
       # self-test runs here so the detector cannot change silently underneath the report.
       - name: Self-test the helper-publication census
