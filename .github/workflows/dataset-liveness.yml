@@ -274,6 +274,13 @@ jobs:
               datasets: r.datasets,
               dead: (r.dead || []).map(({ slug, url, status, reason, via }) => ({ slug, url, status, reason, via })),
               inconclusive: (r.inconclusive || []).map(({ slug, url, status }) => ({ slug, url, status })),
+              // A COUNT, not the rows. The full rows live in the run's artifact; this body is a
+              // GitHub issue and GitHub refuses one over 65,536 characters. 104 recovered URLs
+              // with long paths took it from 759 to 73,555 characters, the update was rejected,
+              // and a persistent death was left out of the corroboration snapshot entirely --
+              // the same failure that closed #686, arriving through a new field. Nothing reads
+              // these rows for a verdict (see #693); a number is what the issue needs.
+              recoveredCount: (r.recovered || []).length,
             };
             const body = [
               '<!-- ci-liveness v1 — replaced on every scheduled run; do not edit by hand -->',

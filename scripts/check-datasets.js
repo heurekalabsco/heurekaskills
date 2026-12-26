@@ -20,7 +20,7 @@ import net from 'node:net';
 import dns from 'node:dns/promises';
 import { fileURLToPath } from 'node:url';
 import yaml from 'js-yaml';
-import { listSkillDirs, hasSection } from './lib.js';
+import { listSkillDirs, hasSection, settlePass } from './lib.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, '..');
@@ -116,8 +116,49 @@ function positiveInt(raw, fallback, name) {
   return n;
 }
 
+// positiveInt refuses zero because a zero concurrency or timeout would probe nothing and
+// still exit 0 — the false green this script exists to prevent. That reasoning does not reach
+// a delay: zero there means "do not wait", which is what a test run and an --only run want.
+const MAX_TIMER_MS = 2 ** 31 - 1;
+function nonNegativeInt(raw, fallback, name) {
+  if (raw === undefined || raw === '') return fallback;
+  // `Number('   ')` is 0, so whitespace would silently disable the pass. Refuse it: a value
+  // somebody typed should never mean "do nothing" by accident.
+  if (!/\S/.test(String(raw))) {
+    console.error(`${name} is blank; got "${raw}". Refusing to run -- set 0 if you mean to skip the wait.`);
+    process.exit(2);
+  }
+  // Require the digits before converting. `Number('-1e-324')` rounds to -0, which is >= 0 and
+  // passes Number.isInteger, so a negative value silently disabled the pass -- a setting that
+  // reads as a delay and means "skip it".
+  if (!/^\d+$/.test(String(raw).trim())) {
+    console.error(`${name} must be written as plain digits; got "${raw}". Refusing to run.`);
+    process.exit(2);
+  }
+  const n = Number(raw);
+  if (!Number.isInteger(n) || n < 0) {
+    console.error(`${name} must be a non-negative integer; got "${raw}". Refusing to run.`);
+    process.exit(2);
+  }
+  // setTimeout takes a 32-bit signed delay. Anything larger silently fires after about a
+  // millisecond, so a very long delay would look accepted and then not happen -- a setting that
+  // reads as cautious while doing the opposite.
+  if (n > MAX_TIMER_MS) {
+    console.error(`${name} must be at most ${MAX_TIMER_MS} ms (about 24 days); got "${raw}". `
+      + `A larger delay overflows setTimeout and fires almost immediately. Refusing to run.`);
+    process.exit(2);
+  }
+  return n;
+}
+
 const TIMEOUT_MS = positiveInt(process.env.DATASET_CHECK_TIMEOUT_MS, 20000, 'DATASET_CHECK_TIMEOUT_MS');
 const CONCURRENCY = positiveInt(process.env.DATASET_CHECK_CONCURRENCY, 8, 'DATASET_CHECK_CONCURRENCY');
+// How long to wait before asking a host-answered death a second time. See settleCandidates()
+// in lib.js for why the second ask exists at all. Two minutes outlasts every outage this check
+// has actually reported — the four it raised in its first week were all EBI or NIH hosts
+// answering 404 for a few minutes — while probe()'s own backoff tops out around two seconds.
+// Set to 0 to skip the pass.
+const SETTLE_MS = nonNegativeInt(process.env.DATASET_CHECK_SETTLE_MS, 120000, 'DATASET_CHECK_SETTLE_MS');
 
 function isPrivateAddress(host) {
   if (net.isIP(host) === 0) return false;
@@ -175,14 +216,22 @@ async function rejectIfInternal(u) {
 }
 
 function looksLikeLogin(u, contentType) {
-  if (LOGIN_RE.test(u.pathname)) return `redirected to a login page (${u.href})`;
+  if (LOGIN_RE.test(u.pathname)) return `redirected to a login page (${u.host})`;
   if (LOGIN_QUERY_RE.test(u.search) && /log|auth|sign/i.test(u.href)) {
-    return `redirected to what looks like a login flow (${u.href})`;
+    // THE HOST ONLY. Not the path either: `/login/session/<token>` carries a credential just
+    // as readily as `?ticket=`, and a replay put exactly that marker into the artifact, the run
+    // log, the scheduled issue and the alarm comment. The host is what a reader needs in order
+    // to know who refused them; the rest is in the run's own log.
+    return `redirected to what looks like a login flow (${u.host})`;
   }
   // The most common real form of gating: the portal adds a login and serves 200 HTML at the
   // same URL. Neither the status code nor the path reveals it.
   if (contentType && /^text\/html/i.test(contentType)) {
-    return `returned HTML where data was expected (content-type: ${contentType}) — the host may now gate this behind a page`;
+    // The header value is NOT quoted back. It is host-supplied text, and a parameter can carry a
+    // credential -- `profile="https://h/login/session/<token>?ticket=<...>"` reached the
+    // artifact, the run log, the scheduled issue body and the alarm comment in a replay. That
+    // it says `text/html` is the whole finding; the rest adds nothing a reader acts on.
+    return 'returned HTML where data was expected (content-type: text/html) — the host may now gate this behind a page';
   }
   return null;
 }
@@ -226,7 +275,11 @@ const provenance = (startUrl, finalHref) => {
   try {
     const from = new URL(startUrl).host;
     const to = new URL(finalHref).host;
-    return from === to ? {} : { via: to, finalUrl: finalHref };
+    // The HOST only. `finalUrl` carried the whole redirect target, query string included, into
+    // `dead[]` and from there into a report the scheduled run publishes to a public issue -- a
+    // redirect to `/download?ticket=...` put the ticket in it. Nothing read the field; the host
+    // is what a reader needs to know, and the full URL is in the run's own log.
+    return from === to ? {} : { via: to };
   } catch {
     return {};
   }
@@ -327,7 +380,45 @@ async function probeOnce(startUrl) {
       if (!loc) {
         return { state: 'dead', status: res.status, reason: `HTTP ${res.status} with no Location header`, ...provenance(startUrl, u.href) };
       }
-      url = new URL(loc, u).href;
+      let next;
+      try {
+        next = new URL(loc, u);
+      } catch (e) {
+        next = null;
+      }
+      if (next && (next.username || next.password)) {
+        // `new URL` accepts userinfo; Node's `Request` constructor refuses it, and that throw
+        // used to escape through the pool as a transient. Three retries later the run exited 0
+        // having reported nothing at all -- a dead URL read as healthy -- with the credential
+        // copied verbatim into the artifact and the run log. Reported here instead, with the
+        // redirect's own status so the settle pass can still clear it if the host stops doing
+        // it, and with nothing from the URL but its host.
+        return {
+          state: 'dead',
+          status: res.status,
+          reason: `HTTP ${res.status} redirecting to a URL that carries credentials in its userinfo`,
+          ...provenance(startUrl, u.href),
+        };
+      }
+      if (next) {
+        url = next.href;
+      } else {
+        // A `Location` we cannot parse is the host's fault, not a defect in a declaration, and
+        // a host that emits one can emit a good one a minute later. Without this it escaped
+        // through the pool's catch as `checker error: Invalid URL` with NO status, which makes
+        // it one of OUR faults and skips the settle pass entirely -- reported immediately, and
+        // observed clearing on the very next probe.
+        return {
+          state: 'dead',
+          status: res.status,
+          // The raw header is NOT reported. A Location can carry a ticket or a token in its
+          // query string, and this reason is published to a public issue by the scheduled run.
+          // The status and the hop that answered are what a reader needs; the header itself is
+          // in the run's own log if anyone has to see it.
+          reason: `HTTP ${res.status} with an unparseable Location header`,
+          ...provenance(startUrl, u.href),
+        };
+      }
       continue;
     }
 
@@ -465,13 +556,64 @@ const skills = collect();
 const allJobs = skills.flatMap((s) => s.urls.map((url) => ({ slug: s.slug, url })));
 const jobs = ONLY_URLS ? allJobs.filter((j) => ONLY_URLS.has(j.url)) : allJobs;
 const notDeclared = ONLY_URLS ? [...ONLY_URLS].filter((u) => !allJobs.some((j) => j.url === u)) : [];
-const probed = await pool(jobs, CONCURRENCY, async (j) => ({ ...j, ...(await probe(j.url)) }));
+
+
+// Ask every host-answered death once more, after a delay. A brief outage answers normally the
+// second time; a dataset that is actually gone answers the same way twice. The pass can only
+// exonerate — see applySettle() — so nothing here can turn a healthy URL into a finding, and a
+// second pass that fails wholesale leaves the first pass's findings exactly as they were.
+const { merged: probed, recovered } = await settlePass({
+  firstPassFn: () => pool(jobs, CONCURRENCY, async (j) => ({ ...j, ...(await probe(j.url)) })),
+  // A finding that is OURS rather than a host's is final on the first pass, so it is announced
+  // on the first pass. Without this, a run holding both a malformed declaration and a real death
+  // printed nothing for two minutes and then printed both at once, and the operator waiting on
+  // it had no way to tell a slow probe from a stuck one.
+  //
+  // On STDERR, as progress, and the row still appears in the report on stdout afterwards. An
+  // audit called that printing the fault twice; it is two streams doing two jobs, and dropping
+  // the row from the report to quieten the progress line would make the report incomplete --
+  // which is the one thing this script must never be.
+  onFirstPass: (rows) => {
+    const ours = rows.filter((x) => x.state === 'dead' && typeof x.status !== 'number');
+    for (const r of ours) {
+      console.error(`  … ${r.slug}: ${r.url} — ${r.reason}; final, not waiting on a second ask`);
+    }
+  },
+  settleMs: SETTLE_MS,
+  // Identity only -- slug, url, row. Spreading the whole candidate carried its first-pass
+  // `status` into the second result, so a second pass that threw came back as a checker error
+  // wearing the first pass's 404. The row index is what the merge needs; nothing else is.
+  //
+  // THE SAME PROBE as the first pass, run again later. Not a stronger one.
+  //
+  // Three rounds went into "what evidence clears a finding?", and each answer was too weak in a
+  // new way: a HEAD 200 could clear a GET 404; a ranged 206, a 204, a 205 and a 200 with an
+  // errored stream each cleared having delivered nothing; and requiring a complete body is
+  // unbounded — one mock delivered 8 MiB in a single chunk, and 972 stalled bodies at eight
+  // workers is over forty minutes.
+  //
+  // The question was wrong. THE FIRST PASS DOES NOT PROVE A FILE IS FETCHABLE EITHER: it sends
+  // HEAD, or at most a one-byte ranged GET, and never reads a body. So a URL that never failed
+  // is held to a weaker standard than one that failed and recovered, and every attempt to close
+  // the gap on the settle side alone made that asymmetry worse. A recovery means exactly this:
+  // the same test that would have called this URL healthy now calls it healthy.
+  //
+  // The probe's own blind spot — a HEAD 200 short-circuiting a GET 404 — is #696, and it is on
+  // the first pass too. Fixing it there fixes both passes at once; fixing it only here left the
+  // first pass wrong and produced three new silencing paths.
+  probeFn: (cands) => pool(cands, CONCURRENCY, async (j) =>
+    ({ slug: j.slug, url: j.url, row: j.row, ...(await probe(j.url)) })),
+  onWait: (cands, ms) => console.error(`${cands.length} dataset${cands.length === 1 ? '' : 's'} answered as dead; `
+    + `re-asking in ${Math.round(ms / 1000)}s before reporting`),
+});
 
 const dead = probed.filter((r) => r.state === 'dead');
 // Every URL that answered. Without this a corroborator cannot distinguish "the other vantage
 // fetched this fine" from "the other vantage never looked at it" — and those are opposite
 // evidence. The first downgrades a dead result; the second corroborates nothing.
-const okUrls = probed.filter((r) => r.state === 'ok').map((r) => r.url);
+// `recovered` is included: that URL answered cleanly on the second pass, and for a
+// corroborator "this vantage fetched it fine" is the same evidence whichever pass fetched it.
+const okUrls = probed.filter((r) => r.state === 'ok' || r.state === 'recovered').map((r) => r.url);
 const inconclusive = probed.filter((r) => r.state === 'inconclusive');
 
 // A declared dataset we could not even turn into a URL used to fall into no bucket at all:
@@ -505,6 +647,9 @@ const report = {
     dead,
     unprobed,
     inconclusive,
+    // Deaths the second pass cleared. Not a failure, but recorded: a URL that flaps repeatedly
+    // is a real problem with a declaration, and without this nobody could see it flapping.
+    recovered,
     okUrls,
     verification: {
       staleAfterDays: STALE_AFTER_DAYS,
@@ -556,6 +701,10 @@ if (JSON_OUT) {
   for (const t of inconclusive) {
     const via = t.via ? ` [at ${t.via}]` : '';
     console.log(`  ? ${t.slug}: ${t.url} — ${t.reason}${via} after ${RETRIES + 1} attempts (not counted as dead)`);
+  }
+  for (const r of recovered) {
+    console.log(`  ~ ${r.slug}: ${r.url} — ${r.firstReason}, then HTTP ${r.settledStatus} `
+      + `${Math.round(SETTLE_MS / 1000)}s later (a flap, not counted as dead)`);
   }
   for (const v of staleVerify) console.log(`  ⧗ ${v.slug}: last verified ${v.verifiedOn} (${v.ageDays}d ago) — past the ${STALE_AFTER_DAYS}d re-audit window`);
   if (unverifiedYet.length) console.log(`  · ${unverifiedYet.length} skill(s) awaiting first verification: ${unverifiedYet.map((s) => s.slug).join(', ')}`);

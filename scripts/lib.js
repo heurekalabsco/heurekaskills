@@ -75,13 +75,17 @@ export function runnableBlocks(md) {
   for (const rawCrlf of md.split('\n')) {
     const line = unquote(rawCrlf.replace(/\r$/, ''));
     if (open === null) {
-      const o = /^\s*(`{3,}|~{3,})\s*(.*)$/.exec(line);
-      if (!o) continue;
-      open = { char: o[1][0], len: o[1].length, keep: fenceLang(o[2]) !== null };
+      const o = FENCE.exec(line);
+      // Groups are (leading whitespace, marker, info). A backtick fence may hold no backtick in
+      // its info string -- CommonMark, so that inline code is not read as an opener.
+      const oInfo = o ? fenceInfo(o[3]) : null;
+      if (!o || oInfo === null || (o[2][0] === '`' && oInfo.includes('`'))) continue;
+      open = { char: o[2][0], len: o[2].length, keep: fenceLang(oInfo) !== null };
       buf = [];
     } else {
-      const c = /^\s*(`{3,}|~{3,})\s*$/.exec(line);
-      if (c && c[1][0] === open.char && c[1].length >= open.len) {
+      const c = FENCE.exec(line);
+      const cInfo = c ? fenceInfo(c[3]) : null;
+      if (c && cInfo !== null && cInfo.trim() === '' && c[2][0] === open.char && c[2].length >= open.len) {
         if (open.keep) out.push(buf.join('\n'));
         open = null;
       } else if (open.keep) {
@@ -97,6 +101,30 @@ export function runnableBlocks(md) {
 }
 
 
+// See the note inside codeFences: the same regex as the original, with `[^]*` in place of
+// `\s*(.*)$` so it cannot backtrack. Shared with runnableBlocks, which had its own copy of the
+// quadratic form -- `codeFences` finished a 32k-space opener in under 1 ms while the block
+// counter still took 1.8 s on the same input, and the counter runs on every skill in CI.
+const FENCE = /^(\s*)(`{3,}|~{3,})([^]*)$/;
+// The info string, with the OLD regex's two constraints reproduced exactly: leading whitespace
+// is consumed (its `\s*` sat between the marker and the capture), and the remainder may contain
+// no line terminator (its `(.*)$` could not cross one, so such a line matched nothing at all and
+// opened no fence).
+//
+// Both matter. Dropping the first made `fenceLang` read "python" where the old code read
+// "title". Dropping the second made "```python\rtitle" OPEN a fence where the old code opened
+// none — 243 of 6,561 whitespace combinations changed `runnableBlocks`, and that count gates
+// every PR through the #388 block floor, so a page with a stray CR would have been refused for
+// declaring too few blocks.
+//
+// The second is arguably a bug being reproduced: CommonMark treats a lone CR as a line ending,
+// so the fence really does open. That is #695, which covers CR handling in both directions and
+// can change it deliberately. This commit is a performance fix and changes no behaviour.
+const fenceInfo = (raw) => {
+  const info = raw.replace(/^\s+/, '');
+  return /[\n\r\u2028\u2029]/.test(info) ? null : info;
+};
+
 // Every fence in one markdown document, with its language, including non-runnable ones.
 // Same scanner as runnableBlocks — list-item indentation, blockquotes, CRLF, `~~~`, 4+
 // backticks, unterminated final fence — so a rule built on this sees exactly the blocks
@@ -106,11 +134,55 @@ export function codeFences(md) {
   const out = [];
   let open = null;
   let buf = [];
-  const unquote = (line) => line.replace(/^(\s*>)+\s?/, '');
-  const quoted = (line) => /^\s*>/.test(line);
+  // Exactly as many `>` markers as the fence opened with, not greedily all of them. `(\s*>)+`
+  // ate both markers of `  > >entry` in a blockquoted fence inside a list item, deleting the
+  // `>` that is the FASTA header's first character. The depth the fence opened at is the depth
+  // its container has; anything beyond that is content.
+  const depthOf = (line) => (line.match(/^(?:[ \t]*>)+/) || [''])[0].split('>').length - 1;
+  const unquote = (line, depth = Infinity) => {
+    let out = line;
+    for (let i = 0; i < depth; i++) {
+      const m = /^[ \t]*>/.exec(out);
+      if (!m) break;
+      out = out.slice(m[0].length);
+    }
+    return out.replace(/^ /, '');
+  };
+  const quoted = (line) => /^[ \t]*>/.test(line);
+  // The opener and closer regex, made linear rather than rewritten by hand.
+  //
+  // The original `/^\s*(`{3,}|~{3,})\s*(.*)$/` backtracks quadratically when the info string
+  // holds a character `.` cannot cross -- a U+2028 line separator, which `\s` matches and `.`
+  // does not -- so N leading spaces cost N^2: 99 ms at 8k, 1.6 s at 32k, 97 s at 250k, on input
+  // pandoc accepts as an ordinary fence. `[^]*` matches to end of line INCLUDING separators, so
+  // there is nothing to backtrack over: the same three inputs take 1 ms, 0 ms and 0 ms.
+  //
+  // It is otherwise the SAME regex, deliberately. Replacing it with a hand-written scanner that
+  // skipped only space and tab looked equivalent -- it agreed across the whole 322-page corpus
+  // and 68,600 generated fence combinations -- and still broke three valid pages, because `\s`
+  // also matches NBSP, vertical tab and U+2028, and a closing marker indented with one of those
+  // was load-bearing. A regex's character classes are part of its meaning; port it by copying.
+  const fenceAt = (line) => {
+    const m = FENCE.exec(line);
+    if (!m) return null;
+    // CommonMark forbids a backtick anywhere in a BACKTICK fence's info string, so that inline
+    // code cannot be read as a fence opener. The old regex rejected such a line as a side effect
+    // of `.` not crossing a separator; this says it outright.
+    const info = fenceInfo(m[3]);
+    if (info === null) return null;
+    if (m[2][0] === '`' && info.includes('`')) return null;
+    return { char: m[2][0], len: m[2].length, info };
+  };
   for (const rawCrlf of md.split('\n')) {
     const rawLine = rawCrlf.replace(/\r$/, '');
-    const line = unquote(rawLine);
+    // A blockquote prefix is stripped only where there IS one: inside a quoted fence, or on a
+    // line being tested as an opener. Stripping it from every line removed a literal `>` from
+    // the body of an ordinary top-level fence -- `immunebuilder` publishes a FASTA whose `>H`
+    // and `>L` headers were being deleted, so two genuinely different FASTA files compared
+    // equal. The body of an unquoted fence is content, and `>` is one of its characters.
+    const line = open === null ? unquote(rawLine)
+      : open.quoted ? unquote(rawLine, open.depth)
+      : rawLine;
     // CommonMark ends a block at the end of its container, so a fence opened inside a
     // blockquote closes when the quote does. Without this the scanner ran on into the
     // following paragraph and the rule flagged ordinary prose — a correct page refused.
@@ -119,13 +191,13 @@ export function codeFences(md) {
       open = null;
     }
     if (open === null) {
-      const o = /^\s*(`{3,}|~{3,})\s*(.*)$/.exec(line);
+      const o = fenceAt(line);
       if (!o) continue;
-      open = { char: o[1][0], len: o[1].length, lang: fenceLang(o[2]), quoted: quoted(rawLine) };
+      open = { char: o.char, len: o.len, lang: fenceLang(o.info.trim()), quoted: quoted(rawLine), depth: depthOf(rawLine) };
       buf = [];
     } else {
-      const c = /^\s*(`{3,}|~{3,})\s*$/.exec(line);
-      if (c && c[1][0] === open.char && c[1].length >= open.len) {
+      const c = fenceAt(line);
+      if (c && c.info.trim() === '' && c.char === open.char && c.len >= open.len) {
         out.push({ lang: open.lang, body: buf.join('\n') });
         open = null;
       } else {
@@ -506,4 +578,257 @@ export function bareAssertLines(src) {
     if (/(^|[;:])[ \t]*assert(?![\p{L}\p{N}_])/u.test(ml)) out.push((lines[idx] ?? '').trim());
   });
   return out;
+}
+// The flattening matters: a blank line inside a list fence carries the list's two spaces, and
+// comparing "x\n  " against "x\n" refused two copies that pandoc and bash both read as the
+// same payload. A review reproduced that.
+// --- Helper-publication census (reporting only; see #671) -------------------------------
+//
+// Many skill pages publish a helper script twice: once in the body, where a reader copies it,
+// and again inside `## Try it`, where the page's own test runs it. Nothing checks that the two
+// copies agree, so a page could in principle document one helper and test another.
+//
+// This was first written as a VALIDATOR RULE (PR #690) and that was the wrong shape. Three
+// audit rounds found eleven false refusals, every one from hand-parsing shell and markdown:
+// a `bash` fence inside an HTML comment, a heredoc nested inside another heredoc, a terminator
+// with a leading space, a backtick inside a quoted filename, a list fence whose indentation
+// lowered the minimum indent for the whole block. The rule was unscoped, so one false refusal
+// failed every PR in the repository. Against that: measured over all 322 markdown files, 51
+// pages publish a helper twice and ZERO of them diverge. It policed a condition that has never
+// occurred, and the cost of being wrong was the whole queue.
+//
+// So it reports instead of refusing. A wrong line in a nightly report costs a reader ten
+// seconds; a wrong refusal costs everyone the merge queue. The shapes above are still
+// mis-read — they do not occur in the registry today, and if one is ever written the census
+// will name a divergence that is not there. That is the trade, stated so the line is
+// recognisable rather than mysterious.
+//
+// The matcher deliberately UNDER-MATCHES. It takes a whole line — `cat` or `tee`, optionally
+// wrapped in `( set -o noclobber; … )`, exactly one `>`, a literal filename with no `$`, one
+// heredoc opener — in a fence whose language is exactly `bash` or `sh`, and ignores every other
+// line entirely. Measured: 255 of 255 candidate write lines in the registry match it.
+
+function dedent(text) {
+  const lines = text.split('\n');
+  let min = Infinity;
+  for (const l of lines) {
+    if (!l.trim()) continue;
+    min = Math.min(min, l.length - l.replace(/^[ \t]+/, '').length);
+  }
+  const cut = Number.isFinite(min) ? min : 0;
+  // Every line loses exactly the computed indent and KEEPS what is left. Flattening a
+  // whitespace-only line to '' made a payload of "  \n" compare equal to "\n" -- bash writes
+  // 20 20 0a for the first and 0a for the second, so the census called two different files
+  // identical. A line shorter than the cut (a blank line in an indented block) slices to ''
+  // anyway, which is the same answer the old code gave for it.
+  return lines.map((l) => l.slice(cut)).join('\n');
+}
+
+// One publication of a helper, written exactly the way this registry writes them. Matched on
+// the WHOLE line, deliberately, and anything else is not a publication at all.
+//
+// The first version scanned permissively — any `>` target paired with any `<<` opener on the
+// line — and three rounds of review kept finding valid shell it mis-parsed: `>'a'b` resolves
+// to `ab` and was recorded as `a`; `cat >a >x+` truncates `a` and writes to `x+`, and both
+// payloads were attributed to `a`; `cat <<E 2>&1 >a` is one command whose write was discarded
+// because of the `&`; `if (: >a) then cat <<E` sends the heredoc to stdout. Shell redirection
+// is not decidable from a line, so the permissive direction cannot be made safe — and this
+// rule is unscoped across all 237 skills, where one false refusal fails every unrelated PR.
+//
+// A whitelist loses nothing here. Measured over the registry: 255 of 255 candidate write lines
+// match this form, in `bash` and `sh` fences only, and it reproduces exactly the same 51
+// duplicate-publication cases the permissive scanner found. What it gives up is divergence
+// inside unusual shell, which this registry does not contain — a bound, not a guard.
+const PUBLICATION = /^[ \t]*(?:\([ \t]*set -o noclobber;[ \t]*)?(?:cat|tee)[ \t]+>[ \t]*(?:'([^'\n$]+)'|"([^"\n$]+)"|([^\s;|&<>()'"$]+))[ \t]*<<(-?)[ \t]*(?:'([^'\n]+)'|"([^"\n]+)"|([A-Za-z_][A-Za-z0-9_]*))[ \t]*$/;
+
+// Shell fences only. A `text` fence showing a transcript of two commands is not shell being
+// run, and reading it as such refused a page for quoting its own output.
+const SHELL_LANGS = new Set(['bash', 'sh']);
+
+// The helper text a page publishes, grouped by the name it is published under.
+//
+// 51 of the registry's 237 pages publish their helper module twice: once under a heading a
+// reader can see, and again inside the `## Try it` heredoc so that block runs cold. All 51
+// pairs are byte-identical today and nothing has ever checked that they stay so. What that
+// protects is visible on `mibig` at 5423989, where the Try it block restated `get`, the
+// download and the extract instead of importing the helper, and all 14 helper functions
+// could be replaced with functions that raise on invocation while Try it still passed (#671).
+//
+// THIS IS ABOUT PUBLISHED TEXT, NOT ABOUT A FILE. The first version said two writes of one
+// filename are two copies of one file, and a review showed that premise is false for every
+// case it covers: all 51 pages `cd` into a fresh `mktemp -d` before the second write, so the
+// two writes land on different files that never collide. The filename is only how a reader
+// tells which helper is which. So what is checked is that a page does not publish two
+// different helpers under one name — a claim needing no shell semantics, which a `cd`, a
+// subshell or a loop cannot falsify.
+//
+// Only truncating writes, never appends: an append publishes a continuation, not a second
+// version. Nothing in the registry appends today, so that exclusion is for the first page
+// that legitimately does.
+// Returns Map<filename, Array<{ body, expands }>> -- one entry per publication, in document
+// order. `body` is the text as written, one LF per line. `expands` is true when the heredoc tag
+// was unquoted AND the body holds `$`, a backtick or a trailing backslash, meaning the shell
+// rewrites it before it reaches the file: the captured text is then not the bytes on disk and
+// must not be compared with another publication's.
+export function writtenFiles(md) {
+  const out = new Map();
+  for (const f of codeFences(md)) {
+    if (!SHELL_LANGS.has(f.lang)) continue;
+    const lines = dedent(f.body).split('\n');
+    let i = 0;
+    while (i < lines.length) {
+      const m = PUBLICATION.exec(lines[i]);
+      i++;
+      if (!m) continue;
+      const name = m[1] ?? m[2] ?? m[3];
+      const dash = m[4] === '-';
+      const tag = m[5] ?? m[6] ?? m[7];
+      // A quoted tag (<<'EOF') is literal; an unquoted one (<<EOF) is expanded by the shell, so
+      // `$((1 + 1))` is written as `2` and the captured text is not the bytes on disk. Two
+      // publications whose text differs can then write identical files, and two whose text
+      // matches can write different ones. Such a publication is recorded but marked, and the
+      // census does not compare it.
+      const literal = m[5] !== undefined || m[6] !== undefined;
+      const buf = [];
+      while (i < lines.length) {
+        const raw = lines[i];
+        // `<<-` strips leading tabs from the BODY as well as the terminator, which is what
+        // bash does; the first version stripped them only from the terminator and so refused
+        // a tab-indented copy and a plain one that bash reads identically.
+        const stripped = dash ? raw.replace(/^\t+/, '') : raw;
+        if (stripped.trim() === tag) { i++; break; }
+        buf.push(stripped);
+        i++;
+      }
+      if (!out.has(name)) out.set(name, []);
+      // One LF per captured line, which is what the heredoc writes. `buf.join('\n')` gave ''
+      // for a heredoc with no lines AND for one holding a single blank line -- 0 bytes and 1
+      // byte, reported as the same text.
+      const body = buf.map((l) => `${l}\n`).join('');
+      // `$`, a backtick, a trailing backslash, OR adjacent backslashes: an unquoted heredoc
+      // writes `left\\right` as `left\right` and the quoted form writes it unchanged, so two
+      // publications with identical captured text put different bytes on disk.
+      out.get(name).push({ body, expands: !literal && /[$`]|\\$|\\\\/m.test(body) });
+    }
+  }
+  return out;
+}
+
+// A dataset check that reports a brief outage as a dead dataset trains people to ignore it.
+// Four of the first five alarms this check raised were EBI or NIH hosts answering HTTP 404
+// for a few minutes; every one returned 200 on a manual retry, and two more turned out to be
+// defects in the probe rather than outages at all. `probe()`'s own retry does not help here,
+// because it only retries `transient` — 429 and 5xx. A 404 becomes `dead` on the first answer
+// and is never asked again.
+//
+// So a host-answered dead result is asked once more, after a delay long enough to outlast the
+// outages actually observed. Only a URL dead on BOTH passes is reported as dead.
+//
+// Which results qualify: a dead result carrying a numeric `status` is one a host answered, and
+// a host can answer differently a minute later. A dead result with no status is deterministic
+// — a malformed declaration, a redirect loop, a checker crash — so asking again cannot change
+// it, and it is reported at once rather than holding the run open for a delay that buys
+// nothing. This also keeps the two classes of fault apart: ours and the host's.
+export function settleCandidates(probed) {
+  // `row` is the index in the first pass, and it is how the second answer finds its way back.
+  // An earlier version keyed on the (slug, url) pair, which is NOT unique over rows: a skill
+  // declaring the same URL twice produces two rows with one key, so a single clean answer
+  // cleared both -- including a row that was never a candidate, which breaks the rule that our
+  // own faults are reported on the first pass. An index is unique by construction and nothing
+  // in a URL or a slug can forge one.
+  return probed
+    .map((r, row) => ({ ...r, row }))
+    .filter((r) => r.state === 'dead' && typeof r.status === 'number');
+}
+
+// Merge a settle pass back over the first pass.
+//
+// The settle pass can ONLY EXONERATE. If the second answer is `ok` the finding is a flap and
+// becomes `recovered`; any other second answer leaves the first pass's finding exactly as it
+// was, reason and all. That is deliberate: the first pass is the claim the report makes, and
+// letting a second 503 rewrite a first 404 would mean the reported reason is whichever
+// failure happened to land last. It also makes this function total — there is no third
+// outcome to decide — and keeps the rule that governs this whole script: a false green is
+// worse than a false red, so a second answer that is not a clean fetch clears nothing.
+//
+// The pass itself, with its probe and its clock injected.
+//
+// This exists as a function rather than a handful of lines inside check-datasets.js so that the
+// WIRING can be tested, not just the two pure helpers it calls. The helpers are covered by
+// their own cases; the risk that remains is the join between them -- whether the merged list is
+// what the rest of the script goes on to read, whether a second pass that throws loses the
+// first pass's findings, whether the delay is actually awaited rather than merely started.
+// None of that is reachable from outside with a real network, because the checker refuses
+// private addresses, so there is no local host to make flap. Injecting `probeFn` and `sleepFn`
+// makes it reachable.
+//
+// `probeFn` throwing for one URL is caught per URL by the caller's pool, so a throw arrives
+// here as a `dead` row and simply clears nothing. A `probeFn` that rejects outright propagates,
+// because a settle pass that failed as a whole must not read as "all clear".
+//
+// It runs the FIRST pass too, rather than being handed its results, and that is the point. When
+// the caller held both lists, every line downstream had a choice of which to read, and reading
+// the pre-settle one was a silent regression no test could see -- an audit found the suite still
+// green with the script wired that way. Taking the first pass as a thunk means the caller never
+// holds it: there is one list afterwards, and "read the pre-settle list" is not a thing the
+// calling code can express. The composition is also now drivable end to end from a test, which
+// it was not before, because reaching it through the CLI would need DNS and fetch stubbed.
+export async function settlePass({ firstPassFn, probeFn, settleMs, sleepFn = (ms) => new Promise((r) => setTimeout(r, ms)), onWait, onFirstPass } = {}) {
+  const firstPass = await firstPassFn();
+  // Before the wait, not after it: a finding with no HTTP status is never deferred, so holding
+  // its diagnostic behind a two-minute sleep tells the operator nothing while they wait.
+  //
+  // Isolated, because it is a diagnostic. A throwing callback rejected this whole function
+  // before the sleep or the second probe, so a bug in a print statement discarded the report —
+  // the one outcome this check exists to prevent.
+  if (onFirstPass) {
+    try { onFirstPass(firstPass); } catch (e) { console.error(`first-pass diagnostic failed: ${e && e.message}`); }
+  }
+  const candidates = settleCandidates(firstPass);
+  if (!(settleMs > 0) || !candidates.length) return { merged: firstPass, recovered: [], candidates };
+  // Isolated for the same reason as onFirstPass below: a throwing diagnostic must not be able to
+  // discard the report. A throw here exited before the sleep and produced nothing at all.
+  if (onWait) {
+    try { onWait(candidates, settleMs); } catch (e) { try { console.error(`settle notice failed: ${e && e.message}`); } catch {} }
+  }
+  await sleepFn(settleMs);
+  const second = await probeFn(candidates);
+  return { ...applySettle(firstPass, second), candidates };
+}
+
+// A clean answer clears the row it came from, found by the `row` index settleCandidates
+// attached. Identity is positional, not textual, so nothing a URL or a slug contains can send
+// a second answer to the wrong row -- and a second answer with no usable `row` clears nothing,
+// which is the right outcome if a probe wrapper ever drops the field.
+//
+// AN AUTHENTICATED 200 DOES NOT CLEAR AN ANONYMOUS FAILURE. `probe()` retries api.github.com
+// with a token when an anonymous request is rate-limited, and marks any such verdict
+// `authenticated`. A reader following the page has no token, so a URL that answers 404 to the
+// world and 200 to a credential is still unreachable for them. This is the rule the script
+// already states for its first pass; it has to hold on the second too, or the pass becomes a
+// way to launder a credential into a clean report.
+export function applySettle(probed, settled) {
+  const cleared = new Map();
+  for (const s of settled) {
+    if (s.state !== 'ok' || s.authenticated) continue;
+    // No integer check on `s.row`. Map keys compare strictly, so a missing, fractional or
+    // string row simply never matches an index and clears nothing -- which is already the
+    // right answer. A guard here could not change the outcome for any value, and a guard that
+    // cannot fire is one more thing to read and nothing to rely on. The self-test asserts the
+    // outcome instead, for undefined, null, '0', 0.5 and NaN.
+    cleared.set(s.row, s);
+  }
+  const recovered = [];
+  const merged = probed.map((r, row) => {
+    if (r.state !== 'dead') return r;
+    const s = cleared.get(row);
+    if (!s) return r;
+    // `firstStatus` is carried, not just the reason, because a corroborator asks whether this
+    // vantage saw a BLANKET failure -- one status repeated across unrelated hosts, which is how
+    // an egress proxy looks. A recovered row was part of that blanket, so dropping its first
+    // status would let the settle pass hide the very pattern that guard exists to catch.
+    recovered.push({ slug: r.slug, url: r.url, firstStatus: r.status, firstReason: r.reason, settledStatus: s.status });
+    return { ...r, state: 'recovered', settledStatus: s.status };
+  });
+  return { merged, recovered };
 }

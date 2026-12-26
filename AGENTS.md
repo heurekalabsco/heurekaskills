@@ -405,11 +405,39 @@ API change and is treated the same way — `npm run check-datasets` probes every
 dataset in the registry, the nightshift runs it before choosing a target, and CI runs it
 nightly besides. A dead dataset is drift, and it becomes work.
 
+A URL that answered as dead is asked a second time, two minutes later, and is only reported if
+it fails both times. The reason is that the first alarms this check raised were all brief
+outages — EBI and NIH hosts answering HTTP 404 for a few minutes, every one of them fetching
+normally on a manual retry — and an alarm that is usually wrong is one people learn to ignore.
+The second ask can only clear a finding, never create one, so nothing a host does on the second
+pass can turn a healthy dataset into drift. A death that clears is still printed, as a flap,
+because a URL that flaps repeatedly is a real problem with a declaration. Faults that are ours
+rather than a host's — a malformed URL, a redirect loop, a checker crash — are reported on the
+first pass, because asking again cannot change them. Set `DATASET_CHECK_SETTLE_MS=0` to skip
+the wait when you want an answer about one URL right now.
+
 **Declare the dataset in frontmatter, not just in prose:**
 
 ```yaml
 datasets: [https://alphafold.ebi.ac.uk/api/prediction/P04637]
 ```
+
+**A helper published twice must agree.** Many pages write a helper script once in the body,
+where a reader copies it, and again inside `## Try it`, where the page's own test runs it. If
+those two copies ever differ, the page documents one helper and tests another. `npm run
+helper-census` reports every name published more than once and whether the copies agree; the
+nightshift runs it and reports the line. It is a report, not a gate — the detector behind it
+mis-reads a handful of valid markdown shapes, all recorded in `scripts/census-selftest.js`, and
+a wrong line in a report costs ten seconds where a wrong refusal costs the merge queue. Its
+count is a floor, not a total: it reads only shell heredoc publications (`cat`/`tee` with one
+`>` and a literal name), so a helper written any other way is not counted either way, and any
+path it could not read is named in the output.
+
+The way to not have the problem at all is the one `skills/mibig`, `skills/rnacentral`,
+`skills/dailymed` and `skills/iedb` use: publish the helper once, then have `## Try it` write a
+separate checker that **imports** it. mibig's says so in its own docstring — "Checks the shipped
+mibig.py, not a second copy of its logic" — and it then asserts that every public function in
+the module was exercised, so a helper that is missing or renamed fails the check.
 
 The checker reads that key and never parses the body — which is what keeps the cost flat as
 the registry grows. Prose still needs to say what the dataset *is*, what licence it carries,
