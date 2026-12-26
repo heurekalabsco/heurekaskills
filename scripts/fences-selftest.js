@@ -13,7 +13,7 @@
 //   2. Call the production predicate, never a copy of it. Its first version inlined the
 //      validator's regex; changing the real rule to match at line start left this green
 //      while the validator started accepting `x = 1; assert False`.
-import { codeFences, pythonRegions, bareAssertLines } from './lib.js';
+import { codeFences, pythonRegions, bareAssertLines, runnableBlocks } from './lib.js';
 
 let failed = 0;
 const eq = (got, want, what) => {
@@ -42,6 +42,24 @@ eq(found(`${Q}markdown\n${T}python\nassert x == 1\n${T}\n${Q}\n\n${T}python\nass
 // Nothing did; these are the cases that would have.
 eq(found('~~~python\nassert tilde == 1\n~~~\n'), ['assert tilde == 1'], '~~~ fences are scanned');
 eq(found(`${Q}python\nassert four == 1\n${Q}\n`), ['assert four == 1'], 'a four-backtick python fence is scanned');
+// CommonMark: a fence needs at least three markers, and a CLOSING fence may not carry an info
+// string. Both rules were in the original opener regex and survived its rewrite as a scanner,
+// but nothing tested either -- two deliberate mutations of them passed this suite and the whole
+// validator. Added when that was measured, not assumed.
+eq(codeFences('``python\nassert two == 1\n``\n').length, 0, 'a two-backtick run does not open a fence');
+// The statement is AFTER the false closer on purpose: with the rule broken the fence ends early
+// and this line falls outside it, so it is not scanned. A case with the statement before the
+// false closer cannot tell the two apart -- it was written that way first, and passed the
+// mutation.
+eq(found('```python\nx = 1\n``` python\nassert y == 2\n```\n'), ['assert y == 2'],
+   'a closing fence carrying an info string does not close (CommonMark), so the fence runs on');
+// A fence indented with a TAB inside a list item, closed by MORE markers than it opened with.
+// Both are CommonMark: a closer may be longer than its opener, and a tab indents a list's
+// content. Two mutations -- requiring the closer to match exactly, and dropping tab support --
+// passed this suite and the validator until this case existed.
+eq(found('1. Item\n\n\t```python\n\tassert x == 1\n\t````\n\n   assert this is prose.\n'),
+   ['assert x == 1'],
+   'a tab-indented fence in a list closes on a LONGER marker run, and the prose after it is prose');
 eq(found(`${T}python\nassert crlf == 1\r\n${T}\n`), ['assert crlf == 1'], 'CRLF does not hide a statement');
 eq(found(`1. a step\n\n    ${T}python\n    assert listitem == 1\n    ${T}\n`), ['assert listitem == 1'],
    'a fence indented inside a list item is scanned');
@@ -154,6 +172,52 @@ for (const [src, what] of [
   ['mock.assert_called_once()', 'assert_called_once'],
   ['assertions = 3', 'an identifier beginning with assert'],
 ]) eq(bareAssertLines(src), [], `not found: ${what}`);
+
+
+// A `~~~` line inside a backtick fence is content, not a closer. Removing the marker-type check
+// hid the statement after it, and both suites still passed until this case existed.
+eq(found('```python\nmessage = \x22\x22\x22\n~~~\n\x22\x22\x22\nassert condition == 1\n```\n'),
+   ['assert condition == 1'],
+   'a tilde line inside a backtick fence does not close it');
+// NBSP is in `\s`, and a closing marker indented with one was load-bearing: a hand-written
+// scanner skipping only space and tab left this fence open and swallowed the prose after it.
+eq(found('- Item\n\n  ```python\n  x = 1\n ```\n\nassert this is prose.\n'), [],
+   'a closing marker indented with NBSP still closes the fence');
+// CommonMark forbids a backtick in a backtick fence's info string, so this opens nothing.
+// The statement is NOT inside a python fence: the first line opens nothing, so `assert x` is
+// prose. (The trailing marker does open a fence, which CommonMark closes at end of document --
+// that is why this asserts on the statements found, not on the fence count.)
+eq(found('```python title=a`b\nassert x\n```\n'), [],
+   'a backtick in a backtick-fence info string opens no python fence');
+
+
+// runnableBlocks has its own scan and its own closer check, and nothing exercised the
+// marker-type half of it: dropping `c[2][0] === open.char` truncated this block at the `~~~`
+// line and both suites still passed. It shares the fence regex with codeFences now, so a change
+// to that regex reaches the block counter too, and the counter gates every PR via the #388 floor.
+eq(runnableBlocks('```python\nmessage = \x22\x22\x22\n~~~\n\x22\x22\x22\nx = 1\n```\n'),
+   ['message = \x22\x22\x22\n~~~\n\x22\x22\x22\nx = 1'],
+   'runnableBlocks: a tilde line inside a backtick block does not close it');
+eq(runnableBlocks('```python\nx = 1\n``` python\nx = 2\n```\n'),
+   ['x = 1\n``` python\nx = 2'],
+   'runnableBlocks: a closer carrying an info string does not close');
+eq(runnableBlocks('- Item\n\n  ```python\n  x = 1\n ```\n\n  prose\n').length, 1,
+   'runnableBlocks: an NBSP-indented closer still closes');
+
+
+// An info string the OLD regex could not match, reproduced exactly. `\s*(.*)$` could not cross a
+// line terminator, so such a line opened no fence at all. Keeping that is deliberate: CommonMark
+// says a lone CR is a line ending and the fence really does open, which is #695's business, and
+// changing it here would have altered runnableBlocks counts — the #388 block floor gates every
+// PR, so a page with a stray CR would have been refused for declaring too few blocks.
+eq(codeFences('```python\rtitle\nx = 1\n```\n').length, 1,
+   'a CR in the info string opens no fence (as before); the trailing marker opens the only one');
+eq(runnableBlocks('```python\rtitle\nx = 1\n```\n'), [],
+   'runnableBlocks counts no block for it either');
+// And leading whitespace between marker and info is consumed, as the old `\s*` did: otherwise
+// fenceLang reads the first word as `python` where the old code read `title`.
+eq(codeFences('``` python\nx = 1\n```\n').map((f) => f.lang), ['python'],
+   'NBSP between the marker and the info string is consumed, not kept');
 
 console.log(failed ? `\n${failed} case(s) failed` : '\nall fence and detector cases pass');
 process.exit(failed ? 1 : 0);
