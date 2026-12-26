@@ -61,6 +61,11 @@ jobs:
       - name: Self-test the settle probe's request and recovery rules
         run: npm run settle-probe-selftest
 
+      # The census itself is NOT a gate — see the note above writtenFiles in lib.js. Its
+      # self-test runs here so the detector cannot change silently underneath the report.
+      - name: Self-test the helper-publication census
+        run: npm run census-selftest
+
       # §8 is what the PR body cites as the reason the per-skill licence notices can be believed,
       # and it was accepting a notice that forbade commercial use. Its rules live in
       # scripts/licence.js so they can be run against input one at a time; this is that run, and

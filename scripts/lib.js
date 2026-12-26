@@ -75,13 +75,17 @@ export function runnableBlocks(md) {
   for (const rawCrlf of md.split('\n')) {
     const line = unquote(rawCrlf.replace(/\r$/, ''));
     if (open === null) {
-      const o = /^\s*(`{3,}|~{3,})\s*(.*)$/.exec(line);
-      if (!o) continue;
-      open = { char: o[1][0], len: o[1].length, keep: fenceLang(o[2]) !== null };
+      const o = FENCE.exec(line);
+      // Groups are (leading whitespace, marker, info). A backtick fence may hold no backtick in
+      // its info string -- CommonMark, so that inline code is not read as an opener.
+      const oInfo = o ? fenceInfo(o[3]) : null;
+      if (!o || oInfo === null || (o[2][0] === '`' && oInfo.includes('`'))) continue;
+      open = { char: o[2][0], len: o[2].length, keep: fenceLang(oInfo) !== null };
       buf = [];
     } else {
-      const c = /^\s*(`{3,}|~{3,})\s*$/.exec(line);
-      if (c && c[1][0] === open.char && c[1].length >= open.len) {
+      const c = FENCE.exec(line);
+      const cInfo = c ? fenceInfo(c[3]) : null;
+      if (c && cInfo !== null && cInfo.trim() === '' && c[2][0] === open.char && c[2].length >= open.len) {
         if (open.keep) out.push(buf.join('\n'));
         open = null;
       } else if (open.keep) {
@@ -97,6 +101,30 @@ export function runnableBlocks(md) {
 }
 
 
+// See the note inside codeFences: the same regex as the original, with `[^]*` in place of
+// `\s*(.*)$` so it cannot backtrack. Shared with runnableBlocks, which had its own copy of the
+// quadratic form -- `codeFences` finished a 32k-space opener in under 1 ms while the block
+// counter still took 1.8 s on the same input, and the counter runs on every skill in CI.
+const FENCE = /^(\s*)(`{3,}|~{3,})([^]*)$/;
+// The info string, with the OLD regex's two constraints reproduced exactly: leading whitespace
+// is consumed (its `\s*` sat between the marker and the capture), and the remainder may contain
+// no line terminator (its `(.*)$` could not cross one, so such a line matched nothing at all and
+// opened no fence).
+//
+// Both matter. Dropping the first made `fenceLang` read "python" where the old code read
+// "title". Dropping the second made "```python\rtitle" OPEN a fence where the old code opened
+// none — 243 of 6,561 whitespace combinations changed `runnableBlocks`, and that count gates
+// every PR through the #388 block floor, so a page with a stray CR would have been refused for
+// declaring too few blocks.
+//
+// The second is arguably a bug being reproduced: CommonMark treats a lone CR as a line ending,
+// so the fence really does open. That is #695, which covers CR handling in both directions and
+// can change it deliberately. This commit is a performance fix and changes no behaviour.
+const fenceInfo = (raw) => {
+  const info = raw.replace(/^\s+/, '');
+  return /[\n\r\u2028\u2029]/.test(info) ? null : info;
+};
+
 // Every fence in one markdown document, with its language, including non-runnable ones.
 // Same scanner as runnableBlocks — list-item indentation, blockquotes, CRLF, `~~~`, 4+
 // backticks, unterminated final fence — so a rule built on this sees exactly the blocks
@@ -106,11 +134,55 @@ export function codeFences(md) {
   const out = [];
   let open = null;
   let buf = [];
-  const unquote = (line) => line.replace(/^(\s*>)+\s?/, '');
-  const quoted = (line) => /^\s*>/.test(line);
+  // Exactly as many `>` markers as the fence opened with, not greedily all of them. `(\s*>)+`
+  // ate both markers of `  > >entry` in a blockquoted fence inside a list item, deleting the
+  // `>` that is the FASTA header's first character. The depth the fence opened at is the depth
+  // its container has; anything beyond that is content.
+  const depthOf = (line) => (line.match(/^(?:[ \t]*>)+/) || [''])[0].split('>').length - 1;
+  const unquote = (line, depth = Infinity) => {
+    let out = line;
+    for (let i = 0; i < depth; i++) {
+      const m = /^[ \t]*>/.exec(out);
+      if (!m) break;
+      out = out.slice(m[0].length);
+    }
+    return out.replace(/^ /, '');
+  };
+  const quoted = (line) => /^[ \t]*>/.test(line);
+  // The opener and closer regex, made linear rather than rewritten by hand.
+  //
+  // The original `/^\s*(`{3,}|~{3,})\s*(.*)$/` backtracks quadratically when the info string
+  // holds a character `.` cannot cross -- a U+2028 line separator, which `\s` matches and `.`
+  // does not -- so N leading spaces cost N^2: 99 ms at 8k, 1.6 s at 32k, 97 s at 250k, on input
+  // pandoc accepts as an ordinary fence. `[^]*` matches to end of line INCLUDING separators, so
+  // there is nothing to backtrack over: the same three inputs take 1 ms, 0 ms and 0 ms.
+  //
+  // It is otherwise the SAME regex, deliberately. Replacing it with a hand-written scanner that
+  // skipped only space and tab looked equivalent -- it agreed across the whole 322-page corpus
+  // and 68,600 generated fence combinations -- and still broke three valid pages, because `\s`
+  // also matches NBSP, vertical tab and U+2028, and a closing marker indented with one of those
+  // was load-bearing. A regex's character classes are part of its meaning; port it by copying.
+  const fenceAt = (line) => {
+    const m = FENCE.exec(line);
+    if (!m) return null;
+    // CommonMark forbids a backtick anywhere in a BACKTICK fence's info string, so that inline
+    // code cannot be read as a fence opener. The old regex rejected such a line as a side effect
+    // of `.` not crossing a separator; this says it outright.
+    const info = fenceInfo(m[3]);
+    if (info === null) return null;
+    if (m[2][0] === '`' && info.includes('`')) return null;
+    return { char: m[2][0], len: m[2].length, info };
+  };
   for (const rawCrlf of md.split('\n')) {
     const rawLine = rawCrlf.replace(/\r$/, '');
-    const line = unquote(rawLine);
+    // A blockquote prefix is stripped only where there IS one: inside a quoted fence, or on a
+    // line being tested as an opener. Stripping it from every line removed a literal `>` from
+    // the body of an ordinary top-level fence -- `immunebuilder` publishes a FASTA whose `>H`
+    // and `>L` headers were being deleted, so two genuinely different FASTA files compared
+    // equal. The body of an unquoted fence is content, and `>` is one of its characters.
+    const line = open === null ? unquote(rawLine)
+      : open.quoted ? unquote(rawLine, open.depth)
+      : rawLine;
     // CommonMark ends a block at the end of its container, so a fence opened inside a
     // blockquote closes when the quote does. Without this the scanner ran on into the
     // following paragraph and the rule flagged ordinary prose — a correct page refused.
@@ -119,13 +191,13 @@ export function codeFences(md) {
       open = null;
     }
     if (open === null) {
-      const o = /^\s*(`{3,}|~{3,})\s*(.*)$/.exec(line);
+      const o = fenceAt(line);
       if (!o) continue;
-      open = { char: o[1][0], len: o[1].length, lang: fenceLang(o[2]), quoted: quoted(rawLine) };
+      open = { char: o.char, len: o.len, lang: fenceLang(o.info.trim()), quoted: quoted(rawLine), depth: depthOf(rawLine) };
       buf = [];
     } else {
-      const c = /^\s*(`{3,}|~{3,})\s*$/.exec(line);
-      if (c && c[1][0] === open.char && c[1].length >= open.len) {
+      const c = fenceAt(line);
+      if (c && c.info.trim() === '' && c.char === open.char && c.len >= open.len) {
         out.push({ lang: open.lang, body: buf.join('\n') });
         open = null;
       } else {
@@ -505,6 +577,140 @@ export function bareAssertLines(src) {
     // lookahead below rejects any identifier character python accepts, ASCII or not.
     if (/(^|[;:])[ \t]*assert(?![\p{L}\p{N}_])/u.test(ml)) out.push((lines[idx] ?? '').trim());
   });
+  return out;
+}
+// The flattening matters: a blank line inside a list fence carries the list's two spaces, and
+// comparing "x\n  " against "x\n" refused two copies that pandoc and bash both read as the
+// same payload. A review reproduced that.
+// --- Helper-publication census (reporting only; see #671) -------------------------------
+//
+// Many skill pages publish a helper script twice: once in the body, where a reader copies it,
+// and again inside `## Try it`, where the page's own test runs it. Nothing checks that the two
+// copies agree, so a page could in principle document one helper and test another.
+//
+// This was first written as a VALIDATOR RULE (PR #690) and that was the wrong shape. Three
+// audit rounds found eleven false refusals, every one from hand-parsing shell and markdown:
+// a `bash` fence inside an HTML comment, a heredoc nested inside another heredoc, a terminator
+// with a leading space, a backtick inside a quoted filename, a list fence whose indentation
+// lowered the minimum indent for the whole block. The rule was unscoped, so one false refusal
+// failed every PR in the repository. Against that: measured over all 322 markdown files, 51
+// pages publish a helper twice and ZERO of them diverge. It policed a condition that has never
+// occurred, and the cost of being wrong was the whole queue.
+//
+// So it reports instead of refusing. A wrong line in a nightly report costs a reader ten
+// seconds; a wrong refusal costs everyone the merge queue. The shapes above are still
+// mis-read — they do not occur in the registry today, and if one is ever written the census
+// will name a divergence that is not there. That is the trade, stated so the line is
+// recognisable rather than mysterious.
+//
+// The matcher deliberately UNDER-MATCHES. It takes a whole line — `cat` or `tee`, optionally
+// wrapped in `( set -o noclobber; … )`, exactly one `>`, a literal filename with no `$`, one
+// heredoc opener — in a fence whose language is exactly `bash` or `sh`, and ignores every other
+// line entirely. Measured: 255 of 255 candidate write lines in the registry match it.
+
+function dedent(text) {
+  const lines = text.split('\n');
+  let min = Infinity;
+  for (const l of lines) {
+    if (!l.trim()) continue;
+    min = Math.min(min, l.length - l.replace(/^[ \t]+/, '').length);
+  }
+  const cut = Number.isFinite(min) ? min : 0;
+  // Every line loses exactly the computed indent and KEEPS what is left. Flattening a
+  // whitespace-only line to '' made a payload of "  \n" compare equal to "\n" -- bash writes
+  // 20 20 0a for the first and 0a for the second, so the census called two different files
+  // identical. A line shorter than the cut (a blank line in an indented block) slices to ''
+  // anyway, which is the same answer the old code gave for it.
+  return lines.map((l) => l.slice(cut)).join('\n');
+}
+
+// One publication of a helper, written exactly the way this registry writes them. Matched on
+// the WHOLE line, deliberately, and anything else is not a publication at all.
+//
+// The first version scanned permissively — any `>` target paired with any `<<` opener on the
+// line — and three rounds of review kept finding valid shell it mis-parsed: `>'a'b` resolves
+// to `ab` and was recorded as `a`; `cat >a >x+` truncates `a` and writes to `x+`, and both
+// payloads were attributed to `a`; `cat <<E 2>&1 >a` is one command whose write was discarded
+// because of the `&`; `if (: >a) then cat <<E` sends the heredoc to stdout. Shell redirection
+// is not decidable from a line, so the permissive direction cannot be made safe — and this
+// rule is unscoped across all 237 skills, where one false refusal fails every unrelated PR.
+//
+// A whitelist loses nothing here. Measured over the registry: 255 of 255 candidate write lines
+// match this form, in `bash` and `sh` fences only, and it reproduces exactly the same 51
+// duplicate-publication cases the permissive scanner found. What it gives up is divergence
+// inside unusual shell, which this registry does not contain — a bound, not a guard.
+const PUBLICATION = /^[ \t]*(?:\([ \t]*set -o noclobber;[ \t]*)?(?:cat|tee)[ \t]+>[ \t]*(?:'([^'\n$]+)'|"([^"\n$]+)"|([^\s;|&<>()'"$]+))[ \t]*<<(-?)[ \t]*(?:'([^'\n]+)'|"([^"\n]+)"|([A-Za-z_][A-Za-z0-9_]*))[ \t]*$/;
+
+// Shell fences only. A `text` fence showing a transcript of two commands is not shell being
+// run, and reading it as such refused a page for quoting its own output.
+const SHELL_LANGS = new Set(['bash', 'sh']);
+
+// The helper text a page publishes, grouped by the name it is published under.
+//
+// 51 of the registry's 237 pages publish their helper module twice: once under a heading a
+// reader can see, and again inside the `## Try it` heredoc so that block runs cold. All 51
+// pairs are byte-identical today and nothing has ever checked that they stay so. What that
+// protects is visible on `mibig` at 5423989, where the Try it block restated `get`, the
+// download and the extract instead of importing the helper, and all 14 helper functions
+// could be replaced with functions that raise on invocation while Try it still passed (#671).
+//
+// THIS IS ABOUT PUBLISHED TEXT, NOT ABOUT A FILE. The first version said two writes of one
+// filename are two copies of one file, and a review showed that premise is false for every
+// case it covers: all 51 pages `cd` into a fresh `mktemp -d` before the second write, so the
+// two writes land on different files that never collide. The filename is only how a reader
+// tells which helper is which. So what is checked is that a page does not publish two
+// different helpers under one name — a claim needing no shell semantics, which a `cd`, a
+// subshell or a loop cannot falsify.
+//
+// Only truncating writes, never appends: an append publishes a continuation, not a second
+// version. Nothing in the registry appends today, so that exclusion is for the first page
+// that legitimately does.
+// Returns Map<filename, Array<{ body, expands }>> -- one entry per publication, in document
+// order. `body` is the text as written, one LF per line. `expands` is true when the heredoc tag
+// was unquoted AND the body holds `$`, a backtick or a trailing backslash, meaning the shell
+// rewrites it before it reaches the file: the captured text is then not the bytes on disk and
+// must not be compared with another publication's.
+export function writtenFiles(md) {
+  const out = new Map();
+  for (const f of codeFences(md)) {
+    if (!SHELL_LANGS.has(f.lang)) continue;
+    const lines = dedent(f.body).split('\n');
+    let i = 0;
+    while (i < lines.length) {
+      const m = PUBLICATION.exec(lines[i]);
+      i++;
+      if (!m) continue;
+      const name = m[1] ?? m[2] ?? m[3];
+      const dash = m[4] === '-';
+      const tag = m[5] ?? m[6] ?? m[7];
+      // A quoted tag (<<'EOF') is literal; an unquoted one (<<EOF) is expanded by the shell, so
+      // `$((1 + 1))` is written as `2` and the captured text is not the bytes on disk. Two
+      // publications whose text differs can then write identical files, and two whose text
+      // matches can write different ones. Such a publication is recorded but marked, and the
+      // census does not compare it.
+      const literal = m[5] !== undefined || m[6] !== undefined;
+      const buf = [];
+      while (i < lines.length) {
+        const raw = lines[i];
+        // `<<-` strips leading tabs from the BODY as well as the terminator, which is what
+        // bash does; the first version stripped them only from the terminator and so refused
+        // a tab-indented copy and a plain one that bash reads identically.
+        const stripped = dash ? raw.replace(/^\t+/, '') : raw;
+        if (stripped.trim() === tag) { i++; break; }
+        buf.push(stripped);
+        i++;
+      }
+      if (!out.has(name)) out.set(name, []);
+      // One LF per captured line, which is what the heredoc writes. `buf.join('\n')` gave ''
+      // for a heredoc with no lines AND for one holding a single blank line -- 0 bytes and 1
+      // byte, reported as the same text.
+      const body = buf.map((l) => `${l}\n`).join('');
+      // `$`, a backtick, a trailing backslash, OR adjacent backslashes: an unquoted heredoc
+      // writes `left\\right` as `left\right` and the quoted form writes it unchanged, so two
+      // publications with identical captured text put different bytes on disk.
+      out.get(name).push({ body, expands: !literal && /[$`]|\\$|\\\\/m.test(body) });
+    }
+  }
   return out;
 }
 

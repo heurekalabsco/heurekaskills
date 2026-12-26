@@ -21,6 +21,8 @@
     "section-selftest": "node scripts/section-selftest.js",
     "settle-probe-selftest": "node scripts/settle-probe-selftest.mjs",
     "settle-selftest": "node scripts/settle-selftest.js",
+    "helper-census": "node scripts/helper-census.js",
+    "census-selftest": "node scripts/census-selftest.js",
     "fences-selftest": "node scripts/fences-selftest.js",
     "licence-selftest": "node scripts/licence-selftest.js",
     "gh-token-selftest": "node scripts/gh-token-selftest.mjs"
