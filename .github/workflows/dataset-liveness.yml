@@ -345,10 +345,20 @@ jobs:
             const fs = require('fs');
             let findings = [];
             let dead = [];
+            let unprobed = [];
+            // Whether the probe's own report was readable at all. The two-strikes rule below
+            // can only be applied to findings we can actually see; when there is no report
+            // (a publish-only failure, the `selftest: dataset` dispatch, a failed upload) the
+            // job must behave as it did before the rule existed and file with the run link.
+            // An external review found the first version returning early here instead, which
+            // silently removed the dispatch self-test's alarm.
+            let reportRead = false;
             try {
               const r = JSON.parse(fs.readFileSync('/tmp/report/ci-liveness.json', 'utf8'));
-              findings = [...(r.dead || []), ...(r.unprobed || [])];
               dead = r.dead || [];
+              unprobed = r.unprobed || [];
+              findings = [...dead, ...unprobed];
+              reportRead = true;
             } catch (e) {
               core.info(`no liveness report to read (${e.message}); the comment will carry the run link only`);
             }
@@ -366,27 +376,48 @@ jobs:
             //
             // Not applied to the publish alarm: that is our own deploy chain, no third party's
             // flakiness is in the path, and it has been silently broken for two days once.
-            if (!publishFailed) {
-              const { corroborate, previousDead } = await import(`${process.env.GITHUB_WORKSPACE}/scripts/liveness-escalation.js`);
+            //
+            // Scope: DEAD findings only, and only when there is a report to compare. `unprobed`
+            // means the probe never ran for that skill — a defect on our side, not a third
+            // party's host — so it is never held for corroboration, and a run with nothing but
+            // unprobed findings still files.
+            const esc = await import(`${process.env.GITHUB_WORKSPACE}/scripts/liveness-escalation.js`);
+            let alarmKeys = [];
+            if (!publishFailed && reportRead) {
               const reports = await github.rest.issues.listForRepo({
                 owner: context.repo.owner, repo: context.repo.repo,
                 state: 'open', labels: 'ci-liveness-report',
               });
-              const previous = previousDead(reports.data[0]?.body);
-              const verdict = corroborate(dead.map(({ slug, url }) => ({ slug, url })), previous);
+              const basis = esc.previousDead(reports.data[0]?.body);
+              const verdict = esc.corroborate(dead.map(({ slug, url }) => ({ slug, url })), basis);
               core.info(`escalation: ${verdict.reason}`);
-              if (!verdict.escalate.length) {
-                for (const f of verdict.firstSighting) {
-                  core.warning(`first sighting, held for corroboration: ${f.slug} — ${f.url}`);
-                }
-                core.info('not filing: no finding was flagged by the previous run as well. The report issue carries this run in full.');
+              if (verdict.blind) {
+                // The rule could not run. Hold the findings — escalating every first sighting
+                // would reinstate the noise this exists to remove — but fail the job, because
+                // a corroboration rule that is silently not running is the one outcome worse
+                // than the alarm it replaced. The report issue still carries this run in full.
+                core.setFailed(`two-strikes corroboration could not run: ${basis.why}. `
+                  + `Check that issue "CI dataset-liveness report" is OPEN, carries the `
+                  + `ci-liveness-report label, and that its body is under 65,536 characters. `
+                  + `Until then no dataset death can escalate.`);
                 return;
               }
-              // Report the corroborated findings, not everything this run saw. A comment that
-              // lists a transient beside a real death is how the real one gets skimmed.
-              const keep = new Set(verdict.escalate.map((f) => `${f.slug}\t${f.url}`));
-              findings = findings.filter((f) => keep.has(`${f.slug}\t${f.url}`));
+              const keep = new Set(verdict.escalate.map(esc.findingKey));
+              const held = verdict.firstSighting;
+              for (const f of held) core.warning(`first sighting, held for corroboration: ${f.slug} — ${f.url}`);
+              // Report the corroborated deaths plus every unprobed finding, not everything this
+              // run saw. A comment that lists a transient beside a real death is how the real
+              // one gets skimmed.
+              // By reference, from the same spread that built `findings`, so an unprobed entry
+              // cannot be mistaken for a dead one that happens to share a slug and url.
+              const notProbed = new Set(unprobed);
+              findings = findings.filter((f) => keep.has(esc.findingKey(f)) || notProbed.has(f));
+              if (!findings.length) {
+                core.info('not filing: nothing was flagged by the previous run as well, and nothing went unprobed. The report issue carries this run in full.');
+                return;
+              }
             }
+            alarmKeys = findings.map(esc.findingKey);
             // Every field here can come from a dataset host: `reason` quotes the upstream
             // Content-Type, and a URL is contributor-declared. So the list goes in a `text` code
             // block, where nothing renders: no links, no images, no @mentions. Backtick runs are
@@ -427,10 +458,18 @@ jobs:
               '',
               `Run: ${url}`,
               '',
-              'Reproduce locally with `npm run check-datasets`. Fix by pointing the skill at another public',
-              'dataset (say in the PR that you substituted it and why), or — if none exists — falling back to',
-              'an inline generator and stating plainly that the real dataset is gone. Never swap in synthetic',
-              'data quietly to make this go green; that turns a visible failure into a silent one.',
+              'Reproduce locally with `npm run check-datasets`.',
+              '',
+              'FIRST check the probe, not the dataset. A probe that does not use the access method the',
+              'skill documents fails identically on every run, so it clears two strikes and arrives here',
+              'looking exactly like a death: #688 found gnomAD probed with GET against a GraphQL endpoint',
+              'that requires POST, and a runner DNS failure reported api.github.com as unreachable while it',
+              'served 23 KB from elsewhere. Probe the url by hand, the documented way, from somewhere else.',
+              '',
+              'If the dataset really is gone, fix by pointing the skill at another public dataset (say in',
+              'the PR that you substituted it and why), or — if none exists — falling back to an inline',
+              'generator and stating plainly that the real dataset is gone. Never swap in synthetic data',
+              'quietly to make this go green; that turns a visible failure into a silent one.',
             ].join('\n') + what;
             const existing = await github.rest.issues.listForRepo({
               owner: context.repo.owner, repo: context.repo.repo,
@@ -450,18 +489,27 @@ jobs:
               });
               // Matched at the START of a bot comment. The comment now carries probe details after
               // its first line, and a body-wide search could match a date quoted in that text.
-              if (recent.data.some((c) => c.user?.type === 'Bot' && c.body.startsWith(`Still failing as of ${today}`))) {
-                core.info('already reported today; not commenting again');
+              // Suppress only when today's comments already name EVERY finding this run is
+              // reporting. The old guard asked whether any alarm had been posted today, which
+              // was right while a comment listed every failing dataset; under two strikes a
+              // finding corroborated on a later run of the same day arrives after that comment
+              // and was dropped. Reproduced by an external review: A escalated, then A and B
+              // escalated, and B never appeared. A date-only check also cannot be fixed by
+              // reading the comment text, because a date can be quoted in the probe details.
+              if (esc.alreadyReported(recent.data, alarmKeys)) {
+                core.info('every finding in this run was already reported today; not commenting again');
                 return;
               }
               await github.rest.issues.createComment({
                 owner: context.repo.owner, repo: context.repo.repo,
                 issue_number: existing.data[0].number,
-                body: `Still failing as of ${today} — ${url}${what}`,
+                body: `Still failing as of ${today} — ${url}${what}\n\n${esc.alarmMarker(alarmKeys)}`,
               });
             } else {
               await github.rest.issues.create({
                 owner: context.repo.owner, repo: context.repo.repo,
-                title, body, labels: [publishFailed ? 'publish-liveness' : 'dataset-liveness'],
+                title,
+                body: `${body}\n\n${esc.alarmMarker(alarmKeys)}`,
+                labels: [publishFailed ? 'publish-liveness' : 'dataset-liveness'],
               });
             }

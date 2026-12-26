@@ -4,7 +4,7 @@
 // must still reach the alarm. A two-strikes rule that quietly never escalates would be a
 // worse failure than the noise it replaces, because nothing in the output would say so.
 // Then the refuse direction, built from the four real runs on #659.
-import { corroborate, previousDead, findingKey } from './liveness-escalation.js';
+import { corroborate, previousDead, findingKey, alarmMarker, alreadyReported } from './liveness-escalation.js';
 
 let failed = 0;
 const eq = (got, want, what) => {
@@ -13,42 +13,92 @@ const eq = (got, want, what) => {
   else console.log(`  ok   ${what}`);
 };
 
+// Every call goes through previousDead's own return shape, never a hand-built object, so a
+// change to that shape cannot leave these cases passing against a value the workflow would
+// never produce. `seen()` renders a real report body; `blind()` renders a broken one.
+const report = (dead) => `<!-- ci-liveness v1 -->\n\`\`\`json\n${JSON.stringify({ dead })}\n\`\`\``;
+const seen = (dead) => previousDead(report(dead));
+const BLIND = previousDead('a body that is not a report');
+const ABSENT = previousDead(undefined);
+
 const AOU = { slug: 'all-of-us', url: 'https://public.api.researchallofus.org/v1/cdrVersions' };
 const ENA = { slug: 'ena', url: 'https://ftp.sra.ebi.ac.uk/vol1/fastq/SRR197/006/SRR1972616/SRR1972616_2.fastq.gz' };
 const CHEBI = { slug: 'chebi-rhea', url: 'https://www.ebi.ac.uk/chebi/backend/api/public/es_search/' };
 
 console.log('accept: a dataset that is really dead must still escalate');
-eq(corroborate([AOU], [AOU]).escalate, [AOU], 'the same skill and url twice running escalates');
-eq(corroborate([AOU, ENA], [AOU, ENA]).escalate, [AOU, ENA], 'two findings repeated both escalate');
-eq(corroborate([AOU, ENA], [ENA]).escalate, [ENA],
+eq(corroborate([AOU], seen([AOU])).escalate, [AOU], 'the same skill and url twice running escalates');
+eq(corroborate([AOU, ENA], seen([AOU, ENA])).escalate, [AOU, ENA], 'two findings repeated both escalate');
+eq(corroborate([AOU, ENA], seen([ENA])).escalate, [ENA],
    'one repeated and one new: the repeated one escalates, and the new one does not block it');
 // A url that moves between runs is a different finding, which is correct: a redirect or a
 // path change is not the same claim about the same resource.
-eq(corroborate([{ slug: 'ena', url: 'https://x/a' }], [{ slug: 'ena', url: 'https://x/b' }]).escalate, [],
+eq(corroborate([{ slug: 'ena', url: 'https://x/a' }], seen([{ slug: 'ena', url: 'https://x/b' }])).escalate, [],
    'same skill, different url, is not corroboration');
 
 console.log('\nrefuse: the four real runs on #659, none of which repeated');
-eq(corroborate([AOU], [CHEBI]).escalate, [], 'all-of-us after chebi-rhea does not escalate');
-eq(corroborate([CHEBI], [ENA]).escalate, [], 'chebi-rhea after ena does not escalate');
-eq(corroborate([ENA], [AOU]).escalate, [], 'ena after all-of-us does not escalate');
-eq(corroborate([AOU], []).escalate, [], 'a first sighting after a clean run does not escalate');
-eq(corroborate([AOU], [CHEBI]).firstSighting, [AOU], 'the held finding is reported as a first sighting');
+eq(corroborate([AOU], seen([CHEBI])).escalate, [], 'all-of-us after chebi-rhea does not escalate');
+eq(corroborate([CHEBI], seen([ENA])).escalate, [], 'chebi-rhea after ena does not escalate');
+eq(corroborate([ENA], seen([AOU])).escalate, [], 'ena after all-of-us does not escalate');
+eq(corroborate([AOU], seen([])).escalate, [], 'a first sighting after a clean run does not escalate');
+eq(corroborate([AOU], seen([CHEBI])).firstSighting, [AOU], 'the held finding is reported as a first sighting');
 
-console.log('\nunknown previous state is not a clean previous run');
-// This is the distinction that makes the rule safe to turn on. If an unreadable report read
-// as "the last run saw nothing", every first sighting would escalate immediately and the
-// rule would do nothing at all — green, and useless.
-eq(previousDead(undefined), null, 'a missing body is unknown, not empty');
-eq(previousDead('some unrelated issue text'), null, 'an unrelated body is unknown');
-eq(previousDead('<!-- ci-liveness v1 -->\n```json\n{not json}\n```'), null, 'unparseable json is unknown');
-eq(previousDead('<!-- ci-liveness v1 -->\n```json\n{"checkedAt":"x"}\n```'), null, 'a report with no dead array is unknown');
-eq(previousDead('<!-- ci-liveness v1 -->\n```json\n{"dead":[]}\n```'), [], 'a report with an empty dead array IS empty');
-eq(previousDead(`<!-- ci-liveness v1 -->\n\`\`\`json\n${JSON.stringify({ dead: [{ slug: 'ena', url: 'u', status: 404, reason: 'r' }] })}\n\`\`\``),
+console.log('\nthe basis: three answers, because the decision differs for each');
+// This is the distinction that makes the rule safe to turn on, and the first version did not
+// have it: `null` meant both "no basis" and "basis unreadable", and `corroborate` gave both
+// the SAME decision as a clean previous run — hold — differing only in a log string. An
+// external review reproduced the consequence: with the report body over GitHub's 65,536-char
+// limit the update is refused, the basis never becomes readable, and a genuinely dead dataset
+// is held every run for ever with nothing in the output saying so.
+eq(previousDead(undefined).why, 'absent', 'no body at all is absent');
+eq(previousDead('').why, 'absent', 'an empty body is absent');
+eq(previousDead('some unrelated issue text').why.startsWith('unreadable'), true, 'a body with no marker is unreadable');
+eq(previousDead('<!-- ci-liveness v1 -->\nbody truncated before the json').why.startsWith('unreadable'), true,
+   'a report truncated before its json block is unreadable, not empty');
+eq(previousDead('<!-- ci-liveness v1 -->\n```json\n{not json}\n```').why.startsWith('unreadable'), true, 'unparseable json is unreadable');
+eq(previousDead('<!-- ci-liveness v1 -->\n```json\n{"checkedAt":"x"}\n```').why.startsWith('unreadable'), true, 'a report with no dead array is unreadable');
+eq(previousDead('<!-- ci-liveness v1 -->\n```json\n{"dead":[]}\n```'), { dead: [], why: 'ok' }, 'an empty dead array IS a readable empty report');
+eq(previousDead(report([{ slug: 'ena', url: 'u', status: 404, reason: 'r' }])).dead,
    [{ slug: 'ena', url: 'u' }], 'a real report yields its slug/url pairs, dropping the rest');
 
-eq(corroborate([AOU], null).escalate, [], 'unknown previous state holds rather than escalates');
-eq(corroborate([AOU], null).firstSighting, [AOU], 'and says so as a first sighting');
-eq(corroborate([], null).reason, 'no findings', 'no findings with no previous report is not an alarm');
+// The decision, which is what actually matters. Holding is right in both blind cases — an
+// unreadable basis is no reason to reinstate the first-sighting noise — but `blind` must be
+// set, because the caller has to make it loud instead of logging it and returning.
+eq(corroborate([AOU], BLIND).escalate, [], 'an unreadable basis holds rather than escalating everything');
+eq(corroborate([AOU], BLIND).blind, true, 'and says it is blind, so the caller can fail the run');
+eq(corroborate([AOU], ABSENT).blind, true, 'an absent basis is blind too: closing the report issue must not silence the alarm');
+eq(corroborate([AOU], seen([])).blind, false, 'a readable clean report is NOT blind');
+eq(corroborate([AOU], seen([AOU])).blind, false, 'nor is a readable report that corroborates');
+eq(corroborate([], BLIND).escalate, [], 'blind with no findings escalates nothing');
+// The shape itself is load-bearing: a caller that passes a bare array or a bare null has not
+// said which case it is in, and that ambiguity is the defect above. Refuse it outright.
+eq((() => { try { corroborate([AOU], [AOU]); return 'accepted'; } catch (e) { return e.constructor.name; } })(),
+   'TypeError', 'a bare array is refused — the caller must say whether the basis was readable');
+eq((() => { try { corroborate([AOU], null); return 'accepted'; } catch (e) { return e.constructor.name; } })(),
+   'TypeError', 'a bare null is refused for the same reason');
+
+console.log('\nthe day guard names findings, not the day');
+// The old guard asked only whether an alarm had been posted today. Under two strikes a
+// finding seen first on run 2 and corroborated on run 3 arrives after run 2 commented, and
+// was dropped: an external review ran A, then A and B, and B never appeared.
+const kAOU = findingKey(AOU), kENA = findingKey(ENA);
+const botComment = (keys) => ({ user: { type: 'Bot' }, body: `Still failing as of 2026-12-26 — url\n\n${alarmMarker(keys)}` });
+eq(alreadyReported([botComment([kAOU])], [kAOU]), true, 'the same finding twice in a day is reported once');
+eq(alreadyReported([botComment([kAOU])], [kAOU, kENA]), false,
+   'a finding corroborated later the same day still gets through');
+eq(alreadyReported([botComment([kAOU, kENA])], [kENA]), true, 'a subset of what was already named is suppressed');
+eq(alreadyReported([], [kAOU]), false, 'nothing posted today means report it');
+eq(alreadyReported([{ user: { type: 'User' }, body: alarmMarker([kAOU]) }], [kAOU]), false,
+   'a human comment quoting the marker does not suppress the alarm');
+eq(alreadyReported([{ user: { type: 'Bot' }, body: 'Still failing as of 2026-12-26 — url' }], [kAOU]), false,
+   'an old-style comment with no marker suppresses nothing');
+eq(alreadyReported([botComment([kAOU])], []), false, 'no keys to report is not "already reported"');
+// A url holds spaces and slashes and findingKey joins on a TAB, while the marker is read back
+// by splitting on whitespace. Left raw, every key would split in two.
+const SPACEY = { slug: 'x', url: 'https://h/a b?q=1 2' };
+eq(alreadyReported([botComment([findingKey(SPACEY)])], [findingKey(SPACEY)]), true,
+   'a url with spaces survives the marker round trip');
+eq(/\s/.test(alarmMarker([findingKey(SPACEY)]).replace('<!-- ci-liveness-alarm ', '').replace(' -->', '')), false,
+   'and the token it writes contains no whitespace of its own');
 
 console.log('\nidentity');
 eq(findingKey({ slug: 'a', url: 'b' }), 'a\tb', 'the key is slug and url');
