@@ -245,6 +245,26 @@ reads 1.434 Å — and 1.4 Å is where a bond forms. The `Try it` block below re
 anchor from the `LINK` records and fails if the pipeline anchored on anything else, because
 this is a mistake that produces clean-looking output.
 
+**What this derivation needs, and where it runs out.** It works because the deposited entry
+is a *complex*: there is a ligand on the other end of one of those bonds, so one `LINK`
+reaches a heteroatom residue and the other a standard one, and the reacting atom is whichever
+the ligand holds.
+
+- **An apo structure has no ligand-side `LINK`**, so there is nothing to derive from. This
+  page does not solve that case and does not offer a rule for it. Guessing from atom names,
+  from the longest bond, or from which atom sits furthest from the backbone would all be
+  untested heuristics, and an untested rule that looks general is worse here than an
+  acknowledged gap. If you have an apo cofactor site, establish the reacting atom from the
+  chemistry of the group — for a pyruvoyl residue that is the ketone carbon — and pass it
+  explicitly.
+- **A cysteine needs none of this.** `SG` is the only nucleophile in the side chain, the
+  default already names it, and the `LINK` records are irrelevant. The same holds for the
+  other single-nucleophile residues the defaults cover.
+
+So the rule is narrow on purpose: derive it when a bound ligand tells you, use the default
+when the residue has one obvious nucleophile, and in any other case work it out and say which
+atom you chose and why.
+
 ## The worked example, end to end
 
 The release ships one validated case: S-adenosylmethionine decarboxylase, whose
@@ -641,12 +661,18 @@ refused rather than mis-scored.
   set; most of the rest falls off. Before tuning a threshold, check that the box is not what
   you are measuring.
 
+  **Both counts moved when the anchor was corrected, and the finding did not.** An earlier
+  revision of this page anchored on `C` and measured 11 of 11 against 1 of 11 for the same two
+  boxes. Correcting the anchor to `CA` moves the box centre, so the docking changes and the
+  counts with it — but a tight box still collapses the screen by roughly the same factor. If
+  you have seen the earlier pair of numbers, that is why they differ: the claim is unchanged
+  and the figures under it were re-measured, not the other way round. The receptor and library
+  hashes are identical between the two runs, since neither depends on which atom is named.
+
   **What this does not establish.** The engine was never varied, so "more than the engine" is
   not a claim this page can make. Upstream reports 8 to 10 of 11 for the tight box with an
   ADFRsuite-prepared receptor, against 2 of 11 here with a Meeko one, so the preparation
-  moves it too — by how much is unmeasured, because ADFRsuite was unavailable. The receptor
-  and library hashes are identical to those from a run anchored on `C`, since neither depends
-  on which atom is named; only the box centre and the measured distances move with the anchor.
+  moves it too — by how much is unmeasured, because ADFRsuite was unavailable.
 - **A symmetric guanidine has two reactive nitrogens, and the table names one.** MGBG carries
   two guanidine groups, each with two terminal nitrogens — four candidate atoms. `dbprep`
   declares one per group, and `conf` measures the minimum over what it declared. Which one it
