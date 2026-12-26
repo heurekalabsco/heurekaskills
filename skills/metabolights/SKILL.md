@@ -4,7 +4,7 @@ description: Find and retrieve public metabolomics studies from EMBL-EBI MetaboL
 category: data
 license: CC-BY-4.0
 author: Heureka Labs
-version: 1.0.1
+version: 1.1.0
 tags: [metabolomics, mass-spectrometry, nmr, metabolites, public-data]
 covers: [metabolomics, lipidomics, mass spectrometry, LC-MS, GC-MS, NMR, metabolites, metabolite profiling, untargeted, targeted, serum, plasma, urine, skeletal muscle, liver, sarcopenia, aging, diabetes, cancer, human, mouse, rat, ISA-Tab, MAF, isotopologue]
 papers: [PMID:31691833, PMID:24214965]
@@ -13,14 +13,14 @@ platform: isa-tab
 datasets: [https://www.ebi.ac.uk/metabolights/ws/studies/MTBLS3341]
 allowed-tools: Read, Write, Edit, Bash
 verified:
-  date: 2026-08-19
-  against: MetaboLights WS (3,292 public studies) / EBI Search REST / Python 3.12.8 stdlib only
+  date: 2026-12-26
+  against: MetaboLights WS (3,865 public studies) / EBI Search REST / Python 3.13.18 stdlib only
   executed: 7
   unverified: 0
 ---
 # MetaboLights
 
-EMBL-EBI's repository for metabolomics — **3,292 public studies** at the time of writing,
+EMBL-EBI's repository for metabolomics — **3,865 public studies** in December 2026,
 spanning LC-MS, GC-MS and NMR. This skill finds studies, reads what was actually measured and
 under what design, and gets the numbers onto disk.
 
@@ -28,8 +28,9 @@ Nothing here needs an account or a key.
 
 Two things shape everything below, and both surprise people:
 
-- **The MetaboLights API has no search.** `/studies` returns 3,292 bare accessions and nothing
-  else. Search lives in a different service entirely.
+- **The MetaboLights API has no search.** `/studies` returns bare accessions under `content` and
+  their count under `studies` — 3,865 public studies in December 2026 — and nothing else. Search
+  lives in a different service entirely.
 - **The measured values are not in the JSON.** The API describes the study; the numbers live in
   a tab-separated file you fetch from a different host. And whether that file contains
   per-sample values at all *varies by submitter* — see *The MAF is the data*, which is the one
@@ -68,11 +69,11 @@ for h in hits[:4]:
 `hitCount` is the real total; `size` caps what comes back, so page with `start=` rather than
 assuming the first response is everything.
 
-**An accession you find elsewhere may not be public.** `/studies` lists exactly the 3,292 that
-are. Fetching one that is not returns **HTTP 401** — which reads like a problem with your
-credentials and is not: the study exists but is still embargoed or in curation. A genuinely
-nonexistent accession returns **400**. So `401` means *come back later*, `400` means *wrong
-identifier*, and neither is anything to do with authentication.
+**An accession you find elsewhere may not be public.** `/studies` lists exactly those that are —
+3,865 in December 2026. Fetching one that is not returns **HTTP 401** — which reads like a problem
+with your credentials and is not: the study exists but is still embargoed or in curation. A
+genuinely nonexistent accession returns **400**. So `401` means *come back later*, `400` means
+*wrong identifier*, and neither is anything to do with authentication.
 
 **Query terms are OR-ed and ranked**, so a two-word query returns more than either word alone,
 sorted by relevance. Narrow with the `organism` and `study_design` fields rather than by
@@ -270,7 +271,7 @@ human LC-MS study:
 
 Openly accessible with no account or licence acceptance. EMBL-EBI's licensing policy states
 CC0 is preferred across its resources; MetaboLights is not named individually on that page, so
-confirm per-study terms before redistributing. Last confirmed reachable 2026-08-19.
+confirm per-study terms before redistributing. Last confirmed reachable 2026-12-26.
 
 ```python
 import csv, io, json, urllib.parse, urllib.request
@@ -367,12 +368,12 @@ Invariants — these hold regardless of release, and a failure means the skill i
   is revised. This is the check that stops anyone reintroducing "just read the first MAF",
   which would have handed a reader 12 of 84 samples with nothing to signal the loss.
 
-Observed 2026-08-19 — these move when a submitter revises a study, so treat a mismatch as drift
+Observed 2026-12-26 — these move when a submitter revises a study, so treat a mismatch as drift
 to investigate rather than a failure:
 
 ```
 search endpoint on the WS API      : HTTP 400
-EBI Search, 'sarcopenia'           : 9 studies
+EBI Search, 'sarcopenia'           : 11 studies
 study payload keys                 : ['isaInvestigation', 'mtblsStudy', 'validation']
 factors                            : ['Disease', 'Age', 'Gender', 'Frail scale']
 assay                              : mass spectrometry
