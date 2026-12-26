@@ -507,6 +507,28 @@ not move the claim — but it is also the shape of a real miss, where a page gai
 block, `verified.date` is re-stamped to today, and the counts still describe an older run.
 Answer it rather than reading past it.
 
+**The SKILL.md floor, and what a licence-only edit does to it.** A skill must declare at
+least as many runnable blocks as its own `SKILL.md` holds, or name the ones it leaves out in
+`verified.uncounted_reason` (#388). Reference pages stay outside that floor, because that is
+where narrative fragments live. `validate.js` enforces it only on the skills your PR
+**touches**, and prints the rest as a queue at the end of a green run — so skills already
+under the floor do not fail every unrelated PR, and come into line as they are next edited.
+
+"Touches" means any file under `skills/<slug>/` changed, with exactly three subtractions,
+which together are one edit: `LICENSE.txt`, and the `license:` and `version:` lines of
+`SKILL.md`. `license:` is subtracted because §8 refuses a skill whose `license:` and
+`LICENSE.txt` disagree, so amending the shipped notice *is* amending `license:` whenever the
+licence named changes; an exemption covering the notice but not the field would not cover
+the case that motivates it.
+
+**What that exemption can hide, exactly and only: a `license:`-only change to a skill that
+already carries floor debt passes without paying it.** It hides nothing on a skill with no
+debt, and it hides no other edit — a body edit, a reference-page edit, or a second
+`license:` line further down the file all put the skill back under the floor, because the
+strip is first-occurrence and non-global. The skill stays under the floor afterwards and
+stays printed in the queue. If you are making such a change, say so in the PR: the queue
+line in the `validate` output is the evidence, and the debt is still the next editor's.
+
 **One example is not a test — run the technique across several.** `## Try it` proves the skill
 works on the study you chose. It does not prove the *method* generalises, and that is the claim
 a reader relies on. Before shipping, apply the skill's own approach to a handful of other
@@ -576,7 +598,62 @@ repo's default for original content — claiming a licence we do not hold create
 the problem the gate exists to prevent. Every adapted skill also needs an entry in
 `NOTICE`.
 
-These four rejections are about text we would republish. None of them is a reason to
+**And a `LICENSE.txt` inside the skill.** `NOTICE` credits the repository; nobody
+installs a repository. A skill is copied, and fetched, one directory at a time, and
+`NOTICE` does not travel with it — so MIT's and BSD's "include this permission notice"
+condition is not met by `NOTICE` alone (#545). Every skill whose frontmatter names an
+`attribution` carries `skills/<slug>/LICENSE.txt` holding the upstream licence **text**
+and its **copyright line**, copied from the upstream project's own `LICENSE`/`COPYING`
+file — not a blank template, because MIT and BSD name the holder inside the text, and not a
+URL, because a pointer is what `NOTICE` already is.
+
+**Where the upstream publishes no file for the licence it declares**, which happens when a
+project states a licence per skill or per directory and ships a `LICENSE` for the repository
+as a whole, use the **canonical SPDX text of the licence declared**, with the holder filled
+in from the upstream's own statement of it, and say on the notice's face that this is what it
+is. Five of the nineteen adapted skills take that route and `NOTICE` records it. This is not
+the blank template the paragraph above refuses: the licence is the one the upstream declares
+and the holder is the one the upstream names, and `scripts/validate.js` §8 checks both. What
+is forbidden is a notice whose holder was never read off the upstream at all.
+
+Where the upstream publishes a partition statement rather than one licence (its content
+under one, its code under another), reproduce the statement, then the full text of the
+licences that govern **the material this directory actually distributes**, and say which
+material that is. Do not promise the text of every licence the statement names: these
+skills ship documentation only, so an upstream's code-only licence governs nothing here,
+and a notice claiming to reproduce it is a false statement about its own contents. Name
+the omitted licence, say what it covers upstream, and say that this directory does not
+ship that material.
+
+`scripts/validate.js` §8 enforces this, in both directions:
+
+- **Forward.** A skill with `attribution` must ship `LICENSE.txt`, and the file must carry
+  the **operative text** of one of the alternatives `license` offers — the grant, the
+  conditions and the disclaimer, not a heading. A heading alone, or a licence's name with
+  the terms deleted, is refused. Where `license` is an `OR`, any one alternative satisfies
+  it, in whichever order it is written.
+- **Reverse.** A skill with **no** `attribution` must **not** ship `LICENSE.txt`. Either
+  the skill is adapted and the frontmatter must say so, or the file claims someone else's
+  licence over text written here.
+- **Holder.** The file must carry a `Copyright <year> <holder>` line naming the same holder
+  `NOTICE` credits for that skill's source. This checks that the two statements this
+  repository makes about the holder agree. It cannot establish that either is the
+  upstream's real holder — read that off the upstream yourself and record it in `NOTICE`,
+  which is what the check compares against.
+- **Stanza** (§7a, not §8 — it is about `NOTICE` rather than the shipped file). Each
+  `NOTICE` stanza that lists skills names its grant on an indented
+  `Licensed under <licence>` line, and that licence must be one the skill's own `license`
+  field names — for every skill the stanza lists. Without it, a grouped `NOTICE` reads as a
+  classification and is prose: moving a BSD-3-Clause skill's slug into an MIT stanza was
+  caught by nothing, because the stanzas credited the same holder and the holder check
+  compares holder against holder. The label vocabulary is closed and add-only; a spelling it
+  has not seen is **refused**, not skipped, so an unfamiliar label cannot quietly take a
+  stanza's skills out of the check. The test is containment, so a skill declaring
+  `CC-BY-4.0 AND Apache-2.0` satisfies a stanza naming either conjunct.
+- **Exception.** CC0-1.0 and the Unlicense waive copyright instead of reserving it, so
+  their texts carry no holder line and none is required. The licence text itself still is.
+
+These five rejections are about text we would republish. None of them is a reason to
 refuse to *document* a tool — that question is the next one.
 
 Two things hold whichever way the skill was written. The frontmatter `license` must always

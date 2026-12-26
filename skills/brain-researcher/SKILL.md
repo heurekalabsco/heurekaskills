@@ -5,7 +5,7 @@ category: analysis
 license: MIT
 author: Brain Researcher Team (adapted by Heureka Labs)
 attribution: https://github.com/brain-researcher/brain-researcher-public
-version: 1.0.0
+version: 1.0.1
 tags: [neuroimaging, provenance, agents, evidence-appraisal, controlled-access]
 covers: [neuroimaging, fmri, mri, eeg, meg, ieeg, dwi, pet, bids, openneuro, neurosynth, nimare, nilearn, fmriprep, mriqc, fitlins, freesurfer, neurodesk, coordinate meta-analysis, multiverse analysis, specification curve, preregistration, claim record, provenance, reproducibility, model context protocol, mcp server, knowledge graph, hcp, cognitive atlas]
 papers: [doi:10.48550/arXiv.2608.19902, doi:10.5281/zenodo.21966011, doi:10.1038/s41592-025-02704-4]
