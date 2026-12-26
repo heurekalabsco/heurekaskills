@@ -57,7 +57,7 @@ eq(previousDead('<!-- ci-liveness v1 -->\nbody truncated before the json').why.s
    'a report truncated before its json block is unreadable, not empty');
 eq(previousDead('<!-- ci-liveness v1 -->\n```json\n{not json}\n```').why.startsWith('unreadable'), true, 'unparseable json is unreadable');
 eq(previousDead('<!-- ci-liveness v1 -->\n```json\n{"checkedAt":"x"}\n```').why.startsWith('unreadable'), true, 'a report with no dead array is unreadable');
-eq(previousDead('<!-- ci-liveness v1 -->\n```json\n{"dead":[]}\n```'), { dead: [], why: 'ok' }, 'an empty dead array IS a readable empty report');
+eq(previousDead('<!-- ci-liveness v1 -->\n```json\n{"dead":[]}\n```'), { dead: [], why: 'ok', partial: false }, 'an empty dead array IS a readable empty report');
 eq(previousDead(report([{ slug: 'ena', url: 'u', status: 404, reason: 'r' }])).dead,
    [{ slug: 'ena', url: 'u' }], 'a real report yields its slug/url pairs, dropping the rest');
 // A report the publisher had to cut to fit GitHub's 65,536-character body limit parses
@@ -65,17 +65,30 @@ eq(previousDead(report([{ slug: 'ena', url: 'u', status: 404, reason: 'r' }])).d
 // read as the whole list, every entry the cut removed looks like a first sighting on every
 // run, for ever. Measured: a run with all 949 declared urls dead produced a 202,946-character
 // body, the update was rejected, and the previous clean report stayed in place as the basis.
-eq(previousDead(stamped({ truncated: true, deadTotal: 949, dead: [{ slug: 'ena', url: 'u' }] })).dead, null,
-   'a report the publisher truncated is not a basis');
-eq(previousDead(stamped({ truncated: true, deadTotal: 949, dead: [] })).why.includes('truncated'), true,
-   'and says so');
-// Still parses, still the wrong run. Four probes a day, so past 24h at least four publishes
-// have not landed and the "previous run" this compares against is not the previous run.
-eq(previousDead(stamped({ dead: [], checkedAt: new Date(Date.now() - 48 * 3600e3).toISOString() })).dead, null,
-   'a report 48h old is not the previous run');
-eq(previousDead(stamped({ dead: [], checkedAt: new Date(Date.now() - 3 * 3600e3).toISOString() })).why, 'ok',
-   'a report 3h old is fine');
-eq(previousDead(stamped({ dead: [] })).why, 'ok', 'and so is one with no timestamp at all, which older reports have');
+// A report the publisher had to cut is a PARTIAL basis, and a partial basis is still a basis.
+// Returning null here — which the round before this did — was worse than the defect it was
+// meant to fix: with 300 real urls dead the publisher keeps 192, so the report truncates every
+// run, every run is blind, notify fails every run and nothing escalates. A registry in its
+// worst state would be exactly when the alarm went silent; an external review reproduced that
+// over three runs. A finding present in the retained set still corroborates; one the cut
+// dropped is held, which is what a first sighting gets anyway — one interval, not silence.
+eq(previousDead(stamped({ truncated: true, deadTotal: 949, dead: [{ slug: 'ena', url: 'u' }] })).dead,
+   [{ slug: 'ena', url: 'u' }], 'a truncated report is still a basis for what it retained');
+eq(previousDead(stamped({ truncated: true, deadTotal: 949, dead: [] })).partial, true, 'and says it is partial');
+eq(corroborate([{ slug: 'ena', url: 'u' }], previousDead(stamped({ truncated: true, deadTotal: 949, dead: [{ slug: 'ena', url: 'u' }] }))).escalate,
+   [{ slug: 'ena', url: 'u' }], 'a death the cut report retained still escalates');
+eq(corroborate([AOU], previousDead(stamped({ truncated: true, deadTotal: 949, dead: [{ slug: 'ena', url: 'u' }] }))).escalate,
+   [], 'and one it dropped is held rather than escalated');
+// A re-run keeps its run id, so the report already on the issue is this run's own: comparing
+// against it makes every finding corroborate itself and files on a single sighting. There is no
+// 24-hour staleness rule beside this any more — the schedule's 6-hour cadence makes 24h
+// reachable by three missed slots, so it turned notify red for an ordinary delay, while a
+// stale-but-readable basis costs at most one interval of delay or one early alarm.
+eq(previousDead(stamped({ dead: [], runId: 7 }), 7).dead, null, "a report this run published is not a previous run");
+eq(previousDead(stamped({ dead: [], runId: 7 }), 8).why, 'ok', 'a report from another run is');
+eq(previousDead(stamped({ dead: [], runId: 7 })).why, 'ok', 'and with no run id to compare, it is taken as given');
+eq(previousDead(stamped({ dead: [], checkedAt: new Date(Date.now() - 48 * 3600e3).toISOString() })).why, 'ok',
+   'a 48h-old report is no longer refused: the cost is one interval, not a red run');
 
 // The decision, which is what actually matters. Holding is right in both blind cases — an
 // unreadable basis is no reason to reinstate the first-sighting noise — but `blind` must be
@@ -132,9 +145,20 @@ eq(alarmMarker(huge).includes(MARKER_TRUNCATED), true, 'and says it had to trunc
 const hugeMarker = alarmMarker(huge);
 const tokenOf = (k) => /<!-- ci-liveness-alarm [a-z-]+ (\S+)/.exec(alarmMarker([k]))[1];
 const survivor = huge.find((k) => hugeMarker.includes(tokenOf(k)));
+const dropped = huge.find((k) => !hugeMarker.includes(tokenOf(k)));
 eq(typeof survivor, 'string', 'the truncated marker still names some of its keys');
-eq(alreadyReported([{ user: { type: 'Bot' }, body: hugeMarker }], [survivor]), false,
-   'a truncated marker suppresses nothing, even a key it does name, because it cannot say what it dropped');
+eq(typeof dropped, 'string', 'and had to drop others');
+// A key the marker DOES name was reported, truncation or not, so it is deduplicated. A key it
+// dropped is simply absent from the set and fails on its own — which is why the blanket veto
+// that used to sit here was redundant, and harmful: it also stopped a complete comment from
+// the same day deduplicating anything.
+eq(alreadyReported([{ user: { type: 'Bot' }, body: hugeMarker }], [survivor]), true,
+   'a key a truncated marker names is still deduplicated');
+eq(alreadyReported([{ user: { type: 'Bot' }, body: hugeMarker }], [dropped]), false,
+   'a key it had to drop is not');
+eq(alreadyReported([{ user: { type: 'Bot' }, body: hugeMarker },
+                    { user: { type: 'Bot' }, body: alarmMarker([dropped]) }], [dropped]), true,
+   'and a complete comment from the same day still deduplicates beside a truncated one');
 eq(alarmMarker([findingKey({ slug: 'a', url: 'https://x/' + 'y'.repeat(500) })]).length < 60, true,
    'one very long key still produces a short, fixed-width token');
 // encodeURIComponent throws URIError on a lone surrogate, which YAML and JSON both preserve

@@ -91,7 +91,7 @@ export function corroborate(current, basis) {
  * as blind; they differ only in what the operator is told to go and look at.
  * @returns {{dead: Array<{slug: string, url: string}>|null, why: 'ok'|'absent'|'unreadable'}}
  */
-export function previousDead(issueBody) {
+export function previousDead(issueBody, ownRunId = null) {
   if (issueBody === undefined || issueBody === null || issueBody === '') {
     return { dead: null, why: 'absent' };
   }
@@ -104,20 +104,33 @@ export function previousDead(issueBody) {
   try {
     const r = JSON.parse(m[1]);
     if (!Array.isArray(r.dead)) return { dead: null, why: 'unreadable: report has no dead array' };
-    // A report the publisher had to cut to fit GitHub's body limit holds SOME of the dead
-    // entries, and a partial dead list read as the whole of it is the quietest possible
-    // failure: every finding the cut removed looks like a first sighting on every run, for
-    // ever. The publisher says so in the report; believe it.
-    if (r.truncated) {
-      return { dead: null, why: `unreadable: report truncated to ${r.dead.length} of ${r.deadTotal ?? '?'} dead entries` };
+    // A re-run of a workflow keeps its run id, so on a re-run the report already on the issue
+    // is THIS run's own: comparing against it makes every finding corroborate itself and files
+    // an alarm on a single sighting. Reproduced by an external review. There is no 24-hour
+    // staleness rule beside it any more — the review showed the schedule's own 6-hour cadence
+    // makes 24h reachable by three missed slots, so it turned notify red for an ordinary delay,
+    // while a stale-but-readable basis costs at most one interval of delay or one early alarm.
+    if (ownRunId !== null && r.runId !== undefined && String(r.runId) === String(ownRunId)) {
+      return { dead: null, why: `unreadable: the report on the issue is this run's own (run ${r.runId})` };
     }
-    // Older than four probe intervals means at least four publishes have not landed, so the
-    // basis is not the previous run's. It still parses, which is why nothing else catches it.
-    const age = ageHours(r.checkedAt);
-    if (age !== null && age > 24) {
-      return { dead: null, why: `unreadable: report is ${Math.round(age)}h old, so it is not the previous run's` };
-    }
-    return { dead: r.dead.map(({ slug, url }) => ({ slug, url })), why: 'ok' };
+    // A report the publisher had to cut to fit GitHub's body limit is a PARTIAL basis, and a
+    // partial basis is still a basis. The round before this returned null here, which was
+    // worse than the defect it was meant to fix: with 300 real urls dead the publisher keeps
+    // 192, so the report truncates on every run, every run is blind, notify fails every run
+    // and nothing escalates at all — a registry in its worst state is exactly when it would
+    // go silent. An external review reproduced that over three runs.
+    //
+    // What a cut report cannot do is distinguish "this finding was not dead last run" from
+    // "this finding was cut". It does not have to: a finding PRESENT in the retained set is
+    // corroborated and escalates, and one absent from it is held, which is what a first
+    // sighting gets anyway. The cost of the cut is one probe interval of delay on the
+    // findings it dropped, not silence, and `partial` says so for the log.
+    const partial = r.truncated === true;
+    return {
+      dead: r.dead.map(({ slug, url }) => ({ slug, url })),
+      why: partial ? `ok (partial: ${r.dead.length} of ${r.deadTotal ?? '?'} dead entries survived the body limit)` : 'ok',
+      partial,
+    };
   } catch (e) {
     return { dead: null, why: `unreadable: ${e.message.slice(0, 80)}` };
   }
@@ -142,13 +155,6 @@ function markerToken(key) {
   // U+FFFD, so two urls differing only in which lone surrogate they carry hashed to the same
   // token and one suppressed the other. JSON escapes each as a distinct \uXXXX.
   return createHash('sha256').update(JSON.stringify(String(key)), 'utf8').digest('hex').slice(0, 12);
-}
-
-/** Hours since an ISO timestamp, or null if it is not one. */
-function ageHours(iso) {
-  const t = Date.parse(String(iso ?? ''));
-  if (!Number.isFinite(t)) return null;
-  return (Date.now() - t) / 3600000;
 }
 
 // Enough for ~1,500 findings and still far inside GitHub's body limit beside the row budget.
@@ -209,7 +215,11 @@ export function alreadyReported(comments, keys, kind = 'dataset') {
     }
   }
   if (!want.length) return sawKind;
-  // A marker that had to drop tokens cannot stand in for the findings it dropped.
-  if (truncated) return false;
+  // No veto on a truncated marker. The round before this refused to suppress ANYTHING against
+  // one, which an external review showed also stopped a separate complete comment from the
+  // same day deduplicating. It was redundant as well as harmful: a token the marker had to
+  // drop is simply not in `named`, so it fails the test below on its own. `truncated` is kept
+  // only because the marker writes it and this has to not read it as a token.
+  void truncated;
   return want.every((k) => named.has(k));
 }

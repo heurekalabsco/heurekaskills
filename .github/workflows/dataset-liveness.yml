@@ -286,45 +286,70 @@ jobs:
             // be cut, `truncated: true` goes into the report — and previousDead then calls that
             // basis unreadable rather than treating a partial dead list as the whole of it.
             const PUBLISH_BUDGET = 55000;
-            const allDead = (r.dead || []).map(({ slug, url, status, reason, via }) => ({ slug, url, status, reason, via }));
-            const allInconclusive = (r.inconclusive || []).map(({ slug, url, status }) => ({ slug, url, status }));
+            const header = (o) => [
+              '<!-- ci-liveness v1 — replaced on every scheduled run; do not edit by hand -->',
+              'The GitHub Actions vantage, published so the nightshift can corroborate against it.',
+              '**A dataset is dead only when this report and the sweep agree** — neither vantage is entitled to a verdict alone.',
+              '',
+              `Checked **${o.checkedAt}** — ${o.datasets} datasets across ${o.skills} skills · ${o.deadTotal} dead here · ${o.inconclusiveTotal} inconclusive here.`
+              + (o.truncated ? ` **Cut to ${o.dead.length} dead entries to fit GitHub's body limit; corroboration treats it as a partial basis.**` : ''),
+              '',
+            ].join('\n');
+            // Per-field caps FIRST, before any entry is dropped. `reason` quotes an upstream
+            // Content-Type and a url is contributor-declared, so one entry can be arbitrarily
+            // large: a single 56,000-character reason made the shrink loop rebuild the same
+            // one-entry list for ever, because `Math.max(1, …)` never cuts a non-empty list to
+            // zero. Capping the diagnostics means identities are what survives, which is what a
+            // basis is for — an external review's advice, and it is right.
+            const CAP = (v, n) => (v === undefined || v === null ? v : String(v).slice(0, n));
+            const trim = ({ slug, url, status, reason, via }) => ({
+              slug: CAP(slug, 120), url: CAP(url, 400), status, reason: CAP(reason, 200), via: CAP(via, 200),
+            });
+            const allDead = (r.dead || []).map(trim);
+            const allInconclusive = (r.inconclusive || []).map(({ slug, url, status }) => ({ slug: CAP(slug, 120), url: CAP(url, 400), status }));
             const build = (dead, inconclusive, truncated) => ({
               vantage: 'github-actions/ubuntu-latest',
-              checkedAt: r.checkedAt,
+              // Capped too. The shrink loop stops when `dead` is empty, so metadata is the one
+              // place an oversized value could still carry the body past the limit: a 60,000-
+              // character `checkedAt` with no dead entries at all produced a 120,563-character
+              // body and reached the API. These come from our own probe's JSON, so a value this
+              // size means that file is malformed — but "our file is malformed" must not be a
+              // way to stop the report publishing.
+              checkedAt: CAP(r.checkedAt, 40),
               runId: context.runId,
-              skills: r.skills,
-              datasets: r.datasets,
+              skills: Number(r.skills) || 0,
+              datasets: Number(r.datasets) || 0,
               deadTotal: allDead.length,
               inconclusiveTotal: allInconclusive.length,
               ...(truncated ? { truncated: true } : {}),
               dead,
               inconclusive,
             });
+            const render = (o) => header(o) + '\n```json\n' + JSON.stringify(o, null, 2) + '\n```';
             let slim = build(allDead, allInconclusive, false);
-            if (JSON.stringify(slim, null, 2).length > PUBLISH_BUDGET) {
+            if (render(slim).length > PUBLISH_BUDGET) {
               slim = build(allDead, [], false);
               core.warning(`report over ${PUBLISH_BUDGET} chars: dropped ${allInconclusive.length} inconclusive entries`);
             }
-            while (JSON.stringify(slim, null, 2).length > PUBLISH_BUDGET && slim.dead.length) {
-              slim = build(slim.dead.slice(0, Math.max(1, Math.floor(slim.dead.length * 0.8)) ), [], true);
+            // Measured on the RENDERED body, not on the JSON alone: the prose around it is
+            // several hundred characters and exactly-at-budget JSON rendered past it. Cuts to
+            // zero if it has to, and each pass strictly shrinks, so it always terminates.
+            while (render(slim).length > PUBLISH_BUDGET && slim.dead.length) {
+              slim = build(slim.dead.slice(0, Math.floor(slim.dead.length * 0.8)), [], true);
+            }
+            // Last resort. Everything above is bounded, so this should be unreachable; it is
+            // here because the cost of being wrong is that the report stops publishing at all,
+            // and a report cut mid-JSON is one previousDead refuses as unreadable, which is the
+            // correct answer for a body nobody can parse.
+            if (render(slim).length > PUBLISH_BUDGET) {
+              core.error(`report still over ${PUBLISH_BUDGET} chars with no dead entries left to drop — publishing it cut`);
             }
             if (slim.truncated) {
               core.error(`report truncated to ${slim.dead.length} of ${allDead.length} dead entries to fit GitHub's body limit — `
-                + `corroboration will treat this basis as unreadable rather than as a complete dead list, `
-                + `so dataset deaths will be held and notify will fail until the count comes down`);
+                + `corroboration will use it as a PARTIAL basis, so a death it had to drop is held `
+                + `one extra probe interval rather than escalating; the count has to come down`);
             }
-            const body = [
-              '<!-- ci-liveness v1 — replaced on every scheduled run; do not edit by hand -->',
-              'The GitHub Actions vantage, published so the nightshift can corroborate against it.',
-              '**A dataset is dead only when this report and the sweep agree** — neither vantage is entitled to a verdict alone.',
-              '',
-              `Checked **${slim.checkedAt}** — ${slim.datasets} datasets across ${slim.skills} skills · ${slim.deadTotal} dead here · ${slim.inconclusiveTotal} inconclusive here.`
-              + (slim.truncated ? ` **Truncated to ${slim.dead.length} dead entries to fit GitHub's body limit; this basis is not usable for corroboration.**` : ''),
-              '',
-              '```json',
-              JSON.stringify(slim, null, 2),
-              '```',
-            ].join('\n');
+            const body = render(slim).slice(0, PUBLISH_BUDGET);
             const title = 'CI dataset-liveness report (machine-readable, replaced each run)';
             const existing = await github.rest.issues.listForRepo({
               owner: context.repo.owner, repo: context.repo.repo,
@@ -434,8 +459,16 @@ jobs:
                 core.warning(`could not read the report issue (${e.message})`);
                 reports = { data: [] };
               }
-              const basis = esc.previousDead(reports.data[0]?.body);
-              const verdict = esc.corroborate(dead.map(({ slug, url }) => ({ slug, url })), basis);
+              const basis = esc.previousDead(reports.data[0]?.body, context.runId);
+              // Two strikes is about a HOST being flaky. A url the registry declares wrongly,
+              // or a crash in our own checker, is neither: it fails identically every run, so
+              // holding it buys nothing and costs a probe interval, and an external review
+              // found the real checker classifying a malformed https declaration as `dead`
+              // with `not a valid URL` and this rule holding it where main filed at once.
+              const ourFault = (f) => /^(not a valid URL|checker error:)/.test(String(f.reason ?? ''));
+              const hostDead = dead.filter((f) => !ourFault(f));
+              const declaredWrong = dead.filter(ourFault);
+              const verdict = esc.corroborate(hostDead.map(({ slug, url }) => ({ slug, url })), basis);
               core.info(`escalation: ${verdict.reason}`);
               if (verdict.blind) {
                 // The rule could not run. Hold the DEAD findings — escalating every first
@@ -455,15 +488,16 @@ jobs:
               }
               const keep = new Set(verdict.escalate.map(esc.findingKey));
               for (const f of verdict.firstSighting) core.warning(`first sighting, held for corroboration: ${f.slug} — ${f.url}`);
+              for (const f of declaredWrong) core.warning(`not held for corroboration (our side, not the host's): ${f.slug} — ${f.reason}`);
               // Report the corroborated deaths plus every unprobed finding, not everything this
               // run saw. A comment that lists a transient beside a real death is how the real
               // one gets skimmed.
               // By reference, from the same spread that built `findings`, so an unprobed entry
               // cannot be mistaken for a dead one that happens to share a slug and url.
-              const notProbed = new Set(unprobed);
+              const notProbed = new Set([...unprobed, ...declaredWrong]);
               findings = findings.filter((f) => keep.has(esc.findingKey(f)) || notProbed.has(f));
               if (!findings.length) {
-                core.info('not filing: nothing was flagged by the previous run as well, and nothing went unprobed. The report issue carries this run in full.');
+                core.info('not filing: nothing was flagged by the previous run as well, nothing went unprobed, and nothing was declared wrongly. The report issue carries this run in full.');
                 return;
               }
             }
@@ -473,6 +507,38 @@ jobs:
             // flattened so a field cannot close the block, each field is length-capped, and the
             // whole list has a budget, so a hostile or enormous report cannot stop the alert
             // posting (GitHub refuses a body over 65,536 characters).
+            const alarmKind = publishFailed ? 'publish' : 'dataset';
+            // Looked up BEFORE the rows are chosen, because which findings today's comments have
+            // already named decides which ones have to be visible. A review found a finding that
+            // won its second strike outside the 25-row cap counted as reported and never named,
+            // and sorting corroborated-first did not fix it: on a run where everything is
+            // corroborated, everything is equally "fresh". What is actually scarce is a row for
+            // something NOT yet named.
+            const today = new Date().toISOString().slice(0, 10);
+            const existing = await github.rest.issues.listForRepo({
+              owner: context.repo.owner, repo: context.repo.repo,
+              state: 'open', labels: publishFailed ? 'publish-liveness' : 'dataset-liveness',
+            });
+            let recent = { data: [] };
+            if (existing.data.length) {
+              const listed = await github.rest.issues.listComments({
+                owner: context.repo.owner, repo: context.repo.repo,
+                issue_number: existing.data[0].number, per_page: 100,
+                // The API lists oldest first, so without `since` an issue past 20 comments never
+                // showed today's, and the once-a-day guard stopped guarding.
+                since: `${today}T00:00:00Z`,
+              });
+              // `since` filters on UPDATE time, so a comment created yesterday and edited today
+              // comes back and was able to suppress today's alarm — an external review
+              // reproduced that by editing one. Narrow to comments actually CREATED today.
+              recent = { data: listed.data.filter((c) => String(c.created_at ?? '').slice(0, 10) === today) };
+            }
+            if (!publishFailed) {
+              findings = [...findings].sort((a, b) => {
+                const named = (f) => esc.alreadyReported(recent.data, [esc.findingKey({ slug: f.slug, url: f.url || f.value })], alarmKind) ? 1 : 0;
+                return named(a) - named(b);
+              });
+            }
             const MAX = 25, FIELD = 300, BUDGET = 20000;
             const clean = (v) => String(v ?? '').replace(/`+/g, "'").replace(/[\r\n]+/g, ' ').slice(0, FIELD);
             const rows = [];
@@ -489,7 +555,6 @@ jobs:
               rows.push(row);
               used += row.length + 1;
             }
-            const alarmKind = publishFailed ? 'publish' : 'dataset';
             // Keyed on EVERY finding the alarm reports, including the ones past the 25-row cap
             // that the comment summarises as "…and N more in the run log". Keyed on the shown
             // rows alone, a finding that won its second strike while sitting outside the cap was
@@ -541,26 +606,7 @@ jobs:
               'generator and stating plainly that the real dataset is gone. Never swap in synthetic data',
               'quietly to make this go green; that turns a visible failure into a silent one.',
             ].join('\n') + what;
-            const existing = await github.rest.issues.listForRepo({
-              owner: context.repo.owner, repo: context.repo.repo,
-              state: 'open', labels: publishFailed ? 'publish-liveness' : 'dataset-liveness',
-            });
             if (existing.data.length) {
-              // At four runs a day an unfixed failure would leave four identical comments daily,
-              // which is how an alarm becomes wallpaper. One a day is enough to show it is still
-              // happening; the run URL in it reaches every run.
-              const today = new Date().toISOString().slice(0, 10);
-              const listed = await github.rest.issues.listComments({
-                owner: context.repo.owner, repo: context.repo.repo,
-                issue_number: existing.data[0].number, per_page: 100,
-                // The API lists oldest first, so without `since` an issue past 20 comments never
-                // showed today's, and the once-a-day guard stopped guarding.
-                since: `${today}T00:00:00Z`,
-              });
-              // `since` filters on UPDATE time, so a comment created yesterday and edited today
-              // comes back and was able to suppress today's alarm — an external review
-              // reproduced that by editing one. Narrow to comments actually CREATED today.
-              const recent = { data: listed.data.filter((c) => String(c.created_at ?? '').slice(0, 10) === today) };
               // Matched at the START of a bot comment. The comment now carries probe details after
               // its first line, and a body-wide search could match a date quoted in that text.
               // Suppress only when today's comments already name EVERY finding this run is
