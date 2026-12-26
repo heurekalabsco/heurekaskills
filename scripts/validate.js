@@ -713,7 +713,7 @@ for (const slug of slugs) {
   //     sits beside, and for the same reason: 15 pages carry a pre-existing #388 violation
   //     that gate has never been able to see, because it only ever ran on changed skills.
   //     Converting those 15 means first settling their block declarations, which is a
-  //     different piece of work (#NEW). Scoping here keeps CI green on main while making
+  //     different piece of work (#684). Scoping here keeps CI green on main while making
   //     the rule binding on anything anyone edits — including, when their turn comes, those
   //     15, which cannot be touched without clearing both gates.
   const assertLines = [];
