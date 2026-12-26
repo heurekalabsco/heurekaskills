@@ -274,14 +274,13 @@ jobs:
               datasets: r.datasets,
               dead: (r.dead || []).map(({ slug, url, status, reason, via }) => ({ slug, url, status, reason, via })),
               inconclusive: (r.inconclusive || []).map(({ slug, url, status }) => ({ slug, url, status })),
-              // Deaths the settle pass cleared, with the status they failed with the first time.
-              // Corroboration asks whether this vantage saw ONE status across many unrelated
-              // hosts -- the shape of an egress proxy rather than of real decay -- and a cleared
-              // row was part of that shape. Drop these and the settle pass hides the pattern
-              // that check exists to catch: three 403s across three hosts stop looking like a
-              // network fault the moment one of them answers on the retry.
-              recovered: (r.recovered || []).map(({ slug, url, firstStatus, firstReason, settledStatus }) =>
-                ({ slug, url, firstStatus, firstReason, settledStatus })),
+              // A COUNT, not the rows. The full rows live in the run's artifact; this body is a
+              // GitHub issue and GitHub refuses one over 65,536 characters. 104 recovered URLs
+              // with long paths took it from 759 to 73,555 characters, the update was rejected,
+              // and a persistent death was left out of the corroboration snapshot entirely --
+              // the same failure that closed #686, arriving through a new field. Nothing reads
+              // these rows for a verdict (see #693); a number is what the issue needs.
+              recoveredCount: (r.recovered || []).length,
             };
             const body = [
               '<!-- ci-liveness v1 — replaced on every scheduled run; do not edit by hand -->',

@@ -55,6 +55,12 @@ jobs:
       - name: Self-test the dataset settle pass
         run: npm run settle-selftest
 
+      # What the settle pass ASKS a host, and what it accepts back. Stubs fetch, because the
+      # checker refuses private addresses and there is no local host to make flap -- and three
+      # silencing paths lived in exactly this region.
+      - name: Self-test the settle probe's request and recovery rules
+        run: npm run settle-probe-selftest
+
       # §8 is what the PR body cites as the reason the per-skill licence notices can be believed,
       # and it was accepting a notice that forbade commercial use. Its rules live in
       # scripts/licence.js so they can be run against input one at a time; this is that run, and

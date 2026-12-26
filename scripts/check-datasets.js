@@ -216,9 +216,11 @@ async function rejectIfInternal(u) {
 }
 
 function looksLikeLogin(u, contentType) {
-  if (LOGIN_RE.test(u.pathname)) return `redirected to a login page (${u.href})`;
+  if (LOGIN_RE.test(u.pathname)) return `redirected to a login page (${u.host}${u.pathname})`;
   if (LOGIN_QUERY_RE.test(u.search) && /log|auth|sign/i.test(u.href)) {
-    return `redirected to what looks like a login flow (${u.href})`;
+    // Host and path, never the query: a login redirect is exactly where a one-time ticket
+    // lives, and this reason is published.
+    return `redirected to what looks like a login flow (${u.host}${u.pathname})`;
   }
   // The most common real form of gating: the portal adds a login and serves 200 HTML at the
   // same URL. Neither the status code nor the path reveals it.
@@ -267,7 +269,11 @@ const provenance = (startUrl, finalHref) => {
   try {
     const from = new URL(startUrl).host;
     const to = new URL(finalHref).host;
-    return from === to ? {} : { via: to, finalUrl: finalHref };
+    // The HOST only. `finalUrl` carried the whole redirect target, query string included, into
+    // `dead[]` and from there into a report the scheduled run publishes to a public issue -- a
+    // redirect to `/download?ticket=...` put the ticket in it. Nothing read the field; the host
+    // is what a reader needs to know, and the full URL is in the run's own log.
+    return from === to ? {} : { via: to };
   } catch {
     return {};
   }
@@ -307,12 +313,15 @@ const ghAuthHeader = (url) => {
     : {};
 };
 
-async function once(url, method, { auth = false } = {}) {
+async function once(url, method, { auth = false, range = true } = {}) {
   const ctl = new AbortController();
   const timer = setTimeout(() => ctl.abort(), TIMEOUT_MS);
   try {
     const headers = { 'User-Agent': UA, Accept: '*/*', ...(auth ? ghAuthHeader(url) : {}) };
-    if (method === 'GET') headers.Range = 'bytes=0-0';
+    // A ranged GET is the cheap first-pass fallback, but it is the WRONG request for
+    // establishing a recovery: a host that has come back but does not implement Range answers
+    // 405/416 and the finding never clears. Measured for 400, 403, 404, 406, 416 and 501.
+    if (method === 'GET' && range) headers.Range = 'bytes=0-0';
     return await fetch(url, { method, redirect: 'manual', signal: ctl.signal, headers });
   } finally {
     clearTimeout(timer);
@@ -326,7 +335,32 @@ async function once(url, method, { auth = false } = {}) {
 // on a HEAD alone overturns stronger evidence with weaker: reproduced end to end, `dead` emptied
 // and the run exited 0 for a dataset a reader still could not download. A recovery has to be
 // established by at least the verb that established the failure.
-async function probeOnce(startUrl, { verb = 'HEAD' } = {}) {
+// At least one byte of body, read under the request timeout, then the rest of the stream is
+// cancelled. A status alone is not a recovery: 204 and 205 are "no content" by definition, and
+// a 200 whose body stream errors delivers nothing -- all three cleared a finding and exited 0
+// in a CLI replay. A reader needs the bytes, so the recovery test asks for the bytes.
+async function receivedData(res) {
+  // 204 and 205 are "no content" by definition. In this runtime `res.body` is already null for
+  // both, so the line below would catch them anyway and a mutation removing this check does not
+  // fail the self-test. It stays as insurance against a runtime that does give them a body --
+  // unlike a guard the language itself makes unreachable, this one rests on undici's current
+  // behaviour, and that is a thing that can change under us.
+  if (res.status === 204 || res.status === 205) return false;
+  if (!res.body) return false;
+  const reader = res.body.getReader();
+  const timer = setTimeout(() => reader.cancel().catch(() => {}), TIMEOUT_MS);
+  try {
+    const { value, done } = await reader.read();
+    return !done && !!value && value.byteLength > 0;
+  } catch {
+    return false;
+  } finally {
+    clearTimeout(timer);
+    reader.cancel().catch(() => {});
+  }
+}
+
+async function probeOnce(startUrl, { verb = 'HEAD', requireBody = false } = {}) {
   let url = startUrl;
   let authenticated = false; // sticky across hops: any authenticated hop marks the verdict
   for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
@@ -339,7 +373,7 @@ async function probeOnce(startUrl, { verb = 'HEAD' } = {}) {
 
     let res;
     try {
-      res = await once(u.href, verb);
+      res = await once(u.href, verb, { range: !requireBody });
       // Plenty of hosts reject HEAD outright; a ranged GET is the cheap fallback.
       // 406 belongs here with 405: www.metabolomicsworkbench.org/rest/ answers HEAD with
       // 406 Not Acceptable and the identical URL with 200 application/json under GET.
@@ -441,6 +475,9 @@ async function probeOnce(startUrl, { verb = 'HEAD' } = {}) {
     const gated = looksLikeLogin(u, res.headers.get('content-type'));
     if (gated) return { state: 'dead', status: res.status, reason: gated, ...where };
     if (!res.ok) return { state: 'dead', status: res.status, reason: `HTTP ${res.status}`, ...where };
+    if (requireBody && !(await receivedData(res))) {
+      return { state: 'dead', status: res.status, reason: `HTTP ${res.status} with no body`, ...where };
+    }
     return { state: 'ok', status: res.status, ...where };
   }
   return { state: 'dead', reason: `more than ${MAX_REDIRECTS} redirects` };
@@ -539,12 +576,27 @@ const notDeclared = ONLY_URLS ? [...ONLY_URLS].filter((u) => !allJobs.some((j) =
 // second pass that fails wholesale leaves the first pass's findings exactly as they were.
 const { merged: probed, recovered } = await settlePass({
   firstPassFn: () => pool(jobs, CONCURRENCY, async (j) => ({ ...j, ...(await probe(j.url)) })),
+  // A finding that is OURS rather than a host's is final on the first pass, so it is said on
+  // the first pass. Without this, a run holding both a malformed declaration and a real death
+  // printed nothing for two minutes and then printed both at once -- the operator waiting on it
+  // had no way to tell a slow probe from a stuck one.
+  onFirstPass: (rows) => {
+    for (const r of rows.filter((x) => x.state === 'dead' && typeof x.status !== 'number')) {
+      console.error(`  ✗ ${r.slug}: ${r.url} — ${r.reason} (reported now; a second ask cannot change it)`);
+    }
+  },
   settleMs: SETTLE_MS,
   // Identity only -- slug, url, row. Spreading the whole candidate carried its first-pass
   // `status` into the second result, so a second pass that threw came back as a checker error
   // wearing the first pass's 404. The row index is what the merge needs; nothing else is.
+  //
+  // An ordinary GET, not ranged, and the body has to yield a byte. Three separate silencing
+  // paths closed with one rule: a ranged 206 cleared a URL whose ordinary GET was still 404; a
+  // 204, a 205 and a 200 with an errored stream each cleared a finding having delivered
+  // nothing; and a host that recovered but rejects Range could never clear at all. A recovery
+  // has to be at least as strong as the evidence of the death, and the death came from a GET.
   probeFn: (cands) => pool(cands, CONCURRENCY, async (j) =>
-    ({ slug: j.slug, url: j.url, row: j.row, ...(await probe(j.url, { verb: 'GET' })) })),
+    ({ slug: j.slug, url: j.url, row: j.row, ...(await probe(j.url, { verb: 'GET', requireBody: true })) })),
   onWait: (cands, ms) => console.error(`${cands.length} dataset${cands.length === 1 ? '' : 's'} answered as dead; `
     + `re-asking in ${Math.round(ms / 1000)}s before reporting`),
 });

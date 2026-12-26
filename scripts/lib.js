@@ -567,8 +567,11 @@ export function settleCandidates(probed) {
 // holds it: there is one list afterwards, and "read the pre-settle list" is not a thing the
 // calling code can express. The composition is also now drivable end to end from a test, which
 // it was not before, because reaching it through the CLI would need DNS and fetch stubbed.
-export async function settlePass({ firstPassFn, probeFn, settleMs, sleepFn = (ms) => new Promise((r) => setTimeout(r, ms)), onWait } = {}) {
+export async function settlePass({ firstPassFn, probeFn, settleMs, sleepFn = (ms) => new Promise((r) => setTimeout(r, ms)), onWait, onFirstPass } = {}) {
   const firstPass = await firstPassFn();
+  // Before the wait, not after it: a finding with no HTTP status is never deferred, so holding
+  // its diagnostic behind a two-minute sleep tells the operator nothing while they wait.
+  if (onFirstPass) onFirstPass(firstPass);
   const candidates = settleCandidates(firstPass);
   if (!(settleMs > 0) || !candidates.length) return { merged: firstPass, recovered: [], candidates };
   if (onWait) onWait(candidates, settleMs);

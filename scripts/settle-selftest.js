@@ -75,6 +75,34 @@ const OK = (row, status = 200, extra = {}) => ({ row, state: 'ok', status, ...ex
      applySettle(first, [OK(0, 200, { via: 'https://cdn.h/x' })]).merged.map((r) => r.state), ['recovered']);
 }
 
+{ // An authenticated 206 — the round-3 surviving mutation. The credential rule has to hold for
+  // a partial-content status as well as a 200; no case carried both, so a variant that honoured
+  // `authenticated` only for 200 passed the whole suite and flipped the CLI from 1 to 0.
+  const first = [D('a', 'https://api.github.com/x', 404, 'HTTP 404')];
+  eq('authenticated 206 clears nothing',
+     applySettle(first, [OK(0, 206, { authenticated: true })]).merged.map((r) => r.state), ['dead']);
+  eq('an anonymous 206 does clear',
+     applySettle(first, [OK(0, 206)]).merged.map((r) => r.state), ['recovered']);
+}
+
+{ // Our own faults are announced on the FIRST pass, before the wait, because a second ask cannot
+  // change them. A run holding both a malformed declaration and a real death used to print
+  // nothing for two minutes and then print both.
+  const first = [
+    { slug: 'bad', url: 'https://[', state: 'dead', reason: 'not a valid URL: https://[' },
+    D('real', 'https://h/x', 404, 'HTTP 404'),
+  ];
+  const order = [];
+  await settlePass({
+    firstPassFn: async () => first,
+    settleMs: 1000,
+    onFirstPass: (rows) => order.push(`first-pass:${rows.filter((r) => typeof r.status !== 'number').length}`),
+    sleepFn: async () => { order.push('slept'); },
+    probeFn: async (c) => { order.push('probed'); return c.map((j) => ({ row: j.row, state: 'dead', status: 404 })); },
+  });
+  eq('pass: our own faults are announced before the wait', order, ['first-pass:1', 'slept', 'probed']);
+}
+
 { // A death the settle pass never answered is untouched. If a candidate is dropped anywhere
   // between the passes, the finding must survive.
   const first = [D('a', 'https://h/x', 404, 'HTTP 404'), D('b', 'https://h/y', 404, 'HTTP 404')];

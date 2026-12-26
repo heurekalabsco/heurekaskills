@@ -35,7 +35,12 @@ check('C rate limit -> authenticated retry ok, marked', r.state === 'ok' && r.au
 r = await run('https://example.org/x', (u, h) => new Response('{}', { status: 403, headers: { ...J, 'x-ratelimit-remaining': '0' } }));
 check('D other host rate-limit-shaped 403: no token', sent.every(s => !s.auth));
 r = await run(GH, (u, h) => h.get('authorization') ? Response.redirect('https://example.org/elsewhere', 302) : new Response('{}', { status: 403, headers: { ...J, 'retry-after': '60' } }));
-check('E authenticated retry redirects off-host: next hop anonymous', sent.length >= 3 && sent.filter(s => !s.u.startsWith('https://api.github.com')).every(s => !s.auth));
+// `.every()` over an empty list is true, and three api.github.com requests already satisfy the
+// length check, so this passed even when the redirect was never followed at all -- a mutant that
+// stopped at the authenticated 302 scored a clean run. It now requires a request to actually
+// reach the off-host target before asserting anything about it.
+const offHost = () => sent.filter(s => !s.u.startsWith('https://api.github.com'));
+check('E authenticated retry redirects off-host: next hop anonymous', offHost().length >= 1 && offHost().every(s => !s.auth));
 process.env.GITHUB_TOKEN = 'bad\ntoken';
 r = await run(GH, () => { throw new TypeError('Invalid header value: "Bearer bad\ntoken"'); });
 check('F malformed token: no header, redacted', sent.every(s => !s.auth) && !JSON.stringify(r).includes('bad\\ntoken') && !JSON.stringify(r).includes('bad\ntoken'));
