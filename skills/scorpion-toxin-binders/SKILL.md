@@ -4,7 +4,7 @@ description: A labelled benchmark of 211 de novo designs against five scorpion n
 category: data
 license: CC-BY-4.0
 author: Heureka Labs
-version: 1.0.0
+version: 1.0.1
 tags: [protein-design, binder-design, benchmark, public-data, spr]
 covers: [scorpion toxin, neurotoxin, Cn2, Ts1, AaH II, AaH I, LqhIII, Centruroides, Tityus, Androctonus, Leiurus, antivenom, antitoxin, de novo binder, minibinder, protein design, binding affinity, KD, surface plasmon resonance, SPR, biolayer interferometry, BLI, sensorgram, polyreactivity, off-target, CLEC12A, ipSAE, DockQ, benchmark, labelled dataset]
 papers: [PMID:36812764, PMID:27560519, PMID:36927031]

@@ -4,7 +4,7 @@ description: Run the VirTues spatial proteomics foundation model on IMC, CODEX o
 category: models
 license: CC-BY-4.0
 author: Heureka Labs
-version: 1.0.0
+version: 1.0.1
 tags: [multiplex-imaging, spatial, image-analysis, embeddings, model-weights]
 covers: [spatial proteomics, imaging mass cytometry, IMC, CODEX, MIBI, CyCIF, multiplexed immunofluorescence, tumor microenvironment, breast cancer, lung cancer, marker imputation, virtual staining, inpainting, foundation model, ESM-2 marker embeddings, SPORA, spora-io, Hugging Face]
 papers: [doi:10.1038/s41586-026-10884-y]

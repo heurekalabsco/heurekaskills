@@ -4,7 +4,7 @@ description: Design protein and peptide binders against a target with BoltzGen â
 category: models
 license: CC-BY-4.0
 author: Heureka Labs
-version: 1.0.0
+version: 1.0.1
 tags: [protein-design, generative-models, protein-structure, binding-affinity, boltzgen]
 datasets: [https://files.rcsb.org/download/4ZQK.cif, https://files.rcsb.org/download/3HFM.cif, https://huggingface.co/boltzgen/boltzgen-1/resolve/main/boltzgen1_ifold.ckpt]
 allowed-tools: Read, Write, Edit, Bash

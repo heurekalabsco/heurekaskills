@@ -4,7 +4,7 @@ description: Find metagenome studies, samples and analyses in EBI MGnify by biom
 category: data
 license: CC-BY-4.0
 author: Heureka Labs
-version: 1.1.0
+version: 1.1.1
 tags: [public-data, microbiome, metagenomics, ena, pfam]
 covers: [mgnify, ebi metagenomics, metagenome, metatranscriptomics, microbiome, amplicon, 16s, 18s, its, ssu rrna, lsu rrna, silva, motus, taxonomic profile, otu, asv, interpro, pfam, go terms, kegg modules, kegg orthologs, mag, metagenome-assembled genome, species representative, uhgg, human gut, soil, marine, rumen, biome]
 papers: [PMID:36477304, PMID:31696235, PMID:36806692, PMID:32690973]

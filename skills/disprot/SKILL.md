@@ -4,7 +4,7 @@ description: Look up manually curated intrinsic protein disorder in DisProt (CC 
 category: data
 license: CC-BY-4.0
 author: Heureka Labs
-version: 1.0.0
+version: 1.0.1
 tags: [public-data, protein-disorder, structural-biology, curated-annotation]
 covers: [disprot, intrinsically disordered protein, intrinsic disorder, disordered region, idp, idr, disorder content, protein disorder, unstructured protein, random coil, molten globule, disorder to order transition, coupled folding and binding, molecular recognition feature, linear motif, entropic chain, protein binding region, idpo, eco, evidence code, caid, p53, tp53, human, yeast, nmr, x-ray crystallography, circular dichroism, cryo-em, uniprot]
 papers: [PMID:41249866, PMID:42921658, PMID:38507044, PMID:37904585, PMID:34850135, PMID:37621223]

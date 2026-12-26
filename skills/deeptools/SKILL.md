@@ -4,7 +4,7 @@ description: Turn aligned ChIP-seq, ATAC-seq, CUT&RUN or MNase reads into normal
 category: analysis
 license: CC-BY-4.0
 author: Heureka Labs
-version: 1.0.0
+version: 1.0.1
 tags: [chip-seq, sequencing-reads, genomic-intervals, quality-control, bioinformatics]
 datasets: [https://zenodo.org/records/1324070/files/wt_H3K4me3_rep1.bam, https://zenodo.org/records/1324070/files/wt_input_rep1.bam, 'https://api.genome.ucsc.edu/getData/track?genome=mm10;track=ncbiRefSeqCurated;chrom=chrX']
 allowed-tools: Read, Write, Edit, Bash

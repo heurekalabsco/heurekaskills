@@ -4,7 +4,7 @@ description: Get Gene Ontology terms, the is_a/part_of/regulates graph and GO an
 category: data
 license: CC-BY-4.0
 author: Heureka Labs
-version: 1.0.0
+version: 1.0.1
 tags: [public-data, gene-ontology, uniprot]
 covers: [gene ontology, go, go term, go annotation, go-basic, gaf, gpad, quickgo, goa, uniprot, molecular function, biological process, cellular component, evidence code, iea, electronic annotation, not qualifier, contributes_to, colocalizes_with, is_a, part_of, regulates, true path rule, annotation propagation, obsolete term, alt_id, zenodo, human, mouse, yeast]
 papers: [doi:10.1038/75556, doi:10.1093/nar/gkaf1292, PMID:19744993]

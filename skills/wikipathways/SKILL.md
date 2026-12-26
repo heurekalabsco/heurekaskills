@@ -4,7 +4,7 @@ description: Get WikiPathways community pathways as pinned monthly GMT gene sets
 category: data
 license: CC-BY-4.0
 author: Heureka Labs
-version: 1.0.0
+version: 1.0.1
 tags: [public-data, entrez, metabolites, enrichment]
 covers: [wikipathways, pathway, pathways, gene set, gene sets, gmt, gpml, pathvisio, sparql, rdf, linked data, community curation, metabolite, metabolites, chebi, entrez, ncbi gene, ensembl, hgnc, wikidata, human, mouse, rat, yeast, zebrafish, arabidopsis, adverse outcome pathway, rare disease, lipids, signaling]
 papers: [PMID:37941138]

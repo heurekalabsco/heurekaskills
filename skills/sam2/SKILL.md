@@ -4,7 +4,7 @@ description: Segment and track objects with Meta's SAM 2.1 — point, box and ma
 category: models
 license: CC-BY-4.0
 author: Heureka Labs
-version: 1.0.0
+version: 1.0.1
 tags: [segmentation, image-analysis, microscopy, sam2, time-lapse]
 datasets: [https://raw.githubusercontent.com/CellProfiler/examples/master/ExampleHuman/images/AS_09125_050116030001_D03f00d0.tif, https://raw.githubusercontent.com/CellProfiler/examples/master/ExampleTrackObjects/images/Sequence1/DrosophilaEmbryo_GFPHistone_0000.tif, https://dl.fbaipublicfiles.com/segment_anything_2/092824/sam2.1_hiera_tiny.pt]
 allowed-tools: Read, Write, Edit, Bash

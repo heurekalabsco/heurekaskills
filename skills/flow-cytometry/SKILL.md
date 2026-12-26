@@ -4,7 +4,7 @@ description: Read and process flow and mass cytometry FCS files in Python with F
 category: analysis
 license: CC-BY-4.0
 author: Heureka Labs
-version: 1.0.0
+version: 1.0.1
 tags: [flow-cytometry, fcs, compensation, file-io, single-cell]
 datasets: [https://raw.githubusercontent.com/whitews/FlowIO/master/data/fcs_files/B01%20KC-A-W---91-US.fcs, https://raw.githubusercontent.com/whitews/FlowIO/master/data/fcs_files/data1.fcs]
 allowed-tools: Read, Write, Edit, Bash

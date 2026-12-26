@@ -4,7 +4,7 @@ description: Query STRING protein association networks — pin the release, map 
 category: data
 license: CC-BY-4.0
 author: Heureka Labs
-version: 1.0.0
+version: 1.0.1
 tags: [public-data, protein-interaction, ppi, uniprot]
 covers: [string, string-db, protein-protein interaction, protein interaction network, functional association, physical interaction, regulatory network, interactome, combined score, text mining, coexpression, experimental evidence, curated database, interaction partners, network expansion, ppi enrichment, gene list, human, mouse, yeast, e. coli, all organisms, ensembl protein, network analysis, cytoscape, stringdb]
 papers: [PMID:39558183, PMID:36370105]

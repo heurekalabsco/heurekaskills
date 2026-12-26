@@ -4,7 +4,7 @@ description: Search and download SMaHT somatic mosaicism data — somatic varian
 category: data
 license: CC-BY-4.0
 author: Heureka Labs
-version: 1.0.1
+version: 1.0.2
 tags: [smaht, somatic-mosaicism, public-data, controlled-access, dbgap]
 covers: [somatic mosaicism, somatic mutation, mosaicism, post-mortem tissue, colo829, hapmap, whole genome sequencing, wgs, rna-seq, kinnex, duplex sequencing, nanoseq, codec, hidef-seq, fiber-seq, single-cell wgs, pta, tencats, retrotransposon, mobile element insertion, snv, indel, cram, vcf, brain, liver, lung, colon, skin, human]
 papers: [PMID:40604182, PMID:41279200, doi:10.1101/2025.10.13.681545, doi:10.1101/2025.10.07.680917]

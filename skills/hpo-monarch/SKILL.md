@@ -4,7 +4,7 @@ description: Get Human Phenotype Ontology terms and disease/gene annotations fro
 category: data
 license: CC-BY-4.0
 author: Heureka Labs
-version: 1.0.0
+version: 1.0.1
 tags: [public-data, human-genetics, phenotyping, rare-disease]
 covers: [human phenotype ontology, hpo, hp.obo, phenotype.hpoa, hpoa, genes_to_phenotype, phenotype annotation, rare disease, mendelian disease, monarch initiative, monarch kg, knowledge graph, mondo, omim, orphanet, orphadata, decipher, ncbi gene, hgnc, gene-disease association, disease-phenotype association, gene-phenotype association, not qualifier, negated, obsolete term, alt_id, ontology descendants, seizure, marfan syndrome, human]
 papers: [doi:10.1093/nar/gkad1005, doi:10.1093/nar/gkad1082]

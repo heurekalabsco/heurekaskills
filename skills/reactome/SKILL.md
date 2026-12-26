@@ -4,7 +4,7 @@ description: Navigate the Reactome pathway knowledgebase — map proteins to low
 category: data
 license: CC-BY-4.0
 author: Heureka Labs
-version: 1.0.0
+version: 1.0.1
 tags: [public-data, reactome, uniprot]
 covers: [reactome, pathway, pathways, biological pathway, reaction, biochemical reaction, pathway hierarchy, top-level pathway, signaling, metabolism, complex, protein complex, entity set, stoichiometry, participants, catalyst, chebi, uniprot, ensembl, orthology, inferred pathways, human, mouse, rat, yeast, disease pathways, curated knowledgebase, literature references, identifier mapping, pathway membership]
 papers: [PMID:37941124]

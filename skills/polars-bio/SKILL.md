@@ -5,7 +5,7 @@ category: utility
 license: Apache-2.0
 author: K-Dense Inc. (adapted by Heureka Labs)
 attribution: https://github.com/K-Dense-AI/scientific-agent-skills
-version: 1.6.0
+version: 1.6.1
 tags: [genomic-intervals, bed, vcf, polars, file-io]
 allowed-tools: Read, Write, Edit, Bash
 datasets: []

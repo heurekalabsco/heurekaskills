@@ -4,7 +4,7 @@ description: Look up what a compound has been reported to do — PubCheF pairs P
 category: data
 license: CC-BY-4.0
 author: Heureka Labs
-version: 1.0.0
+version: 1.0.1
 tags: [pubchef, chemical-function, literature-mining, pubchem, cheminformatics]
 covers: [pubchef, chemical function, compound function, drug repurposing, mechanism of action, bioactivity, pubmed, literature mining, text mining, pubchem, cid, smiles, inchikey, zinc20, chembl, open targets, small molecule, cheminformatics, anticancer, antibiotic, antiviral, antifungal, antimalarial, cytotoxic, anti-inflammatory, neuroprotective, function labels, benchmark, virtual screening, ligand]
 papers: [doi:10.64898/2026.08.09.743788, PMID:38873033, PMID:38106612]

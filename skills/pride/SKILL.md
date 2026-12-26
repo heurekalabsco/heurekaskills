@@ -4,7 +4,7 @@ description: Search the PRIDE Archive at EMBL-EBI for public mass-spectrometry p
 category: data
 license: CC-BY-4.0
 author: Heureka Labs
-version: 1.4.1
+version: 1.4.2
 tags: [proteomics, mass-spectrometry, pride, public-data, multi-omics]
 covers: [proteomics, proteome, mass spectrometry, phosphoproteomics, lipidomics, immunopeptidomics, LC-MS/MS, shotgun proteomics, data-independent acquisition, TMT, SILAC, label-free, mzML, mzIdentML, mzTab, Orbitrap, timsTOF, MaxQuant, DIA-NN, PXD, ProteomeXchange, liver, heart, blood plasma, kidney, brain, human, mouse, hepatocellular carcinoma, aging]
 papers: [PMID:39494541, PMID:34723319, PMID:36370099, PMID:20716697, PMID:40915658]

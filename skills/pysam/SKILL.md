@@ -4,7 +4,7 @@ description: Read, filter and write BAM, CRAM, SAM, VCF/BCF, FASTQ and tabix-ind
 category: utility
 license: CC-BY-4.0
 author: Heureka Labs
-version: 1.0.0
+version: 1.0.1
 tags: [bam, vcf, file-io, sequencing-reads, variant-calling]
 datasets: [https://ftp.1000genomes.ebi.ac.uk/vol1/ftp/phase3/data/HG00096/alignment/HG00096.chrom20.ILLUMINA.bwa.GBR.low_coverage.20120522.bam, https://ftp.1000genomes.ebi.ac.uk/vol1/ftp/release/20130502/ALL.chr20.phase3_shapeit2_mvncall_integrated_v5b.20130502.genotypes.vcf.gz]
 allowed-tools: Read, Write, Edit, Bash

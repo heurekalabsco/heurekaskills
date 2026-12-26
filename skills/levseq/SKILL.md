@@ -4,7 +4,7 @@ description: Turn a plate-format directed evolution screen into sequence-functio
 category: analysis
 license: CC-BY-4.0
 author: Heureka Labs
-version: 1.0.0
+version: 1.0.1
 tags: [directed-evolution, nanopore, variant-calling, sequence-function, protein-engineering]
 allowed-tools: Read, Write, Edit, Bash
 datasets: [https://zenodo.org/api/records/13694463/files/20240502-YL-ParLQ-ep2.fastq.zip/content, https://zenodo.org/api/records/13694463/files/20240502-YL-ParLQ-ep2.csv/content]

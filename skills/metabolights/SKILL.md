@@ -4,7 +4,7 @@ description: Find and retrieve public metabolomics studies from EMBL-EBI MetaboL
 category: data
 license: CC-BY-4.0
 author: Heureka Labs
-version: 1.0.0
+version: 1.0.1
 tags: [metabolomics, mass-spectrometry, nmr, metabolites, public-data]
 covers: [metabolomics, lipidomics, mass spectrometry, LC-MS, GC-MS, NMR, metabolites, metabolite profiling, untargeted, targeted, serum, plasma, urine, skeletal muscle, liver, sarcopenia, aging, diabetes, cancer, human, mouse, rat, ISA-Tab, MAF, isotopologue]
 papers: [PMID:31691833, PMID:24214965]

@@ -4,7 +4,7 @@ description: Query GTEx human tissue expression and eQTLs through the GTEx Porta
 category: data
 license: CC-BY-4.0
 author: Heureka Labs
-version: 1.2.0
+version: 1.2.1
 tags: [gtex, transcriptomics, eqtl, rna-seq, public-data]
 covers: [heart, left ventricle, atrial appendage, skeletal muscle, brain cortex, cerebellum, liver, lung, whole blood, skin, thyroid, testis, pancreas, kidney cortex, adipose, esophagus, artery, nerve, eqtl, egene, sqtl, gene expression, median tpm, transcriptomics, bulk rna-seq, human, aging, gencode, dbgap, genotype-tissue expression]
 papers: [PMID:23715323, PMID:25954001, PMID:29022597, PMID:32913098]

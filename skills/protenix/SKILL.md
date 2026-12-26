@@ -4,7 +4,7 @@ description: Predict all-atom structures of proteins, nucleic acids, ligands and
 category: models
 license: CC-BY-4.0
 author: Heureka Labs
-version: 1.0.0
+version: 1.0.1
 tags: [protein-structure, structure-prediction, protenix, plddt, pae]
 datasets: [https://protenix.tos-cn-beijing.volces.com/checkpoint/protenix_base_default_v1.0.0.pt, https://protenix.tos-cn-beijing.volces.com/common/components.cif]
 allowed-tools: Read, Write, Edit, Bash

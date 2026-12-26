@@ -4,7 +4,7 @@ description: Take a CODEX or PhenoCycler image from pixels to a cell-by-marker t
 category: analysis
 license: CC-BY-4.0
 author: Heureka Labs
-version: 1.0.0
+version: 1.0.1
 tags: [microscopy, multiplex-imaging, segmentation, spatial, single-cell]
 datasets: [https://downloads.openmicroscopy.org/images/Vectra-QPTIFF/perkinelmer/PKI_fields/LuCa-7color_%5B13860%2C52919%5D_1x1component_data.tif]
 allowed-tools: Read, Write, Edit, Bash

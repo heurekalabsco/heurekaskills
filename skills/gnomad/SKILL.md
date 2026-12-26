@@ -4,7 +4,7 @@ description: Get gnomAD allele frequencies by genetic ancestry group (exomes, ge
 category: data
 license: CC-BY-4.0
 author: Heureka Labs
-version: 1.0.0
+version: 1.0.1
 tags: [public-data, human-genetics, variant-effect, vcf]
 covers: [gnomad, genome aggregation database, allele frequency, population frequency, minor allele frequency, genetic ancestry, exome, whole genome, joint frequency, filtering allele frequency, faf95, grpmax, popmax, loeuf, pli, gene constraint, loss of function, missense z, coverage, allele number, ac0, vqsr, segdup, rare variant, grch38, grch37, rsid, hemizygous, sites vcf, human]
 papers: [PMID:38057664, PMID:32461654, PMID:27535533, PMID:34859531]

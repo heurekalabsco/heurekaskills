@@ -4,7 +4,7 @@ description: Run sc-HeurekaBench, an ICLR 2026 benchmark of open-ended and multi
 category: data
 license: CC-BY-4.0
 author: Heureka Labs
-version: 1.0.1
+version: 1.0.2
 tags: [benchmark, single-cell, agents, evaluation, public-data]
 covers: [sc-heurekabench, heurekabench, agent benchmark, ai co-scientist, agent evaluation, open-ended questions, multiple choice, single-cell, scRNA-seq, snRNA-seq, ATAC-seq, multiome, h5ad, anndata, skeletal muscle, neuroblastoma, T cell, macrophage, microglia, neuron, endothelial, organoid, embryo, aging, myocarditis, COVID-19, infection, human, mouse, llm judge]
 papers: [doi:10.48550/arXiv.2601.01678]

@@ -4,7 +4,7 @@ description: Design antibody and nanobody CDR sequences on a fixed Fv backbone w
 category: models
 license: CC-BY-4.0
 author: Heureka Labs
-version: 1.0.0
+version: 1.0.1
 tags: [antibody-design, inverse-folding, nanobody, antifold]
 covers: [antibody, nanobody, VHH, Fab, Fv, CDR, CDRH3, framework, IMGT numbering, inverse folding, sequence design, humanisation, affinity maturation, library design, ESM-IF1, SAbDab, OAS, antibody engineering, variable domain]
 datasets: [https://files.rcsb.org/download/6Y1L.pdb, https://github.com/oxpig/AntiFold/releases/download/weights-v1/model.pt]

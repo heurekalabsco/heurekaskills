@@ -4,7 +4,7 @@ description: Run constraint-based metabolic modeling in Python with COBRApy — 
 category: analysis
 license: CC-BY-4.0
 author: Heureka Labs
-version: 1.0.0
+version: 1.0.1
 tags: [metabolic-modeling, flux-balance-analysis, sbml, knockout, synthetic-biology]
 datasets: [https://raw.githubusercontent.com/SysBioChalmers/yeast-GEM/v9.1.1/model/yeast-GEM.xml]
 allowed-tools: Read, Write, Edit, Bash

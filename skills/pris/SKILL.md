@@ -4,7 +4,7 @@ description: Score inorganic crystal structures for chemical plausibility and sy
 category: analysis
 license: CC-BY-4.0
 author: Heureka Labs
-version: 1.0.1
+version: 1.0.2
 tags: [crystal-structure, materials, plausibility, synthesizability, screening]
 allowed-tools: Read, Write, Edit, Bash
 datasets: []

@@ -5,7 +5,7 @@ category: analysis
 license: MIT
 author: Stephen D. Turner (adapted by Heureka Labs)
 attribution: https://github.com/UVADS/skills-agents/tree/main/skills/citation-checker
-version: 1.0.0
+version: 1.0.1
 tags: [manuscript, literature, publishing, peer-review, openalex]
 covers: [citation check, reference check, bibliography, references, fabricated references, hallucinated citations, fake references, ai-generated references, wrong doi, retracted paper, retraction, expression of concern, crossref, openalex, datacite, europe pmc, bibtex, biblatex, bib file, pandoc citations, latex cite, markdown, quarto, claim support, miscitation, manuscript review, thesis, peer review, pre-submission check]
 datasets: ['https://api.crossref.org/works/10.1016/S0140-6736(97)11096-0', https://api.crossref.org/works/10.1371/journal.pmed.0020124, 'https://api.openalex.org/works?search=Attention%20Is%20All%20You%20Need&per_page=5', https://api.openalex.org/works/doi:10.1111/j.2517-6161.1995.tb02031.x, https://doi.org/api/handles/10.5281/zenodo.24940333, https://api.datacite.org/dois/10.5281/zenodo.24940333, 'https://www.ebi.ac.uk/europepmc/webservices/rest/search?query=DOI%3A%2210.1371%2Fjournal.pmed.0020124%22&format=json&resultType=lite', https://www.ebi.ac.uk/europepmc/webservices/rest/PMC1182327/fullTextXML]

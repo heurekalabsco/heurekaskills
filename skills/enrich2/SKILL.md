@@ -4,7 +4,7 @@ description: Score variants from deep mutational scanning and other selection ex
 category: analysis
 license: CC-BY-4.0
 author: Heureka Labs
-version: 1.1.0
+version: 1.1.1
 tags: [deep-mutational-scanning, variant-effect, selection, enrich2, regression]
 datasets: []
 allowed-tools: Read, Write, Edit, Bash

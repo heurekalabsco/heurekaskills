@@ -4,7 +4,7 @@ description: Fetch and cite LAB-Bench and LAB-Bench 2, the benchmarks for AI age
 category: data
 license: CC-BY-4.0
 author: Heureka Labs
-version: 1.0.0
+version: 1.0.1
 tags: [benchmark, agents, evaluation, public-data, licensing]
 covers: [lab-bench, labbench2, benchmark, agent evaluation, litqa, seqqa, dbqa, figqa, tableqa, protocolqa, suppqa, cloning scenarios, patentqa, trialqa, sourcequality, futurehouse, edison scientific, molecular cloning, primer design, restriction enzyme, protocol troubleshooting, scientific figures, supplementary information, clinical trials, patents, canary, share-alike, contamination, hugging face, parquet]
 papers: [doi:10.48550/arXiv.2407.10362, doi:10.48550/arXiv.2604.09554]

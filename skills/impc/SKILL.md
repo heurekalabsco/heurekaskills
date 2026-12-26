@@ -4,7 +4,7 @@ description: Query IMPC / KOMP2 mouse knockout phenotypes over the EBI Solr API 
 category: data
 license: CC-BY-4.0
 author: Heureka Labs
-version: 1.0.1
+version: 1.0.2
 tags: [impc, mouse, knockout, phenotyping, public-data]
 covers: [impc, komp, komp2, mouse, mus musculus, knockout mouse, null allele, loss of function, gene function, essential genes, embryonic lethality, preweaning lethality, viability, fertility, infertility, mammalian phenotype ontology, deafness, hearing, obesity, body fat, bone mineral density, glucose tolerance, retina, behaviour, grip strength, clinical chemistry, haematology, dysmorphology, ortholog, sexual dimorphism]
 papers: [PMID:27626380, PMID:36305825, PMID:41231752, PMID:35944064, PMID:33378393, PMID:31591642]

@@ -4,7 +4,7 @@ description: Query IntAct curated molecular interaction evidence — resolve acc
 category: data
 license: CC-BY-4.0
 author: Heureka Labs
-version: 1.0.0
+version: 1.0.1
 tags: [public-data, protein-interaction, ppi, proteomics]
 covers: [intact, imex, molecular interaction, protein-protein interaction, protein interaction, ppi, interactome, binary interaction, curated interaction, experimental evidence, detection method, two hybrid, pull down, coimmunoprecipitation, crosslink, tandem affinity purification, proximity labelling, mi score, psi-mitab, mitab, psicquic, interaction type, phosphorylation, negative interaction, mutation effect, small molecule, mirna, mouse, yeast, uniprot accession]
 papers: [PMID:34761267, PMID:24234451]

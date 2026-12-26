@@ -4,7 +4,7 @@ description: Score LLM and agent answers with Karenina — typed answer template
 category: analysis
 license: CC-BY-4.0
 author: Heureka Labs
-version: 1.0.1
+version: 1.0.2
 tags: [evaluation, benchmarking, rubrics, llm, pydantic]
 datasets: []
 allowed-tools: Read, Write, Edit, Bash

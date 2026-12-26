@@ -4,7 +4,7 @@ description: Look up genes in NCBI Gene for any organism — resolve symbols and
 category: data
 license: CC-BY-4.0
 author: Heureka Labs
-version: 1.0.0
+version: 1.0.1
 tags: [entrez, public-data, sequences, genomic-intervals]
 covers: [ncbi gene, entrez gene, geneid, gene symbol, gene alias, hgnc, official symbol, discontinued gene, replaced gene, gene_info, gene_history, gene2refseq, gene2accession, gene orthologs, refseq, mane select, transcript, protein isoform, fasta, gene coordinates, grch38, t2t-chm13, e-utilities, ncbi datasets, human, mouse, yeast, bacteria, e. coli, model organisms]
 papers: [PMID:25355515, PMID:38969627]

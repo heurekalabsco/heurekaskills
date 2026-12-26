@@ -4,7 +4,7 @@ description: Load AssayBench and AssayBench-Loop — 1,901 BioGRID ORCS CRISPR s
 category: data
 license: CC-BY-4.0
 author: Heureka Labs
-version: 1.0.0
+version: 1.0.1
 tags: [benchmark, crispr, evaluation, experimental-design, public-data]
 covers: [assaybench, assaybench-loop, assayloop, crispr screen, crispr knockout, crispri, crispra, pooled screen, genome-wide screen, biogrid orcs, hit discovery, adaptive screening, active learning, sequential experimental design, bayesian optimization, lab in the loop, enrichment factor, nauc, adjusted ndcg, virtual cell, fitness, proliferation, drug response, host-pathogen, infection, reporter, trafficking, gene ranking, hugging face, human]
 papers: [doi:10.48550/arXiv.2605.10876, doi:10.48550/arXiv.2609.11877]

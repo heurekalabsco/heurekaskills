@@ -4,7 +4,7 @@ description: Find every protein carrying a domain family (InterPro, Pfam, SMART,
 category: data
 license: CC-BY-4.0
 author: Heureka Labs
-version: 1.0.0
+version: 1.0.1
 tags: [public-data, pfam, uniprot, gene-ontology, protein-domains]
 covers: [interpro, pfam, pfam-a, protein domain, protein family, domain family, domain architecture, homologous superfamily, repeat, active site, conserved site, smart, prosite, panther, cath-gene3d, superfamily, cdd, ncbifam, member database, interpro2go, gene ontology, go term, protein2ipr, domain coordinates, swiss-prot, trembl, human, all organisms, protein kinase, embl-ebi]
 papers: [PMID:39565202, PMID:39540428, PMID:33125078, PMID:19744993]

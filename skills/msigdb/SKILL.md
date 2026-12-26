@@ -4,7 +4,7 @@ description: Download MSigDB gene sets (Hallmark, C1–C9, mouse MH and M-series
 category: data
 license: CC-BY-4.0
 author: Heureka Labs
-version: 1.0.0
+version: 1.0.1
 tags: [public-data, gsea, enrichment, entrez, licensing]
 covers: [msigdb, molecular signatures database, gene sets, gmt, hallmark, gsea, ssgsea, gsva, c1, c2, c3, c5, c6, c7, c8, c9, canonical pathways, reactome, wikipathways, biocarta, kegg medicus, chemical and genetic perturbations, transcription factor targets, microrna targets, immunesigdb, cell type signatures, entrez, ensembl, human, mouse]
 papers: [PMID:16199517, PMID:21546393, PMID:26771021, PMID:37704782]

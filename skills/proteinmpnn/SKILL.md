@@ -4,7 +4,7 @@ description: Design amino acid sequences for a fixed protein backbone with Prote
 category: models
 license: CC-BY-4.0
 author: Heureka Labs
-version: 1.0.0
+version: 1.0.1
 tags: [protein-design, inverse-folding, protein-structure, proteinmpnn]
 datasets: [https://files.rcsb.org/download/1UBQ.pdb, https://raw.githubusercontent.com/dauparas/ProteinMPNN/main/vanilla_model_weights/v_48_020.pt]
 allowed-tools: Read, Write, Edit, Bash

@@ -4,7 +4,7 @@ description: Search PubMed's 41 million biomedical citations through NCBI E-util
 category: data
 license: CC-BY-4.0
 author: Heureka Labs
-version: 1.1.0
+version: 1.1.1
 tags: [pubmed, entrez, literature-mining, bibliometrics, public-data]
 covers: [pubmed, medline, pmc, pubmed central, pmid, pmcid, doi, mesh, abstracts, full text, open access, jats xml, citations, cited by, retractions, retracted publication, expression of concern, systematic review, literature search, literature review, bibliography, author search, journal articles, preprints, genereviews, e-utilities, esearch, efetch, id converter, text mining]
 papers: [PMID:41385079, PMID:39526373]

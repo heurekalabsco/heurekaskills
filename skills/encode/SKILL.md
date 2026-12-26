@@ -4,7 +4,7 @@ description: Search and download ENCODE experiments — ChIP-seq, ATAC-seq, DNas
 category: data
 license: CC-BY-4.0
 author: Heureka Labs
-version: 1.0.0
+version: 1.0.1
 tags: [public-data, chip-seq, chromatin, genomic-intervals]
 covers: [encode, encyclopedia of dna elements, screen, ccre, candidate cis-regulatory elements, enhancer, promoter, ctcf, transcription factor binding, tf chip-seq, histone chip-seq, histone marks, h3k27ac, h3k4me3, atac-seq, dnase-seq, chromatin accessibility, rna-seq, hi-c, idr peaks, narrowpeak, bigwig, grch38, hg19, mm10, k562, hepg2, gm12878, human, mouse]
 papers: [PMID:22955616, PMID:32728249, PMID:41168159, PMID:31713622, PMID:41501460]

@@ -4,7 +4,7 @@ description: Query the NCI Genomic Data Commons (TCGA, TARGET, CPTAC) and downlo
 category: data
 license: CC-BY-4.0
 author: Heureka Labs
-version: 1.0.0
+version: 1.0.1
 tags: [cancer, public-data, controlled-access, multi-omics, rna-seq]
 covers: [gdc, genomic data commons, tcga, the cancer genome atlas, target, cptac, pan-cancer, tumor, tumour, somatic mutation, maf, star counts, gene expression, rna-seq, copy number, segment, methylation, clinical, survival, biospecimen, tcga barcode, sample type, gdc-client, wxs, breast, leukemia, lung, glioblastoma, neuroblastoma, human]
 papers: [PMID:27653561, PMID:33619384, PMID:33619257, PMID:29625048]

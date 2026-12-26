@@ -4,7 +4,7 @@ description: Process LC-MS/MS data in Python with pyOpenMS — read mzML and mzX
 category: analysis
 license: CC-BY-4.0
 author: Heureka Labs
-version: 1.0.0
+version: 1.0.1
 tags: [mass-spectrometry, proteomics, metabolomics, file-io, mzml]
 datasets: [https://raw.githubusercontent.com/OpenMS/OpenMS/v3.6.0/src/tests/topp/PeakPickerHiRes_input.mzML, https://raw.githubusercontent.com/OpenMS/OpenMS/v3.6.0/src/tests/topp/FeatureFinderMetabo_6_input.mzML, https://raw.githubusercontent.com/OpenMS/OpenMS/v3.6.0/src/tests/topp/FalseDiscoveryRate_5_input.idXML]
 allowed-tools: Read, Write, Edit, Bash

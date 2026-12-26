@@ -4,7 +4,7 @@ description: Turn a paper or results summary into an accurate, accessible graphi
 category: communication
 license: CC-BY-4.0
 author: Heureka Labs
-version: 1.1.1
+version: 1.1.2
 tags: [graphical-abstract, figures, accessibility, svg, publishing]
 datasets: []
 allowed-tools: Read, Write, Edit, Bash

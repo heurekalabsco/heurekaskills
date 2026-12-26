@@ -4,7 +4,7 @@ description: Read the Human-GEM genome-scale metabolic model from a pinned relea
 category: data
 license: CC-BY-4.0
 author: Heureka Labs
-version: 1.0.0
+version: 1.0.1
 tags: [metabolic-modeling, public-data, sbml, ensembl, metabolites]
 covers: [human-gem, human1, human2, genome-scale metabolic model, gem, metabolic network, metabolic reconstruction, stoichiometric matrix, gene-protein-reaction, gpr, isozyme, enzyme complex, subsystem, metabolic pathway, compartment, mitochondria, cytosol, peroxisome, hub metabolite, currency metabolite, branch point, ensembl, chebi, hmdb, kegg, metanetx, recon3d, metabolic atlas, human, homo sapiens]
 papers: [PMID:32209698, PMID:41950094]

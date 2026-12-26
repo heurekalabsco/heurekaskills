@@ -4,7 +4,7 @@ description: Score pathway-pathway association by PCA to k components then first
 category: analysis
 tags: [cca, pathway-coessentiality]
 author: Pol Castellano-Escuder
-version: 1.3.1
+version: 1.3.2
 license: CC-BY-4.0
 datasets: []
 verified:

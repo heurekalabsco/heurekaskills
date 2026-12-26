@@ -4,7 +4,7 @@ description: Query OmniPath signalling prior knowledge — directed, signed prot
 category: data
 license: CC-BY-4.0
 author: Heureka Labs
-version: 1.0.0
+version: 1.0.1
 tags: [public-data, protein-interaction, ppi, ligand]
 covers: [omnipath, signalling network, signaling network, prior knowledge, causal interaction, directed interaction, signed interaction, stimulation, inhibition, activation, kinase substrate, enzyme substrate, phosphorylation, phosphosite, post-translational modification, ptm, ligand receptor, cell-cell communication, intercellular signalling, footprint analysis, decoupler, liana, corneto, protein interaction, human, uniprot accession, commercial use, licence filter, pypath, saez-rodriguez]
 papers: [PMID:33749993, PMID:27898060]

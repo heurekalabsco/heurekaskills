@@ -4,7 +4,7 @@ description: Access BixBench, a dataset of 205 open-ended bioinformatics questio
 category: data
 license: CC-BY-4.0
 author: Heureka Labs
-version: 1.2.1
+version: 1.2.2
 tags: [benchmark, bioinformatics, agents, evaluation]
 covers: [bixbench, benchmark, agent evaluation, bioinformatics, rna-seq, genomics, differential expression, whole genome sequencing, phylogenetics, transcriptomics, epigenomics, imaging, jupyter notebook, capsule, futurehouse, analysis cases]
 papers: [doi:10.48550/arXiv.2503.00096]

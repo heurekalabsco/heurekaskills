@@ -4,7 +4,7 @@ description: Retrieve variant-effect score sets from MaveDB — deep mutational 
 category: data
 license: CC-BY-4.0
 author: Heureka Labs
-version: 1.0.0
+version: 1.0.1
 tags: [public-data, deep-mutational-scanning, variant-effect, licensing, human-genetics]
 covers: [mavedb, multiplexed assay of variant effect, mave, deep mutational scanning, dms, saturation genome editing, sge, vamp-seq, variant effect, missense, functional score, fitness, abundance, protein stability, binding, hgvs, clinvar, acmg, calibration, score set, read counts, brca1, tp53, pten, kras, human, yeast, sars-cov-2, cc0, data licence]
 papers: [PMID:31679514, PMID:39838450, PMID:29269382]

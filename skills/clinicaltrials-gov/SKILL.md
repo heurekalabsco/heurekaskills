@@ -4,7 +4,7 @@ description: Search ClinicalTrials.gov through its v2 API by condition, interven
 category: data
 license: CC-BY-4.0
 author: Heureka Labs
-version: 1.0.0
+version: 1.0.1
 tags: [clinical-trials, public-data, drug-discovery, epidemiology]
 covers: [clinicaltrials.gov, clinical trial, clinical trials, trial registry, nct number, nct id, ctgov, nlm, fdaaa 801, results database, posted results, adverse events, primary outcome, randomized controlled trial, phase 1, phase 2, phase 3, phase 4, enrollment, sponsor, intervention, drug, device, condition, cancer, oncology, pembrolizumab, mesothelioma, essie, eudract]
 papers: [PMID:21366476, PMID:27635471, PMID:29802130]

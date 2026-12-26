@@ -4,7 +4,7 @@ description: Find curated macromolecular complexes in Complex Portal (CC0) — w
 category: data
 license: CC-BY-4.0
 author: Heureka Labs
-version: 1.0.0
+version: 1.0.1
 tags: [public-data, protein-interaction, ppi, uniprot]
 covers: [complex portal, complexportal, macromolecular complex, protein complex, stable complex, assembly, subunit, stoichiometry, copy number, heterotetramer, heteropentamer, kinetochore, ndc80, haemoglobin, hemoglobin, nicotinic acetylcholine receptor, ribosome, proteasome, spliceosome, cpx accession, humap, predicted complex, machine learning prediction, complextab, psi-mi, uniprot accession, chebi, gene ontology cellular component, human, yeast]
 papers: [PMID:39558156, PMID:34718729]

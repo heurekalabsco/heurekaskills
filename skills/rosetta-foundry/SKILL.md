@@ -4,7 +4,7 @@ description: Design proteins with RFdiffusion3 and predict structures with RoseT
 category: models
 license: CC-BY-4.0
 author: Heureka Labs
-version: 1.0.0
+version: 1.0.1
 tags: [protein-design, structure-prediction, protein-structure, plddt, pae]
 platform: foundry
 datasets: [https://files.ipd.uw.edu/pub/rfd3/rfd3_foundry_2025_12_01_remapped.ckpt, https://raw.githubusercontent.com/RosettaCommons/foundry/production/models/rf3/tests/data/inference_regression_tests/5vht_from_file/5vht_from_file_summary_confidences.json]

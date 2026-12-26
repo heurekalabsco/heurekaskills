@@ -4,7 +4,7 @@ description: Retrieve the Virtual Metabolic Human (VMH) human reconstruction (Re
 category: data
 license: CC-BY-4.0
 author: Heureka Labs
-version: 1.1.0
+version: 1.1.1
 tags: [metabolic-modeling, public-data, metabolites]
 covers: [vmh, virtual metabolic human, recon3d, recon3.1, recon, human metabolic reconstruction, genome-scale metabolic model, gem, metabolic network, gene-protein-reaction, gpr, stoichiometry, metabolite, reaction, subsystem, chebi, hmdb, kegg, inchikey, metanetx, hgnc, entrez, sparql, inborn errors of metabolism, cobra json, human, homo sapiens]
 papers: [PMID:30371894, PMID:29457794]

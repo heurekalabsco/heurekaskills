@@ -4,7 +4,7 @@ description: Resolve metabolites to ChEBI ids by InChIKey, map them to the pH 7.
 category: data
 license: CC-BY-4.0
 author: Heureka Labs
-version: 1.0.0
+version: 1.0.1
 tags: [public-data, metabolites, metabolic-modeling, cheminformatics, uniprot]
 covers: [chebi, rhea, chemical entities of biological interest, reaction knowledgebase, metabolite, small molecule, inchikey, inchi, smiles, ontology, conjugate acid, conjugate base, major microspecies, ph 7.3, protonation state, charge, zwitterion, cross-references, hmdb, kegg, metacyc, biochemical reaction, reaction direction, balanced equation, stoichiometry, ec number, enzyme, uniprot, sparql, identifier mapping]
 papers: [PMID:41312627, PMID:34755880, PMID:26467479]

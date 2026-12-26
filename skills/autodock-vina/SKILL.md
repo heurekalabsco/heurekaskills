@@ -4,7 +4,7 @@ description: Molecular docking with AutoDock Vina — receptor and ligand prepar
 category: models
 license: CC-BY-4.0
 author: Heureka Labs
-version: 1.3.1
+version: 1.3.2
 tags: [molecular-docking, autodock, vina, structure-based, virtual-screening]
 datasets: [https://raw.githubusercontent.com/ccsb-scripps/AutoDock-Vina/v1.2.7/example/basic_docking/solution/1iep_receptor.pdbqt, https://raw.githubusercontent.com/ccsb-scripps/AutoDock-Vina/v1.2.7/example/basic_docking/data/1iep_ligand.sdf]
 allowed-tools: Read, Write, Edit, Bash

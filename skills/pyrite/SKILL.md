@@ -4,7 +4,7 @@ description: Load Pyrite, a 1,500-pair protein-ligand pose-ranking benchmark whe
 category: data
 license: CC-BY-4.0
 author: Heureka Labs
-version: 1.0.0
+version: 1.0.1
 tags: [benchmark, docking, pose-ranking, evaluation, ligand]
 covers: [pose ranking, pose selection, protein-ligand, docking, cofolding, binding mode, crystal pose, rmsd, mm-gbsa, posebusters, torsion strain, interaction fingerprint, electron density, virtual screening, structure-based drug design, pdb, uniprot, alphafold3, temporal split, benchmark, agent evaluation, llm agents, small molecule, drug discovery]
 papers: [doi:10.48550/arXiv.2611.14511]

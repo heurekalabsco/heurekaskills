@@ -4,7 +4,7 @@ description: Search proteins by plain-language function, amino-acid sequence or 
 category: models
 license: CC-BY-4.0
 author: Heureka Labs
-version: 1.0.0
+version: 1.0.1
 tags: [protein-language-model, embeddings, multimodal, uniprot, protein-structure]
 datasets: [https://huggingface.co/datasets/westlake-repl/faiss_index/resolve/main/SwissProt/ProTrek_650M_UniRef50/text/subsections/Signal_peptide.index, https://alphafold.ebi.ac.uk/api/prediction/A0A0K8P6T7]
 allowed-tools: Read, Write, Edit, Bash

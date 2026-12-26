@@ -4,7 +4,7 @@ description: Run CellProfiler pipelines headlessly and edit them as text — the
 category: analysis
 license: CC-BY-4.0
 author: Heureka Labs
-version: 1.0.0
+version: 1.0.1
 tags: [microscopy, image-analysis, segmentation, cellprofiler, cell-counting]
 datasets: [https://raw.githubusercontent.com/CellProfiler/examples/master/ExampleHuman/ExampleHuman.cppipe, https://raw.githubusercontent.com/CellProfiler/examples/master/ExampleHuman/images/AS_09125_050116030001_D03f00d0.tif]
 allowed-tools: Read, Write, Edit, Bash

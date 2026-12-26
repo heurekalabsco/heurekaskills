@@ -4,7 +4,7 @@ description: Predict ddG of folding for point mutants with ThermoMPNN — site-s
 category: models
 license: CC-BY-4.0
 author: Heureka Labs
-version: 1.0.0
+version: 1.0.1
 tags: [protein-stability, ddg, protein-design, thermompnn]
 covers: [protein stability, thermostability, ddG, folding free energy, point mutant, missense, site-saturation mutagenesis, stabilizing mutation, destabilizing mutation, protein engineering, mutation effect prediction, megascale, barnase, inverse folding features]
 datasets: [https://files.rcsb.org/download/1BNI.pdb, https://files.rcsb.org/download/2CI2.pdb]

@@ -4,7 +4,7 @@ description: Look up UniProtKB proteins — fetch entries, search by gene, map I
 category: data
 license: CC-BY-4.0
 author: Heureka Labs
-version: 1.1.0
+version: 1.1.1
 tags: [public-data, uniprot, proteomics, sequences, fasta]
 covers: [uniprot, uniprotkb, swiss-prot, trembl, reviewed, protein sequence, protein annotation, accession, isoform, gene symbol, gene name, id mapping, identifier mapping, ensembl, pdb cross-reference, alphafold cross-reference, proteome, reference proteome, human, mouse, e. coli, all organisms, fasta, tsv, post-translational modification, phosphorylation, subcellular location, protein function, embl-ebi, sib]
 papers: [PMID:39552041]

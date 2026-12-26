@@ -4,7 +4,7 @@ description: Design protein sequences against a structural ensemble rather than 
 category: models
 license: CC-BY-4.0
 author: Heureka Labs
-version: 1.0.0
+version: 1.0.1
 tags: [protein-design, inverse-folding, protein-structure, caliby]
 datasets: [https://files.rcsb.org/download/1D3Z.pdb, https://huggingface.co/ProteinDesignLab/caliby-weights/resolve/main/caliby/caliby.ckpt]
 allowed-tools: Read, Write, Edit, Bash

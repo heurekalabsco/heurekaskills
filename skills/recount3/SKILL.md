@@ -4,7 +4,7 @@ description: Download recount3 uniformly processed RNA-seq — gene, exon and ju
 category: data
 license: CC-BY-4.0
 author: Heureka Labs
-version: 1.0.0
+version: 1.0.1
 tags: [rna-seq, transcriptomics, public-data, gtex, sra]
 covers: [recount3, recount2, monorail, sra, gtex, tcga, bulk rna-seq, gene counts, exon counts, splice junctions, junction counts, coverage, bigwig, gencode, gencode v26, gencode v29, refseq, fantom, human, mouse, cancer, tumor, normal tissue, brain, blood, liver, skin, muscle, cell line, uniform reprocessing]
 papers: [PMID:34844637, PMID:28398307]

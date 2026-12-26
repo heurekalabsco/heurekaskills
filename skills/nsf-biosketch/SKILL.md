@@ -4,7 +4,7 @@ description: Stage NSF's Biographical Sketch Common Form for one senior person i
 category: grants
 license: CC-BY-4.0
 author: Heureka Labs
-version: 1.0.0
+version: 1.0.1
 tags: [nsf, grants, compliance, bibliometrics]
 covers: [biosketch, biographical sketch, sciencv, nsf, common form, nstc, senior personnel documents, pappg, professional preparation, appointments and positions, products, orcid, crossref, datacite, zenodo, figshare, software citation, dataset citation, preprint, research.gov, grants.gov, certification, malign foreign talent recruitment program, proposal submission]
 papers: []

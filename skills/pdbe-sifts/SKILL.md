@@ -4,7 +4,7 @@ description: Map PDB structures to UniProt residue by residue with SIFTS from PD
 category: data
 license: CC-BY-4.0
 author: Heureka Labs
-version: 1.0.0
+version: 1.0.1
 tags: [public-data, protein-structure, uniprot, crystal-structure]
 covers: [sifts, pdbe, pdbe api, pdb to uniprot, uniprot to pdb, residue mapping, residue numbering, label_seq_id, auth_seq_id, auth_asym_id, struct_asym_id, label_asym_id, author chain, insertion code, pdb chain, structure-sequence alignment, mutation mapping, variant to structure, pdb_chain_uniprot, unobserved residues, protein data bank, crystal structure, cryo-em, antibody numbering]
 papers: [PMID:30445541, PMID:23203869]

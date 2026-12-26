@@ -4,7 +4,7 @@ description: Query the eQTL Catalogue's uniformly processed molQTL summary stati
 category: data
 license: CC-BY-4.0
 author: Heureka Labs
-version: 1.1.0
+version: 1.1.1
 tags: [eqtl, sqtl, gene-expression, human-genetics, public-data]
 covers: [eqtl, sqtl, molqtl, expression quantitative trait locus, splicing qtl, transcript qtl, exon qtl, summary statistics, fine mapping, credible set, susie, colocalisation, cis-qtl, lead variant, permutation p-value, gtex, blueprint, immune cell, monocyte, macrophage, t cell, lcl, brain, adipose, tabix, parquet, grch38, ensembl gene, rsid, molecular trait]
 papers: [PMID:34493866, PMID:37721944, PMID:26708335, PMID:29379200, PMID:27863251, PMID:32913098]

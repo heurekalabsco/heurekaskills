@@ -4,7 +4,7 @@ description: BioMedArena is an MIT harness that puts 166 registered benchmark en
 category: data
 license: CC-BY-4.0
 author: Heureka Labs
-version: 1.0.0
+version: 1.0.1
 tags: [benchmark, agents, evaluation, licensing]
 covers: [biomedarena, benchmark, agent evaluation, harness, biomedical, clinical, medical qa, chemistry, protein, genomics, rna, drug, licensing, non-commercial, share-alike, gated dataset, huggingface, bixbench, lab-bench, medxpertqa, healthbench, medcalc, mmlu, pubmedqa, superchem, gpqa, contamination, reproducibility, leaderboard, data access]
 papers: [doi:10.48550/arXiv.2605.06177]

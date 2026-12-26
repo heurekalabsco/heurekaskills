@@ -4,7 +4,7 @@ description: Find and retrieve public metabolomics and lipidomics studies from t
 category: data
 license: CC-BY-4.0
 author: Heureka Labs
-version: 1.1.0
+version: 1.1.1
 tags: [metabolomics, lipidomics, mass-spectrometry, public-data, multi-omics]
 covers: [metabolomics, lipidomics, mass spectrometry, nmr, metabolites, refmet, metabolomics workbench, mwtab, gc-ms, lc-ms, ce-ms, skeletal muscle, plasma, serum, urine, liver, feces, blood, sarcopenia, aging, muscle atrophy, cachexia, diabetes, cancer, human, mouse, kegg, hmdb, lipid nomenclature, untargeted metabolomics]
 papers: [PMID:26467476, PMID:33199890, PMID:31320689, PMID:29706851, PMID:41590684]

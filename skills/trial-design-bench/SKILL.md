@@ -4,7 +4,7 @@ description: Query TrialDesignBench — 617 Phase-I and Phase-I/II oncology dose
 category: data
 license: CC-BY-4.0
 author: Heureka Labs
-version: 1.0.0
+version: 1.0.1
 tags: [benchmark, clinical-trials, dose-finding, biostatistics, evaluation]
 covers: [trialdesignbench, phase 1, phase i, dose finding, dose escalation, dose optimization, oncology, mtd, obd, dlt, boin, tite-boin, boin12, keyboard, crm, 3+3, ewoc, blrm, efftox, waterfall, trial design, clinical trial, nct id, aact, project optimus, biostatistics, benchmark, llm evaluation, design selection]
 papers: [doi:10.48550/arXiv.2611.12640, doi:10.1371/journal.pone.0033677]

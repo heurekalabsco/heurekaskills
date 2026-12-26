@@ -4,7 +4,7 @@ description: BindingDB measured protein–ligand affinities (Ki, IC50, Kd, EC50)
 category: data
 license: CC-BY-4.0
 author: Heureka Labs
-version: 1.0.0
+version: 1.0.1
 tags: [public-data, drug-discovery, cheminformatics, binding-affinity]
 covers: [bindingdb, binding affinity, protein-ligand, ki, ic50, kd, ec50, pki, pic50, inhibitor, small molecule, ligand, target, uniprot, us patent, medicinal chemistry, sar, structure-activity relationship, qsar, training data, drug discovery, kinase, enzyme inhibition, censored values, chembl overlap, ucsd, egfr, nik, map3k14, imatinib]
 papers: [PMID:39574417, PMID:26481362]

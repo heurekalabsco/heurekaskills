@@ -4,7 +4,7 @@ description: Fill NSF's Collaborators and Other Affiliations template for one se
 category: grants
 license: CC-BY-4.0
 author: Heureka Labs
-version: 1.1.0
+version: 1.1.1
 tags: [nsf, grants, compliance, bibliometrics]
 covers: [coa, collaborators and other affiliations, nsf, conflict of interest, coi, reviewer conflicts, senior personnel documents, research.gov, grants.gov, pappg, coa template, table 4, co-authors, phd advisor, thesis advisee, editorial board, crossref, orcid, nsf award search, proposal submission, single copy document]
 papers: []

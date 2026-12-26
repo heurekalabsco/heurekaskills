@@ -4,7 +4,7 @@ description: Estimate RNA velocity from spliced and unspliced single-cell counts
 category: analysis
 license: CC-BY-4.0
 author: Heureka Labs
-version: 1.0.0
+version: 1.0.1
 tags: [single-cell, transcriptomics, rna-seq, h5ad, scverse]
 covers: [rna velocity, velocity, scvelo, spliced, unspliced, velocyto, loom, latent time, pseudotime, trajectory, lineage, differentiation, dynamical model, stochastic model, pancreas, endocrinogenesis, dentate gyrus, hippocampus, neurogenesis, mouse, scrna-seq, 10x, starsolo, alevin-fry, kallisto bustools, cellrank]
 datasets: [https://ndownloader.figshare.com/files/27686835, https://raw.githubusercontent.com/theislab/scvelo_notebooks/master/data/DentateGyrus/10X43_1.h5ad]

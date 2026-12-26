@@ -4,7 +4,7 @@ description: Import, clean and compare tandem mass spectra (MS/MS) in Python wit
 category: analysis
 license: CC-BY-4.0
 author: Heureka Labs
-version: 1.0.0
+version: 1.0.1
 tags: [mass-spectrometry, metabolomics, spectral-matching, cheminformatics, file-io]
 datasets: [https://raw.githubusercontent.com/matchms/matchms/master/tests/testdata/pesticides.mgf, https://massbank.eu/MassBank-api/records/MSBNK-Athens_Univ-AU158003, https://massbank.eu/MassBank-api/records/MSBNK-Athens_Univ-AU162303]
 allowed-tools: Read, Write, Edit, Bash

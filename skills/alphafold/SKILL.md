@@ -4,7 +4,7 @@ description: Retrieve predicted protein structures from the AlphaFold database b
 category: data
 license: CC-BY-4.0
 author: Heureka Labs
-version: 1.3.1
+version: 1.3.2
 tags: [protein-structure, alphafold, uniprot, plddt, pae]
 covers: [protein structure, structure prediction, alphafold, uniprot, plddt, pae, alphamissense, missense variants, variant effect, cif, pdb, proteome, human, all organisms]
 papers: [PMID:34265844, PMID:34791371, PMID:37733863]

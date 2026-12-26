@@ -4,7 +4,7 @@ description: Get BioGRID protein and genetic interactions and ORCS CRISPR screen
 category: data
 license: CC-BY-4.0
 author: Heureka Labs
-version: 1.0.0
+version: 1.0.1
 tags: [public-data, protein-interaction, ppi, crispr]
 covers: [biogrid, biogrid orcs, orcs, protein-protein interaction, genetic interaction, physical interaction, synthetic lethality, negative genetic, positive genetic, epistasis, affinity capture-ms, two-hybrid, proximity labeling, interactome, crispr screen, crispr knockout screen, essential genes, multi-validated, mitab, entrez gene, virus-host interaction, sars-cov-2, human, mouse, yeast, saccharomyces cerevisiae, drosophila, arabidopsis, c. elegans, e. coli]
 papers: [PMID:33070389, PMID:30476227, PMID:16381927]

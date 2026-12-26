@@ -4,7 +4,7 @@ description: Analyze single-cell RNA-seq count matrices in Python with Scanpy â€
 category: analysis
 license: CC-BY-4.0
 author: Heureka Labs
-version: 1.0.0
+version: 1.0.1
 tags: [single-cell, scverse, transcriptomics, clustering, rna-seq]
 datasets: [https://exampledata.scverse.org/scanpy/pbmc3k_raw.h5ad, https://cf.10xgenomics.com/samples/cell-exp/3.0.0/pbmc_1k_v3/pbmc_1k_v3_filtered_feature_bc_matrix.h5, https://cf.10xgenomics.com/samples/cell-exp/3.0.0/neuron_1k_v3/neuron_1k_v3_filtered_feature_bc_matrix.h5]
 allowed-tools: Read, Write, Edit, Bash

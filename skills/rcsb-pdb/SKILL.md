@@ -4,7 +4,7 @@ description: Find and download experimentally determined structures from the RCS
 category: data
 license: CC-BY-4.0
 author: Heureka Labs
-version: 1.0.0
+version: 1.0.1
 tags: [public-data, protein-structure, crystal-structure, uniprot]
 covers: [pdb, rcsb, protein data bank, wwpdb, experimental structure, x-ray crystallography, cryo-em, electron microscopy, nmr, neutron diffraction, integrative structure, resolution, mmcif, bcif, pdb format, chain id, author chain, label asym id, residue numbering, sifts, uniprot mapping, mutant structure, ligand complex, obsolete entry, superseded entry, graphql, search api, sequence search, human, all organisms]
 papers: [PMID:39607707, PMID:36420884]

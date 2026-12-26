@@ -4,7 +4,7 @@ description: Humanise murine antibody variable domains with BioPhi's Sapiens mod
 category: models
 license: CC-BY-4.0
 author: Heureka Labs
-version: 1.0.0
+version: 1.0.1
 tags: [antibody, humanization, protein-language-model, protein-engineering]
 papers: [PMID:35133949, PMID:15136729]
 covers: [antibody humanization, humanisation, murine antibody, mouse antibody, chimeric antibody, Sapiens, OASis, humanness, immunogenicity, anti-drug antibody, antibody language model, variable domain, VH, VL, Fab, nanobody, VHH, CDR grafting, back-mutation, germline, therapeutic antibody, biologics, Observed Antibody Space, 9-mer peptide, Kabat, framework, OKT3, teplizumab]

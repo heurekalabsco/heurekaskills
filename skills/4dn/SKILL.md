@@ -4,7 +4,7 @@ description: Search and download 4D Nucleome chromatin architecture data — in 
 category: data
 license: CC-BY-4.0
 author: Heureka Labs
-version: 1.0.1
+version: 1.0.2
 tags: [4dn, hi-c, chromatin, public-data, controlled-access]
 covers: [4d nucleome, in situ hi-c, micro-c, capture hi-c, hichip, chia-pet, sprite, damid, tsa-seq, repli-seq, atac-seq, chip-seq, rna-seq, dna fish, multiplexed fish, single particle tracking, chromatin architecture, chromosome conformation, topologically associating domain, chromatin loops, a/b compartments, insulation score, contact matrix, mcool, cooler, h1-hesc, gm12878, hffc6, human, mouse]
 papers: [PMID:28905911, PMID:35501320, PMID:32213324, PMID:34480151, PMID:37845234]

@@ -4,7 +4,7 @@ description: Draft the one-page NSF Synergistic Activities document — five dis
 category: grants
 license: CC-BY-4.0
 author: Heureka Labs
-version: 1.0.0
+version: 1.0.1
 tags: [nsf, grants, compliance, submission]
 covers: [synergistic activities, nsf, pappg, broader impacts, senior personnel documents, research.gov, grants.gov, one page, five examples, biographical sketch, biosketch, sciencv, nsf award search, broadening participation, mentoring, teaching, curriculum development, outreach, editorial service, standards development, research tools, database development, proposal preparation, page limit, pdf, reportlab, pandoc, ii.d.2.h(iv)]
 papers: []

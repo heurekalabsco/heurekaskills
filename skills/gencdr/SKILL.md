@@ -4,7 +4,7 @@ description: Generate antibody, nanobody and paired heavy-light CDRs on a framew
 category: models
 license: CC-BY-4.0
 author: Heureka Labs
-version: 1.0.0
+version: 1.0.1
 tags: [antibody, nanobody, protein-language-model, protein-design, model-weights]
 covers: [antibody, nanobody, VHH, single-domain antibody, CDR, CDR3, complementarity-determining region, framework, variable domain, Fv, VH, VL, heavy chain, light chain, antibody design, CDR grafting, de novo design, germline, OAS, Observed Antibody Space, INDI, protein language model, autoregressive, llama, DPO, preference optimization, developability, humanisation, AstraZeneca, human]
 papers: [doi:10.64898/2026.09.06.749721]

@@ -4,7 +4,7 @@ description: Find and download public sequencing runs from the European Nucleoti
 category: data
 license: CC-BY-4.0
 author: Heureka Labs
-version: 1.0.1
+version: 1.0.2
 tags: [ena, fastq, sra, sequencing-reads, public-data]
 covers: [ena, european nucleotide archive, insdc, sra, ddbj, fastq, sequencing reads, raw reads, run accession, srr, err, drr, bioproject, prjna, prjeb, wgs, rna-seq, chip-seq, atac-seq, amplicon, 16s, metagenome, nanopore, pacbio, illumina, novaseq, ebola, human, mouse, download]
 papers: [PMID:41335099, PMID:39558171, PMID:37956313, PMID:25214632, PMID:26091036]

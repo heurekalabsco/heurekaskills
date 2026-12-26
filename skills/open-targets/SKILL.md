@@ -4,7 +4,7 @@ description: Ask the Open Targets Platform what is already known about a target 
 category: data
 license: CC-BY-4.0
 author: Heureka Labs
-version: 1.0.0
+version: 1.0.1
 tags: [open-targets, drug-discovery, human-genetics, gwas, public-data]
 covers: [open targets, target identification, target validation, therapeutic target, druggability, tractability, gene disease association, target-disease association, association score, evidence, provenance, known drugs, clinical trial phase, chembl, gwas, somatic mutation, cancer driver, clinvar, orphanet, rare disease, mouse model, text mining, europe pmc, mondo, efo, disease ontology, graphql, tp53, egfr, breast carcinoma]
 papers: [PMID:27899665, PMID:30462303, PMID:33196847, PMID:36399499, PMID:39657122]

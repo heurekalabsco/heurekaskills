@@ -4,7 +4,7 @@ description: Draft an NIH Data Management and Sharing plan from a project's aims
 category: grants
 license: CC-BY-4.0
 author: Heureka Labs
-version: 1.0.0
+version: 1.0.1
 tags: [nih, grants, data-sharing, compliance]
 covers: [dms plan, data management and sharing, data sharing plan, nih, grant application, just-in-time, rppr, progress report, genomic data sharing, gds, dbgap, repository selection, specific aims, period of performance, no-cost extension, institutional certification, scientific data, controlled access, human subjects]
 papers: []

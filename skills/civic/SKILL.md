@@ -4,7 +4,7 @@ description: Retrieve curated cancer-variant interpretations from CIViC (CC0) â€
 category: data
 license: CC-BY-4.0
 author: Heureka Labs
-version: 1.0.0
+version: 1.0.1
 tags: [public-data, cancer, variant-effect]
 covers: [civic, clinical interpretation of variants in cancer, cancer variant, somatic variant, evidence item, evidence level, predictive, prognostic, diagnostic, predisposing, oncogenic, molecular profile, assertion, amp tier, therapy response, drug sensitivity, resistance, braf v600e, egfr, kras, precision oncology, graphql, doid, ncit, clingen allele registry, caid]
 papers: [PMID:28138153, PMID:36373660]

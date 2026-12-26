@@ -4,7 +4,7 @@ description: Search Europe PMC's 49 million life-science citations and 1.3 milli
 category: data
 license: CC-BY-4.0
 author: Heureka Labs
-version: 1.0.0
+version: 1.0.1
 tags: [europe-pmc, literature, full-text, preprints, text-mining]
 covers: [europe pmc, literature, publications, papers, abstracts, full text, jats xml, open access, preprints, pmid, pmcid, doi, citations, references, cited by, text mining, named entities, gene names, diseases, organisms, chemicals, accession numbers, gene ontology, literature search, systematic review, bibliometrics, medline, pubmed central, patents, theses]
 papers: [PMID:37994696, PMID:33180112, PMID:39325770, PMID:37857688]

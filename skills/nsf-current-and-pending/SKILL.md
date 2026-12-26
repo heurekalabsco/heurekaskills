@@ -4,7 +4,7 @@ description: Build the SciENcv Current and Pending (Other) Support upload file f
 category: grants
 license: CC-BY-4.0
 author: Heureka Labs
-version: 1.0.0
+version: 1.0.1
 tags: [nsf, grants, compliance]
 covers: [current and pending, current and pending other support, cpos, other support, sciencv, common form, person-months, effort, overlap statement, conflict of commitment, duplicate funding, foreign support, in-kind contributions, start-up package, consulting disclosure, research security, nspm-33, nsf award search, pappg, research.gov, grants.gov, senior key personnel, xml upload, co-pi, important notice 149]
 papers: []

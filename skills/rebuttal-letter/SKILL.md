@@ -4,7 +4,7 @@ description: Turn a decision letter and the author's own decisions into a point-
 category: communication
 license: CC-BY-4.0
 author: Heureka Labs
-version: 1.0.0
+version: 1.0.1
 tags: [publishing, peer-review, manuscript]
 covers: [rebuttal letter, response to reviewers, response to referees, point-by-point response, revision, revised manuscript, decision letter, major revision, minor revision, reviewer comments, referee report, resubmission, essential revisions, transparent peer review, elife]
 datasets: [https://raw.githubusercontent.com/elifesciences/elife-article-xml/master/articles/elife-61909-v3.xml]

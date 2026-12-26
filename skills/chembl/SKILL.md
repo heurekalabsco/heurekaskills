@@ -4,7 +4,7 @@ description: ChEMBL bioactivity data from its open REST API or bulk dump — map
 category: data
 license: CC-BY-4.0
 author: Heureka Labs
-version: 1.0.0
+version: 1.0.1
 tags: [public-data, drug-discovery, cheminformatics, binding-affinity]
 covers: [chembl, bioactivity, structure-activity relationship, sar, medicinal chemistry, ic50, ki, kd, ec50, pchembl, potency, kinase, small molecule, compound, ligand, target, uniprot, assay, binding assay, selectivity, lead optimization, qsar, training data, salt form, parent compound, sqlite, postgresql, embl-ebi, egfr, abl1]
 papers: [PMID:37933841, PMID:25883136, PMID:40065463, PMID:40971497, doi:10.6019/CHEMBL.database.37]

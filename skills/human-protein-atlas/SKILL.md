@@ -4,7 +4,7 @@ description: Fetch Human Protein Atlas data by Ensembl gene id, pinned to a rele
 category: data
 license: CC-BY-4.0
 author: Heureka Labs
-version: 1.0.0
+version: 1.0.1
 tags: [proteomics, transcriptomics, antibody, single-cell, public-data]
 covers: [human protein atlas, hpa, proteinatlas, immunohistochemistry, ihc, antibody staining, protein expression, tissue atlas, normal tissue, reliability score, enhanced validation, subcellular location, cell atlas, immunofluorescence, rna tissue consensus, ntpm, single cell type, ncpm, pathology atlas, cancer, tissue specificity, secretome, ensembl gene id, liver, kidney, brain, testis, skin, stomach, human]
 papers: [PMID:25613900, PMID:28495876, PMID:28818916, PMID:34321199, PMID:32139519]

@@ -4,7 +4,7 @@ description: Browse and fetch public imaging studies from the Image Data Resourc
 category: data
 license: CC-BY-4.0
 author: Heureka Labs
-version: 1.0.0
+version: 1.0.1
 tags: [microscopy, public-data, image-analysis, high-content-screening, ome-zarr]
 covers: [IDR, image data resource, OMERO, OME-Zarr, OME-NGFF, high content screen, HCS, siRNA screen, CRISPR screen, compound screen, well plate, fluorescence microscopy, spinning disk confocal, structured illumination, SIM, SPIM, light sheet, time-lapse imaging, transmission electron microscopy, imaging mass cytometry, in situ sequencing, histology, phenotype, CMPO, HeLa, human, mouse, zebrafish, Drosophila, segmentation]
 papers: [PMID:28277571, PMID:34845388, PMID:25373780, PMID:23086237, PMID:31398189, PMID:20360735, PMID:20531400]

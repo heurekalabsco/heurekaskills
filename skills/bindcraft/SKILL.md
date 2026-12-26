@@ -4,7 +4,7 @@ description: Design de novo protein binders against a chosen epitope with BindCr
 category: models
 license: CC-BY-4.0
 author: Heureka Labs
-version: 1.0.0
+version: 1.0.1
 tags: [protein-design, protein-structure, bindcraft, alphafold, licensing]
 datasets: [https://raw.githubusercontent.com/cytokineking/FreeBindCraft/master/settings_filters/default_filters.json, https://raw.githubusercontent.com/cytokineking/FreeBindCraft/master/performance_data/pdl1_miniprotein/pdl1_final_design_stats_pyrosetta.csv, https://raw.githubusercontent.com/cytokineking/FreeBindCraft/master/performance_data/pdl1_miniprotein/pdl1_final_design_stats_freebindcraft.csv, https://files.rcsb.org/download/5O45.pdb]
 allowed-tools: Read, Write, Edit, Bash

@@ -4,7 +4,7 @@ description: Predict a protein's far-UV circular dichroism spectrum from a PDB s
 category: analysis
 license: CC-BY-4.0
 author: Heureka Labs
-version: 1.0.0
+version: 1.0.1
 tags: [circular-dichroism, secondary-structure, protein-structure, protein-design, spectroscopy]
 covers: [circular dichroism, CD spectrum, CD spectroscopy, far-UV CD, SRCD, synchrotron radiation circular dichroism, secondary structure estimation, secondary structure content, CD deconvolution, CD prediction, mean residue ellipticity, MRE, kMRE, delta epsilon, millidegrees, alpha helix, beta sheet, random coil, basis spectra, DISICL, DSSP, HBSS, model validation, folded check, designed protein, intrinsically disordered, Bayesian secondary structure, lysozyme, myoglobin]
 papers: [doi:10.1021/acs.jctc.9b00203, doi:10.1007/s00249-020-01457-6, doi:10.1016/j.cpc.2021.108022]

@@ -4,7 +4,7 @@ description: Predict 41 Therapeutics Data Commons ADMET endpoints plus 11 RDKit 
 category: models
 license: CC-BY-4.0
 author: Heureka Labs
-version: 1.0.0
+version: 1.0.1
 tags: [admet, cheminformatics, drug-discovery, licensing, smiles]
 covers: [ADMET, absorption, distribution, metabolism, excretion, toxicity, solubility, lipophilicity, permeability, Caco-2, PAMPA, blood-brain barrier, CYP inhibition, CYP substrate, hERG, DILI, AMES mutagenicity, Tox21, clearance, half-life, volume of distribution, plasma protein binding, bioavailability, SMILES, small molecule, lead optimisation, Therapeutics Data Commons, chemprop]
 papers: [doi:10.1093/bioinformatics/btae416, doi:10.1038/s41589-022-01131-2]

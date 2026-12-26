@@ -4,7 +4,7 @@ description: Access BixBench3, a benchmark of 20 research-study-scale computatio
 category: data
 license: CC-BY-4.0
 author: Heureka Labs
-version: 1.0.0
+version: 1.0.1
 tags: [benchmark, bioinformatics, agents, evaluation, public-data]
 covers: [bixbench3, agent benchmark, agent evaluation, computational biology, bioinformatics, reproducibility, edison scientific, rna-seq, single-cell, atac-seq, chip-seq, methylation, imaging, fastq, differential expression, analysis pipeline, ground truth, deterministic grading, c. elegans, mouse, drosophila, glioblastoma, medulloblastoma, e. coli, zenodo, sra, geo, ena, google cloud storage, huggingface]
 papers: [doi:10.48550/arXiv.2608.25286]

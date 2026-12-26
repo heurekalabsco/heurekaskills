@@ -4,7 +4,7 @@ description: Approved drugs and their curated mechanism-of-action targets from D
 category: data
 license: CC-BY-4.0
 author: Heureka Labs
-version: 1.0.0
+version: 1.0.1
 tags: [public-data, drug-discovery, cheminformatics, licensing]
 covers: [drugcentral, approved drugs, drug approval, fda, ema, pmda, mechanism of action, moa, drug target, action type, inhibitor, agonist, antagonist, indication, contraindication, off-label, snomed ct, snomed concept id, omop, umls cui, atc code, inn, struct id, chembl id, pubchem cid, unii, cas registry number, identifier mapping, drug repurposing, target to drug]
 papers: [PMID:43107689, PMID:36484092, PMID:33151287, PMID:27789690]

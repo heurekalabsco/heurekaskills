@@ -4,7 +4,7 @@ description: Query SAbDab2, the weekly-curated database of every antibody, nanob
 category: data
 license: CC-BY-4.0
 author: Heureka Labs
-version: 1.0.0
+version: 1.0.1
 tags: [antibody, nanobody, protein-structure, imgt, public-data]
 covers: [sabdab, sabdab2, structural antibody database, opig, antibody structure, antibody-antigen complex, epitope, paratope, nanobody, vhh, single-domain antibody, vnar, scfv, fab, cdr, cdr-h3, imgt, v gene, germline, pdb, crystal structure, cryo-em, therapeutic antibody, her2, trastuzumab, human, mouse, llama, camelid, machine learning training data]
 papers: [doi:10.64898/2026.06.16.732554, PMID:24214988, PMID:34986602]

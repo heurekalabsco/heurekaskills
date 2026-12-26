@@ -4,7 +4,7 @@ description: Access the LatchBio agent benchmarks — scBench, SpatialBench, Epi
 category: data
 license: CC-BY-4.0
 author: Heureka Labs
-version: 1.0.0
+version: 1.0.1
 tags: [benchmark, agents, evaluation, single-cell, public-data]
 covers: [latchbio, scbench, spatialbench, epibench, variantbench, agent benchmark, agent evaluation, deterministic grading, verifiable benchmark, single-cell, scrna-seq, spatial transcriptomics, xenium, visium, curio, merfish, bd rhapsody, chromium, parse bio, atac-seq, chip-seq, cut&tag, dna methylation, epigenomics, variant calling, statistical genetics, anndata, h5ad, contamination, reproducibility]
 access: [open]

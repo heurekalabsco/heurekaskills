@@ -4,7 +4,7 @@ description: Find and score cavities on a protein structure with fpocket — alp
 category: models
 license: CC-BY-4.0
 author: Heureka Labs
-version: 1.0.0
+version: 1.0.1
 tags: [pocket-detection, binding-site, druggability, fpocket, mdpocket]
 datasets: [https://files.rcsb.org/download/3PTB.pdb, https://files.rcsb.org/download/1E8L.pdb]
 allowed-tools: Read, Write, Edit, Bash

@@ -4,7 +4,7 @@ description: Resolve names, SMILES and InChIKeys to PubChem CIDs and parents; ba
 category: data
 license: CC-BY-4.0
 author: Heureka Labs
-version: 1.2.0
+version: 1.2.1
 tags: [public-data, cheminformatics, drug-discovery, smiles]
 covers: [pubchem, ncbi, pug-rest, pug-view, cid, sid, aid, compound, substance, bioassay, small molecule, chemical structure, smiles, inchikey, inchi, iupac name, synonyms, cas number, molecular weight, xlogp, tpsa, lipinski, similarity search, substructure search, tanimoto, salt, parent compound, high-throughput screening, tox21]
 papers: [PMID:39558165, PMID:29718389]

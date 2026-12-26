@@ -4,7 +4,7 @@ description: Pharmacogenomics from ClinPGx (formerly PharmGKB, now joined with C
 category: data
 license: CC-BY-4.0
 author: Heureka Labs
-version: 1.0.0
+version: 1.0.1
 tags: [public-data, human-genetics, pharmacogenomics]
 covers: [clinpgx, pharmgkb, cpic, pharmacogenomics, pharmacogenetics, pgx, diplotype, star allele, metabolizer phenotype, activity score, dosing guideline, drug-gene pair, clinical annotation, level of evidence, cyp2c19, cyp2d6, cyp2c9, cyp3a5, tpmt, nudt15, dpyd, slco1b1, ugt1a1, hla-b, vkorc1, clopidogrel, codeine, warfarin, tacrolimus, drug label]
 papers: [PMID:34216021, PMID:22992668, PMID:21270786]

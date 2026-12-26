@@ -4,7 +4,7 @@ description: OpenBind protein-ligand data from Diamond Light Source — fetch th
 category: data
 license: CC-BY-4.0
 author: Heureka Labs
-version: 1.0.0
+version: 1.0.1
 tags: [public-data, binding-affinity, protein-structure, drug-discovery, zenodo]
 covers: [openbind, diamond light source, xchem, fragalysis, fragment screening, crystallographic fragment screen, protein-ligand complex, co-crystal structure, binding affinity, kd, pkd, binding kinetics, grating-coupled interferometry, creoptix, enterovirus, ev-a71, coxsackievirus a16, 2a protease, fata, herbicide target, rdrp, dengue, zika, ns5, openbind-0, openfold3, cofolding, docking benchmark, structure-affinity, cc0]
 papers: [doi:10.64898/2026.08.27.747600, doi:10.5281/zenodo.20026660, doi:10.5281/zenodo.20798527, doi:10.5281/zenodo.22037459]

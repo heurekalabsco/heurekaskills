@@ -4,7 +4,7 @@ description: Fetch genome assemblies and annotation packages (FASTA, GFF3, GTF, 
 category: data
 license: CC-BY-4.0
 author: Heureka Labs
-version: 1.0.0
+version: 1.0.1
 tags: [entrez, public-data, sequences, genomic-intervals]
 covers: [ncbi datasets, genome assembly, assembly accession, gcf, gca, refseq, genbank, grch38, grcm39, t2t-chm13, reference genome, genome fasta, gff3, gtf, protein fasta, cds fasta, annotation package, sequence report, chromosome names, assembly version, suppressed assembly, ncbi taxonomy, taxid, lineage, human, mouse, yeast, e. coli, bacteria, virus]
 papers: [PMID:38969627]

@@ -4,7 +4,7 @@ description: Quick gene lookups with gget from Python or the shell — symbol to
 category: data
 license: CC-BY-4.0
 author: Heureka Labs
-version: 1.0.0
+version: 1.0.1
 tags: [public-data, bioinformatics, blast, sequences, ensembl]
 covers: [gget, ensembl, gene symbol, ensembl id, gene annotation, transcript, isoform, protein sequence, cdna, fasta, gtf, reference genome, blat, blast, diamond, sequence alignment, orthologs, bgee, open targets, pdb, uniprot, enrichr, human, mouse, zebrafish, yeast]
 papers: [PMID:36610989]

@@ -4,7 +4,7 @@ description: Design programmed missense, insertion and deletion variant librarie
 category: utility
 license: CC-BY-4.0
 author: Heureka Labs
-version: 1.0.0
+version: 1.0.1
 tags: [mutagenesis, library-design, golden-gate, indels, dms]
 datasets: [https://raw.githubusercontent.com/coywil26/DIMPLE/master/examples/Kir.fa]
 allowed-tools: Read, Write, Edit, Bash

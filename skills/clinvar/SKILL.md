@@ -4,7 +4,7 @@ description: Look up variant classifications in NCBI ClinVar — E-utilities sea
 category: data
 license: CC-BY-4.0
 author: Heureka Labs
-version: 1.0.0
+version: 1.0.1
 tags: [public-data, human-genetics, variant-effect]
 covers: [clinvar, ncbi, variant classification, clinical significance, pathogenic, likely pathogenic, benign, vus, uncertain significance, conflicting, review status, expert panel, acmg, germline, somatic, oncogenicity, brca1, mlh1, cftr, apoe, braf, rsid, vcf annotation, variant annotation, grch38, e-utilities, hereditary cancer, rare disease, genetic testing, missense]
 papers: [PMID:39578691, PMID:29165669, PMID:26582918, PMID:24234437]

@@ -4,7 +4,7 @@ description: Harvest bioRxiv and medRxiv preprint metadata through the open api.
 category: data
 license: CC-BY-4.0
 author: Heureka Labs
-version: 1.0.0
+version: 1.0.1
 tags: [preprint, literature-mining, bibliometrics, public-data, publishing]
 covers: [biorxiv, medrxiv, preprints, preprint server, cold spring harbor laboratory, literature, abstracts, full text, jats xml, meca, text mining, tdm, published version, journal publication, peer review, withdrawn preprints, subject category, neuroscience, microbiology, genomics, bioinformatics, epidemiology, infectious diseases, covid-19, creative commons, europe pmc, funder, ror]
 papers: [PMID:31017570, doi:10.1101/833400, PMID:33798194]

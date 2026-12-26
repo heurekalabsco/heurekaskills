@@ -4,7 +4,7 @@ description: Spatial statistics on a segmented multiplex dataset — a cell-by-m
 category: analysis
 license: CC-BY-4.0
 author: Heureka Labs
-version: 1.0.0
+version: 1.0.1
 tags: [spatial, single-cell, multiplex-imaging, h5ad, statistics]
 datasets: [https://exampledata.scverse.org/squidpy/mibitof.h5ad]
 allowed-tools: Read, Write, Edit, Bash

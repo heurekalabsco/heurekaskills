@@ -4,7 +4,7 @@ description: Run AssayFormer, Genentech's pretrained acquisition policy for CRIS
 category: models
 license: CC-BY-4.0
 author: Heureka Labs
-version: 1.0.0
+version: 1.0.1
 tags: [crispr, experimental-design, model-weights, evaluation, drug-discovery]
 covers: [assayloop, assayformer, assayllm, assaybench-loop, crispr screen, pooled screen, genome-wide screen, hit discovery, adaptive screening, active learning, sequential experimental design, amortized experimental design, lab in the loop, next batch, acquisition policy, transformer, reinforcement learning, grpo, enrichment factor, biogrid orcs, genentech, hugging face, apple silicon, mps, cpu, human]
 papers: [doi:10.48550/arXiv.2609.11877, doi:10.48550/arXiv.2605.10876]

@@ -4,7 +4,7 @@ description: Fetch Biopharma Bench, an agent benchmark of regulated drug-develop
 category: data
 license: CC-BY-4.0
 author: Heureka Labs
-version: 1.0.0
+version: 1.0.1
 tags: [benchmark, agents, evaluation, public-data, drug-development]
 covers: [biopharma bench, raycaster, havenor, agent benchmark, agent evaluation, cmc, chemistry manufacturing and controls, msat, quality assurance, quality control, gxp, regulatory affairs, regulatory cmc, ctd, stability, shelf life, sterile injectable, change control, deviation, capa, supplier quality, validation, information request, health authority, rubric grading, llm judge, pass@1, docx, xlsx, contamination]
 access: [open]

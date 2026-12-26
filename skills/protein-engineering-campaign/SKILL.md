@@ -4,7 +4,7 @@ description: Plan a protein-engineering campaign — how many designs to order f
 category: utility
 license: CC-BY-4.0
 author: Heureka Labs
-version: 1.0.0
+version: 1.0.1
 tags: [protein-design, study-design, sample-size, statistics]
 datasets: [https://raw.githubusercontent.com/adaptyvbio/egfr_competition_2/main/results/result_summary.csv]
 allowed-tools: Read, Write, Edit, Bash

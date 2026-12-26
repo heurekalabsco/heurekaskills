@@ -4,7 +4,7 @@ description: Time-to-event analysis with lifelines — Kaplan-Meier curves, log-
 category: analysis
 license: CC-BY-4.0
 author: Heureka Labs
-version: 1.0.1
+version: 1.0.2
 tags: [survival-analysis, kaplan-meier, cox-regression, censoring, time-to-event]
 datasets: []
 allowed-tools: Read, Write, Edit, Bash

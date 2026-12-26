@@ -4,7 +4,7 @@ description: Extract systematic-review fields from clinical trial PDFs with the 
 category: analysis
 license: CC-BY-4.0
 author: Heureka Labs
-version: 1.0.0
+version: 1.0.1
 tags: [systematic-review, data-extraction, clinical-ai, llm, evaluation]
 covers: [evistreams, systematic review, meta-analysis, evidence synthesis, data extraction, clinical trials, randomised controlled trial, rct, trial pdf, cochrane, extraction form, source grounding, verbatim quote, provenance, dual review, double data extraction, adjudication, inter-rater agreement, reviewer disagreement, dspy, litellm, ollama, local llm, precision recall, f1]
 papers: [doi:10.48550/arXiv.2609.27418]

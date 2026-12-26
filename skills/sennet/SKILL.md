@@ -4,7 +4,7 @@ description: Query the SenNet cellular senescence atlas — senescent-cell datas
 category: data
 license: CC-BY-4.0
 author: Heureka Labs
-version: 1.0.0
+version: 1.0.1
 tags: [sennet, senescence, consortium-data, public-data, single-cell]
 covers: [senescence, senescent cell, senotype, aging, sasp, lifespan, lung, liver, brain, pancreas, placenta, heart, kidney, ovary, adipose tissue, skeletal muscle, lymph node, large intestine, skin, bone marrow, thymus, human, mouse, rna-seq, atac-seq, spatial transcriptomics, xenium, visium, geomx, phenocycler]
 papers: [PMID:36936385, PMID:41727059, PMID:42527677, PMID:37400722]

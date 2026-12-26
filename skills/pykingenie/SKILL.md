@@ -4,7 +4,7 @@ description: Fit BLI and SPR sensorgrams to kinetic and equilibrium binding mode
 category: analysis
 license: CC-BY-4.0
 author: Heureka Labs
-version: 1.0.0
+version: 1.0.1
 tags: [binding-kinetics, bli, spr, biosensor, affinity]
 datasets: [https://raw.githubusercontent.com/osvalB/pykingenie/main/test_files/230309_002.frd, https://raw.githubusercontent.com/osvalB/pykingenie/main/test_files/230309_ExpMethod.fmf]
 allowed-tools: Read, Write, Edit, Bash

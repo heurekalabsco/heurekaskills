@@ -4,7 +4,7 @@ description: Pull genes, transcripts, sequences, cross-references, variant conse
 category: data
 license: CC-BY-4.0
 author: Heureka Labs
-version: 1.0.0
+version: 1.0.1
 tags: [ensembl, public-data, genomic-intervals, variant-effect, human-genetics]
 covers: [ensembl, ensembl genomes, gene annotation, transcript, canonical transcript, mane select, refseq, stable id, gene symbol, cdna, cds, protein sequence, gtf, gff3, fasta, vep, variant consequence, hgvs, dbsnp, orthologue, homology, compara, liftover, grch37, grch38, human, mouse, zebrafish, arabidopsis, yeast]
 papers: [PMID:39656687, PMID:25236461, PMID:27268795, PMID:35388217, PMID:34791415, PMID:37953337]

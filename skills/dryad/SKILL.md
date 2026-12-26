@@ -4,7 +4,7 @@ description: Retrieve published datasets from Dryad by DOI — the CC0 data behi
 category: data
 license: CC-BY-4.0
 author: Heureka Labs
-version: 1.0.0
+version: 1.0.1
 tags: [public-data, data-sharing, publishing, provenance, doi]
 covers: [dryad, CC0, published data, data availability statement, supplementary data, README, methods, usage notes, provenance, dataset card, ROR, ORCID, funder, award number, spatial coverage, latitude, longitude, SHA-256, checksum, versions, DOI, primary article, preprint, journal ISSN, ecology, evolution, genomics, human subjects, ethics statement, data reuse]
 papers: [doi:10.1371/journal.pone.0250278]

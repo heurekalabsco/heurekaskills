@@ -4,7 +4,7 @@ description: Retrieve DepMap cancer dependency data pinned to a named quarterly 
 category: data
 license: CC-BY-4.0
 author: Heureka Labs
-version: 1.0.0
+version: 1.0.1
 tags: [depmap, crispr, cancer, multi-omics, public-data]
 covers: [depmap, achilles, ccle, crispr knockout screen, chronos, gene effect, gene dependency, common essential, synthetic lethality, cancer cell line, cell line encyclopedia, oncotree, lung, breast, bowel, colorectal, ovary, skin, melanoma, lymphoid, leukemia, brain, pancreas, prostate, kidney, copy number, somatic mutation, gene expression, drug sensitivity, human]
 papers: [PMID:28753430, PMID:29083409, PMID:34930405, PMID:32613204, PMID:31068700, PMID:30971826, doi:10.1186/s13059-024-03336-1]

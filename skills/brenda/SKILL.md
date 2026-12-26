@@ -4,7 +4,7 @@ description: Retrieve BRENDA enzyme kinetic constants — Km, kcat, kcat/Km, Ki 
 category: data
 license: CC-BY-4.0
 author: Heureka Labs
-version: 1.1.0
+version: 1.1.1
 tags: [public-data, enzyme-kinetics, metabolic-modeling]
 covers: [brenda, enzyme kinetics, km, michaelis constant, kcat, turnover number, catalytic efficiency, kcat/km, ki, inhibition constant, ec number, enzyme commission, substrate, inhibitor, kinetic parameters, kinetic model, enzyme-constrained model, metabolic modeling, mutant enzyme, wild-type, inchikey, ncbi taxonomy, uniprot, sparql, soap, dsmz, human, yeast, e. coli]
 papers: [PMID:41206471, PMID:33211880]

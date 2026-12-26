@@ -4,7 +4,7 @@ description: Design de novo protein binders against a target structure with PXDe
 category: models
 license: CC-BY-4.0
 author: Heureka Labs
-version: 1.0.0
+version: 1.0.1
 tags: [protein-design, protein-structure, structure-prediction, pae, plddt]
 datasets: [https://files.rcsb.org/download/5O45.cif, https://pxdesign.tos-cn-beijing.volces.com/release_model/pxdesign_v0.1.0.pt, https://storage.googleapis.com/alphafold/alphafold_params_2022-12-06.tar]
 allowed-tools: Read, Write, Edit, Bash
