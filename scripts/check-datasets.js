@@ -227,7 +227,11 @@ function looksLikeLogin(u, contentType) {
   // The most common real form of gating: the portal adds a login and serves 200 HTML at the
   // same URL. Neither the status code nor the path reveals it.
   if (contentType && /^text\/html/i.test(contentType)) {
-    return `returned HTML where data was expected (content-type: ${contentType}) — the host may now gate this behind a page`;
+    // The header value is NOT quoted back. It is host-supplied text, and a parameter can carry a
+    // credential -- `profile="https://h/login/session/<token>?ticket=<...>"` reached the
+    // artifact, the run log, the scheduled issue body and the alarm comment in a replay. That
+    // it says `text/html` is the whole finding; the rest adds nothing a reader acts on.
+    return 'returned HTML where data was expected (content-type: text/html) — the host may now gate this behind a page';
   }
   return null;
 }
@@ -376,9 +380,29 @@ async function probeOnce(startUrl) {
       if (!loc) {
         return { state: 'dead', status: res.status, reason: `HTTP ${res.status} with no Location header`, ...provenance(startUrl, u.href) };
       }
+      let next;
       try {
-        url = new URL(loc, u).href;
-      } catch {
+        next = new URL(loc, u);
+      } catch (e) {
+        next = null;
+      }
+      if (next && (next.username || next.password)) {
+        // `new URL` accepts userinfo; Node's `Request` constructor refuses it, and that throw
+        // used to escape through the pool as a transient. Three retries later the run exited 0
+        // having reported nothing at all -- a dead URL read as healthy -- with the credential
+        // copied verbatim into the artifact and the run log. Reported here instead, with the
+        // redirect's own status so the settle pass can still clear it if the host stops doing
+        // it, and with nothing from the URL but its host.
+        return {
+          state: 'dead',
+          status: res.status,
+          reason: `HTTP ${res.status} redirecting to a URL that carries credentials in its userinfo`,
+          ...provenance(startUrl, u.href),
+        };
+      }
+      if (next) {
+        url = next.href;
+      } else {
         // A `Location` we cannot parse is the host's fault, not a defect in a declaration, and
         // a host that emits one can emit a good one a minute later. Without this it escaped
         // through the pool's catch as `checker error: Invalid URL` with NO status, which makes

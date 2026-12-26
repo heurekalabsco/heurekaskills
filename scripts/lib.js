@@ -786,7 +786,11 @@ export async function settlePass({ firstPassFn, probeFn, settleMs, sleepFn = (ms
   }
   const candidates = settleCandidates(firstPass);
   if (!(settleMs > 0) || !candidates.length) return { merged: firstPass, recovered: [], candidates };
-  if (onWait) onWait(candidates, settleMs);
+  // Isolated for the same reason as onFirstPass below: a throwing diagnostic must not be able to
+  // discard the report. A throw here exited before the sleep and produced nothing at all.
+  if (onWait) {
+    try { onWait(candidates, settleMs); } catch (e) { try { console.error(`settle notice failed: ${e && e.message}`); } catch {} }
+  }
   await sleepFn(settleMs);
   const second = await probeFn(candidates);
   return { ...applySettle(firstPass, second), candidates };

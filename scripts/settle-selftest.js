@@ -324,6 +324,24 @@ const OK = (row, status = 200, extra = {}) => ({ row, state: 'ok', status, ...ex
   ok('pass: a failed second pass is not swallowed', threw);
 }
 
+{ // A throwing DIAGNOSTIC must never discard the report. `onWait` threw before the sleep and
+  // the process exited having produced nothing at all; `onFirstPass` was already isolated and
+  // `onWait` was not, which is the kind of asymmetry that only shows up when someone tries it.
+  const first = [D('a', 'https://h/x', 404, 'HTTP 404')];
+  let out = null, threw = false;
+  try {
+    out = await settlePass({
+      firstPassFn: async () => first, settleMs: 1,
+      onWait: () => { throw new Error('boom'); },
+      onFirstPass: () => { throw new Error('boom'); },
+      sleepFn: async () => {}, probeFn: async (c) => c.map((j) => ({ row: j.row, state: 'ok', status: 200 })),
+    });
+  } catch { threw = true; }
+  ok('pass: a throwing onWait does not reject the pass', threw === false);
+  ok('pass: and the report still comes back', out !== null);
+  eq('pass: and the recovery is still merged', out && out.merged.map((r) => r.state), ['recovered']);
+}
+
 { // The onWait notice names the real candidate count and the real delay.
   const first = [D('a', 'u1', 404, 'x'), D('b', 'u2', 404, 'x'), { slug: 'c', url: 'u3', state: 'ok', status: 200 }];
   let seen = null;

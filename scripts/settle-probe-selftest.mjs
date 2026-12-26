@@ -100,6 +100,12 @@ check('a login redirect carries neither its path nor its query',
   !JSON.stringify(r).includes('PATH_CANARY') && !JSON.stringify(r).includes('QUERY_CANARY'), r);
 check('...and the login redirect is still detected', /login/.test(String(r.reason)), r);
 
+const redirectThenEndCt = (loc, finalStatus, finalBody, ct) => {
+  let hop = 0;
+  return () => (hop++ === 0
+    ? body(null, { status: 302, headers: { location: loc } })
+    : body(finalBody, { status: finalStatus, headers: { 'content-type': ct } }));
+};
 r = await run(() => body(null, { status: 302, headers: { location: 'https://[' } }));
 check('an unparseable Location reports the status, not the header',
   r.state === 'dead' && r.status === 302 && !String(r.reason).includes('['), r);
@@ -112,6 +118,32 @@ check('an unparseable Location reports the status, not the header',
 // bound is visible and so a future fix to #696 fails here and gets read.
 r = await run((m) => (m === 'HEAD' ? body(null, { status: 200 }) : body(null, { status: 404 })));
 check('KNOWN BOUND (#696): a HEAD 200 is accepted without a GET', r.state === 'ok' && seen.length === 1, [seen, r]);
+
+
+// A redirect target carrying credentials in its userinfo. `new URL` accepts it, Node's `Request`
+// constructor refuses it, and that throw used to escape as a transient: three retries later the
+// run exited 0 having reported nothing, with the credential in the artifact and the log.
+r = await run(() => body(null, { status: 302, headers: { location: 'https://u:USERINFO_CANARY@cdn.test/f/PATH_CANARY?ticket=QUERY_CANARY' } }));
+check('a userinfo redirect is DEAD, not transient', r.state === 'dead' && r.status === 302, r);
+check('and carries no part of the URL but the host',
+  !JSON.stringify(r).includes('USERINFO_CANARY') && !JSON.stringify(r).includes('PATH_CANARY') && !JSON.stringify(r).includes('QUERY_CANARY'), r);
+check('and only one request was made, not three retries', seen.length === 1, seen);
+
+// Password with no username, and username with no password. Checking only one of the two let a
+// mutation through: the case above carries both, so it cannot tell them apart.
+r = await run(() => body(null, { status: 302, headers: { location: 'https://:PASSWORD_CANARY@cdn.test/f' } }));
+check('a password-only userinfo redirect is dead too', r.state === 'dead' && r.status === 302, r);
+check('and leaks no password', !JSON.stringify(r).includes('PASSWORD_CANARY'), r);
+r = await run(() => body(null, { status: 302, headers: { location: 'https://USERNAME_CANARY@cdn.test/f' } }));
+check('a username-only userinfo redirect is dead too', r.state === 'dead' && r.status === 302, r);
+check('and leaks no username', !JSON.stringify(r).includes('USERNAME_CANARY'), r);
+
+// A content-type PARAMETER is host-supplied text and the reason is published.
+r = await run(redirectThenEndCt('https://cdn.test/f', 200, '<html>x</html>',
+  'text/html; profile="https://cdn.test/login/session/PATH_CANARY?ticket=QUERY_CANARY"'));
+check('the HTML diagnostic quotes no part of the header',
+  !JSON.stringify(r).includes('PATH_CANARY') && !JSON.stringify(r).includes('QUERY_CANARY'), r);
+check('...and still reports the gating', r.state === 'dead' && /text\/html/.test(String(r.reason)), r);
 
 console.log(bad ? `${bad} FAILED` : `settle probe self-test: all cases pass`);
 process.exit(bad ? 1 : 0);
