@@ -3,7 +3,22 @@
 // Run: node scripts/gh-token-selftest.mjs   (no network; fetch is stubbed)
 import assert from 'node:assert/strict'; import fs from 'node:fs';
 const source = fs.readFileSync(new URL("./check-datasets.js", import.meta.url), 'utf8');
-const impl = source.slice(source.indexOf('function looksLikeLogin('), source.indexOf('async function probe(url)'));
+// Each anchor is required. `indexOf` returns -1 for a marker that has moved, and `slice(start,
+// -1)` then quietly returns almost the whole file -- including its top-level `await`, which
+// `new Function` cannot parse, so the harness died with a SyntaxError about a line it was never
+// meant to read. That is what adding a parameter to `probe()` did; the anchor no longer matched
+// and the failure pointed somewhere else entirely. The end anchor also stops at the parameter
+// list now, so adding another option cannot repeat it.
+const at = (needle) => {
+  const i = source.indexOf(needle);
+  if (i < 0) {
+    console.log(`FAIL anchor missing from check-datasets.js: ${needle}`);
+    console.log('This harness slices the file by text. Update the anchor, do not widen the slice.');
+    process.exit(1);
+  }
+  return i;
+};
+const impl = source.slice(at('function looksLikeLogin('), at('async function probe('));
 const probeOnce = new Function('rejectIfInternal', impl + 'const TIMEOUT_MS=100;const MAX_REDIRECTS=5;const UA="t";const LOGIN_RE=/(?:login)/i;const LOGIN_QUERY_RE=/(?:login)/i;return probeOnce;')(async () => null);
 let sent = [];
 const run = async (url, responder) => { sent = []; globalThis.fetch = async (u, o) => { const h = new Headers(o.headers); sent.push({ u, auth: h.get('authorization') }); return responder(u, h); }; return probeOnce(url); };
