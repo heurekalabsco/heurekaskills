@@ -273,20 +273,53 @@ jobs:
             const r = JSON.parse(fs.readFileSync(path, 'utf8'));
             // Only what corroboration needs. The full report is the artifact; this is a
             // durable, readable summary that does not expire in seven days.
-            const slim = {
+            // Budgeted, because GitHub refuses an issue body over 65,536 characters and this one
+            // had no cap. Measured against the registry's own 949 declared dataset urls, a run
+            // with all of them dead produces a 202,946-character body: the update is rejected,
+            // the PREVIOUS report stays in place, and the next run reads that stale clean report
+            // as a perfectly good basis and holds every finding again — silently, for ever,
+            // without `blind` ever being set. An external review reproduced exactly that. The
+            // reader's budget alone could not have caught it, because the stale body parses.
+            //
+            // `inconclusive` is dropped first: it is not a failure and nothing corroborates
+            // against it. `dead` is what the basis is for, so it is cut last and, when it has to
+            // be cut, `truncated: true` goes into the report — and previousDead then calls that
+            // basis unreadable rather than treating a partial dead list as the whole of it.
+            const PUBLISH_BUDGET = 55000;
+            const allDead = (r.dead || []).map(({ slug, url, status, reason, via }) => ({ slug, url, status, reason, via }));
+            const allInconclusive = (r.inconclusive || []).map(({ slug, url, status }) => ({ slug, url, status }));
+            const build = (dead, inconclusive, truncated) => ({
               vantage: 'github-actions/ubuntu-latest',
               checkedAt: r.checkedAt,
+              runId: context.runId,
               skills: r.skills,
               datasets: r.datasets,
-              dead: (r.dead || []).map(({ slug, url, status, reason, via }) => ({ slug, url, status, reason, via })),
-              inconclusive: (r.inconclusive || []).map(({ slug, url, status }) => ({ slug, url, status })),
-            };
+              deadTotal: allDead.length,
+              inconclusiveTotal: allInconclusive.length,
+              ...(truncated ? { truncated: true } : {}),
+              dead,
+              inconclusive,
+            });
+            let slim = build(allDead, allInconclusive, false);
+            if (JSON.stringify(slim, null, 2).length > PUBLISH_BUDGET) {
+              slim = build(allDead, [], false);
+              core.warning(`report over ${PUBLISH_BUDGET} chars: dropped ${allInconclusive.length} inconclusive entries`);
+            }
+            while (JSON.stringify(slim, null, 2).length > PUBLISH_BUDGET && slim.dead.length) {
+              slim = build(slim.dead.slice(0, Math.max(1, Math.floor(slim.dead.length * 0.8)) ), [], true);
+            }
+            if (slim.truncated) {
+              core.error(`report truncated to ${slim.dead.length} of ${allDead.length} dead entries to fit GitHub's body limit — `
+                + `corroboration will treat this basis as unreadable rather than as a complete dead list, `
+                + `so dataset deaths will be held and notify will fail until the count comes down`);
+            }
             const body = [
               '<!-- ci-liveness v1 — replaced on every scheduled run; do not edit by hand -->',
               'The GitHub Actions vantage, published so the nightshift can corroborate against it.',
               '**A dataset is dead only when this report and the sweep agree** — neither vantage is entitled to a verdict alone.',
               '',
-              `Checked **${slim.checkedAt}** — ${slim.datasets} datasets across ${slim.skills} skills · ${slim.dead.length} dead here · ${slim.inconclusive.length} inconclusive here.`,
+              `Checked **${slim.checkedAt}** — ${slim.datasets} datasets across ${slim.skills} skills · ${slim.deadTotal} dead here · ${slim.inconclusiveTotal} inconclusive here.`
+              + (slim.truncated ? ` **Truncated to ${slim.dead.length} dead entries to fit GitHub's body limit; this basis is not usable for corroboration.**` : ''),
               '',
               '```json',
               JSON.stringify(slim, null, 2),
@@ -382,11 +415,25 @@ jobs:
             // party's host — so it is never held for corroboration, and a run with nothing but
             // unprobed findings still files.
             const esc = await import(`${process.env.GITHUB_WORKSPACE}/scripts/liveness-escalation.js`);
-            if (!publishFailed && reportRead) {
-              const reports = await github.rest.issues.listForRepo({
-                owner: context.repo.owner, repo: context.repo.repo,
-                state: 'open', labels: 'ci-liveness-report',
-              });
+            // Only when there is something to corroborate. `reportRead` alone was not enough: a
+            // run whose only findings are unprobed, or whose artifact is readable but empty
+            // while the check failed for another reason, has no dead finding to hold — so
+            // consulting the basis could only ever suppress an alarm or fail the job for a
+            // reason that has nothing to do with the run. Both reproduced by an external review.
+            if (!publishFailed && reportRead && dead.length) {
+              let reports;
+              try {
+                reports = await github.rest.issues.listForRepo({
+                  owner: context.repo.owner, repo: context.repo.repo,
+                  state: 'open', labels: 'ci-liveness-report',
+                });
+              } catch (e) {
+                // An API error here is not evidence about the datasets. Treat it as a basis we
+                // cannot read — which holds the findings and fails the job — rather than letting
+                // the throw take the step down and file nothing at all, which is what it did.
+                core.warning(`could not read the report issue (${e.message})`);
+                reports = { data: [] };
+              }
               const basis = esc.previousDead(reports.data[0]?.body);
               const verdict = esc.corroborate(dead.map(({ slug, url }) => ({ slug, url })), basis);
               core.info(`escalation: ${verdict.reason}`);
@@ -435,16 +482,28 @@ jobs:
             // reproduced it. The url falls back to `value` the same way the row does, because
             // an unprobed finding may carry one and not the other, and keying on `undefined`
             // made two different findings in one skill share a key.
-            const shownKeys = [];
             let used = 0;
             for (const f of findings.slice(0, MAX)) {
               const row = `${clean(f.slug)}: ${clean(f.url || f.value)} — ${clean(f.reason || f.status || 'failed')}`;
               if (used + row.length > BUDGET) break;
               rows.push(row);
-              shownKeys.push(esc.findingKey({ slug: f.slug, url: f.url || f.value }));
               used += row.length + 1;
             }
             const alarmKind = publishFailed ? 'publish' : 'dataset';
+            // Keyed on EVERY finding the alarm reports, including the ones past the 25-row cap
+            // that the comment summarises as "…and N more in the run log". Keyed on the shown
+            // rows alone, a finding that won its second strike while sitting outside the cap was
+            // compared against a marker naming only the visible 25, read as already reported, and
+            // never named — it surfaced only once an earlier death was fixed and it moved into
+            // view. Keying on the shown rows is also why four publish comments appeared in one
+            // day: the publish body shows no datasets at all, so its keys changed under an
+            // unchanged message. A publish alarm therefore keys on nothing and falls back to the
+            // date guard. Tokens are 12 characters each, so all 949 declared urls fit the
+            // marker's budget several times over — which is what made this affordable.
+            const alarmKeys = publishFailed ? [] : findings
+              .map((f) => ({ slug: f.slug, url: f.url || f.value }))
+              .filter((f) => f.slug !== undefined && f.url !== undefined)
+              .map(esc.findingKey);
             if (rows.length < findings.length) rows.push(`…and ${findings.length - rows.length} more in the run log`);
             const what = !publishFailed && findings.length
               ? `\n\n${findings.length} failing in this run:\n\n\`\`\`text\n${rows.join('\n')}\n\`\`\``
@@ -511,20 +570,20 @@ jobs:
               // and was dropped. Reproduced by an external review: A escalated, then A and B
               // escalated, and B never appeared. A date-only check also cannot be fixed by
               // reading the comment text, because a date can be quoted in the probe details.
-              if (esc.alreadyReported(recent.data, shownKeys, alarmKind)) {
+              if (esc.alreadyReported(recent.data, alarmKeys, alarmKind)) {
                 core.info('every finding in this run was already reported today; not commenting again');
                 return;
               }
               await github.rest.issues.createComment({
                 owner: context.repo.owner, repo: context.repo.repo,
                 issue_number: existing.data[0].number,
-                body: `Still failing as of ${today} — ${url}${what}\n\n${esc.alarmMarker(shownKeys, alarmKind)}`,
+                body: `Still failing as of ${today} — ${url}${what}\n\n${esc.alarmMarker(alarmKeys, alarmKind)}`,
               });
             } else {
               await github.rest.issues.create({
                 owner: context.repo.owner, repo: context.repo.repo,
                 title,
-                body: `${body}\n\n${esc.alarmMarker(shownKeys, alarmKind)}`,
+                body: `${body}\n\n${esc.alarmMarker(alarmKeys, alarmKind)}`,
                 labels: [publishFailed ? 'publish-liveness' : 'dataset-liveness'],
               });
             }

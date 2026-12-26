@@ -104,6 +104,19 @@ export function previousDead(issueBody) {
   try {
     const r = JSON.parse(m[1]);
     if (!Array.isArray(r.dead)) return { dead: null, why: 'unreadable: report has no dead array' };
+    // A report the publisher had to cut to fit GitHub's body limit holds SOME of the dead
+    // entries, and a partial dead list read as the whole of it is the quietest possible
+    // failure: every finding the cut removed looks like a first sighting on every run, for
+    // ever. The publisher says so in the report; believe it.
+    if (r.truncated) {
+      return { dead: null, why: `unreadable: report truncated to ${r.dead.length} of ${r.deadTotal ?? '?'} dead entries` };
+    }
+    // Older than four probe intervals means at least four publishes have not landed, so the
+    // basis is not the previous run's. It still parses, which is why nothing else catches it.
+    const age = ageHours(r.checkedAt);
+    if (age !== null && age > 24) {
+      return { dead: null, why: `unreadable: report is ${Math.round(age)}h old, so it is not the previous run's` };
+    }
     return { dead: r.dead.map(({ slug, url }) => ({ slug, url })), why: 'ok' };
   } catch (e) {
     return { dead: null, why: `unreadable: ${e.message.slice(0, 80)}` };
@@ -125,7 +138,17 @@ export function previousDead(issueBody) {
 // Hashing also disposes of a URIError that encodeURIComponent throws on a lone surrogate,
 // which YAML and JSON both preserve and which the old alarm filed happily.
 function markerToken(key) {
-  return createHash('sha256').update(String(key), 'utf8').digest('hex').slice(0, 12);
+  // JSON.stringify, not the raw string: converting to UTF-8 replaces a lone surrogate with
+  // U+FFFD, so two urls differing only in which lone surrogate they carry hashed to the same
+  // token and one suppressed the other. JSON escapes each as a distinct \uXXXX.
+  return createHash('sha256').update(JSON.stringify(String(key)), 'utf8').digest('hex').slice(0, 12);
+}
+
+/** Hours since an ISO timestamp, or null if it is not one. */
+function ageHours(iso) {
+  const t = Date.parse(String(iso ?? ''));
+  if (!Number.isFinite(t)) return null;
+  return (Date.now() - t) / 3600000;
 }
 
 // Enough for ~1,500 findings and still far inside GitHub's body limit beside the row budget.
@@ -174,7 +197,10 @@ export function alreadyReported(comments, keys, kind = 'dataset') {
   let truncated = false;
   for (const c of comments ?? []) {
     if (c?.user?.type !== 'Bot' || typeof c.body !== 'string') continue;
-    const m = /<!-- ci-liveness-alarm ([a-z-]+) ([^>]*)-->/.exec(c.body);
+    // The LAST marker in the body, not the first: the marker is a footer, and a body quoting
+    // one in a fenced example earlier on made the real footer stop deduplicating.
+    const all = [...c.body.matchAll(/<!-- ci-liveness-alarm ([a-z-]+) ([^>]*)-->/g)];
+    const m = all.length ? all[all.length - 1] : null;
     if (!m || m[1] !== kind) continue;
     sawKind = true;
     for (const k of m[2].trim().split(/\s+/)) {

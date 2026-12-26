@@ -17,6 +17,7 @@ const eq = (got, want, what) => {
 // change to that shape cannot leave these cases passing against a value the workflow would
 // never produce. `seen()` renders a real report body; `blind()` renders a broken one.
 const report = (dead) => `<!-- ci-liveness v1 -->\n\`\`\`json\n${JSON.stringify({ dead })}\n\`\`\``;
+const stamped = (obj) => `<!-- ci-liveness v1 -->\n\`\`\`json\n${JSON.stringify(obj)}\n\`\`\``;
 const seen = (dead) => previousDead(report(dead));
 const BLIND = previousDead('a body that is not a report');
 const ABSENT = previousDead(undefined);
@@ -59,6 +60,22 @@ eq(previousDead('<!-- ci-liveness v1 -->\n```json\n{"checkedAt":"x"}\n```').why.
 eq(previousDead('<!-- ci-liveness v1 -->\n```json\n{"dead":[]}\n```'), { dead: [], why: 'ok' }, 'an empty dead array IS a readable empty report');
 eq(previousDead(report([{ slug: 'ena', url: 'u', status: 404, reason: 'r' }])).dead,
    [{ slug: 'ena', url: 'u' }], 'a real report yields its slug/url pairs, dropping the rest');
+// A report the publisher had to cut to fit GitHub's 65,536-character body limit parses
+// perfectly and holds only SOME of the dead entries, so nothing else here can catch it — and
+// read as the whole list, every entry the cut removed looks like a first sighting on every
+// run, for ever. Measured: a run with all 949 declared urls dead produced a 202,946-character
+// body, the update was rejected, and the previous clean report stayed in place as the basis.
+eq(previousDead(stamped({ truncated: true, deadTotal: 949, dead: [{ slug: 'ena', url: 'u' }] })).dead, null,
+   'a report the publisher truncated is not a basis');
+eq(previousDead(stamped({ truncated: true, deadTotal: 949, dead: [] })).why.includes('truncated'), true,
+   'and says so');
+// Still parses, still the wrong run. Four probes a day, so past 24h at least four publishes
+// have not landed and the "previous run" this compares against is not the previous run.
+eq(previousDead(stamped({ dead: [], checkedAt: new Date(Date.now() - 48 * 3600e3).toISOString() })).dead, null,
+   'a report 48h old is not the previous run');
+eq(previousDead(stamped({ dead: [], checkedAt: new Date(Date.now() - 3 * 3600e3).toISOString() })).why, 'ok',
+   'a report 3h old is fine');
+eq(previousDead(stamped({ dead: [] })).why, 'ok', 'and so is one with no timestamp at all, which older reports have');
 
 // The decision, which is what actually matters. Holding is right in both blind cases — an
 // unreadable basis is no reason to reinstate the first-sighting noise — but `blind` must be
@@ -144,6 +161,30 @@ eq(alreadyReported([botComment([findingKey(SPACEY)])], [findingKey(SPACEY)]), tr
 // marker is parsed by splitting on it, so a raw key would become two tokens.
 eq(/^[0-9a-f]{12}$/.test(/<!-- ci-liveness-alarm [a-z-]+ (\S+) -->/.exec(alarmMarker([findingKey(SPACEY)]))?.[1] ?? ''), true,
    'and the token it writes is 12 hex digits with no whitespace of its own');
+
+console.log('\nthe cases round three found missing');
+// A mutation comparing urls alone, ignoring the slug, survived every case: nothing here had
+// two findings sharing a url across different skills. Two skills can and do declare the same
+// public dataset.
+eq(corroborate([{ slug: 'a', url: 'https://shared/x' }], seen([{ slug: 'b', url: 'https://shared/x' }])).escalate, [],
+   'the same url under a different skill is not corroboration');
+// And one returning every finding as a first sighting survived too: the two lists must
+// partition the input, not merely contain the right things.
+const part = corroborate([AOU, ENA], seen([AOU]));
+eq([part.escalate, part.firstSighting], [[AOU], [ENA]], 'escalate and firstSighting partition the findings');
+eq(corroborate([AOU], seen([AOU])).firstSighting, [], 'an escalated finding is not also a first sighting');
+// A body quoting a marker in a fenced example before the real footer: the parser took the
+// FIRST match, so the quoted one won and the real footer stopped deduplicating.
+eq(alreadyReported([{ user: { type: 'Bot' },
+    body: `here is what a marker looks like:\n\n${alarmMarker([findingKey({ slug: 'z', url: 'q' })])}\n\nStill failing\n\n${alarmMarker([kAOU])}` }],
+   [kAOU]), true, 'the footer marker is read, not one quoted earlier in the body');
+// encodeURIComponent is not the only way to lose a distinction: converting to UTF-8 replaces
+// a lone surrogate with U+FFFD, so two urls differing only in which surrogate they carry
+// hashed identically and the first comment suppressed the second finding.
+const S1 = findingKey({ slug: 'a', url: 'https://x/\uD800' });
+const S2 = findingKey({ slug: 'a', url: 'https://x/\uD801' });
+eq(alreadyReported([{ user: { type: 'Bot' }, body: alarmMarker([S1]) }], [S2]), false,
+   'two urls differing only in a lone surrogate are different findings');
 
 console.log('\nidentity');
 eq(findingKey({ slug: 'a', url: 'b' }), 'a\tb', 'the key is slug and url');
