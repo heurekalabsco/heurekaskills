@@ -507,3 +507,114 @@ export function bareAssertLines(src) {
   });
   return out;
 }
+// The flattening matters: a blank line inside a list fence carries the list's two spaces, and
+// comparing "x\n  " against "x\n" refused two copies that pandoc and bash both read as the
+// same payload. A review reproduced that.
+// --- Helper-publication census (reporting only; see #671) -------------------------------
+//
+// Many skill pages publish a helper script twice: once in the body, where a reader copies it,
+// and again inside `## Try it`, where the page's own test runs it. Nothing checks that the two
+// copies agree, so a page could in principle document one helper and test another.
+//
+// This was first written as a VALIDATOR RULE (PR #690) and that was the wrong shape. Three
+// audit rounds found eleven false refusals, every one from hand-parsing shell and markdown:
+// a `bash` fence inside an HTML comment, a heredoc nested inside another heredoc, a terminator
+// with a leading space, a backtick inside a quoted filename, a list fence whose indentation
+// lowered the minimum indent for the whole block. The rule was unscoped, so one false refusal
+// failed every PR in the repository. Against that: measured over all 322 markdown files, 51
+// pages publish a helper twice and ZERO of them diverge. It policed a condition that has never
+// occurred, and the cost of being wrong was the whole queue.
+//
+// So it reports instead of refusing. A wrong line in a nightly report costs a reader ten
+// seconds; a wrong refusal costs everyone the merge queue. The shapes above are still
+// mis-read — they do not occur in the registry today, and if one is ever written the census
+// will name a divergence that is not there. That is the trade, stated so the line is
+// recognisable rather than mysterious.
+//
+// The matcher deliberately UNDER-MATCHES. It takes a whole line — `cat` or `tee`, optionally
+// wrapped in `( set -o noclobber; … )`, exactly one `>`, a literal filename with no `$`, one
+// heredoc opener — in a fence whose language is exactly `bash` or `sh`, and ignores every other
+// line entirely. Measured: 255 of 255 candidate write lines in the registry match it.
+
+function dedent(text) {
+  const lines = text.split('\n');
+  let min = Infinity;
+  for (const l of lines) {
+    if (!l.trim()) continue;
+    min = Math.min(min, l.length - l.replace(/^[ \t]+/, '').length);
+  }
+  const cut = Number.isFinite(min) ? min : 0;
+  return lines.map((l) => (l.trim() ? l.slice(cut) : '')).join('\n');
+}
+
+// One publication of a helper, written exactly the way this registry writes them. Matched on
+// the WHOLE line, deliberately, and anything else is not a publication at all.
+//
+// The first version scanned permissively — any `>` target paired with any `<<` opener on the
+// line — and three rounds of review kept finding valid shell it mis-parsed: `>'a'b` resolves
+// to `ab` and was recorded as `a`; `cat >a >x+` truncates `a` and writes to `x+`, and both
+// payloads were attributed to `a`; `cat <<E 2>&1 >a` is one command whose write was discarded
+// because of the `&`; `if (: >a) then cat <<E` sends the heredoc to stdout. Shell redirection
+// is not decidable from a line, so the permissive direction cannot be made safe — and this
+// rule is unscoped across all 237 skills, where one false refusal fails every unrelated PR.
+//
+// A whitelist loses nothing here. Measured over the registry: 255 of 255 candidate write lines
+// match this form, in `bash` and `sh` fences only, and it reproduces exactly the same 51
+// duplicate-publication cases the permissive scanner found. What it gives up is divergence
+// inside unusual shell, which this registry does not contain — a bound, not a guard.
+const PUBLICATION = /^[ \t]*(?:\([ \t]*set -o noclobber;[ \t]*)?(?:cat|tee)[ \t]+>[ \t]*(?:'([^'\n$]+)'|"([^"\n$]+)"|([^\s;|&<>()'"$]+))[ \t]*<<(-?)[ \t]*(?:'([^'\n]+)'|"([^"\n]+)"|([A-Za-z_][A-Za-z0-9_]*))[ \t]*$/;
+
+// Shell fences only. A `text` fence showing a transcript of two commands is not shell being
+// run, and reading it as such refused a page for quoting its own output.
+const SHELL_LANGS = new Set(['bash', 'sh']);
+
+// The helper text a page publishes, grouped by the name it is published under.
+//
+// 51 of the registry's 237 pages publish their helper module twice: once under a heading a
+// reader can see, and again inside the `## Try it` heredoc so that block runs cold. All 51
+// pairs are byte-identical today and nothing has ever checked that they stay so. What that
+// protects is visible on `mibig` at 5423989, where the Try it block restated `get`, the
+// download and the extract instead of importing the helper, and all 14 helper functions
+// could be replaced with functions that raise on invocation while Try it still passed (#671).
+//
+// THIS IS ABOUT PUBLISHED TEXT, NOT ABOUT A FILE. The first version said two writes of one
+// filename are two copies of one file, and a review showed that premise is false for every
+// case it covers: all 51 pages `cd` into a fresh `mktemp -d` before the second write, so the
+// two writes land on different files that never collide. The filename is only how a reader
+// tells which helper is which. So what is checked is that a page does not publish two
+// different helpers under one name — a claim needing no shell semantics, which a `cd`, a
+// subshell or a loop cannot falsify.
+//
+// Only truncating writes, never appends: an append publishes a continuation, not a second
+// version. Nothing in the registry appends today, so that exclusion is for the first page
+// that legitimately does.
+export function writtenFiles(md) {
+  const out = new Map();
+  for (const f of codeFences(md)) {
+    if (!SHELL_LANGS.has(f.lang)) continue;
+    const lines = dedent(f.body).split('\n');
+    let i = 0;
+    while (i < lines.length) {
+      const m = PUBLICATION.exec(lines[i]);
+      i++;
+      if (!m) continue;
+      const name = m[1] ?? m[2] ?? m[3];
+      const dash = m[4] === '-';
+      const tag = m[5] ?? m[6] ?? m[7];
+      const buf = [];
+      while (i < lines.length) {
+        const raw = lines[i];
+        // `<<-` strips leading tabs from the BODY as well as the terminator, which is what
+        // bash does; the first version stripped them only from the terminator and so refused
+        // a tab-indented copy and a plain one that bash reads identically.
+        const stripped = dash ? raw.replace(/^\t+/, '') : raw;
+        if (stripped.trim() === tag) { i++; break; }
+        buf.push(stripped);
+        i++;
+      }
+      if (!out.has(name)) out.set(name, []);
+      out.get(name).push(buf.join('\n'));
+    }
+  }
+  return out;
+}

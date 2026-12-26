@@ -411,6 +411,16 @@ nightly besides. A dead dataset is drift, and it becomes work.
 datasets: [https://alphafold.ebi.ac.uk/api/prediction/P04637]
 ```
 
+**A helper published twice must agree.** Many pages write a helper script once in the body,
+where a reader copies it, and again inside `## Try it`, where the page's own test runs it. If
+those two copies ever differ, the page documents one helper and tests another. `npm run
+helper-census` reports every name published more than once and whether the copies agree; the
+nightshift runs it and reports the line. It is a report, not a gate — the detector behind it
+mis-reads a handful of valid markdown shapes, all recorded in `scripts/census-selftest.js`, and
+a wrong line in a report costs ten seconds where a wrong refusal costs the merge queue. The way
+to not have the problem at all is the one `skills/mibig` uses: have `## Try it` import the
+helper rather than restate it.
+
 The checker reads that key and never parses the body — which is what keeps the cost flat as
 the registry grows. Prose still needs to say what the dataset *is*, what licence it carries,
 and when it was last confirmed reachable; frontmatter is what a machine sweeps.
