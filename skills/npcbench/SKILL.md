@@ -415,8 +415,10 @@ older published numbers, but L2 and L4 each contain multiple-select items, and t
 
 ## Try it
 
-A self-contained check that this skill still works. Public data, no account, no key — but it
-does install the scorer from its repository, so give it a minute and a few hundred megabytes.
+A self-contained check that this skill still works. Public data, no account, no key — but it does
+clone and install the scorer, so it needs network and a little disk: measured with `du -sh` on
+2026-12-25 it left 20 MB in the run directory (13 MB virtual environment, 6.4 MB clone, 88 KB
+data) and took 23 seconds.
 
 **Data** — NPCBench L1, 250 guideline-recall questions, at the pinned dataset commit:
 
