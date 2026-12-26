@@ -97,6 +97,30 @@ eq(found(`${T}bash\npython3 -c 'assert inline == 1'\n${T}\n`), ['assert inline =
 eq(found(`${T}bash\npython3 - <<< "assert herestring == 1"\n${T}\n`), ['assert herestring == 1'],
    'a here-string feeding python is scanned');
 
+console.log('\nthe accept direction: things that are NOT python a reader runs');
+
+// Every case below was a FALSE POSITIVE reproduced by an external review of the version
+// before this one — a correct page refused, which is the costlier of the two errors.
+eq(found(`${T}bash\n# python3 - <<PY\nassert the output paths exist\nPY\necho hi\n${T}\n`), [],
+   'a heredoc written inside a shell comment opens nothing');
+eq(found(`${T}bash\necho "run: python3 - <<PY"\nassert that the result is stable.\nPY\n${T}\n`), [],
+   'a heredoc printed inside a quoted string opens nothing');
+eq(found(`> ${T}python\n> x = 1\n\nassert that the result is stable.\n`), [],
+   'a blockquoted fence ends with the blockquote, so the prose after it is not python');
+eq(found(`> ${T}python\n> assert inside == 1\n> ${T}\n`), ['assert inside == 1'],
+   'and a real statement inside that blockquoted fence is still found');
+eq(bareAssertLines('s = a or"\\""; assert False').length, 1,
+   'the r of `or"` is not a raw-string prefix (reading it as one ends the string early and hides the statement)');
+eq(bareAssertLines('assert\u00e9 = 1'), [],
+   'a unicode identifier beginning with the keyword is not the keyword');
+eq(bareAssertLines('assert\u00e9()'), [], 'nor when it is called');
+
+console.log('\nspellings of an inline program an external review ran successfully');
+eq(found(`${T}bash\npython3.14 -c "assert versioned == 1"\n${T}\n`), ['assert versioned == 1'],
+   'a versioned interpreter, python3.14 -c');
+eq(found(`${T}bash\npython3 -X dev -c "assert xdev == 1"\n${T}\n`), ['assert xdev == 1'],
+   'an option taking a value before -c');
+
 console.log('\nstatement detection (both directions)');
 
 // Found. A statement may start a line, follow a `;`, or follow the `:` of a one-line

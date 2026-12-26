@@ -721,11 +721,24 @@ for (const slug of slugs) {
   //     body only — found 13 live assert statements across 5 published reference files.
   const assertLines = [];
   if (CHANGED === null || CHANGED.has(slug)) {
-    const sources = [body, ...listSkillFiles(dir)
-      .filter((f) => f.endsWith('.md') && f !== 'SKILL.md')
-      .map((f) => fs.readFileSync(path.join(dir, f), 'utf8'))];
+    //     Case-insensitively, because the extension and block-count checks accept `.MD` as
+    //     markdown and a rule that did not would be silently narrower than its neighbours.
+    //     Each read is guarded: an unreadable reference file is a problem with the checkout,
+    //     not a finding about the registry, and an uncaught ENOENT here would take down the
+    //     validation of all 237 skills.
+    const sources = [body];
+    for (const f of listSkillFiles(dir)) {
+      if (!/\.md$/i.test(f) || f === 'SKILL.md') continue;
+      try {
+        sources.push(fs.readFileSync(path.join(dir, f), 'utf8'));
+      } catch (e) {
+        err(slug, `could not read ${f} to check it for bare \`assert\` statements: ${e.message}`);
+      }
+    }
     for (const md of sources) {
-      for (const src of pythonRegions(md)) assertLines.push(...bareAssertLines(src));
+      // Pushed one at a time: `push(...xs)` passes every element as an argument, and a page
+      // with ~116k statements — under the 1 MB file cap — overflowed the stack.
+      for (const src of pythonRegions(md)) for (const l of bareAssertLines(src)) assertLines.push(l);
     }
   }
   if (assertLines.length) {
