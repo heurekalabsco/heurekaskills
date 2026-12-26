@@ -10,7 +10,7 @@ datasets: [https://files.rcsb.org/download/3DZ5.pdb, https://raw.githubuserconte
 allowed-tools: Read, Write, Edit, Bash
 verified:
   date: 2026-12-26
-  against: SCARdock 2.0.1 at repo tag v2.0.1 / AutoDock Vina 1.2.7 prebuilt mac_aarch64 / RDKit 2026.9.3 / Meeko 0.9.0 / gemmi 0.7.5 / SciPy 1.17.1 / NumPy 2.4.6 / pandas 3.1.2 / Python 3.11 on macOS 27 arm64, no GPU / CPU vina engine only, the GPU paths were not run and the whole Engines section is read off the upstream rather than measured / the reacting atom is CA, the pyruvoyl ketone carbon, derived from the two deposited LINK records and confirmed by geometry - an earlier revision of this page anchored on C, the amide carbon bonded to Ser69, and every check passed because they all recomputed from the same wrong atom / every figure regenerated against CA / the AdoMetDC control set docked twice from one SCAR record, one receptor file and one prepared library with only the box size changed, both hashed in the page with the recipe that reproduces them, giving 10 of 11 passing at 20 A and 2 of 11 at 14x14x12 - the same direction as the C-anchored run but different counts / reference SAM486A best -9.744, best qualifying -9.194 at 1.434 A, and MGBG best -7.075, in the default box / 19 poses per ligand, not 20 - num_modes is a maximum / ADFRsuite and MGLTools were unavailable, so the receptor came from Meeko through the documented --receptor-pdbqt route and the preparation was never compared against the published recipe, which is why the page attributes the gap to box AND preparation and isolates only the box / the Cys241 SCAR edit on Menin 4GQ6 run separately, including the altLoc pre-filter and its atom-retention check / the Try it block audited by mutating the DATA it reads - 33 mutations against an earlier revision drove the rebuild, and the checks now derive the anchor from LINK records, identify the ligand atom from the molecular graph, recompute qualification from primitives, validate row shapes and numeric tokens before comparing, require exact ligand and model sets, and enforce their own count / the block still reports failures and exits 1 under python -O / ibrutinib pinned by InChIKey XYFPWWZEPKGCCK-GOSISDBHSA-N against PubChem CID 24821094, after an earlier draft labelled a C12H13N7O fragment with that name and a formula-only check could not tell an enantiomer apart
+  against: SCARdock 2.0.1 at repo tag v2.0.1 / AutoDock Vina 1.2.7 prebuilt mac_aarch64 / RDKit 2026.9.3 / Meeko 0.9.0 / gemmi 0.7.5 / SciPy 1.17.1 / NumPy 2.4.6 / pandas 3.1.2 / Python 3.11 on macOS 27 arm64, no GPU / CPU vina engine only, the GPU paths were not run and the whole Engines section is read off the upstream rather than measured / the reacting atom is CA, the pyruvoyl ketone carbon, derived from the two deposited LINK records and confirmed by geometry - an earlier revision of this page anchored on C, the amide carbon bonded to Ser69, and every check passed because they all recomputed from the same wrong atom / every figure regenerated against CA / the AdoMetDC control set docked twice from one SCAR record, one receptor file and one prepared library with only the box size changed, both hashed in the page with the recipe that reproduces them, giving 10 of 11 passing at 20 A and 2 of 11 at 14x14x12 - the same direction as the C-anchored run but different counts / reference SAM486A best -9.744, best qualifying -9.194 at 1.434 A, and MGBG best -7.075, in the default box / 19 poses per ligand, not 20 - num_modes is a maximum / ADFRsuite and MGLTools were unavailable, so the receptor came from Meeko through the documented --receptor-pdbqt route and the preparation was never compared against the published recipe, which is why the page attributes the gap to box AND preparation and isolates only the box / the Cys241 SCAR edit on Menin 4GQ6 run separately, including the altLoc pre-filter and its atom-retention check / the Try it block audited by mutating the DATA it reads - 33 mutations against an earlier revision drove the rebuild, and the checks now derive the anchor from LINK records, identify the ligand atom from the molecular graph, recompute qualification from primitives, validate row shapes and numeric tokens before comparing, require exact ligand and model sets, and enforce their own count / the block still reports failures and exits 1 under python -O / ibrutinib pinned by InChIKey XYFPWWZEPKGCCK-GOSISDBHSA-N against PubChem CID 24821094, after an earlier draft labelled a C12H13N7O fragment with that name and a formula-only check could not tell an enantiomer apart / round 3 hardened the anchor derivation where a reader can reach it - the LINK records are counted before any is read, both endpoints must exist and are matched on full atom identity including altLoc, each record's stated length must agree with the coordinates, water and lone ions are classified as neither ligand nor residue, and modified residues (MSE, PTR, SEP) are on an explicit list rather than decided by record type; coordinates are required to be three finite components, since zip compares only the shared prefix and [0] agreed with [0,0,0] on everything it looked at / 12 further data mutations verify each of those, 10 failing and MSE/PTR correctly passing, with the count holding at 114 / the block states its own bound - it checks this page against the tool's current output and the anchor against the deposited structure, and does NOT validate the tool's intermediate files against corruption, which is a different and unbounded job
   executed: 6
   unverified: 0
 ---
@@ -427,11 +427,13 @@ In the `scarify` default box the two anchors then landed within 0.03 and 0.12 kc
 figures upstream reports for the same engine, which is enough to confirm an install works.
 
 **It is not enough to reproduce the published benchmark.** In this target's own
-14 × 14 × 12 Å box the same Meeko receptor put the reference at −9.01 against upstream's
-−9.4, and passed 1 of 11 where upstream passes 8 to 10. Part of that is the box (see *Sharp
+14 × 14 × 12 Å box the same Meeko receptor put the reference at **−8.963** against upstream's
+−9.4, and passed **2 of 11** where upstream passes 8 to 10. Part of that is the box (see *Sharp
 edges*) and part is the preparation, and this page did not separate them — ADFRsuite was not
 available here to run the comparison. If your result has to be comparable with a published
-SCARdock number, prepare the receptor the way the protocol does.
+SCARdock number, prepare the receptor the way the protocol does. Those two figures come from
+the dated table under *The box decides what this screen measures*, which is the only place
+they are measured; take them from there rather than from memory of an earlier revision.
 
 Two practical differences, both measured on Menin 4GQ6:
 
@@ -656,15 +658,20 @@ refused rather than mis-scored.
       20 x 20 x 20   11 unique  10 of 11  -9.744 .. -8.061       passes, best -9.744
       14 x 14 x 12   11 unique   2 of 11  -8.963 .. -6.314       passes, best -8.963
 
-  A box tight enough to crowd the ligand produces uniformly poorer scores that the score gate
-  then rejects wholesale. The reference survives both because it is the best binder in the
-  set; most of the rest falls off. Before tuning a threshold, check that the box is not what
-  you are measuring.
+  What the table establishes, and no more: at the two sizes the same 11 compounds give 10 and
+  2 passes, and the best-score ranges shift from −9.744 .. −8.061 to −8.963 .. −6.314. Both
+  ends of the range are worse in the tight box and the passing count falls by a factor of
+  five. It does **not** establish that every individual compound scored worse, which was not
+  compared pairwise; nor that the score gate alone caused the lost passes, since the per-gate
+  attribution was not run on the full set; nor anything about why the reference survives both.
+  Before tuning a threshold, check that the box is not what you are measuring.
 
   **Both counts moved when the anchor was corrected, and the finding did not.** An earlier
   revision of this page anchored on `C` and measured 11 of 11 against 1 of 11 for the same two
   boxes. Correcting the anchor to `CA` moves the box centre, so the docking changes and the
-  counts with it — but a tight box still collapses the screen by roughly the same factor. If
+  counts with it — but the tight box still passes a small fraction of what the wide one does,
+  which is the finding. (The ratio itself is not stable between the two runs: 11 to 1 under
+  `C`, 10 to 2 under `CA`. Read the direction and the size of the drop, not the ratio.) If
   you have seen the earlier pair of numbers, that is why they differ: the claim is unchanged
   and the figures under it were re-measured, not the other way round. The receptor and library
   hashes are identical between the two runs, since neither depends on which atom is named.
@@ -676,10 +683,31 @@ refused rather than mis-scored.
 - **A symmetric guanidine has two reactive nitrogens, and the table names one.** MGBG carries
   two guanidine groups, each with two terminal nitrogens — four candidate atoms. `dbprep`
   declares one per group, and `conf` measures the minimum over what it declared. Which one it
-  picked changes the answer. Measured on the same poses at the `CA` anchor, swapping each
-  declared nitrogen for its partner on the same carbon moves the per-pose minimum by up to
-  **2.05 Å** — rank 9 reads 3.242 Å as declared and 5.290 Å the other way, and rank 1 reads
-  2.311 Å against 1.165 Å. Both are chemically reactive sites that interconvert in solution,
+  picked changes the answer. Measured 2026-12-26 on the `Try it` run's own MGBG poses at the
+  `CA` anchor, swapping each declared nitrogen (heavy-atom positions 9 and 13) for its partner
+  on the same carbon (8 and 12) moves the per-pose minimum by up to **2.05 Å** — rank 9 reads
+  3.242 Å as declared and 5.290 Å the other way, and rank 1 reads 2.311 Å against 1.165 Å. To
+  reproduce it, in the run directory:
+
+      python - <<'PY'
+      import json, math, re
+      ref = tuple(json.load(open("01_scar/scar.json"))["ref_atom"]["coords"])
+      models, sc, at = [], None, []
+      for l in open("03_dock/posix_out/LIG_0004_out.pdbqt"):
+          if l.startswith("REMARK VINA RESULT"): sc = float(l.split(":")[1].split()[0])
+          elif l.startswith(("ATOM", "HETATM")):
+              nm = l[12:16].strip()
+              if re.sub(r"[0-9]", "", nm)[:1] == "H": continue
+              at.append((float(l[30:38]), float(l[38:46]), float(l[46:54])))
+          elif l.startswith("ENDMDL"):
+              if at: models.append((sc, at)); sc, at = None, []
+      for r, (s, a) in enumerate(sorted(models)[:10], 1):
+          d = min(math.dist(a[i - 1], ref) for i in (9, 13))
+          p = min(math.dist(a[i - 1], ref) for i in (8, 12))
+          print("rank %2d  declared %6.3f   partner %6.3f   gap %5.3f" % (r, d, p, abs(d - p)))
+      PY
+
+  Both are chemically reactive sites that interconvert in solution,
   so neither choice is wrong — but the gate sees only the one that was named. If a borderline
   compound turns on a tenth of an angstrom, check which nitrogen the table picked.
   The `Try it` block checks that the declared atoms are terminal guanidine nitrogens and one
@@ -713,10 +741,14 @@ refused rather than mis-scored.
 - **The PDB file is the input, not the mmCIF.** Entries served only as mmCIF need
   converting first, then `--wt-pdb` rather than `--pdb-id`.
 - **Re-check the reacting atom against the structure you actually downloaded.** The current
-  RCSB 3DZ5 models the cofactor with atoms `C`, `O`, `CA`, `CB` and its reacting carbon
-  `C` at (−22.695, −11.567, 10.587). Re-preparations from 2023 name that atom `C2` and
-  place it elsewhere. Pass the wrong name and the whole distance gate is measured from the
-  wrong point — `scarify` refuses to guess between them, which is why it asks.
+  RCSB 3DZ5 models the cofactor with atoms `C`, `O`, `CA`, `CB`. Its reacting atom is **`CA`,
+  the ketone carbon, at (−21.794, −10.394, 10.740)** — that is what the ligand bonds to.
+  **`C` is not it**: `C` is the amide carbonyl, bonded at 1.35 Å to the backbone nitrogen of
+  Ser69, which is a bond to the protein. The two sit 1.49 Å apart, so naming the wrong one
+  measures every warhead distance from a point roughly a bond-length off, and nothing in the
+  pipeline objects. Re-preparations from 2023 use different names and coordinates again.
+  `scarify` refuses to guess, which is why it asks — see *Choosing the reacting atom* for how
+  to settle it from the deposited `LINK` records rather than by eye.
 - **`--exclude` is how non-covalent entries stay out of a covalent test**, and it accepts
   either the internal `LIG_NNNN` name or the vendor id.
 - **`dock` invents its own output directory** when `--out` is omitted, named for the PDB id
@@ -758,6 +790,32 @@ Two design choices are worth stating, because the first version of this block ha
   every model. Checking the geometry alone cannot tell you which atom reacts: it accepts any
   nitrogen in a plausible position, and it fails when a pose moves even though the chemistry
   did not change.
+
+**What a green run means, and what it does not.** This block exists to fail when *this page*
+has drifted from what the tool does. That is a narrower job than validating the tool, and the
+difference is worth knowing before you read too much into the number at the end.
+
+It does check: that the figures quoted here still match the tool's current output; that the
+anchor the pipeline used is the atom the deposited structure says the ligand bonds to; that
+the thresholds this page states are the ones `conf` recorded and applied; that the reacting
+ligand atom is the one the input molecular graph identifies; and that each gate still acts in
+the direction claimed. Those are the ways a documentation page goes wrong, and the one real
+error this page has had — anchoring on the amide carbon — was of exactly that kind.
+
+It does **not** check that SCARdock's intermediate files are internally consistent, and it is
+not a corruption detector. A reader does not hand it a pose file with a `MODEL` and no
+`ENDMDL`, or a swapped index map, or an atom whose PDBQT type contradicts its name. If the
+tool emits those, the tool is broken, and that is a finding about SCARdock rather than
+something this page can usefully police — so the block does not try, and a green run is not
+evidence against it. Where a malformed value would be *quoted* rather than merely
+miscomputed, it is rejected before any comparison, because a wrong number in printed output
+is a different cost from a wrong number in a temporary file.
+
+Worth being blunt about the limit the anchor bug exposed: **no amount of output validation
+would have caught it.** All 126 checks of the previous revision passed while sharing the same
+wrong premise. Catching it took reading the deposited `LINK` records — that is, going back to
+a source outside the tool's own output. That is the one structural defence here, and it is
+why the derivation is in the block at all.
 
 **Data.** Two public datasets, no account, both confirmed reachable 2026-12-26:
 
@@ -828,7 +886,7 @@ SITE = {"resname": "PYR", "chain": "A", "resseq": "68"}
 WIDTH = {"validation": 9, "vendor": 3, "bonding": 5, "verdicts": 11, "confs": 10}
 STD_AA = set("ALA ARG ASN ASP CYS GLN GLU GLY HIS ILE LEU LYS MET PHE PRO SER THR TRP "
              "TYR VAL MSE SEC PYL".split())
-EXPECTED_CHECKS = 112          # part of the contract; enforced at the end
+EXPECTED_CHECKS = 114          # part of the contract; enforced at the end
 
 fails, ran = [], 0
 def ok(cond, what):
@@ -845,6 +903,15 @@ def num(x):
         return None
     v = float(x)
     return v if math.isfinite(v) else None
+
+def xyz3(seq):
+    """Exactly three finite components, or None. zip() compares only the shared prefix, so
+    [0] against [0, 0, 0] agrees on everything it looks at — this refuses the short list
+    before any comparison happens."""
+    if not isinstance(seq, (list, tuple)) or len(seq) != 3:
+        return None
+    vals = [num(str(v)) for v in seq]
+    return None if any(v is None for v in vals) else tuple(vals)
 
 def ints(s):
     """Parse a ';'-separated id list. Any malformed token poisons the whole list."""
@@ -897,29 +964,70 @@ print("1. the reacting atom is DERIVED from the deposited bonding records, not c
 # the deposited ligand. Anchoring on the amide carbon would measure every warhead distance
 # from an atom that reacts with the protein. The LINK records say which is which.
 raw = Path("3DZ5.pdb").read_text().splitlines()
-het = {(l[21], l[22:27].strip()) for l in raw if l.startswith("HETATM")}
-link_partners = {}
+# Everything the deposited file says about this residue's bonds, resolved by FULL atom
+# identity -- name, altLoc, residue, chain, sequence number. Dropping altLoc would let a
+# record naming conformer A be satisfied by conformer B's coordinate, which is a different
+# point in space.
+atoms_by_id = {}
+for a in pdb_atoms("3DZ5.pdb"):
+    atoms_by_id[(a["name"], a["altloc"], a["resname"], a["chain"], a["resseq"])] = a
+het_res = {(l[21], l[22:27].strip(), l[17:20].strip()) for l in raw if l.startswith("HETATM")}
+# Water and lone ions are linked all over the PDB and are not what a warhead reacts with.
+# A modified residue (MSE, PTR, SEP ...) is deposited as HETATM but is part of the chain, so
+# the record type cannot decide this: an explicit list does. Anything outside both lists is
+# treated as a ligand.
+SOLVENT = {"HOH", "DOD", "WAT", "H2O"}
+IONS = {"ZN", "MG", "CA", "MN", "FE", "FE2", "CU", "CU1", "NA", "K", "CL", "BR", "IOD",
+        "CD", "NI", "CO", "HG", "SO4", "PO4"}
+MODIFIED_AA = {"MSE", "PTR", "SEP", "TPO", "CSO", "CME", "KCX", "LLP", "PCA", "CAS", "OCS"}
+
+links = []
 for l in raw:
     if not l.startswith("LINK"):
         continue
-    a = (l[12:16].strip(), l[17:20].strip(), l[21], l[22:27].strip())
-    b = (l[42:46].strip(), l[47:50].strip(), l[51], l[52:57].strip())
+    a = (l[12:16].strip(), l[16], l[17:20].strip(), l[21], l[22:27].strip())
+    b = (l[42:46].strip(), l[46], l[47:50].strip(), l[51], l[52:57].strip())
+    d = num(l[73:78].strip()) if len(l) >= 78 else None
     for this, other in ((a, b), (b, a)):
-        if (this[1], this[2], this[3]) == (SITE["resname"], SITE["chain"], SITE["resseq"]):
-            link_partners[this[0]] = other
-ok(len(link_partners) == 2,
-   "the deposited file records exactly two bonds to PYR A 68 (got %s)" % sorted(link_partners))
-to_ligand = sorted(a for a, o in link_partners.items()
-                   if o[1] not in STD_AA and (o[2], o[3]) in het)
-to_protein = sorted(a for a, o in link_partners.items() if o[1] in STD_AA)
-ok(len(to_ligand) == 1 and len(to_protein) == 1,
-   "exactly one of them reaches a heteroatom ligand and one reaches a standard residue "
-   "(ligand-side %s, protein-side %s)" % (to_ligand, to_protein))
-anchor = to_ligand[0] if to_ligand else None
+        if (this[2], this[3], this[4]) == (SITE["resname"], SITE["chain"], SITE["resseq"]):
+            links.append({"atom": this, "other": other, "dist": d})
+
+def classify(res):
+    if res in SOLVENT:
+        return "solvent"
+    if res in IONS:
+        return "ion"
+    if res in STD_AA or res in MODIFIED_AA:
+        return "residue"
+    return "ligand"
+
+ok(len(links) == 2,
+   "the deposited file records exactly two bonds to PYR A 68, counted before any of them is "
+   "read — a second record naming the same atom must not overwrite the first (got %d)"
+   % len(links))
+ok(all(k in atoms_by_id for lk in links for k in (lk["atom"], lk["other"])),
+   "both endpoints of both records exist in the coordinate section, altLoc included")
+bad_d = [lk for lk in links
+         if lk["atom"] in atoms_by_id and lk["other"] in atoms_by_id
+         and (lk["dist"] is None
+              or abs(lk["dist"] - math.dist(atoms_by_id[lk["atom"]]["xyz"],
+                                            atoms_by_id[lk["other"]]["xyz"])) > 0.05)]
+ok(not bad_d,
+   "and each record's stated length matches the distance between those coordinates — a "
+   "record claiming 9.99 A for a 1.49 A pair fails here (%d disagree)" % len(bad_d))
+
+to_ligand = sorted({lk["atom"][0] for lk in links if classify(lk["other"][2]) == "ligand"})
+to_residue = sorted({lk["atom"][0] for lk in links if classify(lk["other"][2]) == "residue"})
+other_kinds = sorted({classify(lk["other"][2]) for lk in links} - {"ligand", "residue"})
+ok(len(to_ligand) == 1 and len(to_residue) == 1 and not other_kinds,
+   "exactly one reaches a ligand and one a residue, with no water or lone ion counted as "
+   "either (ligand-side %s, residue-side %s, other %s)" % (to_ligand, to_residue, other_kinds))
+anchor = to_ligand[0] if len(to_ligand) == 1 else None
 ok(anchor == "CA",
    "the ligand-side atom is CA, the pyruvoyl ketone carbon — %s is the amide to %s"
-   % (to_protein[0] if to_protein else "?",
-      " ".join(link_partners[to_protein[0]][1:4]) if to_protein else "?"))
+   % (to_residue[0] if to_residue else "?",
+      " ".join(next((lk["other"][2:5] for lk in links
+                     if lk["atom"][0] in to_residue), ("?", "?", "?")))))
 
 site_atoms = {a["name"]: a["xyz"] for a in pdb_atoms("3DZ5.pdb")
               if (a["resname"], a["chain"], a["resseq"])
@@ -927,10 +1035,9 @@ site_atoms = {a["name"]: a["xyz"] for a in pdb_atoms("3DZ5.pdb")
 ok(sorted(site_atoms) == ["C", "CA", "CB", "O"],
    "the residue is modelled as exactly C, CA, CB, O (got %s)" % sorted(site_atoms))
 lig_xyz = None
-if anchor and to_ligand:
-    o = link_partners[anchor]
-    lig_xyz = next((a["xyz"] for a in pdb_atoms("3DZ5.pdb")
-                    if (a["name"], a["resname"], a["chain"], a["resseq"]) == o), None)
+if anchor:
+    lk = next(lk for lk in links if lk["atom"][0] == anchor)
+    lig_xyz = atoms_by_id[lk["other"]]["xyz"] if lk["other"] in atoms_by_id else None
 ok(lig_xyz is not None and anchor in site_atoms
    and math.dist(site_atoms[anchor], lig_xyz) < 1.8
    and all(math.dist(site_atoms[n], lig_xyz) > 1.8 for n in site_atoms if n != anchor),
@@ -938,14 +1045,15 @@ ok(lig_xyz is not None and anchor in site_atoms
 
 scar = json.loads(Path("01_scar/scar.json").read_text()) if Path("01_scar/scar.json").exists() else {}
 ref_name = scar.get("ref_atom", {}).get("name")
-ref_xyz = tuple(scar["ref_atom"]["coords"]) if scar.get("ref_atom", {}).get("coords") else None
+ref_xyz = xyz3(scar.get("ref_atom", {}).get("coords"))
 ok(ref_name == anchor and ref_xyz is not None and anchor in site_atoms
    and max(abs(a - b) for a, b in zip(ref_xyz, site_atoms[anchor])) < 5e-4,
-   "scar.json anchors on that atom, at its deposited coordinate (%s at %s)"
-   % (ref_name, ref_xyz))
-ok(ref_xyz is not None and scar.get("box", {}).get("center")
-   and max(abs(a - b) for a, b in zip(scar["box"]["center"], ref_xyz)) < 5e-4,
-   "the docking box is centred on it")
+   "scar.json anchors on that atom, at three finite coordinates matching the deposited ones "
+   "(%s at %s)" % (ref_name, ref_xyz))
+box_c = xyz3(scar.get("box", {}).get("center"))
+ok(ref_xyz is not None and box_c is not None
+   and max(abs(a - b) for a, b in zip(box_c, ref_xyz)) < 5e-4,
+   "the docking box is centred on it, also as three finite coordinates (%s)" % (box_c,))
 ok([num(str(s)) for s in scar.get("box", {}).get("size", [])] == [20.0, 20.0, 20.0],
    "the box is the 20 A default, not a degenerate one (got %s)" % (scar.get("box", {}).get("size"),))
 
@@ -1044,10 +1152,12 @@ outside = [r["name"] for r in val
            and not (num(r["spread_A"]) > 1.0 and int(r["z_nonzero"]) > 0
                    and 0.25 <= num(r["min_bond_A"]) <= 2.0
                    and 0.25 <= num(r["max_bond_A"]) <= 2.0
+                   and num(r["min_bond_A"]) <= num(r["max_bond_A"])
                    and int(r["n_atoms"]) > 0 and int(r["n_bonds_checked"]) > 0)]
 ok(not outside,
-   "and every PASS row is inside the documented bounds — a 0.01 or 99 A bond length marked "
-   "PASS would fail here (%s)" % (outside[:3] or "all inside"))
+   "and every PASS row is inside the documented 0.25-2.0 A bounds with min <= max — a 0.01 "
+   "or 99 A length, or a 1.9/0.3 pair, marked PASS would fail here (%s)"
+   % (outside[:3] or "all inside"))
 
 print("4. the reacting ligand atom is identified from the molecular graph, then mapped")
 ven, e1 = table("prepared_db/vendor_ids.tsv", WIDTH["vendor"])
@@ -1177,10 +1287,10 @@ def run_checks(outdir, window, sthr, athr, dthr):
                   r"dist_bond_atom <= (\S+) A \(covalent atom \(([^)]*)\)\)", line)
     stated = None
     if m and ref_xyz:
-        xs = [num(t.strip()) for t in m.group(5).split(",")]
-        stated = (int(m.group(1)), num(m.group(2)), num(m.group(3)), num(m.group(4)), xs)
+        stated = (int(m.group(1)), num(m.group(2)), num(m.group(3)), num(m.group(4)),
+                  xyz3([t.strip() for t in m.group(5).split(",")]))
     ok(stated is not None and stated[0] == window
-       and None not in stated[1:4] and None not in stated[4]
+       and None not in stated[1:4] and stated[4] is not None
        and abs(stated[1] - sthr) < 1e-9 and abs(stated[2] + athr) < 1e-9
        and abs(stated[3] - dthr) < 1e-9
        and max(abs(a - b) for a, b in zip(stated[4], ref_xyz)) < 5e-4,
@@ -1296,7 +1406,8 @@ ordered_ref = sorted(poses[REF]["models"], key=lambda mm: (mm[0] is None, mm[0])
 def ref_primitives(rank):
     s_, atoms = ordered_ref[rank - 1]
     x_ = min([math.dist(atoms[i - 1]["xyz"], ref_xyz)
-              for i in (declared[REF] or []) if atoms[i - 1]["xyz"]] or [float("inf")])
+              for i in (declared[REF] or []) if atoms[i - 1]["xyz"] and ref_xyz]
+             or [float("inf")])
     return s_, s_ / len(atoms), x_
 
 ok(bool(base_ref) and len(base_ref) >= 2,
@@ -1371,7 +1482,8 @@ ok(base_ref and min(base_ref) > 1,
    "its best-scoring pose is NOT among the qualifiers — the claim this page rests on")
 s1, atoms1 = ordered_ref[0]
 x1 = min([math.dist(atoms1[i - 1]["xyz"], ref_xyz)
-          for i in (declared[REF] or []) if atoms1[i - 1]["xyz"]] or [float("inf")])
+          for i in (declared[REF] or []) if atoms1[i - 1]["xyz"] and ref_xyz]
+         or [float("inf")])
 ok(s1 <= -7.3 and s1 / len(atoms1) <= -0.28 and x1 > 3.5,
    "and it fails on distance alone — %.3f A, while its score %.3f and density %.4f both "
    "clear their bars" % (x1, s1, s1 / len(atoms1)))
@@ -1395,20 +1507,22 @@ ok(MGBG in base and base.get(MGBG) == [],
    "MGBG fails the published rule set — the control the protocol expects to fail (%s)"
    % (base.get(MGBG),))
 ordered_mg = sorted(poses[MGBG]["models"], key=lambda mm: (mm[0] is None, mm[0]))
+mg_window = min(10, len(ordered_mg))        # the real denominator, not a fixed 10
 near, scored = 0, 0
-for rank in range(1, min(10, len(ordered_mg)) + 1):
+for rank in range(1, mg_window + 1):
     s, atoms = ordered_mg[rank - 1]
     ha = len(atoms)
     x = min([math.dist(atoms[i - 1]["xyz"], ref_xyz)
-             for i in (declared[MGBG] or []) if atoms[i - 1]["xyz"]] or [float("inf")])
+             for i in (declared[MGBG] or []) if atoms[i - 1]["xyz"] and ref_xyz]
+            or [float("inf")])
     if x <= 3.5 and s / ha <= -0.28:
         near += 1
     if s <= -7.3:
         scored += 1
 ok(near > 0,
-   "at least one of its top-10 poses clears distance AND density, so 'rejected on score "
-   "alone' is a measured statement (%d of 10)" % near)
-ok(scored == 0, "and none of them clears the score bar (%d of 10 did)" % scored)
+   "at least one of its top-%d poses clears distance AND density, so 'rejected on score "
+   "alone' is a measured statement (%d of %d)" % (mg_window, near, mg_window))
+ok(scored == 0, "and none of them clears the score bar (%d of %d did)" % (scored, mg_window))
 
 print("9. the contract")
 ok(ran == EXPECTED_CHECKS - 1,
@@ -1437,7 +1551,7 @@ try:
     if dens:
         print("  density spans %.4f to %.4f over %d rows; %d are refused by the -0.28 bar"
               % (min(dens), max(dens), len(dens), sum(1 for x in dens if x > -0.28)))
-    print("  MGBG in-window poses clearing distance AND density: %d of 10" % near)
+    print("  MGBG in-window poses clearing distance AND density: %d of %d" % (near, mg_window))
 except Exception as e:                                    # reporting must never mask a verdict
     print("  (observed values unavailable: %s: %s)" % (type(e).__name__, e))
 
@@ -1451,15 +1565,27 @@ CHECK
 
 **Expect**
 
-`112 checks ran, 0 failed`, and exit status 0. The count is itself the last check: a block
+`114 checks ran, 0 failed`, and exit status 0. The count is itself the last check: a block
 that crashes or skips a comparison does not get to report a smaller clean run.
 
 **Invariants — a failure means this page is wrong.**
 
-- *The anchor is derived from the deposited record.* Exactly two `LINK` records touch
-  PYR A 68; exactly one reaches a heteroatom ligand and one a standard residue; the
-  ligand-side atom is `CA`; the geometry agrees, with only `CA` inside bonding range of the
-  ligand atom; and `scar.json` anchors there, with the box centred on it.
+- *The anchor is derived from the deposited record.* The `LINK` records touching PYR A 68 are
+  **counted before any is read**, so a second record naming the same atom cannot quietly
+  replace the first. Both endpoints of both records must exist in the coordinate section,
+  matched on full atom identity **including altLoc** — a record naming conformer A is not
+  satisfied by conformer B's coordinate. Each record's stated length must agree with the
+  distance between those coordinates, so a 9.99 Å claim on a 1.49 Å pair fails. Exactly one
+  partner must classify as a ligand and one as a residue, with **water and lone ions counted
+  as neither** — real entries link both, and a metalloenzyme will present exactly that. The
+  ligand-side atom must be `CA`, the geometry must agree with only `CA` inside bonding range,
+  and `scar.json` must anchor there with the box centred on it, all as three finite
+  coordinates.
+- *Modified residues are classified explicitly, not by record type.* `MSE`, `PTR`, `SEP` and
+  their kind are deposited as `HETATM` but belong to the chain, so the record type cannot
+  decide it. They are on a named list and count as residues; anything outside the solvent,
+  ion and residue lists counts as a ligand. Swapping Ser69 for `MSE` or `PTR` leaves the
+  derivation intact, which is the behaviour being pinned.
 - *The edit is a difference.* `scar.pdb` differs from `wt_clean.pdb` by exactly the four
   atoms and one residue of PYR A 68; every surviving atom keeps its residue name and
   coordinates; `receptor.pdbqt` carries exactly `scar.pdb`'s heavy atoms, named and numbered
@@ -1510,7 +1636,7 @@ observed 2026-12-26 — these move with engine and preparation, treat a mismatch
   density spans -0.5732 to -0.4535 over 38 rows; 0 are refused by the -0.28 bar
   MGBG in-window poses clearing distance AND density: 8 of 10
 
-112 checks ran, 0 failed
+114 checks ran, 0 failed
 ```
 
 The number of passing compounds for the full set is deliberately not among the assertions;
