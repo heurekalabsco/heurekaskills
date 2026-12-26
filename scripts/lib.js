@@ -571,7 +571,13 @@ export async function settlePass({ firstPassFn, probeFn, settleMs, sleepFn = (ms
   const firstPass = await firstPassFn();
   // Before the wait, not after it: a finding with no HTTP status is never deferred, so holding
   // its diagnostic behind a two-minute sleep tells the operator nothing while they wait.
-  if (onFirstPass) onFirstPass(firstPass);
+  //
+  // Isolated, because it is a diagnostic. A throwing callback rejected this whole function
+  // before the sleep or the second probe, so a bug in a print statement discarded the report —
+  // the one outcome this check exists to prevent.
+  if (onFirstPass) {
+    try { onFirstPass(firstPass); } catch (e) { console.error(`first-pass diagnostic failed: ${e && e.message}`); }
+  }
   const candidates = settleCandidates(firstPass);
   if (!(settleMs > 0) || !candidates.length) return { merged: firstPass, recovered: [], candidates };
   if (onWait) onWait(candidates, settleMs);
