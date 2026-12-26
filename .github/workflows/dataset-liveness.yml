@@ -243,7 +243,13 @@ jobs:
   # that downgrades the other vantage's dead result. Publishing only on failure would corroborate
   # nothing.
   publish-report:
-    needs: check
+    # `notify` as well as `check`, and the order is the whole point: notify reads the
+    # PREVIOUS run's findings out of this very issue to decide whether a finding has
+    # repeated. Both jobs used to hang off `check` alone, so they raced — publish could
+    # overwrite the comparison basis with THIS run's findings before notify read it, and
+    # every finding would then look like a repeat of itself. `always()` keeps this running
+    # when notify is skipped.
+    needs: [check, notify]
     if: always() && github.event_name == 'schedule'
     runs-on: ubuntu-latest
     permissions:
@@ -315,6 +321,10 @@ jobs:
       contents: read
       issues: write
     steps:
+      # The escalation rule lives in scripts/liveness-escalation.js so it can be run against
+      # input one case at a time (scripts/liveness-escalation-selftest.js is that run), rather
+      # than existing only inside this script where nothing can reach it. That needs the repo.
+      - uses: actions/checkout@v4
       # The probe's own report, uploaded by the check job above. Without it a comment can only
       # say "still failing" and link the run, and a reader of an issue titled for one dataset
       # takes it to mean that dataset — #462 found four such comments on #278, none of them about
@@ -334,11 +344,48 @@ jobs:
             // two the probe counts as failures. Inconclusive ones are not failures and stay out.
             const fs = require('fs');
             let findings = [];
+            let dead = [];
             try {
               const r = JSON.parse(fs.readFileSync('/tmp/report/ci-liveness.json', 'utf8'));
               findings = [...(r.dead || []), ...(r.unprobed || [])];
+              dead = r.dead || [];
             } catch (e) {
               core.info(`no liveness report to read (${e.message}); the comment will carry the run link only`);
+            }
+            // TWO STRIKES (#672). A dataset finding escalates only when the previous run
+            // flagged the same skill and the same url. #659 stayed open four days naming a
+            // different dataset each day, and two of the four answered 200 with well-formed
+            // JSON when probed by hand afterwards — 0 for 4 on naming a dataset that was
+            // actually dead. The issue text this job files tells the reader to substitute the
+            // dataset or fall back to a generator, which is right for a death and wrong for a
+            // blip, and the same text warns against exactly the edit a blip invites.
+            //
+            // The probe runs four times a day, so a real death is still reported within about
+            // twelve hours. Every finding reaches the machine-readable report either way, so a
+            // transient stays visible to anyone looking — it just does not escalate.
+            //
+            // Not applied to the publish alarm: that is our own deploy chain, no third party's
+            // flakiness is in the path, and it has been silently broken for two days once.
+            if (!publishFailed) {
+              const { corroborate, previousDead } = await import(`${process.env.GITHUB_WORKSPACE}/scripts/liveness-escalation.js`);
+              const reports = await github.rest.issues.listForRepo({
+                owner: context.repo.owner, repo: context.repo.repo,
+                state: 'open', labels: 'ci-liveness-report',
+              });
+              const previous = previousDead(reports.data[0]?.body);
+              const verdict = corroborate(dead.map(({ slug, url }) => ({ slug, url })), previous);
+              core.info(`escalation: ${verdict.reason}`);
+              if (!verdict.escalate.length) {
+                for (const f of verdict.firstSighting) {
+                  core.warning(`first sighting, held for corroboration: ${f.slug} — ${f.url}`);
+                }
+                core.info('not filing: no finding was flagged by the previous run as well. The report issue carries this run in full.');
+                return;
+              }
+              // Report the corroborated findings, not everything this run saw. A comment that
+              // lists a transient beside a real death is how the real one gets skimmed.
+              const keep = new Set(verdict.escalate.map((f) => `${f.slug}\t${f.url}`));
+              findings = findings.filter((f) => keep.has(`${f.slug}\t${f.url}`));
             }
             // Every field here can come from a dataset host: `reason` quotes the upstream
             // Content-Type, and a URL is contributor-declared. So the list goes in a `text` code

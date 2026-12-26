@@ -49,6 +49,12 @@ jobs:
       - name: Selftest the Try it section extractor
         run: npm run section-selftest
 
+      # The alarm policy from #672: a dataset finding escalates only when the previous run
+      # flagged the same skill and url. Its accept direction — a genuinely dead dataset still
+      # reaching the alarm — is the case that must not rot, so it runs on every PR.
+      - name: Selftest the dataset-alarm escalation rule
+        run: npm run liveness-escalation-selftest
+
       # §8 is what the PR body cites as the reason the per-skill licence notices can be believed,
       # and it was accepting a notice that forbade commercial use. Its rules live in
       # scripts/licence.js so they can be run against input one at a time; this is that run, and
