@@ -507,3 +507,83 @@ export function bareAssertLines(src) {
   });
   return out;
 }
+
+// A dataset check that reports a brief outage as a dead dataset trains people to ignore it.
+// Four of the first five alarms this check raised were EBI or NIH hosts answering HTTP 404
+// for a few minutes; every one returned 200 on a manual retry, and two more turned out to be
+// defects in the probe rather than outages at all. `probe()`'s own retry does not help here,
+// because it only retries `transient` — 429 and 5xx. A 404 becomes `dead` on the first answer
+// and is never asked again.
+//
+// So a host-answered dead result is asked once more, after a delay long enough to outlast the
+// outages actually observed. Only a URL dead on BOTH passes is reported as dead.
+//
+// Which results qualify: a dead result carrying a numeric `status` is one a host answered, and
+// a host can answer differently a minute later. A dead result with no status is deterministic
+// — a malformed declaration, a redirect loop, a checker crash — so asking again cannot change
+// it, and it is reported at once rather than holding the run open for a delay that buys
+// nothing. This also keeps the two classes of fault apart: ours and the host's.
+export function settleCandidates(probed) {
+  return probed.filter((r) => r.state === 'dead' && typeof r.status === 'number');
+}
+
+// Merge a settle pass back over the first pass.
+//
+// The settle pass can ONLY EXONERATE. If the second answer is `ok` the finding is a flap and
+// becomes `recovered`; any other second answer leaves the first pass's finding exactly as it
+// was, reason and all. That is deliberate: the first pass is the claim the report makes, and
+// letting a second 503 rewrite a first 404 would mean the reported reason is whichever
+// failure happened to land last. It also makes this function total — there is no third
+// outcome to decide — and keeps the rule that governs this whole script: a false green is
+// worse than a false red, so a second answer that is not a clean fetch clears nothing.
+//
+// Keyed on the (slug, url) pair the first pass produced, because two skills may declare the
+// same URL and each gets its own row. Nothing truncates or normalises either field, so a key
+// cannot drift between the passes — that drift is what sank the previous attempt at this
+// (PR #686), where the stored url was capped at 400 characters while the live one was not.
+//
+// The key is a JSON pair rather than a joined string. A joined string is ambiguous whenever
+// the separator can appear inside a field: with `slug \t url`, a slug of `a\thttps://h/x` and a
+// url of `b` produce exactly the same key as a slug of `a` and a url of `https://h/x\tb`, so one
+// row's recovery clears the other's death. Neither value can hold a tab today — a slug is a
+// directory name and a url with a tab fails `new URL` before it can carry a status — but the
+// cost of removing the ambiguity is one function call, and the cost of being wrong is a
+// silently cleared finding. Written after the self-test below caught the collision.
+const settleKey = (r) => JSON.stringify([r.slug, r.url]);
+
+// The pass itself, with its probe and its clock injected.
+//
+// This exists as a function rather than eight lines inside check-datasets.js so that the
+// WIRING can be tested, not just the two pure helpers it calls. The helpers are covered by
+// their own cases; the risk that remains is the join between them — whether the merged list
+// is what the rest of the script goes on to read, whether a second pass that throws loses the
+// first pass's findings, whether the delay is waited at all. None of that is reachable from
+// outside with a real network, because the checker refuses private addresses, so there is no
+// local host to make flap. Injecting `probeFn` and `sleepFn` makes it reachable.
+//
+// `probeFn` throwing is caught per URL by the caller's pool, so a throw arrives here as a
+// `dead` row with no status and simply clears nothing.
+export async function settlePass(firstPass, { settleMs, probeFn, sleepFn = (ms) => new Promise((r) => setTimeout(r, ms)), onWait } = {}) {
+  const candidates = settleCandidates(firstPass);
+  if (!(settleMs > 0) || !candidates.length) return { merged: firstPass, recovered: [], candidates };
+  if (onWait) onWait(candidates, settleMs);
+  await sleepFn(settleMs);
+  const second = await probeFn(candidates);
+  return { ...applySettle(firstPass, second), candidates };
+}
+
+export function applySettle(probed, settled) {
+  const cleared = new Map();
+  for (const s of settled) {
+    if (s.state === 'ok') cleared.set(settleKey(s), s);
+  }
+  const recovered = [];
+  const merged = probed.map((r) => {
+    if (r.state !== 'dead') return r;
+    const s = cleared.get(settleKey(r));
+    if (!s) return r;
+    recovered.push({ slug: r.slug, url: r.url, firstReason: r.reason, settledStatus: s.status });
+    return { ...r, state: 'recovered', settledStatus: s.status };
+  });
+  return { merged, recovered };
+}

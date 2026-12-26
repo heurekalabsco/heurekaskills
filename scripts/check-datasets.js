@@ -20,7 +20,7 @@ import net from 'node:net';
 import dns from 'node:dns/promises';
 import { fileURLToPath } from 'node:url';
 import yaml from 'js-yaml';
-import { listSkillDirs, hasSection } from './lib.js';
+import { listSkillDirs, hasSection, settlePass } from './lib.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, '..');
@@ -116,8 +116,27 @@ function positiveInt(raw, fallback, name) {
   return n;
 }
 
+// positiveInt refuses zero because a zero concurrency or timeout would probe nothing and
+// still exit 0 — the false green this script exists to prevent. That reasoning does not reach
+// a delay: zero there means "do not wait", which is what a test run and an --only run want.
+function nonNegativeInt(raw, fallback, name) {
+  if (raw === undefined || raw === '') return fallback;
+  const n = Number(raw);
+  if (!Number.isInteger(n) || n < 0) {
+    console.error(`${name} must be a non-negative integer; got "${raw}". Refusing to run.`);
+    process.exit(2);
+  }
+  return n;
+}
+
 const TIMEOUT_MS = positiveInt(process.env.DATASET_CHECK_TIMEOUT_MS, 20000, 'DATASET_CHECK_TIMEOUT_MS');
 const CONCURRENCY = positiveInt(process.env.DATASET_CHECK_CONCURRENCY, 8, 'DATASET_CHECK_CONCURRENCY');
+// How long to wait before asking a host-answered death a second time. See settleCandidates()
+// in lib.js for why the second ask exists at all. Two minutes outlasts every outage this check
+// has actually reported — the four it raised in its first week were all EBI or NIH hosts
+// answering 404 for a few minutes — while probe()'s own backoff tops out around two seconds.
+// Set to 0 to skip the pass.
+const SETTLE_MS = nonNegativeInt(process.env.DATASET_CHECK_SETTLE_MS, 120000, 'DATASET_CHECK_SETTLE_MS');
 
 function isPrivateAddress(host) {
   if (net.isIP(host) === 0) return false;
@@ -465,13 +484,26 @@ const skills = collect();
 const allJobs = skills.flatMap((s) => s.urls.map((url) => ({ slug: s.slug, url })));
 const jobs = ONLY_URLS ? allJobs.filter((j) => ONLY_URLS.has(j.url)) : allJobs;
 const notDeclared = ONLY_URLS ? [...ONLY_URLS].filter((u) => !allJobs.some((j) => j.url === u)) : [];
-const probed = await pool(jobs, CONCURRENCY, async (j) => ({ ...j, ...(await probe(j.url)) }));
+const firstPass = await pool(jobs, CONCURRENCY, async (j) => ({ ...j, ...(await probe(j.url)) }));
+
+// Ask every host-answered death once more, after a delay. A brief outage answers normally the
+// second time; a dataset that is actually gone answers the same way twice. The pass can only
+// exonerate — see applySettle() — so nothing here can turn a healthy URL into a finding, and a
+// second pass that fails wholesale leaves the first pass's findings exactly as they were.
+const { merged: probed, recovered } = await settlePass(firstPass, {
+  settleMs: SETTLE_MS,
+  probeFn: (cands) => pool(cands, CONCURRENCY, async (j) => ({ ...j, ...(await probe(j.url)) })),
+  onWait: (cands, ms) => console.error(`${cands.length} dataset${cands.length === 1 ? '' : 's'} answered as dead; `
+    + `re-asking in ${Math.round(ms / 1000)}s before reporting`),
+});
 
 const dead = probed.filter((r) => r.state === 'dead');
 // Every URL that answered. Without this a corroborator cannot distinguish "the other vantage
 // fetched this fine" from "the other vantage never looked at it" — and those are opposite
 // evidence. The first downgrades a dead result; the second corroborates nothing.
-const okUrls = probed.filter((r) => r.state === 'ok').map((r) => r.url);
+// `recovered` is included: that URL answered cleanly on the second pass, and for a
+// corroborator "this vantage fetched it fine" is the same evidence whichever pass fetched it.
+const okUrls = probed.filter((r) => r.state === 'ok' || r.state === 'recovered').map((r) => r.url);
 const inconclusive = probed.filter((r) => r.state === 'inconclusive');
 
 // A declared dataset we could not even turn into a URL used to fall into no bucket at all:
@@ -505,6 +537,9 @@ const report = {
     dead,
     unprobed,
     inconclusive,
+    // Deaths the second pass cleared. Not a failure, but recorded: a URL that flaps repeatedly
+    // is a real problem with a declaration, and without this nobody could see it flapping.
+    recovered,
     okUrls,
     verification: {
       staleAfterDays: STALE_AFTER_DAYS,
@@ -556,6 +591,10 @@ if (JSON_OUT) {
   for (const t of inconclusive) {
     const via = t.via ? ` [at ${t.via}]` : '';
     console.log(`  ? ${t.slug}: ${t.url} — ${t.reason}${via} after ${RETRIES + 1} attempts (not counted as dead)`);
+  }
+  for (const r of recovered) {
+    console.log(`  ~ ${r.slug}: ${r.url} — ${r.firstReason}, then HTTP ${r.settledStatus} `
+      + `${Math.round(SETTLE_MS / 1000)}s later (a flap, not counted as dead)`);
   }
   for (const v of staleVerify) console.log(`  ⧗ ${v.slug}: last verified ${v.verifiedOn} (${v.ageDays}d ago) — past the ${STALE_AFTER_DAYS}d re-audit window`);
   if (unverifiedYet.length) console.log(`  · ${unverifiedYet.length} skill(s) awaiting first verification: ${unverifiedYet.map((s) => s.slug).join(', ')}`);
