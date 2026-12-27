@@ -73,14 +73,20 @@ export function runnableBlocks(md) {
   // Line endings are normalised first (see normaliseEol), so splitting on \n is splitting on
   // every line ending CommonMark recognises -- a CRLF file no longer leaves a trailing \r on
   // every line, and a CR in the middle of one ends a line here as it does in pandoc.
+  // Start of document counts as "after a blank line": a fence on line 1 opens a container.
+  let prevBlank = true;
   for (const raw of normaliseEol(md).split('\n')) {
     const line = unquote(raw);
+    const afterBlank = prevBlank;
+    prevBlank = line.trim() === '';
     if (open === null) {
       const o = FENCE.exec(line);
       // Groups are (leading whitespace, marker, info). A backtick fence may hold no backtick in
-      // its info string -- CommonMark, so that inline code is not read as an opener.
+      // its info string -- CommonMark, so that inline code is not read as an opener. And an
+      // opener indented deeper than three spaces needs a blank line before it: see opensHere.
       const oInfo = o ? fenceInfo(o[3]) : null;
-      if (!o || oInfo === null || (o[2][0] === '`' && oInfo.includes('`'))) continue;
+      if (!o || oInfo === null || (o[2][0] === '`' && oInfo.includes('`'))
+          || !opensHere(o[1], afterBlank)) continue;
       open = { char: o[2][0], len: o[2].length, keep: fenceLang(oInfo) !== null };
       buf = [];
     } else {
@@ -180,6 +186,30 @@ const FENCE = /^(\s*)(`{3,}|~{3,})([^]*)$/;
 // has measured, and #695 asked only about CR. Whether the renderer agrees is answerable the same
 // way the CR question was -- run the two shapes through the site's installed markdown-it and read
 // the HTML -- and is worth doing before anyone changes this line, not here.
+// How deep an OPENING fence may be indented. CommonMark says up to three spaces; four or more is
+// an indented code block. This scanner cannot apply that rule as written, because it has no idea
+// what container a line sits in: inside a list item the content column is itself indented, so
+// `    ```python` after `1. a step` is a real fenced block to markdown-it 14.3.0 (checked), and
+// accepting any indentation is what makes every list-item fence in this registry count. AGENTS.md
+// says so, and the five four-space markers in skills/polars-bio are exactly that shape.
+//
+// #695's CR fix exposed the one place that latitude is wrong (audit of #709, finding 6): prose, a
+// bare CR, then a four-space-indented marker. Folding the CR makes the marker its own line, and
+// any-indentation then opened a fence where markdown-it renders inline code inside the paragraph
+// -- so the bare-assert rule was handed an ordinary sentence and validate.js refused a page that
+// is valid. Base found zero assertions there; the first version of this fix found one.
+//
+// The distinguishing fact is not the indentation, it is what precedes it. A deeply indented fence
+// that really opens a block sits at the start of a container, after a BLANK line; a marker that is
+// paragraph continuation text does not. So 0-3 spaces opens exactly as before, and anything deeper
+// opens only at the start of the document or after a blank line. CLOSERS are untouched: a closer
+// follows content by definition, and gating one would reopen the swallowed-prose bug #695 fixed.
+//
+// Shared by codeFences and runnableBlocks rather than written twice. The audit's finding 9 was two
+// scanners disagreeing because a rule was applied to one of them; this is the same rule, once.
+const shallowIndent = (indent) => /^ {0,3}$/.test(indent);
+const opensHere = (indent, afterBlank) => shallowIndent(indent) || afterBlank;
+
 const fenceInfo = (raw) => {
   const info = raw.replace(/^\s+/, '');
   return /[\n\r\u2028\u2029]/.test(info) ? null : info;
@@ -201,12 +231,20 @@ export function codeFences(md) {
   const depthOf = (line) => (line.match(/^(?:[ \t]*>)+/) || [''])[0].split('>').length - 1;
   const unquote = (line, depth = Infinity) => {
     let out = line;
+    let unquoted = false;
     for (let i = 0; i < depth; i++) {
       const m = /^[ \t]*>/.exec(out);
       if (!m) break;
       out = out.slice(m[0].length);
+      unquoted = true;
     }
-    return out.replace(/^ /, '');
+    // The single space belongs to the `>` marker: in `> text` it is the quote's separator, not
+    // indentation. Stripping it from an UNQUOTED line as well shortened every indent by one, so
+    // `    ```python` arrived at the opener test looking three deep and slipped under opensHere.
+    // Nothing else read this value -- FENCE's `\s*` absorbs any indent, fence BODIES are taken
+    // from the raw line, and `quoted`/`depthOf` test the raw line -- so the strip only ever
+    // mattered once the indentation itself became a rule.
+    return unquoted ? out.replace(/^ /, '') : out;
   };
   const quoted = (line) => /^[ \t]*>/.test(line);
   // The opener and closer regex, made linear rather than rewritten by hand.
@@ -232,10 +270,12 @@ export function codeFences(md) {
     const info = fenceInfo(m[3]);
     if (info === null) return null;
     if (m[2][0] === '`' && info.includes('`')) return null;
-    return { char: m[2][0], len: m[2].length, info };
+    return { char: m[2][0], len: m[2].length, info, indent: m[1] };
   };
   // Line endings folded first, so a CR ends a line here as it does in pandoc (#695). See
   // normaliseEol.
+  // See runnableBlocks: start of document counts as after a blank line.
+  let prevBlank = true;
   for (const rawLine of normaliseEol(md).split('\n')) {
     // A blockquote prefix is stripped only where there IS one: inside a quoted fence, or on a
     // line being tested as an opener. Stripping it from every line removed a literal `>` from
@@ -252,9 +292,12 @@ export function codeFences(md) {
       out.push({ lang: open.lang, body: buf.join('\n') });
       open = null;
     }
+    const afterBlank = prevBlank;
+    prevBlank = line.trim() === '';
     if (open === null) {
       const o = fenceAt(line);
-      if (!o) continue;
+      // opensHere: 0-3 spaces as always; deeper only after a blank line (#709 finding 6).
+      if (!o || !opensHere(o.indent, afterBlank)) continue;
       open = { char: o.char, len: o.len, lang: fenceLang(o.info.trim()), quoted: quoted(rawLine), depth: depthOf(rawLine) };
       buf = [];
     } else {
@@ -901,102 +944,135 @@ export function applySettle(probed, settled) {
 // `gnomad` declares https://gnomad.broadinstitute.org/api, a GraphQL endpoint. A bare GET is
 // SUPPOSED to be rejected there, and measured on 2026-12-27 it is: with any cache-busting query
 // string it answers `400 {"errors":[{"message":"Must provide query string."}]}`, while a POST of
-// `{"query":"{__typename}"}` answers 200. The bare URL answers 200 only because nginx is serving
-// a cached response to someone else's POST under that key (`x-cached: HIT`), which makes the
-// probe's verdict for that dataset depend on an unrelated cache rather than on the endpoint --
-// ok while the cache is warm, 400 when it is cold. A false green that flaps (#688).
+// `{"query":"{__typename}"}` answers 200. The bare URL answers 200 only because nginx is serving a
+// cached response to someone else's POST under that key (`x-cached: HIT`), which makes the probe's
+// verdict for that dataset depend on an unrelated cache rather than on the endpoint -- ok while
+// the cache is warm, 400 when it is cold. A false green that flaps (#688).
 //
 // WHY A SIBLING KEY AND NOT A RICHER `datasets:`. `datasets:` is a flat list of URL strings read
-// by validate.js, check-datasets.js, corroborate.js and the nightshift routine, the last of which
-// applies /^https:\/\/\S+$/ to each entry. Turning 954 declarations into objects would break all
-// four at once to describe one endpoint. An optional sibling leaves every existing consumer
-// correct, and a page that declares none behaves exactly as it does today.
+// by validate.js, check-datasets.js, corroborate.js and the nightshift routine. Turning 954
+// declarations into objects would break all four at once to describe one endpoint. An optional
+// sibling leaves every existing consumer correct, and a page that declares none behaves exactly as
+// it does today.
 //
 // WHY ONE PARSER FOR BOTH READERS. validate.js has to refuse a malformed declaration and
 // check-datasets.js has to not silently probe the wrong thing. Two implementations of one rule
 // drift, so this is the rule, and both call it.
+
+
+// Every request this registry's CI will send that is not a plain HEAD or ranged GET: a complete
+// (host, method, content_type, body) tuple, with exactly one entry.
 //
-// WHAT IT DELIBERATELY WILL NOT DO. Only GET and POST -- no verb that changes state on the host.
-// `datasets:` is written by outside contributors and this is the registry's CI egress, so the
-// body is capped, must be a string, and may hold no control character; the content type must be
-// a bare type/subtype with no parameters; and an entry naming a URL that is not in the same
-// skill's `datasets:` is an error, so the two lists cannot drift apart.
-export const DATASET_PROBE_METHODS = ['GET', 'POST'];
+// THE TRUST BOUNDARY IS HERE, in code a maintainer edits. It got here in two steps and both are
+// worth recording. First this took a free-text body and policed its shape; a fixed payload list
+// replaced that. The audit of #709 then found that a payload list does not authorise a
+// DESTINATION: a contributor could select a bodyless POST — which never consulted the list at all
+// — or send the one allowed payload to any URL that passed the destination checks, and a
+// rate-limited api.github.com reply made the retry re-send as POST carrying the runner's token.
+//
+// A whole tuple closes all three. There is no bodyless POST, because no tuple has a null body.
+// There is no POST to another host, because the host is part of the match. And the credentialed
+// retry is held to GET regardless of what any tuple says (see probeOnce), so no tuple can ever
+// put a token on a request a contributor chose.
+//
+// Adding a probe is therefore a one-line code change reviewed as an egress decision, not a
+// frontmatter line reviewed as part of a skill page. That is the point, and it is cheap to impose
+// with one consumer.
+export const ALLOWED_PROBES = [
+  {
+    // GraphQL introspection of the query root: the smallest request that proves a GraphQL endpoint
+    // is answering. A bare GET here answers `400 Must provide query string` by design — the 200 it
+    // sometimes returns is nginx replaying a cached POST (`x-cached: HIT`), which made the probe's
+    // verdict depend on an unrelated cache rather than on the endpoint (#688).
+    host: 'gnomad.broadinstitute.org',
+    method: 'POST',
+    contentType: 'application/json',
+    body: '{"query":"{__typename}"}',
+  },
+];
+
+// Derived, never restated: the tuples ARE the method allow-list, so the two cannot drift. Today
+// that is POST alone — a declared GET has no consumer, and a capability nothing uses is one more
+// thing to reason about. Add a tuple if one is ever needed.
+export const DATASET_PROBE_METHODS = [...new Set(ALLOWED_PROBES.map((a) => a.method))];
+
+// One predicate for what counts as a declared dataset URL, because the validator, this checker and
+// the nightshift routine all ask that question and disagreed about the answer: the first two
+// accepted `https://a b/c`, which fetch quietly percent-encodes and the routine's own
+// /^https:\/\/\S+$/ rejects, so a URL could pass review here and be refused there (#709 finding 7).
+// All 954 declared URLs satisfy this today, so it refuses nothing that exists.
+export const DATASET_URL_RE = /^https:\/\/\S+$/i;
+
 const DATASET_PROBE_KEYS = ['url', 'method', 'content_type', 'body'];
 
-// Every request body this registry's CI will send, and the content type it goes out under.
-//
-// THE TRUST BOUNDARY IS HERE, in code a maintainer edits, not in a skill page a contributor
-// writes. An earlier version of this took a free-text body and policed its shape -- a length
-// cap, no control characters, a bare type/subtype. Those constraints were fine and still left
-// the boundary at "a contributor writes a payload and a reviewer checks it as part of a skill
-// page". A fixed set moves it to "a maintainer adds a payload as an egress decision", which is
-// the review that matters for traffic leaving CI, and it subsumes every one of those checks:
-// nothing in this list is long, holds a control character, or carries a malformed type.
-//
-// Adding a body is therefore a one-line code change, on purpose. That is cheap to impose now,
-// with one consumer; it would not be cheap after twenty skills had written their own.
-export const ALLOWED_PROBE_BODIES = [
-  // GraphQL introspection of the query root: the smallest request that proves a GraphQL endpoint
-  // is answering. `gnomad` declares https://gnomad.broadinstitute.org/api, where a bare GET is
-  // rejected by design.
-  { contentType: 'application/json', body: '{"query":"{__typename}"}' },
-];
+// NEVER `String(contributorValue)` in a diagnostic. `String(x)` calls x.toString, and a YAML
+// mapping carrying a non-callable own `toString` raises `TypeError: Cannot convert object to
+// primitive value` — which took down BOTH entry points: validation aborted and the liveness
+// checker exited before writing a report, so a single contributor file could suppress the whole
+// report (#709 finding 3, the same defect #699 fixed elsewhere). Describe the value instead of
+// coercing it; a type and a size is what a reader of the error actually needs.
+const describe = (v) => {
+  if (v === null) return 'null';
+  if (Array.isArray(v)) return `a list of ${v.length} item(s)`;
+  if (typeof v === 'string') return `a string of ${v.length} character(s)`;
+  if (typeof v === 'object') return 'a mapping';
+  if (typeof v === 'undefined') return 'nothing';
+  return `a ${typeof v}`;
+};
+// For a value already known to be a string. Bounded and single-line, because these messages go to
+// a CI log and to a public issue, and a harmless multiline YAML scalar reached the human log as
+// three lines (#709 finding 2).
+const oneLine = (v, max) => v.replace(/[\u0000-\u001f\u007f-\u009f]/g, '?').slice(0, max);
 
 // Returns { probes: Map<url, {method, contentType, body}>, errors: string[] }.
 //
-// An empty map with no errors is the answer for a page that declares nothing, which is every
-// page but one. Errors are returned rather than thrown so that check-datasets.js can report them
-// as unprobed rows and validate.js can report them as validation errors, from the same text.
+// An empty map with no errors is the answer for a page that declares nothing, which is every page
+// but one. Errors are returned rather than thrown so that check-datasets.js can report them as
+// unprobed rows and validate.js can report them as validation errors, from the same text.
 export function parseDatasetProbes(raw, declaredUrls) {
   const probes = new Map();
   const errors = [];
   if (raw === undefined) return { probes, errors };
   if (!Array.isArray(raw)) {
-    errors.push(`dataset_probes must be a list of entries — "${String(raw).slice(0, 40)}" describes no URL`);
+    errors.push(`dataset_probes must be a list of entries — got ${describe(raw)}, which describes no URL`);
     return { probes, errors };
   }
-  // Compared against the same trimmed strings check-datasets.js probes, so "declared" here means
-  // the same thing it means there.
-  const declared = new Set((declaredUrls || []).map((u) => String(u).trim()));
+  // The same trimmed strings check-datasets.js probes, so "declared" here means what it means there.
+  const declared = new Set((declaredUrls || []).filter((u) => typeof u === 'string').map((u) => u.trim()));
   raw.forEach((entry, i) => {
     const at = `dataset_probes[${i}]`;
     if (entry === null || typeof entry !== 'object' || Array.isArray(entry)) {
-      errors.push(`${at} must be a mapping with a url: and a method: — got "${String(entry).slice(0, 40)}"`);
+      errors.push(`${at} must be a mapping with a url: and a method: — got ${describe(entry)}`);
       return;
     }
     for (const k of Object.keys(entry)) {
       if (!DATASET_PROBE_KEYS.includes(k)) {
-        // A mistyped key must not read as "nothing to do here": that is how a declaration
-        // silently becomes a no-op and the probe goes on asking the wrong question.
-        errors.push(`${at} has unknown key "${String(k).slice(0, 30)}" — allowed: ${DATASET_PROBE_KEYS.join(', ')}`);
+        // A mistyped key must not read as "nothing to do here": that is how a declaration silently
+        // becomes a no-op and the probe goes on asking the wrong question.
+        errors.push(`${at} has unknown key "${oneLine(k, 30)}" — allowed: ${DATASET_PROBE_KEYS.join(', ')}`);
       }
     }
     const url = typeof entry.url === 'string' ? entry.url.trim() : null;
     if (!url) {
-      errors.push(`${at} needs a url: naming which declared dataset it describes`);
+      errors.push(`${at} needs a url: naming which declared dataset it describes — got ${describe(entry.url)}`);
     } else if (!declared.has(url)) {
-      errors.push(`${at} names "${url.slice(0, 80)}", which is not in this skill's datasets: — `
+      errors.push(`${at} names "${oneLine(url, 80)}", which is not in this skill's datasets: — `
         + 'a probe for a URL nobody declares is probed by nothing and drifts silently');
     } else if (probes.has(url)) {
-      errors.push(`${at} is a second entry for "${url.slice(0, 80)}" — one URL, one probe, or which applies is undefined`);
+      errors.push(`${at} is a second entry for "${oneLine(url, 80)}" — one URL, one probe, or which applies is undefined`);
     }
-    // Required, not defaulted. An entry with no method describes no request, and the point of
-    // the key is to say what to ask instead of the default.
-    const rawMethod = typeof entry.method === 'string' ? entry.method.trim().toUpperCase() : null;
-    if (!rawMethod) {
-      errors.push(`${at} needs a method: — one of ${DATASET_PROBE_METHODS.join(', ')}`);
-    } else if (!DATASET_PROBE_METHODS.includes(rawMethod)) {
-      errors.push(`${at} method "${String(entry.method).slice(0, 20)}" is not allowed — only `
-        + `${DATASET_PROBE_METHODS.join(' and ')} may be sent to a contributor-declared URL`);
+    // Required, not defaulted. An entry with no method describes no request, and the point of the
+    // key is to say what to ask instead of the default.
+    const method = typeof entry.method === 'string' ? entry.method.trim().toUpperCase() : null;
+    if (!method) {
+      errors.push(`${at} needs a method: — one of ${DATASET_PROBE_METHODS.join(', ')}; got ${describe(entry.method)}`);
+    } else if (!DATASET_PROBE_METHODS.includes(method)) {
+      errors.push(`${at} method "${oneLine(method, 20)}" is not allowed — only `
+        + `${DATASET_PROBE_METHODS.join(' and ')} appears in ALLOWED_PROBES (scripts/lib.js)`);
     }
-    // A body and its content type travel together and must together name a member of
-    // ALLOWED_PROBE_BODIES. One membership test replaces the shape rules this used to apply:
-    // a payload in that list cannot be over-long, cannot hold a control character, and cannot
-    // carry a malformed content type, because a maintainer put it there.
-    //
-    // A YAML block scalar (`body: |`) ends in a newline, which is an honest way to write a JSON
-    // body; it is trimmed before the comparison rather than refused.
+    // A body and its content type travel together. A YAML block scalar (`body: |`) ends in a
+    // newline, which is an honest way to write a JSON body; it is trimmed before the comparison
+    // rather than refused.
     const hasBody = entry.body !== undefined;
     const hasType = entry.content_type !== undefined;
     let body = null;
@@ -1006,24 +1082,34 @@ export function parseDatasetProbes(raw, declaredUrls) {
         + 'the two go together, as one allowed payload');
     } else if (hasBody) {
       if (typeof entry.body !== 'string' || typeof entry.content_type !== 'string') {
-        errors.push(`${at} body and content_type must both be strings`);
+        errors.push(`${at} body and content_type must both be strings — got ${describe(entry.body)} `
+          + `and ${describe(entry.content_type)}`);
       } else {
         body = entry.body.trim();
         contentType = entry.content_type.trim();
-        if (!ALLOWED_PROBE_BODIES.some((a) => a.body === body && a.contentType === contentType)) {
-          // Named, not quoted back: the declaration is contributor-written and this message is
-          // printed by CI. What the author needs is where the list is, not an echo of their text.
-          errors.push(`${at} sends a body that is not in ALLOWED_PROBE_BODIES (scripts/lib.js) — `
-            + 'what CI may send is a maintainer decision, so adding one is a code change, not a '
-            + `frontmatter line. Currently allowed: ${ALLOWED_PROBE_BODIES.length} payload(s).`);
-        }
-      }
-      if (rawMethod && rawMethod !== 'POST') {
-        errors.push(`${at} has a body but method: ${rawMethod} — only POST carries one`);
       }
     }
-    if (!errors.length && url && rawMethod) {
-      probes.set(url, { method: rawMethod, contentType, body });
+    // THE DESTINATION CHECK. Host, method, content type and body must together be one tuple. A
+    // declaration that matches no tuple is refused whole: this is the only place that authorises a
+    // request this script would not otherwise make.
+    //
+    // The payload is named, never quoted back — the declaration is contributor-written and this
+    // message is printed by CI. What the author needs is where the list is.
+    if (url && method && declared.has(url)) {
+      let host = null;
+      try { host = new URL(url).host; } catch { host = null; }
+      const match = host !== null && ALLOWED_PROBES.some((a) => a.host === host
+        && a.method === method && a.contentType === contentType && a.body === body);
+      if (!match) {
+        errors.push(`${at} is not in ALLOWED_PROBES (scripts/lib.js): host "${oneLine(host ?? '(unparseable)', 60)}" `
+          + `with method ${oneLine(method, 20)} and `
+          + `${body === null ? 'no body' : 'that payload'} is not an approved probe. What CI may send, and `
+          + `where, is a maintainer decision, so adding one is a code change rather than a frontmatter `
+          + `line. Currently approved: ${ALLOWED_PROBES.length} probe(s).`);
+      }
+    }
+    if (!errors.length && url && method) {
+      probes.set(url, { method, contentType, body });
     }
   });
   // Nothing is returned alongside an error. A half-parsed map would have the probe asking a

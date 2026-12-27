@@ -278,6 +278,91 @@ eq(found('~~~python title=a`b\nassert tilde == 1\n~~~\n'), ['assert tilde == 1']
    'a backtick in a ~~~ fence info string is legal, and the fence is still scanned');
 eq(codeFences('~~~python title=a`b\nassert tilde == 1\n~~~\n').map((f) => f.lang), ['python'],
    '...and that tilde fence is reported as python, not skipped');
+// runnableBlocks has its OWN copy of the backtick-in-info rule, and both assertions above reach
+// only codeFences -- `found` goes through pythonRegions, which calls codeFences. Broadening the
+// ban to tilde fences inside runnableBlocks alone therefore left this suite green while the block
+// count silently dropped to zero (audit of #709, finding 9). This is the case that fails for it.
+eq(runnableBlocks('~~~python title=a`b\nassert tilde == 1\n~~~\n'), ['assert tilde == 1'],
+   'runnableBlocks: a backtick in a ~~~ info string still counts the block');
+
+
+console.log('\nopening-fence indentation (#709 finding 6)');
+
+// CommonMark allows an OPENING fence up to three spaces; four or more is an indented code block.
+// This scanner cannot apply that as written -- it does not know what container a line sits in --
+// so it accepts any indentation, which is what makes list-item fences count. #695's CR fix turned
+// that latitude into a FALSE REFUSAL: prose, a bare CR, then a four-space marker became a fence
+// and the bare-assert rule was handed an English sentence, failing validate.js on a valid page.
+//
+// The rule now is: 0-3 spaces opens as always, deeper opens only after a blank line. Every case
+// below was checked against the site's installed markdown-it 14.3.0, and the comment on each says
+// what the renderer does, because that is the thing being matched.
+const CR = String.fromCharCode(13);
+
+// renderer: <p>Some prose. <code>python …</code></p> — no code block at all.
+eq(found(`Some prose.${CR}    ${T}python\nassert this is prose\n    ${T}\n`), [],
+   'prose, a bare CR, then a four-space marker is paragraph text, not a fence');
+eq(codeFences(`Some prose.${CR}    ${T}python\nassert this is prose\n    ${T}\n`), [],
+   '...and no fence is counted for it either');
+// The same shape with an ordinary newline. The base scanner opened a fence here too, so this is a
+// pre-existing false opener the CR work merely made reachable; both are closed now.
+eq(found(`Some prose.\n    ${T}python\nassert this is prose\n    ${T}\n`), [],
+   'the same shape written with a newline is also paragraph text');
+
+// renderer: a real python code block inside the list item. This is the case the any-indentation
+// latitude exists for, and the five four-space markers in skills/polars-bio are this shape.
+eq(found(`1. a step\n\n    ${T}python\n    assert listitem == 1\n    ${T}\n`), ['assert listitem == 1'],
+   'a four-space fence after a BLANK line still opens (a list item indents its content)');
+// renderer: a fence. Three spaces is within CommonMark's allowance whatever precedes it.
+eq(found(`Some prose.\n   ${T}python\nassert three == 1\n   ${T}\n`), ['assert three == 1'],
+   'a three-space marker still opens even straight after prose');
+eq(found(`Intro.\n\n   ${T}python\nassert blank3 == 1\n   ${T}\n`), ['assert blank3 == 1'],
+   'and after a blank line');
+
+// A fence on the very first line of a document has no preceding line; start of document counts as
+// blank, or a page opening with an indented block inside a list would go unscanned.
+eq(found(`    ${T}python\nassert first == 1\n    ${T}\n`), ['assert first == 1'],
+   'a deeply indented fence on line 1 opens: start of document counts as a blank line');
+
+// CLOSERS are deliberately NOT gated. A closer follows content by definition, so requiring a blank
+// line before one would leave every indented fence open and swallow the prose after it — which is
+// the bug #695 fixed. The closers here are four-space indented and preceded by code.
+eq(found(`1. a step\n\n    ${T}python\n    x = 1\n    ${T}\n\n    Then prose.\n\n    assert this is prose.\n`), [],
+   'a four-space closer after code still closes, so the prose after it is prose');
+eq(runnableBlocks(`1. a step\n\n    ${T}python\n    x = 1\n    ${T}\n\n    assert this is prose.\n`), ['    x = 1'],
+   'runnableBlocks: the same, and the block stops at that closer');
+
+// The KNOWN over-count, unchanged and asserted so it is visible: at TOP level a four-space block
+// after a blank line is an indented code block to the renderer (verified: <pre><code>```python…),
+// and this scanner still counts it as a fence. Closing that needs container tracking, which is
+// what AGENTS.md already says. Stated, not guarded.
+eq(codeFences(`Intro.\n\n    ${T}python\n    assert top == 1\n    ${T}\n`).length, 1,
+   'KNOWN over-count: a top-level four-space block after a blank line is still counted as a fence');
+
+// A TAB and an NBSP are not "up to three spaces". CommonMark counts a tab as four columns, and
+// `\s` matches NBSP, vertical tab and U+2028 -- so testing the indent with /^\s{0,3}$/ instead of
+// /^ {0,3}$/ would call a single tab shallow and open a fence after prose again. Checked against
+// markdown-it 14.3.0: a tab-indented and an NBSP-indented marker after prose both render as inline
+// code inside the paragraph, no block. Found by mutating shallowIndent; nothing here caught it.
+eq(found(`Some prose.\n\t${T}python\nassert this is prose\n\t${T}\n`), [],
+   'a TAB-indented marker after prose is not a shallow indent, so it opens nothing');
+eq(found(`Some prose.\n\u00a0${T}python\nassert this is prose\n\u00a0${T}\n`), [],
+   'nor an NBSP-indented one');
+// ...and the accept direction for both: after a blank line they still open, as they always did.
+eq(found(`1. Item\n\n\t${T}python\n\tassert tabbed == 1\n\t${T}\n`), ['assert tabbed == 1'],
+   'a TAB-indented fence after a blank line still opens');
+
+// Both scanners, one rule. The audit's finding 9 was a rule applied to codeFences and not to
+// runnableBlocks; opensHere is shared, and these pin it on the other side.
+eq(runnableBlocks(`Some prose.${CR}    ${T}python\nassert this is prose\n    ${T}\n`), [],
+   'runnableBlocks: prose then a four-space marker counts no block');
+eq(runnableBlocks(`1. a step\n\n    ${T}python\n    x = 1\n    ${T}\n`), ['    x = 1'],
+   'runnableBlocks: a four-space fence after a blank line still counts');
+// Start of document counts as blank on BOTH sides. Only codeFences had a case for it, so
+// initialising runnableBlocks' prevBlank to false passed the whole suite.
+eq(runnableBlocks(`    ${T}python\n    x = 1\n    ${T}\n`), ['    x = 1'],
+   'runnableBlocks: a deeply indented fence on line 1 counts (start of document is blank)');
+
 
 console.log(failed ? `\n${failed} case(s) failed` : '\nall fence and detector cases pass');
 process.exit(failed ? 1 : 0);
