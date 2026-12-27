@@ -1,0 +1,3 @@
+{"checkedAt":"__NOW__","skills":1,"datasets":1,
+ "dead":[{"slug":"spacey","url":"https://h1.test/a b.csv","status":404,"reason":"HTTP 404"}],
+ "inconclusive":[],"unprobed":[],"okUrls":[]}

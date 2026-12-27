@@ -1,0 +1,11 @@
+{"vantage":"github-actions/ubuntu-latest","checkedAt":"__MINUS_1H__","skills":3,"datasets":3,"ok":false,
+ "counts":{"dead":3,"inconclusive":0,"recovered":0,"unprobed":0,"okUrls":0},
+ "rows":{"complete":false,
+   "artifact":{"repo":"o/r","runId":"1","name":"ci-liveness-report","path":"ci-liveness.json","retentionDays":7},
+   "note":"When a list is published, deadUrls.length + deadUrlsFiltered + deadUrlsDuplicate equals counts.dead. deadSample here is a capped excerpt for human eyes and is never a corroboration basis."},
+ "deadUrls":["https://h1.test/x.csv","https://h2.test/x.csv","https://h3.test/x.csv"],
+ "deadUrlsOmitted":false,"deadUrlsFiltered":0,"deadUrlsDuplicate":0,
+ "deadSample":[{"slug":"s1","url":"https://h1.test/x.csv","status":403,"reason":"HTTP 403","via":""},
+               {"slug":"s2","url":"https://h2.test/x.csv","status":403,"reason":"HTTP 403","via":""},
+               {"slug":"s3","url":"https://h3.test/x.csv","status":403,"reason":"HTTP 403","via":""}],
+ "deadSampleComplete":true}

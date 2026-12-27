@@ -67,11 +67,37 @@
 //     documented loud fallback ("you have no corroborator ... record no dataset as dead tonight,
 //     and say why in the run log") instead of reading `dead || []` as an empty list and recording
 //     "nothing died tonight";
-//   - corroborate.js `load()` dies with "report has no dead[] array -- that is not a
-//     check-datasets.js --json report" when `dead` is absent. So even a consumer that skipped the
-//     marker check and fed this summary straight in as `--theirs` gets a loud refusal rather than
-//     a silent all-clear. Any rename that satisfied `Array.isArray(report.dead)` would throw that
-//     second safety net away.
+//   - corroborate.js decides which of the two bases it was handed from what this body DECLARES —
+//     `rows.complete: false` with `rows.artifact` naming where the rows are, which the summary
+//     below writes on every run and in every branch, and which a check-datasets.js report does not
+//     carry at all. A body that declares that and then carries a `dead[]` is refused outright as
+//     ambiguous provenance, so a rename to `dead` would not reach the v1 path: it would take the
+//     corroborator out of service until the consumer was updated, which is loud and is not a wrong
+//     verdict. (That dispatch used to key on which KEY IS AN ARRAY, which made it its own bypass:
+//     adding `dead: []` to the published body selected the v1 path and skipped every check the v2
+//     path applies. #725 round 3.)
+//
+//     Strip the declaration AND the list as well, and only then does the CAPPED EXCERPT become the
+//     basis — ten rows at most, taken from the front of a list built in skills-directory order.
+//     That is how much has to be removed, and it is the measure of what the declaration is worth.
+//     Measured on real input, in corroborate-selftest.sh under "renaming the sample", three things
+//     follow, and the first two are worse than the summary this comment used to give ("every death
+//     downgraded"):
+//       * where the sample holds every dead row, as on the live #282 body's three, the rename
+//         CONFIRMS all three and quotes `status: 404` and `reason: "HTTP 404"` from the excerpt —
+//         a per-row measurement published for human eyes becomes a quoted verdict;
+//       * where the sample spans three unrelated hosts on one status, the blanket-failure guard
+//         reads the excerpt's hosts and REFUSES the whole night, exit 2, off ten chosen rows;
+//       * only past the cap is the downgrade claim true: with twelve dead and the other vantage
+//         finding the eleventh, that death is downgraded as "two networks disagree" — off a body
+//         that never claimed to carry rows, to the same entries on every run.
+//     Reading this body as the basis it is, it refuses outright when `deadUrlsOmitted` says
+//     no list was published for that run, checks the completeness identity this file publishes in
+//     `rows.note`, bounds the list by MAX_DEAD_URLS and BODY_MAX below — a list over either is one
+//     this file never emitted — and records null rather than a status for rows this body does not
+//     carry. That is the second safety net now; it used to be a flat refusal of this whole shape,
+//     which was safe and also meant no dataset could be adjudicated dead at all against the only
+//     basis the anonymous consumer can read.
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';

@@ -683,10 +683,18 @@ const refuses = (what, report, expect) => {
   ok('and not with v1', !body.startsWith('<!-- ci-liveness v1'));
 }
 
-{ // NO TOP-LEVEL `dead`. The second safety net: corroborate.js `load()` dies on a report with no
-  // `dead[]`, so a consumer that skipped the marker check and fed this body in as `--theirs` gets
-  // a refusal rather than a silent all-clear. A rename that satisfied `Array.isArray(report.dead)`
-  // would throw that away.
+{ // NO TOP-LEVEL `dead`. corroborate.js reads this body as the v2 basis it is from what it
+  // DECLARES — `rows.complete: false` with `rows.artifact` — and refuses a body that declares that
+  // and carries a `dead[]` anyway, as ambiguous provenance (#725 round 3; it used to pick its basis
+  // from which key is an array, which made adding `dead: []` to this body a one-move bypass of every
+  // v2 check). So a rename to `dead` would not quietly become a basis: it would refuse the night
+  // until the consumer was updated. Strip the declaration AND `deadUrls` as well and the CAPPED
+  // EXCERPT does become the basis, and what follows is not one outcome but three, each measured in
+  // corroborate-selftest.sh under "renaming the sample": where the sample holds every dead row it
+  // CONFIRMS them and quotes the excerpt's status and reason as a verdict; where it spans three
+  // unrelated hosts on one status the blanket-failure guard refuses the night off ten chosen rows;
+  // and only past the ten-row cap is a death downgraded, to the same entries on every run because
+  // the list is built in skills-directory order. The absence is the signal, not an omission.
   const { summary, body } = build(synth({ dead: 5 }));
   ok('the summary has no top-level dead', !('dead' in summary));
   ok('and the published json block has none either', jsonBlock(body) !== null && !('dead' in jsonBlock(body)));

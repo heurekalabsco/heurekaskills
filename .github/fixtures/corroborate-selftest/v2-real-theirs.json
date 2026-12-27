@@ -1,0 +1,57 @@
+{
+ "vantage": "github-actions/ubuntu-latest",
+ "checkedAt": "__MINUS_1H__",
+ "skills": 238,
+ "datasets": 955,
+ "ok": false,
+ "counts": {
+  "dead": 3,
+  "inconclusive": 32,
+  "recovered": 0,
+  "unprobed": 0,
+  "okUrls": 920
+ },
+ "rows": {
+  "complete": false,
+  "artifact": {
+   "repo": "heurekalabsco/heurekaskills",
+   "runId": "52118932891",
+   "name": "ci-liveness-report",
+   "path": "ci-liveness.json",
+   "retentionDays": 7
+  },
+  "note": "deadUrls is the actionable list and is complete unless deadUrlsOmitted is true, in which case no list is published for this run. When a list is published, deadUrls.length + deadUrlsFiltered + deadUrlsDuplicate equals counts.dead. The full rows, and okUrls, are in the ci-liveness-report artifact of this run; deadSample here is a capped excerpt for human eyes and is never a corroboration basis."
+ },
+ "deadUrls": [
+  "https://raw.githubusercontent.com/cBioPortal/datahub/582e2862e963f6f13840625dfbdaa09e7dcca560/public/msk_impact_2017/LICENSE",
+  "https://raw.githubusercontent.com/cBioPortal/datahub/582e2862e963f6f13840625dfbdaa09e7dcca560/public/msk_impact_2017/data_gene_panel_matrix.txt",
+  "https://raw.githubusercontent.com/cBioPortal/datahub/582e2862e963f6f13840625dfbdaa09e7dcca560/public/msk_met_2021/LICENSE"
+ ],
+ "deadUrlsOmitted": false,
+ "deadUrlsFiltered": 0,
+ "deadUrlsDuplicate": 0,
+ "deadSample": [
+  {
+   "slug": "cbioportal",
+   "url": "https://raw.githubusercontent.com/cBioPortal/datahub/582e2862e963f6f13840625dfbdaa09e7dcca560/public/msk_impact_2017/LICENSE",
+   "status": 404,
+   "reason": "HTTP 404",
+   "via": ""
+  },
+  {
+   "slug": "cbioportal",
+   "url": "https://raw.githubusercontent.com/cBioPortal/datahub/582e2862e963f6f13840625dfbdaa09e7dcca560/public/msk_impact_2017/data_gene_panel_matrix.txt",
+   "status": 404,
+   "reason": "HTTP 404",
+   "via": ""
+  },
+  {
+   "slug": "cbioportal",
+   "url": "https://raw.githubusercontent.com/cBioPortal/datahub/582e2862e963f6f13840625dfbdaa09e7dcca560/public/msk_met_2021/LICENSE",
+   "status": 404,
+   "reason": "HTTP 404",
+   "via": ""
+  }
+ ],
+ "deadSampleComplete": true
+}
