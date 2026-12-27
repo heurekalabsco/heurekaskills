@@ -205,19 +205,74 @@ eq(runnableBlocks('- Item\n\n  ```python\n  x = 1\n ```\n\n  prose\n').length, 
    'runnableBlocks: an NBSP-indented closer still closes');
 
 
-// An info string the OLD regex could not match, reproduced exactly. `\s*(.*)$` could not cross a
-// line terminator, so such a line opened no fence at all. Keeping that is deliberate: CommonMark
-// says a lone CR is a line ending and the fence really does open, which is #695's business, and
-// changing it here would have altered runnableBlocks counts — the #388 block floor gates every
-// PR, so a page with a stray CR would have been refused for declaring too few blocks.
-eq(codeFences('```python\rtitle\nx = 1\n```\n').length, 1,
-   'a CR in the info string opens no fence (as before); the trailing marker opens the only one');
-eq(runnableBlocks('```python\rtitle\nx = 1\n```\n'), [],
-   'runnableBlocks counts no block for it either');
-// And leading whitespace between marker and info is consumed, as the old `\s*` did: otherwise
+// Leading whitespace between marker and info is consumed, as the old `\s*` did: otherwise
 // fenceLang reads the first word as `python` where the old code read `title`.
 eq(codeFences('``` python\nx = 1\n```\n').map((f) => f.lang), ['python'],
    'NBSP between the marker and the info string is consumed, not kept');
+
+
+// #695. The CommonMark spec, §2.1: a line ending is a line feed, "a carriage return (U+000D)
+// not followed by a line feed", or the pair. The issue credits pandoc with the same reading and
+// that is wrong — measured against pandoc 3.1.8, its `commonmark` and `gfm` readers DELETE a
+// lone CR rather than ending a line on it ("# Heading\rtext" -> one heading "Headingtext"). So
+// these cases pin the SPEC's reading, not pandoc's, and the scanner now diverges from pandoc on
+// CR-bearing input. Nothing in the registry is CR-bearing: all 341 markdown files are CR-free
+// and the corpus output is identical before and after, so these fixtures are the only place any
+// of this is exercised.
+console.log('\nline endings (#695): a lone CR ends a line, as the CommonMark spec says');
+
+// THE ACCEPT DIRECTION FIRST. These are the cases a CR fix must not break, and the first of
+// them is the one that would bite: if a lone CR were folded without folding CRLF as a PAIR,
+// every CRLF line would gain a blank line after it and every block body would change. The
+// registry has no CR in any of its 341 markdown files, so nothing here is exercised by the
+// corpus -- which is exactly why it is exercised here.
+eq(runnableBlocks('```python\r\nx = 1\r\n```\r\n'), ['x = 1'],
+   'a CRLF document yields the same block body as an LF one -- the pair folds to ONE newline');
+eq(codeFences('```python\r\nx = 1\r\n```\r\n'), [{ lang: 'python', body: 'x = 1' }],
+   'and codeFences reads the same single python fence from it');
+eq(found(`${T}python\nassert crlf2 == 1\r\n${T}\n`), ['assert crlf2 == 1'],
+   'a statement on a CRLF line is still found');
+eq(found(`${T}text\nnot code\n${T}\n`), [],
+   'a document with no CR at all is untouched: a ```text fence is still not python');
+
+// #695 shape 1. `fenceInfo` refused "```python\r```" as an opener, because an info string may
+// not cross a line terminator, so NO fence existed at all and the fence count was one short.
+// Under the spec it is an EMPTY python fence followed by prose. Asserted on content, not only
+// on a count: the body has to be empty, or the prose has been swallowed into it. The prose was
+// prose before this fix too -- only the fence and block COUNTS move here.
+eq(codeFences('```python\r```\nassert this is prose.\n'), [{ lang: 'python', body: '' }],
+   'a CR between the info string and the closer closes the fence, leaving it empty');
+eq(found('```python\r```\nassert this is prose.\n'), [],
+   '...and the prose after that fence is prose, not python');
+eq(runnableBlocks('```python\r```\nassert this is prose.\n'), [''],
+   '...and runnableBlocks counts the empty block (the count this fix moves)');
+
+// #695 shape 2, the costly direction: the fence's CLOSER sat after a CR, so the scanner never
+// saw it, the fence ran on to end of document, and the bare-assert rule was handed an ordinary
+// English sentence as python. A correct page refused.
+eq(found('```python\nx = 1\r```\nassert this is prose.\n'), [],
+   'a closer preceded by a CR closes the fence, so the prose after it is not scanned');
+eq(codeFences('```python\nx = 1\r```\nassert this is prose.\n'),
+   [{ lang: 'python', body: 'x = 1' }],
+   '...and the block body stops at that closer rather than swallowing the prose');
+
+// #695 shape 3, the reverse direction: a fence the spec recognises and the scanner missed. The
+// OPENER sat after a CR, so `^(\s*)(`{3,})` never matched and the python inside went unscanned.
+// The issue writes this shape as "\r```python..."; a LEADING CR already worked, because `\s`
+// matches CR and the marker was still the first non-whitespace on the line. Text before the CR
+// is what actually hid the opener, so that is the case asserted first. Both are checked.
+eq(found('intro\r```python\nassert x\n```'), ['assert x'],
+   'an opener after a CR that follows text opens a fence, and its python is scanned');
+eq(found('\r```python\nassert x\n```'), ['assert x'],
+   'and a document starting with a bare CR still opens its fence (unchanged by this fix)');
+
+// A backtick is forbidden in a BACKTICK fence's info string and ALLOWED in a tilde one. Only
+// the first half was tested above, so applying the rule to both markers would have passed. The
+// tilde case is the accept direction, and it is the one that breaks if the rule is widened.
+eq(found('~~~python title=a`b\nassert tilde == 1\n~~~\n'), ['assert tilde == 1'],
+   'a backtick in a ~~~ fence info string is legal, and the fence is still scanned');
+eq(codeFences('~~~python title=a`b\nassert tilde == 1\n~~~\n').map((f) => f.lang), ['python'],
+   '...and that tilde fence is reported as python, not skipped');
 
 console.log(failed ? `\n${failed} case(s) failed` : '\nall fence and detector cases pass');
 process.exit(failed ? 1 : 0);

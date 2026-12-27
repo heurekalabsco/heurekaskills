@@ -10,7 +10,7 @@ import {
   pythonRegions, bareAssertLines,
   CATEGORIES, SLUG_RE, VERSION_RE, ALLOWED_EXTENSIONS,
   MAX_COVERS, MAX_PAPERS, ACCESS_LEVELS, PAPER_ID_RE, CLIENT_READ_KEYS,
-  hasSection, sectionBody, rawSection,
+  hasSection, sectionBody, rawSection, parseDatasetProbes,
 } from './lib.js';
 // The licence rules, in their own module so scripts/licence-selftest.js can put inputs through
 // them without running a whole validation. See the header of scripts/licence.js.
@@ -488,6 +488,21 @@ for (const slug of slugs) {
     if (!hasTryIt) err(slug, 'declares datasets but has no "## Try it" section — nothing tells a reader what the data is for');
   } else if (hasTryIt) {
     err(slug, 'has "## Try it" but declares no datasets: — add `datasets: [https://…]`, or `datasets: []` if the data is generated inline');
+  }
+
+  // 4c-i. `dataset_probes` (#688). Optional and additive: it says HOW to ask one URL that is
+  //     already in `datasets:`, for an endpoint where HEAD/GET is the wrong question — a GraphQL
+  //     API answers a bare GET with 400 by design. `datasets:` keeps its flat list-of-strings
+  //     shape, so validate.js, check-datasets.js, corroborate.js and the nightshift routine all
+  //     keep reading it unchanged, and a page declaring no probes behaves exactly as before.
+  //
+  //     The rule itself is `parseDatasetProbes` in lib.js, shared with check-datasets.js so the
+  //     validator and the prober cannot disagree about what a declaration means. Reported here
+  //     rather than ignored: a declaration the prober cannot read would leave the probe asking
+  //     the wrong question while the page looked fine, which is a guard quietly becoming a no-op.
+  {
+    const declaredForProbes = Array.isArray(fm.datasets) ? fm.datasets.filter((d) => typeof d === 'string') : [];
+    for (const e of parseDatasetProbes(fm.dataset_probes, declaredForProbes).errors) err(slug, e);
   }
 
   // 4d. Every skill must be testable (§7a). A skill that predates the rule carries

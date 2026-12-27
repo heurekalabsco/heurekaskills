@@ -70,10 +70,11 @@ export function runnableBlocks(md) {
   // A blockquoted fence is a real fence to CommonMark; `>` is not whitespace, so without
   // this the scanner is blind from the opening fence to the closing one.
   const unquote = (line) => line.replace(/^(\s*>)+\s?/, '');
-  // A CRLF file leaves a trailing \r on every line. `.` does not match \r, so an anchored
-  // info-string capture fails on `” ```python\r ”` and the whole block goes uncounted.
-  for (const rawCrlf of md.split('\n')) {
-    const line = unquote(rawCrlf.replace(/\r$/, ''));
+  // Line endings are normalised first (see normaliseEol), so splitting on \n is splitting on
+  // every line ending CommonMark recognises -- a CRLF file no longer leaves a trailing \r on
+  // every line, and a CR in the middle of one ends a line here as it does in pandoc.
+  for (const raw of normaliseEol(md).split('\n')) {
+    const line = unquote(raw);
     if (open === null) {
       const o = FENCE.exec(line);
       // Groups are (leading whitespace, marker, info). A backtick fence may hold no backtick in
@@ -101,6 +102,45 @@ export function runnableBlocks(md) {
 }
 
 
+// CommonMark's three line endings folded to one, before anything below splits a document into
+// lines (#695). The spec, §2.1: a line ending is a line feed, "a carriage return (U+000D) not
+// followed by a line feed", or a carriage return and a following line feed. Both scanners used
+// to split on \n and strip a TRAILING \r, so a lone CR in the middle of a line was an ordinary
+// character, and two shapes followed from that:
+//
+//   "```python\nx = 1\r```\nassert this..."   the CR ends a line, so the `\`\`\`` after it is a
+//                                             CLOSER. Before: the closer sat mid-line, the fence
+//                                             stayed open to end of document, and the prose
+//                                             after it was handed to the bare-assert rule as
+//                                             python -- a correct page refused.
+//   "intro\r```python\nassert x\n```"         the CR ends a line, so the `\`\`\`python` after it
+//                                             is an OPENER. Before: it sat mid-line, so the
+//                                             fence was missed and its python went unscanned.
+//
+// And one that was already harmless and changes only a count:
+//
+//   "```python\r```\nassert this is prose."   an empty python fence, then prose. Before:
+//                                             `fenceInfo` refused the line as an opener, because
+//                                             an info string may not cross a line terminator, so
+//                                             no fence existed and the count was one short. The
+//                                             prose was prose either way.
+//
+// WHICH PARSER THIS AGREES WITH, measured rather than assumed. The spec is above. pandoc is the
+// outlier and the issue that asked for this named it wrongly: pandoc 3.1.8's `commonmark` and
+// `gfm` readers DELETE a lone CR instead of ending a line on it -- "# Heading\rtext" parses as a
+// single heading "Headingtext", and "alpha\r\rbeta" as one paragraph "alphabeta". So on
+// CR-bearing input this scanner now follows the spec and diverges from pandoc, where before it
+// followed pandoc. That trade is worth making here because the costly direction is refusing a
+// correct page, which is the first shape above, and because nothing in the registry is affected:
+// zero of the 341 markdown files contain a CR, so the corpus output is byte-identical before and
+// after -- 4,567 fences, 3,318 runnable blocks, 280 assert lines, 0 files differing.
+//
+// NOT applied to scanFences() below, which is a separate scanner behind hasSection/proseOf and
+// still splits on \n only. A deliberate bound, not an oversight: those feed the section gates
+// rather than the python rule, and folding there would move `## Try it` detection on input
+// nobody has measured.
+const normaliseEol = (md) => md.replace(/\r\n?/g, '\n');
+
 // See the note inside codeFences: the same regex as the original, with `[^]*` in place of
 // `\s*(.*)$` so it cannot backtrack. Shared with runnableBlocks, which had its own copy of the
 // quadratic form -- `codeFences` finished a 32k-space opener in under 1 ms while the block
@@ -111,15 +151,20 @@ const FENCE = /^(\s*)(`{3,}|~{3,})([^]*)$/;
 // no line terminator (its `(.*)$` could not cross one, so such a line matched nothing at all and
 // opened no fence).
 //
-// Both matter. Dropping the first made `fenceLang` read "python" where the old code read
+// Both mattered. Dropping the first made `fenceLang` read "python" where the old code read
 // "title". Dropping the second made "```python\rtitle" OPEN a fence where the old code opened
 // none — 243 of 6,561 whitespace combinations changed `runnableBlocks`, and that count gates
 // every PR through the #388 block floor, so a page with a stray CR would have been refused for
 // declaring too few blocks.
 //
-// The second is arguably a bug being reproduced: CommonMark treats a lone CR as a line ending,
-// so the fence really does open. That is #695, which covers CR handling in both directions and
-// can change it deliberately. This commit is a performance fix and changes no behaviour.
+// The \r half of the second constraint is now unreachable and that is the point: normaliseEol
+// has already turned every CR into a newline, so "```python\rtitle" arrives here as two lines
+// and the first of them opens a fence with the info string "python", which is what the
+// CommonMark spec says (#695). What remains load-bearing is U+2028 and U+2029, which `\s` matches
+// and `.` did not: CommonMark does NOT treat either as a line ending, so a fence whose info
+// string holds one is reproduced as the old regex left it — opening nothing. That is the old
+// behaviour kept deliberately, because changing it moves `runnableBlocks` counts on input
+// nobody has measured, and #695 asked only about CR.
 const fenceInfo = (raw) => {
   const info = raw.replace(/^\s+/, '');
   return /[\n\r\u2028\u2029]/.test(info) ? null : info;
@@ -167,14 +212,16 @@ export function codeFences(md) {
     if (!m) return null;
     // CommonMark forbids a backtick anywhere in a BACKTICK fence's info string, so that inline
     // code cannot be read as a fence opener. The old regex rejected such a line as a side effect
-    // of `.` not crossing a separator; this says it outright.
+    // of `.` not crossing a separator; this says it outright. A TILDE fence is different --
+    // CommonMark allows a backtick in a `~~~` info string -- so the test reads the marker.
     const info = fenceInfo(m[3]);
     if (info === null) return null;
     if (m[2][0] === '`' && info.includes('`')) return null;
     return { char: m[2][0], len: m[2].length, info };
   };
-  for (const rawCrlf of md.split('\n')) {
-    const rawLine = rawCrlf.replace(/\r$/, '');
+  // Line endings folded first, so a CR ends a line here as it does in pandoc (#695). See
+  // normaliseEol.
+  for (const rawLine of normaliseEol(md).split('\n')) {
     // A blockquote prefix is stripped only where there IS one: inside a quoted fence, or on a
     // line being tested as an opener. Stripping it from every line removed a literal `>` from
     // the body of an ordinary top-level fence -- `immunebuilder` publishes a FASTA whose `>H`
@@ -831,4 +878,127 @@ export function applySettle(probed, settled) {
     return { ...r, state: 'recovered', settledStatus: s.status };
   });
   return { merged, recovered };
+}
+
+
+// ---- `dataset_probes`: how to ask a specific declared URL, when HEAD/GET is the wrong question
+//
+// `gnomad` declares https://gnomad.broadinstitute.org/api, a GraphQL endpoint. A bare GET is
+// SUPPOSED to be rejected there, and measured on 2026-12-27 it is: with any cache-busting query
+// string it answers `400 {"errors":[{"message":"Must provide query string."}]}`, while a POST of
+// `{"query":"{__typename}"}` answers 200. The bare URL answers 200 only because nginx is serving
+// a cached response to someone else's POST under that key (`x-cached: HIT`), which makes the
+// probe's verdict for that dataset depend on an unrelated cache rather than on the endpoint --
+// ok while the cache is warm, 400 when it is cold. A false green that flaps (#688).
+//
+// WHY A SIBLING KEY AND NOT A RICHER `datasets:`. `datasets:` is a flat list of URL strings read
+// by validate.js, check-datasets.js, corroborate.js and the nightshift routine, the last of which
+// applies /^https:\/\/\S+$/ to each entry. Turning 954 declarations into objects would break all
+// four at once to describe one endpoint. An optional sibling leaves every existing consumer
+// correct, and a page that declares none behaves exactly as it does today.
+//
+// WHY ONE PARSER FOR BOTH READERS. validate.js has to refuse a malformed declaration and
+// check-datasets.js has to not silently probe the wrong thing. Two implementations of one rule
+// drift, so this is the rule, and both call it.
+//
+// WHAT IT DELIBERATELY WILL NOT DO. Only GET and POST -- no verb that changes state on the host.
+// `datasets:` is written by outside contributors and this is the registry's CI egress, so the
+// body is capped, must be a string, and may hold no control character; the content type must be
+// a bare type/subtype with no parameters; and an entry naming a URL that is not in the same
+// skill's `datasets:` is an error, so the two lists cannot drift apart.
+export const DATASET_PROBE_METHODS = ['GET', 'POST'];
+export const DATASET_PROBE_BODY_MAX = 2000;
+const CONTENT_TYPE_RE = /^[A-Za-z0-9][A-Za-z0-9!#$&^_.+-]*\/[A-Za-z0-9][A-Za-z0-9!#$&^_.+-]*$/;
+const DATASET_PROBE_KEYS = ['url', 'method', 'content_type', 'body'];
+const CONTROL_RE = /[\u0000-\u001f\u007f]/;
+
+// Returns { probes: Map<url, {method, contentType, body}>, errors: string[] }.
+//
+// An empty map with no errors is the answer for a page that declares nothing, which is every
+// page but one. Errors are returned rather than thrown so that check-datasets.js can report them
+// as unprobed rows and validate.js can report them as validation errors, from the same text.
+export function parseDatasetProbes(raw, declaredUrls) {
+  const probes = new Map();
+  const errors = [];
+  if (raw === undefined) return { probes, errors };
+  if (!Array.isArray(raw)) {
+    errors.push(`dataset_probes must be a list of entries — "${String(raw).slice(0, 40)}" describes no URL`);
+    return { probes, errors };
+  }
+  // Compared against the same trimmed strings check-datasets.js probes, so "declared" here means
+  // the same thing it means there.
+  const declared = new Set((declaredUrls || []).map((u) => String(u).trim()));
+  raw.forEach((entry, i) => {
+    const at = `dataset_probes[${i}]`;
+    if (entry === null || typeof entry !== 'object' || Array.isArray(entry)) {
+      errors.push(`${at} must be a mapping with a url: and a method: — got "${String(entry).slice(0, 40)}"`);
+      return;
+    }
+    for (const k of Object.keys(entry)) {
+      if (!DATASET_PROBE_KEYS.includes(k)) {
+        // A mistyped key must not read as "nothing to do here": that is how a declaration
+        // silently becomes a no-op and the probe goes on asking the wrong question.
+        errors.push(`${at} has unknown key "${String(k).slice(0, 30)}" — allowed: ${DATASET_PROBE_KEYS.join(', ')}`);
+      }
+    }
+    const url = typeof entry.url === 'string' ? entry.url.trim() : null;
+    if (!url) {
+      errors.push(`${at} needs a url: naming which declared dataset it describes`);
+    } else if (!declared.has(url)) {
+      errors.push(`${at} names "${url.slice(0, 80)}", which is not in this skill's datasets: — `
+        + 'a probe for a URL nobody declares is probed by nothing and drifts silently');
+    } else if (probes.has(url)) {
+      errors.push(`${at} is a second entry for "${url.slice(0, 80)}" — one URL, one probe, or which applies is undefined`);
+    }
+    // Required, not defaulted. An entry with no method describes no request, and the point of
+    // the key is to say what to ask instead of the default.
+    const rawMethod = typeof entry.method === 'string' ? entry.method.trim().toUpperCase() : null;
+    if (!rawMethod) {
+      errors.push(`${at} needs a method: — one of ${DATASET_PROBE_METHODS.join(', ')}`);
+    } else if (!DATASET_PROBE_METHODS.includes(rawMethod)) {
+      errors.push(`${at} method "${String(entry.method).slice(0, 20)}" is not allowed — only `
+        + `${DATASET_PROBE_METHODS.join(' and ')} may be sent to a contributor-declared URL`);
+    }
+    // A YAML block scalar (`body: |`) ends in a newline, which is an honest way to write a JSON
+    // body and must not be refused; it is trimmed, and what remains may hold no control
+    // character, because this text becomes a request body sent from CI.
+    let body = null;
+    if (entry.body !== undefined) {
+      if (typeof entry.body !== 'string') {
+        errors.push(`${at} body must be a string — got ${Array.isArray(entry.body) ? 'a list' : typeof entry.body}`);
+      } else {
+        body = entry.body.trim();
+        if (!body) errors.push(`${at} body is empty — omit the key rather than sending nothing under a content type`);
+        else if (body.length > DATASET_PROBE_BODY_MAX) {
+          errors.push(`${at} body is ${body.length} characters; the cap is ${DATASET_PROBE_BODY_MAX}`);
+        } else if (CONTROL_RE.test(body)) {
+          errors.push(`${at} body holds a control character — write it on one line`);
+        }
+      }
+      if (rawMethod && rawMethod !== 'POST') {
+        errors.push(`${at} has a body but method: ${rawMethod} — only POST carries one`);
+      }
+    }
+    if (entry.content_type !== undefined) {
+      if (typeof entry.content_type !== 'string' || !CONTENT_TYPE_RE.test(entry.content_type.trim())) {
+        errors.push(`${at} content_type "${String(entry.content_type).slice(0, 40)}" must be a bare `
+          + 'type/subtype such as application/json, with no parameters');
+      }
+    } else if (entry.body !== undefined) {
+      // A body with no declared type is a request most servers reject, and guessing one here
+      // would make the probe ask something the page never said.
+      errors.push(`${at} has a body but no content_type: — say what is being sent`);
+    }
+    if (!errors.length && url && rawMethod) {
+      probes.set(url, {
+        method: rawMethod,
+        contentType: entry.content_type === undefined ? null : entry.content_type.trim(),
+        body,
+      });
+    }
+  });
+  // Nothing is returned alongside an error. A half-parsed map would have the probe asking a
+  // partly-declared question while the validator refused the page, which is the drift the single
+  // parser exists to prevent.
+  return errors.length ? { probes: new Map(), errors } : { probes, errors };
 }

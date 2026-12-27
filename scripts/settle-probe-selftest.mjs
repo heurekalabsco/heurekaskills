@@ -13,6 +13,7 @@
 //
 // Run: node scripts/settle-probe-selftest.mjs   (no network)
 import fs from 'node:fs';
+import { parseDatasetProbes, DATASET_PROBE_BODY_MAX } from './lib.js';
 
 const source = fs.readFileSync(new URL('./check-datasets.js', import.meta.url), 'utf8');
 const at = (needle) => {
@@ -37,14 +38,31 @@ const check = (name, cond, extra) => {
 };
 const U = 'https://data.test/file.csv';
 let seen = [];
-const run = async (responder) => {
+// `runFrom` exists for the authentication cases below, which have to start on api.github.com --
+// that host is the only one `ghAuthHeader` will attach a token to. Every other case starts at U,
+// so `run` keeps its old one-argument shape and nothing above had to change. The responder gains
+// the request headers as a fourth argument, which lets a case answer differently to a
+// credential-bearing request; responders that ignore it are unaffected.
+const runFrom = async (start, responder) => {
   seen = [];
   globalThis.fetch = async (u, o) => {
     const h = new Headers(o.headers);
-    seen.push({ u, method: o.method, range: h.get('range') });
-    return responder(o.method, h.get('range'), u);
+    seen.push({ u, method: o.method, range: h.get('range'), auth: h.get('authorization') });
+    return responder(o.method, h.get('range'), u, h);
   };
-  return probeOnce(U);
+  return probeOnce(start);
+};
+const run = (responder) => runFrom(U, responder);
+// Same harness, with a `dataset_probes` entry attached (#688). `probeOnce`'s second parameter is
+// optional, so every case above still calls it with one argument and is unaffected.
+const runDeclared = async (start, declaredProbe, responder) => {
+  seen = [];
+  globalThis.fetch = async (u, o) => {
+    const h = new Headers(o.headers);
+    seen.push({ u, method: o.method, range: h.get('range'), ct: h.get('content-type'), body: o.body ?? null });
+    return responder(o.method, h.get('range'), u, h);
+  };
+  return probeOnce(start, declaredProbe);
 };
 const body = (s, init) => new Response(s, init);
 
@@ -110,14 +128,147 @@ r = await run(() => body(null, { status: 302, headers: { location: 'https://[' }
 check('an unparseable Location reports the status, not the header',
   r.state === 'dead' && r.status === 302 && !String(r.reason).includes('['), r);
 
-// ---- the known bound, stated rather than guarded ----
+// ---- the known bound, now MEASURED rather than only stated ----
 //
-// A HEAD 200 is accepted without ever issuing a GET, so a host answering HEAD 200 and GET 404 is
-// reported healthy. That is #696 and it is the FIRST pass's behaviour; the settle pass inherits
-// it rather than adding to it, which is the whole reason it runs the same probe. Asserted so the
-// bound is visible and so a future fix to #696 fails here and gets read.
+// A HEAD 200 is accepted without ever issuing a GET, so a host answering HEAD 200 and GET 404
+// would be reported healthy. That is #696, it is the FIRST pass's behaviour, and the settle pass
+// inherits it rather than adding to it -- which is the whole reason it runs the same probe.
+//
+// THE SIZE OF THE EXPOSURE, swept 2026-12-27 over all 954 declared https:// URLs across 214
+// skills (HEAD then a ranged GET at the declared URL, concurrency 6):
+//
+//   715 answered HEAD 200 -- the population where this short-circuit fires at all;
+//     0 of those 715 answered the GET with a definitive non-2xx/3xx status.
+//
+// Nine looked like disagreements and none was: three biogrid URLs answered GET 429 and six EBI
+// and zenodo URLs failed at the network. All nine returned 200 or 206 to a GET issued ALONE four
+// seconds later, so what disagreed was the sweep's own back-to-back pair, not the host. Issuing
+// the extra GET would therefore buy nothing measurable and cost 715 requests per run, four runs
+// a day -- and this sweep shows a paired HEAD+GET is itself enough to trip a rate limiter, so it
+// would turn clean rows into retries.
+//
+// The bound, stated rather than guarded: measured at the DECLARED URL only. A host answering
+// HEAD 2xx and a failing GET at a REDIRECT TARGET is not covered by that sweep, and neither is
+// any URL added since. Re-measure before relying on the zero.
 r = await run((m) => (m === 'HEAD' ? body(null, { status: 200 }) : body(null, { status: 404 })));
 check('KNOWN BOUND (#696): a HEAD 200 is accepted without a GET', r.state === 'ok' && seen.length === 1, [seen, r]);
+
+
+// ---- #694: the authenticated flag must not outlive the hop that earned it ----
+//
+// `probeOnce` marks a verdict `authenticated` as soon as any hop sends a token, and the mark is
+// sticky across the rest of the chain. That is deliberate and `applySettle` depends on it: a
+// reader following the page has no token, so a URL answering 404 to the world and 200 to a
+// credential is still unreachable for them, and such a result may not clear a finding.
+//
+// The flag outliving the hop is the defect. An authenticated 302 back to the DECLARED URL,
+// followed by an anonymous success THERE, is a chain a tokenless reader can follow start to
+// finish -- but it was still marked authenticated, so the first pass's 404 was kept and the run
+// exited 1 on a reachable dataset, every night.
+//
+// Blast radius, confirmed from the frontmatter rather than inherited: `ghAuthHeader` attaches a
+// token only when the host is exactly api.github.com, and of the 954 declared URLs exactly ONE
+// is on that host (`human-gem`).
+//
+// THE ACCEPT CASE FIRST. It fails on the unfixed probe, which is how the issue was re-confirmed.
+process.env.GITHUB_TOKEN = 'tok694';
+const GH = 'https://api.github.com/repos/a/b/tags';
+{
+  // hop 0: anonymous HEAD is rate-limited -> authenticated GET -> 302 back to the SAME url.
+  // hop 1: anonymous HEAD 405 -> the fallback's anonymous ranged GET -> 206. Nothing a reader
+  //        could not do themselves.
+  let hop = 0;
+  r = await runFrom(GH, (m, range, u, h) => {
+    if (hop === 0 && !h.get('authorization')) {
+      return body('{}', { status: 403, headers: { 'content-type': 'application/json', 'x-ratelimit-remaining': '0' } });
+    }
+    if (hop === 0 && h.get('authorization')) {
+      hop = 1;
+      return body(null, { status: 302, headers: { location: GH } });
+    }
+    return m === 'HEAD' ? body(null, { status: 405 }) : body('x', { status: 206, headers: { 'content-type': 'text/csv' } });
+  });
+  check('#694 a chain returning to the declared URL and succeeding ANONYMOUSLY there is ok',
+    r.state === 'ok', r);
+  check('#694 ...and is NOT marked authenticated, so applySettle can clear a finding with it',
+    r.authenticated === undefined, r);
+  check('#694 ...and the final, verdict-bearing request carried no credential',
+    seen.at(-1).auth === null, seen);
+}
+{
+  // THE REFUSE CASE, unchanged: an authenticated redirect to a DIFFERENT download host. A
+  // tokenless reader never gets past hop 0, so the 200 at the far end is not evidence for them
+  // and the mark has to survive. This is the case the stickiness exists for; it must not regress.
+  let hop = 0;
+  r = await runFrom(GH, (m, range, u, h) => {
+    if (hop === 0 && !h.get('authorization')) {
+      return body('{}', { status: 403, headers: { 'content-type': 'application/json', 'x-ratelimit-remaining': '0' } });
+    }
+    if (hop === 0 && h.get('authorization')) {
+      hop = 1;
+      return body(null, { status: 302, headers: { location: 'https://cdn.test/f.csv' } });
+    }
+    return body('x', { status: 200, headers: { 'content-type': 'text/csv' } });
+  });
+  check('#694 an authenticated redirect to a DIFFERENT host stays marked authenticated',
+    r.state === 'ok' && r.authenticated === true, r);
+  check('#694 ...and still names the host it ended at', r.via === 'cdn.test', r);
+}
+{
+  // A redirect AWAY and back again. The token was earned at hop 0 on the declared URL; the chain
+  // leaves, comes back, and answers anonymously at the declared URL. Same reasoning as the accept
+  // case, one hop longer, and it is the case that fails if the reset is written as "clear on the
+  // first redirect" rather than "clear on returning to the start".
+  let hop = 0;
+  r = await runFrom(GH, (m, range, u, h) => {
+    if (hop === 0 && !h.get('authorization')) {
+      return body('{}', { status: 403, headers: { 'content-type': 'application/json', 'x-ratelimit-remaining': '0' } });
+    }
+    if (hop === 0 && h.get('authorization')) { hop = 1; return body(null, { status: 302, headers: { location: 'https://mirror.test/x' } }); }
+    if (hop === 1) { hop = 2; return body(null, { status: 302, headers: { location: GH } }); }
+    return body('x', { status: 200, headers: { 'content-type': 'text/csv' } });
+  });
+  check('#694 a chain that leaves and RETURNS to the declared URL is not marked authenticated',
+    r.state === 'ok' && r.authenticated === undefined, r);
+}
+{
+  // The control that says the reset is not simply deleting the flag: a chain that NEVER returns
+  // and never sends a token is unmarked for the ordinary reason, and one that answers only to a
+  // credential at a host that is not the start is marked. Without this, a mutation replacing the
+  // reset with `authenticated = false` on every hop passes the three cases above.
+  r = await runFrom(GH, () => body('[]', { status: 200, headers: { 'content-type': 'application/json' } }));
+  check('#694 control: a plain anonymous 200 is ok and unmarked',
+    r.state === 'ok' && r.authenticated === undefined && seen.every((s) => s.auth === null), [r, seen]);
+}
+{
+  // THE DISCRIMINATING CONTROL. No redirect at all: the declared URL rate-limits the anonymous
+  // request and answers the authenticated one. The verdict IS the credential's answer, so it must
+  // stay marked -- and it does, because the reset runs at the TOP of a hop, before the request,
+  // not after it. A reset written at the bottom of the loop body instead would clear the mark
+  // here and launder a credential into a clean report. Every other #694 case passes either way.
+  r = await runFrom(GH, (m, range, u, h) => (h.get('authorization')
+    ? body('[]', { status: 200, headers: { 'content-type': 'application/json' } })
+    : body('{}', { status: 403, headers: { 'content-type': 'application/json', 'x-ratelimit-remaining': '0' } })));
+  check('#694 an authenticated answer AT the declared URL is still marked authenticated',
+    r.state === 'ok' && r.authenticated === true, r);
+}
+{
+  // The reset compares the WHOLE url, not the host, and this is the case that says so. An
+  // authenticated 302 to a different PATH on api.github.com, answered anonymously there, is not
+  // the declared URL and keeps the mark. Without this case, loosening the comparison to host
+  // equality -- which looks equivalent and is a widening nobody measured -- passes everything.
+  let hop = 0;
+  r = await runFrom(GH, (m, range, u, h) => {
+    if (hop === 0 && !h.get('authorization')) {
+      return body('{}', { status: 403, headers: { 'content-type': 'application/json', 'x-ratelimit-remaining': '0' } });
+    }
+    if (hop === 0 && h.get('authorization')) { hop = 1; return body(null, { status: 302, headers: { location: 'https://api.github.com/repos/a/b/releases' } }); }
+    return body('[]', { status: 200, headers: { 'content-type': 'application/json' } });
+  });
+  check('#694 a redirect to a different PATH on the same host keeps the mark (exact url, not host)',
+    r.state === 'ok' && r.authenticated === true, r);
+}
+delete process.env.GITHUB_TOKEN;
 
 
 // A redirect target carrying credentials in its userinfo. `new URL` accepts it, Node's `Request`
@@ -144,6 +295,210 @@ r = await run(redirectThenEndCt('https://cdn.test/f', 200, '<html>x</html>',
 check('the HTML diagnostic quotes no part of the header',
   !JSON.stringify(r).includes('PATH_CANARY') && !JSON.stringify(r).includes('QUERY_CANARY'), r);
 check('...and still reports the gating', r.state === 'dead' && /text\/html/.test(String(r.reason)), r);
+
+
+// ---- #688: `dataset_probes`, the optional sibling key that says how to ask one URL ----
+//
+// The parser is shared with validate.js (see parseDatasetProbes in lib.js) so the validator and
+// the prober cannot drift into disagreeing about what a declaration means. These cases are that
+// rule, both directions.
+
+const GNOMAD = 'https://gnomad.broadinstitute.org/api';
+const DECLARED = [GNOMAD, 'https://example.org/a.csv'];
+const parse = (raw, declared = DECLARED) => parseDatasetProbes(raw, declared);
+
+// THE ACCEPT DIRECTION FIRST, and the first case is the whole existing registry: 237 of 238
+// skills declare no dataset_probes at all and must be completely unaffected.
+{
+  const { probes, errors } = parse(undefined);
+  check('#688 accept: a page with NO dataset_probes parses clean and asks for nothing',
+    errors.length === 0 && probes.size === 0, [errors, [...probes]]);
+}
+{
+  const { probes, errors } = parse([{ url: GNOMAD, method: 'POST', content_type: 'application/json', body: '{"query":"{__typename}"}' }]);
+  check('#688 accept: the gnomad declaration parses with no errors', errors.length === 0, errors);
+  check('#688 accept: ...and yields exactly the request it describes',
+    probes.size === 1 && probes.get(GNOMAD)?.method === 'POST'
+      && probes.get(GNOMAD)?.contentType === 'application/json'
+      && probes.get(GNOMAD)?.body === '{"query":"{__typename}"}',
+    [...probes]);
+}
+{
+  // A YAML block scalar is an honest way to write a JSON body and leaves a trailing newline.
+  // Refusing it would be a guard refusing valid input, which is the defect class this repo keeps
+  // paying for; it is trimmed instead.
+  const { probes, errors } = parse([{ url: GNOMAD, method: 'POST', content_type: 'application/json', body: '{"query":"{__typename}"}\n' }]);
+  check('#688 accept: a block-scalar body (trailing newline) is trimmed, not refused',
+    errors.length === 0 && probes.get(GNOMAD)?.body === '{"query":"{__typename}"}', [errors, [...probes]]);
+}
+{
+  const { probes, errors } = parse([{ url: GNOMAD, method: 'post' }]);
+  check('#688 accept: a lowercase method is normalised rather than refused',
+    errors.length === 0 && probes.get(GNOMAD)?.method === 'POST', [errors, [...probes]]);
+}
+{
+  const { probes, errors } = parse([{ url: GNOMAD, method: 'GET' }, { url: 'https://example.org/a.csv', method: 'POST', content_type: 'text/plain', body: 'x' }]);
+  check('#688 accept: two entries for two different declared URLs',
+    errors.length === 0 && probes.size === 2, [errors, [...probes]]);
+}
+{
+  const { probes, errors } = parse([]);
+  check('#688 accept: an empty list is legal and describes nothing',
+    errors.length === 0 && probes.size === 0, [errors, [...probes]]);
+}
+
+// THE REFUSE DIRECTION. Each of these is a way a declaration could silently become a no-op or
+// could send something this registry's CI should not send. `errs` asserts that SOMETHING was
+// refused and that nothing was handed to the prober alongside it.
+const refuses = (what, raw, declared) => {
+  const { probes, errors } = parse(raw, declared);
+  check(`#688 refuse: ${what}`, errors.length > 0 && probes.size === 0, [errors, [...probes]]);
+};
+refuses('a scalar where a list belongs', 'POST');
+refuses('a mapping where a list belongs', { url: GNOMAD, method: 'POST' });
+refuses('an entry that is a string', ['https://gnomad.broadinstitute.org/api']);
+refuses('an entry that is null', [null]);
+refuses('an entry that is a list', [[GNOMAD, 'POST']]);
+refuses('an unknown key (a typo must not read as nothing to do)', [{ url: GNOMAD, method: 'POST', metod: 'POST' }]);
+refuses('no url', [{ method: 'POST' }]);
+refuses('a url that is not a string', [{ url: 7, method: 'POST' }]);
+refuses('a url not present in datasets:', [{ url: 'https://elsewhere.test/x', method: 'POST' }]);
+refuses('two entries for the same url', [{ url: GNOMAD, method: 'GET' }, { url: GNOMAD, method: 'POST' }]);
+refuses('no method', [{ url: GNOMAD }]);
+// Asserted on the MESSAGE, not only on the refusal, and that is what this case is for. A missing
+// method is refused twice over -- by this branch and, since `includes(null)` is false, by the
+// allow-list below it -- so deleting the branch changes no verdict and a verdict-only case scores
+// it as equivalent. What the branch actually does is tell the author what is wrong instead of
+// saying `method "undefined" is not allowed`, so the message is the thing to pin. Found by
+// mutating it: the verdict-only version of this case was the one mutation that survived.
+check('#688 refuse: a missing method says so, rather than quoting "undefined"',
+  parse([{ url: GNOMAD }]).errors.some((e) => /needs a method/.test(e)),
+  parse([{ url: GNOMAD }]).errors);
+refuses('a method outside the allowed set', [{ url: GNOMAD, method: 'PUT' }]);
+refuses('DELETE, which changes state on the host', [{ url: GNOMAD, method: 'DELETE' }]);
+refuses('a body on a GET', [{ url: GNOMAD, method: 'GET', content_type: 'application/json', body: '{}' }]);
+refuses('a body that is not a string', [{ url: GNOMAD, method: 'POST', content_type: 'application/json', body: { query: 1 } }]);
+refuses('an empty body under a content type', [{ url: GNOMAD, method: 'POST', content_type: 'application/json', body: '   ' }]);
+refuses('a body over the cap', [{ url: GNOMAD, method: 'POST', content_type: 'application/json', body: 'x'.repeat(DATASET_PROBE_BODY_MAX + 1) }]);
+refuses('a body holding a control character', [{ url: GNOMAD, method: 'POST', content_type: 'application/json', body: '{"q":"a\u0000b"}' }]);
+refuses('a body with an interior newline', [{ url: GNOMAD, method: 'POST', content_type: 'application/json', body: '{"a":1}\n{"b":2}' }]);
+refuses('a body with no content_type', [{ url: GNOMAD, method: 'POST', body: '{}' }]);
+refuses('a content_type carrying parameters', [{ url: GNOMAD, method: 'POST', content_type: 'application/json; charset=utf-8', body: '{}' }]);
+refuses('a content_type holding a control character', [{ url: GNOMAD, method: 'POST', content_type: 'application/json\r\nX: y', body: '{}' }]);
+refuses('a content_type that is not a string', [{ url: GNOMAD, method: 'POST', content_type: 1, body: '{}' }]);
+// A page that declares a probe but no datasets at all: the url cannot be in an empty list.
+refuses('a probe on a page declaring no datasets', [{ url: GNOMAD, method: 'POST' }], []);
+// One bad entry must not let a good one through beside it. A parser that returned the entries it
+// understood would have the prober asking a partly-declared question while CI refused the page.
+refuses('a valid entry alongside an invalid one',
+  [{ url: GNOMAD, method: 'POST', content_type: 'application/json', body: '{}' }, { url: 'https://elsewhere.test/x', method: 'GET' }]);
+
+
+
+// ---- #688: what a declared probe actually SENDS ----
+
+// ACCEPT FIRST: no declared probe means the request shape above, unchanged. This is the whole
+// registry bar one page, and it is asserted here as well as inferred from the cases above.
+r = await runDeclared(U, null, (m) => (m === 'HEAD' ? body(null, { status: 200 }) : body('x', { status: 200 })));
+check('#688 accept: no declared probe -> HEAD first, exactly as before',
+  seen.length === 1 && seen[0].method === 'HEAD' && r.state === 'ok', [seen, r]);
+
+const GQL = { method: 'POST', contentType: 'application/json', body: '{"query":"{__typename}"}' };
+
+// The gnomad case. Measured 2026-12-27: a bare GET with any cache-busting query string answers
+// `400 Must provide query string`, and this POST answers 200. One request, no HEAD, no Range.
+r = await runDeclared(U, GQL, (m) => (m === 'POST'
+  ? body('{"data":{"__typename":"Query"}}', { status: 200, headers: { 'content-type': 'application/json' } })
+  : body(null, { status: 400 })));
+check('#688 a declared POST sends exactly one request, and it is the POST',
+  seen.length === 1 && seen[0].method === 'POST', seen);
+check('#688 ...carrying the declared body and content type',
+  seen[0].body === GQL.body && seen[0].ct === 'application/json', seen);
+check('#688 ...and no Range header, which a POST body would make meaningless',
+  seen[0].range === null, seen);
+check('#688 ...and a 200 to it is ok', r.state === 'ok' && r.status === 200, r);
+
+// It must not launder a real failure. The whole objection to "treat a 400 from a GraphQL path as
+// alive" was that it masks a broken endpoint; a declared probe asks the right question and then
+// reports the answer, whatever it is.
+r = await runDeclared(U, GQL, () => body('{"errors":[]}', { status: 400, headers: { 'content-type': 'application/json' } }));
+check('#688 a declared POST answered 400 is DEAD, not excused',
+  r.state === 'dead' && r.status === 400, r);
+r = await runDeclared(U, GQL, () => body(null, { status: 503 }));
+check('#688 a declared POST answered 503 is transient, as any other 503 is', r.state === 'transient', r);
+
+// A declared GET is still a ranged GET, and it skips the HEAD. That is the other reason to
+// declare one: a host whose HEAD misleads.
+r = await runDeclared(U, { method: 'GET', contentType: null, body: null },
+  (m) => (m === 'GET' ? body('x', { status: 206, headers: { 'content-type': 'text/csv' } }) : body(null, { status: 500 })));
+check('#688 a declared GET sends one ranged GET and no HEAD',
+  seen.length === 1 && seen[0].method === 'GET' && seen[0].range === 'bytes=0-0' && r.state === 'ok', [seen, r]);
+
+// The declaration names ONE url. After a redirect the prober is at a URL the page said nothing
+// about, so it falls back to the default HEAD/GET rather than POSTing a GraphQL query at it.
+{
+  let hop = 0;
+  r = await runDeclared(U, GQL, (m) => (hop++ === 0
+    ? body(null, { status: 302, headers: { location: 'https://cdn.test/f.csv' } })
+    : body('x', { status: 200, headers: { 'content-type': 'text/csv' } })));
+  check('#688 a declared probe does NOT follow the chain to a URL nobody declared',
+    seen[0].method === 'POST' && seen[1].method === 'HEAD' && seen[1].body === null, seen);
+  check('#688 ...and the hop that answered is still named', r.state === 'ok' && r.via === 'cdn.test', r);
+}
+
+// ---- #688, second half: an unreachable prober is not a dead dataset ----
+//
+// `rejectIfInternal` sits above the slice the harness evaluates, so it is sliced separately here
+// with `net`, `dns` and DNS_ATTEMPTS injected. It is tested directly because its verdict is what
+// `probeOnce` now returns whole, and because the distinction it draws -- a defect in the page
+// versus a fact about our resolver -- is the entire fix.
+const netmod = await import('node:net');
+const guardImpl = source.slice(at('function isPrivateAddress('), at('function looksLikeLogin('));
+// DNS_ATTEMPTS is 1 here so a throwing lookup is not retried three times with backoff; the retry
+// itself is not what these cases are about.
+const makeGuard = (lookup) => new Function('net', 'dns', 'DNS_ATTEMPTS',
+  `${guardImpl}return rejectIfInternal;`)(netmod, { lookup }, 1);
+const asUrl = (u) => new URL(u);
+
+{
+  // THE ACCEPT CASE FIRST: an ordinary public host resolving to an ordinary public address is
+  // not refused at all. A guard that refused this would take the whole registry down.
+  const guard = makeGuard(async () => [{ address: '93.184.216.34' }]);
+  check('#688 accept: a public host resolving publicly is not refused',
+    (await guard(asUrl('https://data.test/f.csv'))) === null);
+}
+{
+  // The fix. A PUBLIC name that our resolver maps to a private address says nothing about the
+  // dataset: api.github.com resolved to 127.0.0.2 on the runner on 2026-12-26 while the same URL
+  // answered 200 and 23,162 bytes elsewhere. Transient, so probe() retries and then reports it
+  // inconclusive -- which does not fail the build.
+  const guard = makeGuard(async () => [{ address: '127.0.0.2' }]);
+  const v = await guard(asUrl('https://api.github.com/repos/a/b/tags'));
+  check('#688 a public name resolving to a private address is TRANSIENT, not dead',
+    v && v.state === 'transient', v);
+  check('#688 ...and says whose resolver it was', v && /resolver/.test(v.reason), v);
+}
+{
+  // THE CONTROL that keeps the change narrow. A private address written INTO the declaration was
+  // never a fact about our resolver -- no lookup happens -- and is still a finding. Without this,
+  // downgrading every private-address refusal would pass.
+  const guard = makeGuard(async () => { throw new Error('no lookup should happen'); });
+  const v = await guard(asUrl('https://127.0.0.1/f.csv'));
+  check('#688 control: a literal private address in the declaration is still DEAD',
+    v && v.state === 'dead', v);
+  const v2 = await guard(asUrl('https://thing.internal/f.csv'));
+  check('#688 control: an internal name is still DEAD', v2 && v2.state === 'dead', v2);
+  const v3 = await guard(asUrl('http://data.test/f.csv'));
+  check('#688 control: a non-https scheme is still DEAD', v3 && v3.state === 'dead', v3);
+}
+{
+  // Also unchanged by #688, and deliberately: a name that will not resolve at all may be a name
+  // that is genuinely gone, which is a real finding. Downgrading it would give up that detection.
+  const guard = makeGuard(async () => { const e = new Error('nope'); e.code = 'ENOTFOUND'; throw e; });
+  const v = await guard(asUrl('https://gone.test/f.csv'));
+  check('#688 control: a failed DNS lookup is still DEAD', v && v.state === 'dead', v);
+}
+
 
 console.log(bad ? `${bad} FAILED` : `settle probe self-test: all cases pass`);
 process.exit(bad ? 1 : 0);
