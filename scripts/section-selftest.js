@@ -53,6 +53,25 @@ const cases = [
     md: L('## Intro', `${T}bash`, 'echo x', T),
     want: '',
   },
+  {
+    // A bare CR between the heading and the fence. JavaScript's `m` flag treats a lone CR as a
+    // line terminator, so `hasSection` matched the heading across it and returned true, while
+    // everything that splits on \n -- this extractor's own line indexing -- did not and returned
+    // an empty string. The page then satisfied the gate that `## Try it` exists and had none of
+    // the section's runnable-block checks applied to it, silently (audit of #709, finding 5). Both
+    // sides now fold line endings first, so the two agree. markdown-it 14.3.0 reads one python
+    // fence here, which is what this asserts.
+    name: 'a heading and a fence separated by bare CRs still yield the section',
+    md: `---\nname: x\n---\n\nIntro.${String.fromCharCode(13)}## Try it${String.fromCharCode(13)}\`\`\`python\nassert x == 1\n\`\`\``,
+    want: '```python\nassert x == 1\n```',
+  },
+  {
+    // The control: the same page written with newlines. If folding ever regresses, these two stop
+    // agreeing, and the pair is what makes that visible rather than one of them alone.
+    name: 'and the newline spelling of the same page yields the same section',
+    md: '---\nname: x\n---\n\nIntro.\n## Try it\n```python\nassert x == 1\n```',
+    want: '```python\nassert x == 1\n```',
+  },
 ];
 
 let failed = 0;
