@@ -12,7 +12,7 @@
 //       be matched to the finding it came from -- #686);
 //   (B) the body is v2 and carries no top-level `dead`, so a v1 consumer fails loudly instead of
 //       reading `dead || []` as "nothing died tonight".
-import { basisSummary, BODY_MAX, SAMPLE_MAX, FIELD_MAX } from './liveness-basis.js';
+import { basisSummary, BODY_MAX, SAMPLE_MAX, FIELD_MAX, MAX_DEAD_URLS, HTTPS_URL } from './liveness-basis.js';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -40,10 +40,11 @@ const T = '`'.repeat(3);
 // from the thing it measures rises with it: asserting `body.length <= BODY_MAX` passes however
 // far BODY_MAX is raised, so raising it would be a mutation this suite could not see. 60,000 is
 // a margin under GitHub's own 65,536, which is the number that actually refuses a body.
-const BOUND = 60000, SAMPLE = 10, FIELD = 300;
+const BOUND = 60000, SAMPLE = 10, FIELD = 300, URLS = 400;
 eq('the module publishes the body bound this suite measures against', BODY_MAX, BOUND);
 eq('the module publishes the sample cap this suite measures against', SAMPLE_MAX, SAMPLE);
 eq('the module publishes the field cap this suite measures against', FIELD_MAX, FIELD);
+eq('the module publishes the dead-URL bound this suite measures against', MAX_DEAD_URLS, URLS);
 ok('and the bound leaves a margin under GitHub\'s 65,536', BOUND < 65536);
 
 // The options the workflow passes, so every case is measured against the body that ships.
@@ -177,8 +178,10 @@ const synth = ({ dead = 0, inconclusive = 0, okUrls = 0, recovered = 0, unprobed
   eq('artifact pointer', summary.rows.artifact,
      { repo: 'heurekalabsco/heurekaskills', runId: '12345678901', name: 'ci-liveness-report', path: 'ci-liveness.json', retentionDays: 7 });
   eq('rows are declared incomplete', summary.rows.complete, false);
-  ok('the note says the artifact is authoritative', /authoritative rows are in the ci-liveness-report artifact/.test(summary.rows.note));
+  ok('the note says the full rows are in the artifact', /full rows, and okUrls, are in the ci-liveness-report artifact/.test(summary.rows.note));
   ok('the note says the sample is not a basis', /never a corroboration basis/.test(summary.rows.note));
+  ok('the note states the all-or-nothing rule for the list',
+     /deadUrls is the actionable list and is complete unless deadUrlsOmitted is true/.test(summary.rows.note));
   ok('the run URL is in the body', body.includes(OPTS.runUrl));
 }
 
@@ -188,7 +191,144 @@ const synth = ({ dead = 0, inconclusive = 0, okUrls = 0, recovered = 0, unprobed
   ok('preamble: the vantage is named', body.includes('The GitHub Actions vantage, published so the nightshift can corroborate against it.'));
   ok('preamble: the two-vantage rule is stated',
      body.includes('**A dataset is dead only when this report and the sweep agree** — neither vantage is entitled to a verdict alone.'));
-  ok('the body says where the rows are', body.includes('**The rows are not in this body.**'));
+  ok('the body says where the rows are', body.includes('**The full rows are not in this body.**'));
+  ok('and that reading them needs a credential', body.includes('needs a GitHub credential'));
+  ok('and that a body can never hold the complete basis', body.includes('81,911 characters as a bare list of URLs alone'));
+}
+
+// ---------- ACCEPT: `deadUrls`, the one list the anonymous consumer can act on ----------
+//
+// The routine holds no GitHub credential and an anonymous artifact download answers 401, so this
+// list is the whole basis for the consumer that exists. Every case below the accept line is about
+// one property: the list is COMPLETE or it is ABSENT, and a reader can always tell which.
+
+{ // ONE, THREE, AND 322 DEAD URLS, carried byte-identical. The accept direction, and the largest
+  // of the three is the measured real shape. If any of these ever truncates a URL, the consumer
+  // re-probes an address that does not exist and reports it dead — which is how a basis invents a
+  // finding rather than losing one.
+  for (const n of [1, 3, 322]) {
+    const report = synth({ dead: n, inconclusive: 951, okUrls: 900 });
+    const { summary, body } = build(report);
+    eq(`${n} dead: every URL is listed`, summary.deadUrls.length, n);
+    eq(`${n} dead: not omitted`, summary.deadUrlsOmitted, false);
+    eq(`${n} dead: byte-identical to the report`, summary.deadUrls, report.dead.map((d) => d.url));
+    ok(`${n} dead: body ${body.length} is under the bound`, body.length <= BOUND);
+    eq(`${n} dead: and the json block round-trips the list`, jsonBlock(body)?.deadUrls, summary.deadUrls);
+  }
+}
+
+{ // A URL AT THE REGISTRY'S MEASURED MAXIMUM, 216 characters, and well past it. `deadUrls` is NOT
+  // field-capped — a capped URL is a wrong URL, and 300 characters would silently mangle any
+  // declaration longer than that. The 300-character field cap applies to `deadSample`, which is
+  // display, and to nothing a consumer re-probes.
+  for (const len of [216, 400, 1200]) {
+    const url = `https://h/${'u'.repeat(len - 10)}`;
+    eq(`url length fixture is ${len}`, url.length, len);
+    const { summary } = build({ ...synth({}), dead: [{ slug: 'a', url, status: 404, reason: 'HTTP 404' }] });
+    eq(`a ${len}-character URL is listed whole`, summary.deadUrls, [url]);
+    eq(`a ${len}-character URL is not omitted`, summary.deadUrlsOmitted, false);
+  }
+}
+
+{ // EXACTLY AT THE BOUND. 400 is the policy cap, so 400 is published and 401 is not. Both sides of
+  // the boundary, because a bound asserted on one side is a bound in one direction. The fixtures
+  // are sized from the LITERAL, not from MAX_DEAD_URLS: a fixture built out of the constant it
+  // tests moves when the constant moves, and then raising the cap changes the question instead of
+  // failing the answer.
+  const at = build(synth({ dead: URLS, inconclusive: 951, okUrls: 900 }));
+  eq('400 dead: all 400 listed', at.summary.deadUrls.length, 400);
+  eq('400 dead: not omitted', at.summary.deadUrlsOmitted, false);
+  eq('400 dead: counted', at.summary.counts.dead, 400);
+  ok(`400 dead: body ${at.body.length} is under the bound`, at.body.length <= BOUND);
+  ok('400 dead: the human line says the list is complete', at.body.includes('carries all 400 dead URL(s)'));
+
+  const over = build(synth({ dead: URLS + 1, inconclusive: 951, okUrls: 900 }));
+  eq('401 dead: the list is omitted whole', over.summary.deadUrls, []);
+  eq('401 dead: and says so', over.summary.deadUrlsOmitted, true);
+  eq('401 dead: the count is still exact', over.summary.counts.dead, 401);
+  ok(`401 dead: body ${over.body.length} is under the bound`, over.body.length <= BOUND);
+  ok('401 dead: the human line names the omission and the bound',
+     over.body.includes('`deadUrls` is omitted') && over.body.includes('401 dead exceeds the 400-URL bound'));
+  ok('401 dead: and says a partial list is never published', over.body.includes('A partial list is never published'));
+}
+
+{ // EVERY DECLARED URL DEAD, AT MAXIMUM LENGTH: 954 rows of 216 characters. The total registry
+  // outage. Omitted, bounded, no crash.
+  const dead = Array.from({ length: 954 }, (_, i) => ({ slug: `s-${i}`, url: `https://h/${String(i).padStart(6, '0')}${'u'.repeat(200)}`, status: 404, reason: 'HTTP 404' }));
+  eq('954 fixture urls are 216 characters', [...new Set(dead.map((d) => d.url.length))], [216]);
+  const { summary, body } = build({ ...synth({}), dead });
+  eq('954 dead: the list is omitted', summary.deadUrls, []);
+  eq('954 dead: and says so', summary.deadUrlsOmitted, true);
+  eq('954 dead: counted in full', summary.counts.dead, 954);
+  ok(`954 dead: body ${body.length} is under the bound`, body.length <= BOUND);
+  ok('954 dead: the json block still parses', jsonBlock(body) !== null);
+}
+
+{ // 400 URLS AT MAXIMUM LENGTH — under the policy cap but over the byte bound. 400 x (216 + 8) is
+  // ~93,000 characters, so the count cap alone does NOT bound the body; the all-or-nothing
+  // omission one rung down is what holds it, on the same flag. This case is the reason the cap was
+  // not simply lowered to 250: it proves the byte route works, so 400 can stay the honest policy
+  // number and a night with 251 ordinary URLs dead still gets its list.
+  const dead = Array.from({ length: 400 }, (_, i) => ({ slug: `s-${i}`, url: `https://h/${String(i).padStart(6, '0')}${'u'.repeat(200)}`, status: 404, reason: 'HTTP 404' }));
+  const { summary, body } = build({ ...synth({}), dead });
+  ok(`400 long urls: body ${body.length} is under the bound`, body.length <= BOUND);
+  eq('400 long urls: the list is omitted whole, never cut', summary.deadUrls, []);
+  eq('400 long urls: and says so', summary.deadUrlsOmitted, true);
+  eq('400 long urls: counted in full', summary.counts.dead, 400);
+  ok('400 long urls: the human line names the length, not the count bound',
+     body.includes('did not fit a 60000-character body'));
+}
+
+{ // A ROW WITH NO `url`, AND ONE THAT IS NOT `https://`. `deadUrls` reads `url` only and applies
+  // the consumer's own regex, so neither reaches the list — and both are still counted. Reading
+  // `url` alone rather than `url ?? value` is the faithful choice twice over: in check-datasets.js
+  // a `dead` row always carries `url` while `value` belongs to `unprobed` (a declaration that could
+  // not be made into a URL at all, so there is nothing to re-probe), and the nightshift reads
+  // `d.url` alone — a list built from `value` would offer it addresses it drops on arrival.
+  const dead = [
+    { slug: 'ok', url: 'https://h/live', status: 404, reason: 'HTTP 404' },
+    { slug: 'novalue', value: '(frontmatter)', reason: 'frontmatter is not valid YAML' },
+    { slug: 'httpsinvalue', value: 'https://h/in-value', reason: 'not probed' },
+    { slug: 'plainhttp', url: 'http://h/insecure', status: 404, reason: 'HTTP 404' },
+    { slug: 'spaces', url: 'https://h/with space', status: 404, reason: 'HTTP 404' },
+    { slug: 'notaurl', url: 'ftp://h/x', status: 404, reason: 'HTTP 404' },
+    { slug: 'empty', url: '', status: 404, reason: 'HTTP 404' },
+    { slug: 'nonstring', url: 42, status: 404, reason: 'HTTP 404' },
+  ];
+  const { summary, body } = build({ ...synth({}), dead });
+  eq('only the re-probable https URL is listed', summary.deadUrls, ['https://h/live']);
+  eq('the excluded rows are still counted', summary.counts.dead, 8);
+  eq('a filtered list is not an omitted one', summary.deadUrlsOmitted, false);
+  ok('and the human line says the list is shorter than the count',
+     body.includes('carries 1 of the 8 dead row(s)') && body.includes('declare no `https://` URL to re-probe'));
+  // The display excerpt DOES show `value`, because a reader needs to see which declaration broke —
+  // the two fields answer different questions and are allowed to differ.
+  eq('the excerpt still names a value-only row', summary.deadSample[1]?.url, '(frontmatter)');
+}
+
+{ // NOTHING DEAD. An empty list is not an omitted one, and the body says which.
+  const { summary, body } = build(synth({ okUrls: 912 }));
+  eq('healthy: deadUrls is empty', summary.deadUrls, []);
+  eq('healthy: and not omitted', summary.deadUrlsOmitted, false);
+  ok('healthy: the human line says nothing is dead, not that a list was withheld',
+     body.includes('`deadUrls` is empty because nothing answered as dead'));
+  ok('healthy: and does not claim an omission', !body.includes('`deadUrls` is omitted'));
+}
+
+{ // EVERY ROW FILTERED OUT. Dead rows exist, none is re-probable: an empty list with a non-zero
+  // count, which must not read as "nothing is dead".
+  const { summary, body } = build({ ...synth({}), dead: [{ slug: 'a', value: '(frontmatter)', reason: 'bad yaml' }] });
+  eq('all filtered: the list is empty', summary.deadUrls, []);
+  eq('all filtered: but not omitted', summary.deadUrlsOmitted, false);
+  eq('all filtered: and the count stands', summary.counts.dead, 1);
+  ok('all filtered: the human line distinguishes it from a healthy run',
+     body.includes('is empty although 1 row(s) are dead'));
+}
+
+{ // THE REGEX IS THE CONSUMER'S, COPIED NOT PARAPHRASED. Asserted against the literal the
+  // nightshift applies, so a future edit to one has to fail here rather than diverge quietly.
+  eq('the exported regex is the consumer\'s', HTTPS_URL.source, /^https:\/\/\S+$/.source);
+  eq('and its flags', HTTPS_URL.flags, '');
 }
 
 // ---------- (B) v2, and no top-level `dead` ----------

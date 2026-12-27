@@ -416,15 +416,19 @@ rather than a host's — a malformed URL, a redirect loop, a checker crash — a
 first pass, because asking again cannot change them. Set `DATASET_CHECK_SETTLE_MS=0` to skip
 the wait when you want an answer about one URL right now.
 
-**The comparison basis is the run's artifact, not the issue body.** The scheduled check uploads
-its whole report as the `ci-liveness-report` artifact and publishes a *bounded summary* of it to
-the `ci-liveness-report` issue: counts, a pointer to the artifact, and a capped `deadSample` that
-is for a human reading the issue and is never read for a verdict. Do not put rows back in the
-body, and do not add "embed them when they fit" — GitHub refuses an issue body over 65,536
-characters, and against the real registry the dead list alone is 66,122 and the inconclusive list
-152,660. A cap loop keeps the front of a list built in skills-directory order, so the same entries
-are dropped on every run; that is silencing, not a delay. `scripts/liveness-basis.js` builds the
-body and bounds it by construction, and `npm run basis-selftest` holds the bound.
+**The full rows are the run's artifact; the issue body carries counts and one bounded list.** The
+scheduled check uploads its whole report as the `ci-liveness-report` artifact and publishes a
+summary to the `ci-liveness-report` issue: counts, a pointer to the artifact, `deadUrls` (the URLs
+to re-probe), and a capped `deadSample` that is for a human reading the issue and is never read for
+a verdict. The body keeps a list because the consumer is anonymous — it reads the issue without
+auth, and an anonymous artifact *download* answers 401 — but it can never carry the complete basis:
+every declared URL dead is 81,911 characters as a bare array of URLs, over GitHub's 65,536 on its
+own. So `deadUrls` is **complete or absent, never partial**: past 400 URLs, or past what fits, the
+list is omitted whole and `deadUrlsOmitted` says so. Do not put the full rows back in the body, and
+do not make any list degrade gracefully — a cap keeps the front of a list built in
+skills-directory order, so the same entries are withheld on every run, which is silencing rather
+than delay. `scripts/liveness-basis.js` builds the body and bounds it by construction, and
+`npm run basis-selftest` holds every bound in it.
 
 **Declare the dataset in frontmatter, not just in prose:**
 

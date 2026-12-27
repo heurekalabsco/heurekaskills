@@ -1,9 +1,26 @@
 #!/usr/bin/env node
 // The cross-vantage comparison basis: what the liveness issue body carries, and what it does not.
 //
-// THE ROWS ARE THE ARTIFACT. The issue body is a bounded summary of them, always — not "the rows
-// when they fit". That distinction is the whole point of this file, so it is written down here
-// rather than left to the workflow.
+// THE FULL ROWS ARE THE ARTIFACT. The issue body carries counts, a pointer to the artifact, and
+// one actionable list — `deadUrls`, in full or not at all. Never "the rows when they fit": that
+// distinction is the whole point of this file, so it is written down here rather than left to the
+// workflow.
+//
+// WHY THE BODY STILL CARRIES A LIST AT ALL, when the rows moved out. The only consumer is
+// anonymous. The nightshift routine holds no GitHub credential — it reaches GitHub solely through
+// two scoped heureka-chat endpoints, neither of which touches artifacts — and it reads the issue
+// without auth because this repository is public. Measured against the API: listing an artifact
+// anonymously answers 200, DOWNLOADING one answers 401. So an artifact-only basis is no basis for
+// the consumer that exists, and the marker bump below would have made the routine's loud fallback
+// permanent rather than a single night.
+//
+// AND WHY THE BODY CAN NEVER BE THE COMPLETE BASIS. Also measured, over the 238 skills: 954
+// declared https URLs, mean 82.9 characters, longest 216. Every one of them dead, as a bare
+// `JSON.stringify(urls)` — no slugs, no statuses, no reasons, nothing else in the body at all —
+// is 81,911 characters, over GitHub's 65,536 on its own. No field trimming fixes that. The issue
+// body is provably insufficient as a complete basis in its most compact useful form, so the
+// complete basis has to live somewhere else, and the body's job is to carry as much of it as a
+// bound allows and to say loudly when it cannot.
 //
 // A GitHub issue body is refused over 65,536 characters. Measured against the real registry of
 // 972 declared URLs, with `JSON.stringify(x, null, 2)` as the body uses:
@@ -11,7 +28,7 @@
 //   dead         322 rows ->  66,122 characters  (over the cap on its own, with nothing else)
 //   inconclusive 951 rows -> 152,660 characters
 //   recovered    104 rows ->  73,555 characters  (reduced to a count in #691, after it landed)
-//   okUrls      ~900 URLs -> does not fit at all, at any count that matters
+//   okUrls       900 URLs ->  ~75,000 characters  (does not fit at any count that matters)
 //
 // Today those lists are short -- #282's body is 9,679 characters with 4 dead and 52 inconclusive,
 // and those 52 inconclusive rows are already 6,708 characters of it. So the overflow is LATENT:
@@ -24,19 +41,24 @@
 //       so the same entries are dropped on EVERY run. Over five runs with 300 dead URLs the same
 //       ~240 were kept and the other ~60 never appeared once. That is permanent silencing, not a
 //       one-run delay;
-//   (c) `okUrls` cannot fit at any useful size, so the body has never carried it. corroborate.js
+//   (c) `okUrls` cannot fit at any useful size -- 900 URLs at the measured mean of 82.9 characters
+//       is ~75,000 on its own -- so the body has never carried it and never can. corroborate.js
 //       computes `theirCoverageKnown = Array.isArray(theirs.okUrls)`, which is therefore always
 //       false against the published body. That does not change a verdict -- `confirmed` turns on
 //       `theirDead.get(url)` alone, and with `datasets` > 0 the same `downgraded` branch is taken
 //       either way -- but it does mean the corroborator can never say "they reached this URL"
-//       when a human asks which network to distrust. The artifact carries okUrls in full;
+//       when a human asks which network to distrust, and its disagreement notes read "unknown"
+//       where they could name what the other side saw. Coverage is available off the artifact,
+//       where it reads `theirCoverageKnown: true`;
 //   (d) a per-field cap corrupts row identity: a url cut to N characters is written truncated and
 //       can never be matched against the live finding it came from (#686).
 //
-// So: counts here, rows in the artifact. `deadSample` is a capped excerpt for a human reading the
-// issue and is never a basis for anything. The consequence to keep in mind when editing this file
-// is (e): every new field added to the body re-opens the problem, which is how #691 hit it through
-// `recovered`. A count is the default; a row is the exception that needs an argument.
+// So: counts and one bounded list here, the full rows in the artifact. `deadSample` is a capped
+// excerpt for a human reading the issue and is never a basis for anything; `deadUrls` is the basis
+// the anonymous consumer gets, complete or absent, never partial. The consequence to keep in mind
+// when editing this file is (e): every new field added to the body re-opens the problem, which is
+// how #691 hit it through `recovered`. A count is the default; a list is the exception that needs
+// an argument, a bound, and an all-or-nothing rule.
 //
 // The summary deliberately has NO top-level `dead` key, and the sample is named `deadSample`.
 // Two consumers depend on that:
@@ -57,6 +79,26 @@ import { fileURLToPath } from 'node:url';
 // A margin under GitHub's 65,536. The counts-only body is a few hundred characters, so the gap
 // is not there to be used -- it is there so a future field cannot creep up on the real cap.
 export const BODY_MAX = 60000;
+// How many dead URLs the body will carry. This is a POLICY bound, not a byte bound: above it a
+// per-URL verdict is worthless anyway. 400 of the registry's 954 declared URLs failing at once is
+// an infrastructure event -- one network, one CDN, one bad morning -- not 400 registry defects,
+// and re-probing 400 URLs to confirm a network outage tells nobody anything. So the list is
+// omitted WHOLE and the omission is stated, rather than published in part.
+//
+// It does not bound the bytes, and that is worth being explicit about because the number looks as
+// if it should. Measured over the 238 skills: 954 declared https URLs, mean 82.9 characters,
+// longest 216. A string in a pretty-printed array nested one level inside the summary costs
+// len + 8 (indent, two quotes, comma, newline), so 400 URLs is ~40,000 characters at the mean and
+// ~93,000 at the longest -- and the largest count that fits at maximum length is 250. 250 was the
+// alternative, and it was rejected: it would refuse a perfectly publishable list on a night with
+// 251 ordinary-length URLs dead (~26,000 characters), which is exactly a night the list is wanted.
+// The bytes are held instead by the same all-or-nothing omission, one rung further down the
+// reduction below, so both routes set the same flag and neither ever publishes half a list.
+export const MAX_DEAD_URLS = 400;
+// The one shape the body carries for re-probing. This is the regex the nightshift already applies
+// to the list it reads, copied rather than paraphrased: if the two differed, a URL this body
+// offered would be silently dropped at the far end, or one it rejected would be probed anyway.
+export const HTTPS_URL = /^https:\/\/\S+$/;
 // How many dead rows a human gets in the body. Ten, because this is an excerpt and not a list:
 // a reader who needs the list needs the artifact, and a bigger number here would only make the
 // excerpt look like one.
@@ -114,6 +156,18 @@ export function basisSummary(report, opts = {}) {
   };
 
   const deadRows = Array.isArray(r.dead) ? r.dead : [];
+
+  // The one actionable thing in this body: the URL strings to re-probe, and nothing else about
+  // them. `url` only, never `value`. Two reasons, and they agree: in check-datasets.js a `dead`
+  // row always carries `url` while `value` belongs to `unprobed` rows (a declaration that could
+  // not be turned into a URL at all), and the nightshift reads `d.url` alone. A row carrying only
+  // `value` has nothing to re-probe, so it is counted in `counts.dead` and left out of the list.
+  // Anything failing HTTPS_URL is left out the same way, rather than offered to a consumer that
+  // would reject it a moment later.
+  const reprobable = deadRows
+    .map((f) => (f && typeof f.url === 'string' ? f.url : ''))
+    .filter((u) => HTTPS_URL.test(u));
+
   const sample = deadRows.slice(0, SAMPLE_MAX).map((f) => ({
     slug: cleanField(f && f.slug),
     url: cleanField(f && (f.url ?? f.value)),
@@ -122,7 +176,7 @@ export function basisSummary(report, opts = {}) {
     via: cleanField(f && f.via),
   }));
 
-  const build = (deadSample, deadSampleComplete) => {
+  const build = (deadUrls, deadUrlsOmitted, omitWhy, deadSample, deadSampleComplete) => {
     const summary = {
       vantage,
       checkedAt: r.checkedAt ?? null,
@@ -133,34 +187,53 @@ export function basisSummary(report, opts = {}) {
       rows: {
         complete: false,
         artifact,
-        note: `The authoritative rows are in the ${artifact.name} artifact of this run; deadSample here is a capped excerpt for human eyes and is never a corroboration basis.`,
+        note: `deadUrls is the actionable list and is complete unless deadUrlsOmitted is true, in which case no list is published for this run. The full rows, and okUrls, are in the ${artifact.name} artifact of this run; deadSample here is a capped excerpt for human eyes and is never a corroboration basis.`,
       },
+      deadUrls,
+      deadUrlsOmitted,
       deadSample,
       deadSampleComplete,
     };
-    return { summary, body: render(summary, { runUrl }) };
+    // `omitWhy` is rendered as prose and deliberately kept OUT of the summary. A consumer needs
+    // one boolean to branch on; a second machine-readable field whose values nobody has agreed
+    // would be a shape the far end starts matching on.
+    return { summary, body: render(summary, { runUrl, omitWhy }) };
   };
 
-  // Build with the sample, measure, and if the body is still over the bound drop the sample
-  // WHOLE. Never cut a row in half: a truncated url cannot be matched to the finding it came
-  // from, which is defect (d) above. The sample is the only part of this body that scales with
-  // the report, so dropping it is the only reduction available -- and a reader who needs rows
-  // needs the artifact in either case.
-  const withSample = build(sample, deadRows.length <= SAMPLE_MAX);
-  if (withSample.body.length <= BODY_MAX) return withSample;
+  // ALL OR NOTHING, on both routes. The count bound comes first because it is about meaning: past
+  // MAX_DEAD_URLS the night is an outage and a per-URL list of it is noise.
+  const overCount = deadRows.length > MAX_DEAD_URLS;
+  const urls = overCount ? [] : reprobable;
+  const countWhy = overCount
+    ? `${deadRows.length} dead exceeds the ${MAX_DEAD_URLS}-URL bound, so no per-URL list is published for this run`
+    : null;
 
-  // Reachable on hostile input, not on volume: JSON escaping expands a control character to six
-  // characters (\u0000), so ten rows of capped fields can still exceed the bound even though the
-  // caps hold. The fallback is a correct body with no excerpt, not a cut one.
-  const withoutSample = build([], false);
-  if (withoutSample.body.length <= BODY_MAX) return withoutSample;
+  // Then the byte bound, by construction, reducing decoration before basis: the excerpt is for a
+  // human and the list is what a consumer acts on, so the excerpt goes first. Nothing is ever cut
+  // in half at any rung -- a url truncated to fit can never be matched against the finding it came
+  // from (#686), and a list cut to fit keeps the FRONT of a list built in skills-directory order,
+  // which silences the same entries on every run.
+  const full = build(urls, overCount, countWhy, sample, deadRows.length <= SAMPLE_MAX);
+  if (full.body.length <= BODY_MAX) return full;
 
-  // Unreachable by data: the counts-only body is a few hundred characters, and nothing in it
+  const noSample = build(urls, overCount, countWhy, [], false);
+  if (noSample.body.length <= BODY_MAX) return noSample;
+
+  // The list did not fit even alone. Reachable two ways: URLs far longer than the registry's
+  // measured 216-character maximum, and hostile input, where JSON escaping expands a control
+  // character to six characters so even capped fields can exceed the bound. Either way the list
+  // goes whole and says why, on the same flag a consumer already reads.
+  const lengthWhy = overCount ? countWhy
+    : `the ${urls.length} dead URL(s) did not fit a ${BODY_MAX}-character body, so no per-URL list is published for this run`;
+  const noList = build([], true, lengthWhy, [], false);
+  if (noList.body.length <= BODY_MAX) return noList;
+
+  // Unreachable by data: a counts-only body is a few hundred characters and nothing left in it
   // scales with the report. Reaching here means the template itself grew past the bound, which is
   // a programming error -- throw rather than post a body GitHub will refuse, or quietly publish
   // a basis nobody can read.
   throw new Error(
-    `liveness-basis: a counts-only body is ${withoutSample.body.length} characters, over the ${BODY_MAX} bound. `
+    `liveness-basis: a counts-only body is ${noList.body.length} characters, over the ${BODY_MAX} bound. `
     + 'That is a defect in the template, not in the report; refusing to publish.',
   );
 }
@@ -168,11 +241,26 @@ export function basisSummary(report, opts = {}) {
 // The markdown. The first three lines are load-bearing: the marker is the consumer's provenance
 // check, and the two sentences after it are the two-vantage rule, carried over verbatim from the
 // v1 body because a human reading this issue needs them before anything else.
-function render(summary, { runUrl }) {
+function render(summary, { runUrl, omitWhy }) {
   const c = summary.counts;
   const a = summary.rows.artifact;
   const runLine = runUrl ? String(runUrl) : '(run URL unavailable)';
   const kept = a.retentionDays === null ? '' : `, kept ${a.retentionDays} days`;
+  const listed = summary.deadUrls.length;
+  // One sentence about the list, and it says which of four things happened, because a reader who
+  // cannot tell "nothing is dead" from "the list was withheld" has no basis either way.
+  const urlLine = summary.deadUrlsOmitted
+    ? `**\`deadUrls\` is omitted** — ${cleanField(omitWhy ?? 'the list could not be published for this run')}. `
+      + 'A partial list is never published: a cap keeps the front of a list built in skills-directory '
+      + 'order, so the same entries would be withheld on every run. Read the artifact, or treat this '
+      + 'run as giving you no corroborator and say so.'
+    : listed === 0
+      ? (c.dead === 0
+        ? '`deadUrls` is empty because nothing answered as dead at this vantage — which is itself the evidence that downgrades the other vantage\'s dead result.'
+        : `\`deadUrls\` is empty although ${c.dead} row(s) are dead: none of them declares an \`https://\` URL to re-probe. They are in the artifact.`)
+      : listed === c.dead
+        ? `\`deadUrls\` carries all ${listed} dead URL(s) — the complete list to re-probe from your own network.`
+        : `\`deadUrls\` carries ${listed} of the ${c.dead} dead row(s); the other ${c.dead - listed} declare no \`https://\` URL to re-probe and are counted only.`;
   return [
     '<!-- ci-liveness v2 — replaced on every scheduled run; do not edit by hand -->',
     'The GitHub Actions vantage, published so the nightshift can corroborate against it.',
@@ -186,11 +274,14 @@ function render(summary, { runUrl }) {
       + `${c.dead} dead here · ${c.inconclusive} inconclusive here · ${c.recovered} recovered · ${c.unprobed} unprobed · `
       + `${c.okUrls} URLs answered.`,
     '',
-    `**The rows are not in this body.** They are in the \`${a.name}\` artifact of run ${a.runId ?? '?'} `
-      + `(\`${a.path}\`${kept}) — that is the comparison basis, and it carries every row plus every URL `
-      + 'this vantage fetched fine. A GitHub issue body is refused over 65,536 characters, which the full '
-      + 'lists exceed on their own, so embedding them dropped the same front-of-list entries on every run. '
-      + '`deadSample` below is a capped excerpt for human eyes and is never read for a verdict.',
+    urlLine,
+    '',
+    `**The full rows are not in this body.** They are in the \`${a.name}\` artifact of run ${a.runId ?? '?'} `
+      + `(\`${a.path}\`${kept}), together with every URL this vantage fetched fine — that is the complete `
+      + 'basis, and reading it needs a GitHub credential. A GitHub issue body is refused over 65,536 '
+      + 'characters, and every declared URL dead is 81,911 characters as a bare list of URLs alone, so '
+      + 'a body can never hold the complete basis whatever is trimmed. `deadSample` below is a capped '
+      + 'excerpt for human eyes and is never read for a verdict; `deadUrls` above is.',
     '',
     `Run: ${runLine}`,
     '',

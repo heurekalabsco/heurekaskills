@@ -263,9 +263,32 @@ jobs:
         with:
           name: ci-liveness-report
           path: /tmp/report
-      # THE ROWS ARE THE ARTIFACT. THIS BODY IS A BOUNDED SUMMARY OF THEM, ALWAYS.
+      # THE FULL ROWS ARE THE ARTIFACT. THIS BODY CARRIES COUNTS, A POINTER TO IT, AND ONE
+      # ACTIONABLE LIST — `deadUrls`, IN FULL OR NOT AT ALL.
       #
-      # It used to embed `dead[]` and `inconclusive[]` here, and that cannot work. GitHub refuses
+      # The body still carries a list because the only consumer is ANONYMOUS. The nightshift
+      # routine holds no GitHub credential — it reaches GitHub solely through two scoped
+      # heureka-chat endpoints, neither of which touches artifacts — and it reads this issue
+      # without auth because the repository is public. Measured against the API: listing an
+      # artifact anonymously answers 200, DOWNLOADING one answers 401. An artifact-only basis is
+      # therefore no basis for the consumer that exists, and the v2 marker bump below would have
+      # made the routine's loud fallback permanent instead of a single night.
+      #
+      # And the body can never be the COMPLETE basis, which is the measurement that settles the
+      # design: over the 238 skills there are 954 declared https URLs, mean 82.9 characters,
+      # longest 216. Every one of them dead, as a bare `JSON.stringify(urls)` with no slugs, no
+      # statuses, no reasons and nothing else in the body at all, is 81,911 characters — over
+      # GitHub's 65,536 on its own. No field trimming fixes that.
+      #
+      # So the list is bounded at 400 URLs and is ALL OR NOTHING. Past 400 of 954 the night is an
+      # infrastructure event — one network, one CDN, one bad morning — not 400 registry defects,
+      # and re-probing 400 URLs to confirm an outage tells nobody anything; the list is omitted
+      # whole, `deadUrlsOmitted` says so, and the human line says why. 400 does not bound the
+      # BYTES (400 x (216 + 8) is ~93,000, and the largest count that fits at maximum length is
+      # 250) — the same all-or-nothing omission holds those, on the same flag. Never a partial
+      # list, for the reason below.
+      #
+      # It used to embed the full `dead[]` and `inconclusive[]` ROWS here, and that cannot work. GitHub refuses
       # an issue body over 65,536 characters, and measured against the real registry of 972
       # declared URLs those lists are 66,122 and 152,660 characters — the dead list alone is over
       # the cap with nothing else in the body. Today's registry is quiet (#282 is 9,679 characters
@@ -288,12 +311,16 @@ jobs:
       # rows for a verdict then either (#693). That field is now `counts.recovered`, and the
       # lesson generalises: every field added to this body re-opens the problem, so the summary
       # is counts by default and a row is the exception that needs an argument.
-      # The one thing the move BUYS, beyond not overflowing: `okUrls` (~900 URLs, every URL this
-      # vantage fetched fine) has never fitted in the body at any useful size, so corroborate.js's
+      # The one thing the move BUYS, beyond not overflowing: `okUrls` — every URL this vantage
+      # fetched fine — has never fitted in the body and never can, 900 URLs being ~75,000
+      # characters at the measured mean. So corroborate.js's
       # `theirCoverageKnown = Array.isArray(theirs.okUrls)` has always been false against the
-      # published basis. It changes no verdict — `confirmed` turns on `theirDead.get(url)` alone —
-      # but it is why the corroborator can never say "they reached this URL" when a human asks
-      # which of the two networks to distrust. The artifact carries okUrls in full.
+      # published basis. It changes no verdict — `confirmed` turns on `theirDead.get(url)` alone,
+      # and with `datasets` > 0 the same `downgraded` branch is taken either way — but it is why
+      # the corroborator can never say "they reached this URL" when a human asks which of the two
+      # networks to distrust, and why its disagreement notes read "unknown" where they could name
+      # what the other side saw. Against the artifact it reads `theirCoverageKnown: true`
+      # (measured), so coverage is available to anyone who can download it.
       #
       # A plain step rather than an inline `await import()`: this repo has no precedent for loading
       # an ESM module from CommonJS `github-script`, and a shell step can be run from a terminal
