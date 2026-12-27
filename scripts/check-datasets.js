@@ -20,7 +20,7 @@ import net from 'node:net';
 import dns from 'node:dns/promises';
 import { fileURLToPath } from 'node:url';
 import yaml from 'js-yaml';
-import { listSkillDirs, hasSection, settlePass, DATASET_URL_RE } from './lib.js';
+import { listSkillDirs, hasSection, settlePass, DATASET_URL_RE, parseDatasetProbes, normaliseEol, publicUrl } from './lib.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, '..');
@@ -341,17 +341,35 @@ const ghAuthHeader = (url) => {
     : {};
 };
 
-async function once(url, method, { auth = false } = {}) {
+// `declared` is a `dataset_probes` entry for THIS url, already validated by parseDatasetProbes:
+// a method from the derived allow-list, and a (content type, body) pair that is a member of
+// ALLOWED_PROBES in lib.js. Nothing a contributor writes reaches this function as a body -- a page
+// can only select a probe a maintainer has already put in that list. When one applies it supplies
+// the method, and the pair if it has one; everything else about the request is unchanged.
+async function once(url, method, { auth = false, declared = null } = {}) {
   const ctl = new AbortController();
   const timer = setTimeout(() => ctl.abort(), TIMEOUT_MS);
   try {
     const headers = { 'User-Agent': UA, Accept: '*/*', ...(auth ? ghAuthHeader(url) : {}) };
+    const init = { method, redirect: 'manual', signal: ctl.signal, headers };
+    if (declared) {
+      if (declared.contentType) headers['Content-Type'] = declared.contentType;
+      if (declared.body !== null && declared.body !== undefined) init.body = declared.body;
+    }
+    // A declared GET is still a GET and still asks for one byte. A declared POST never reaches
+    // this line, which is the point: its body is the whole question and a Range on it asks
+    // something nobody meant.
     if (method === 'GET') headers.Range = 'bytes=0-0';
-    const res = await fetch(url, { method, redirect: 'manual', signal: ctl.signal, headers });
+    const res = await fetch(url, init);
     // The timeout is cleared as soon as headers arrive, so a response body left open outlives it:
     // a stubbed streaming response was neither cancelled nor aborted (#709 finding 8). This probe
     // reads status and headers and never a body -- nothing in this file touches one -- so release
-    // the stream here, for both verbs at once.
+    // the stream here, for every verb at once.
+    //
+    // ON THE ONE RETURN, not per branch. A declared POST answers with a body like any other
+    // request, and a release written only on the default path would leave exactly that body open --
+    // the defect #709 fixed, reintroduced on the verb that was the reason for this key. There is
+    // one exit from this function so there is one place to get this right.
     //
     // NOT AWAITED, deliberately. Cancelling is housekeeping: the verdict is already decided from
     // the status and headers, and awaiting it would put a round trip to the host on the critical
@@ -365,7 +383,7 @@ async function once(url, method, { auth = false } = {}) {
   }
 }
 
-async function probeOnce(startUrl) {
+async function probeOnce(startUrl, declaredProbe = null) {
   let url = startUrl;
   // Sticky across hops, and that is deliberate: `applySettle` refuses to clear a finding with an
   // authenticated result, because a reader following the page carries no token and a URL that
@@ -387,22 +405,61 @@ async function probeOnce(startUrl) {
   // follow, and the safe direction for a guard like this is to keep the mark, not drop it.
   let authenticated = false;
   // WITHOUT THE FRAGMENT. A fragment is never sent to a server and never names a different
-  // resource, but `href` carries it, so a fragment-only 307 made `u.href !== startHref` and the
-  // authentication reset stopped firing: an anonymous success still read as authenticated and
-  // `applySettle` kept the original failure (#709 finding 5). Host case
+  // resource, but `href` carries it, so a fragment-only 307 made `u.href !== startHref` and TWO
+  // things that key off "are we still at the declared URL" stopped firing at once. The
+  // authentication reset stopped: an anonymous success still read as authenticated and
+  // `applySettle` kept the original failure (#709 finding 5). And the declared probe stopped
+  // applying: a declared POST silently became a HEAD, and the HEAD's 200 was accepted as the
+  // verdict -- the flapping false green this key exists to remove. Host case
   // and the default port already normalise through `new URL`; a changed path, trailing slash,
   // query, percent-encoding or host all still count as a move, which is what the audit confirmed.
   // In a normalised href the first `#` is always the fragment delimiter -- a literal one in a path
   // or query is percent-encoded -- so cutting there is exact.
+  //
+  // ONE comparison for both, deliberately: they are the same question, and two copies of it would
+  // be two places for the next fragment-shaped surprise to be fixed in only one of.
   const sameTarget = (href) => href.replace(/#.*$/, '');
   let startHref = null;
   try { startHref = sameTarget(new URL(startUrl).href); } catch { /* hop 0's own parse reports it below */ }
   for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
     let u;
-    try { u = new URL(url); } catch { return { state: 'dead', reason: `not a valid URL: ${url}` }; }
+    // `publicUrl`, because this branch fires BEFORE the userinfo refusal below -- it is the parse
+    // failing, and the refusal needs a parsed URL to read `username` off. `https://u:SECRET@[`
+    // passes DATASET_URL_RE (https, no whitespace) and `new URL` refuses it, so without this the
+    // credential went into the reason, which is published alongside the row.
+    try { u = new URL(url); } catch { return { state: 'dead', reason: `not a valid URL: ${publicUrl(url)}` }; }
+    const here = sameTarget(u.href);
+
+    // USERINFO IS REFUSED BEFORE IT IS SENT, at every hop including hop 0. The redirect branch
+    // below has refused a userinfo-bearing `Location` since #709; hop 0 -- the URL the page
+    // DECLARES -- was not covered, and what happened there instead was worse than a missing check.
+    // Node's `Request` constructor throws on such a URL, the catch below turns the throw into
+    // `transient`, `probe()` retries it and reports `inconclusive`, and the run exits 0: a
+    // malformed declaration was indistinguishable from a healthy one (#720 round 2, finding 2).
+    // And the TypeError's own message quotes the whole URL back, while `redactToken` only knows
+    // about GITHUB_TOKEN -- so `https://u:secret@host/f` copied `secret` into the run log and into
+    // the public issue the scheduled run files.
+    //
+    // `parseDatasetProbes` now refuses userinfo in a `dataset_probes` url too, and that is the
+    // check an author sees on their PR. This one is here rather than only there for the reason the
+    // credentialed-retry rule is a property of `once()` rather than of the allow-list: a
+    // `datasets:` entry reaches this line with no probe declared at all, and DATASET_URL_RE
+    // accepts userinfo, so the parser cannot be the only place this is caught. Reported `dead`,
+    // not transient: a URL a reader cannot fetch and this prober cannot send is a finding, and it
+    // does not become one by asking again. NOTHING from the URL reaches the reason -- not even its
+    // host, which `provenance` would add: this row only ever comes from hop 0, because the redirect
+    // branch refuses a credentialed `Location` before `url` is ever set to one, so the declared host
+    // and the answering host are the same and `provenance` returns {} for it anyway.
+    //
+    // THE TWO MESSAGES STAY DISTINCT and both checks stay. They are different facts with different
+    // owners -- the page wrote a credential into its own declaration, or the host redirected to one
+    // -- and a reader fixes them in different places. Delete the redirect branch and the chain
+    // would reach THIS line one hop later wearing the wrong reason, which is the worse failure.
+    if (u.username || u.password) {
+      return { state: 'dead', reason: 'the declared URL carries credentials in its userinfo, which cannot be sent' };
+    }
 
     // See above. A no-op on hop 0, where the flag is false already.
-    const here = sameTarget(u.href);
     if (here === startHref) authenticated = false;
 
     // Re-checked on every hop, not just the first — otherwise a public URL redirects inward.
@@ -410,42 +467,66 @@ async function probeOnce(startUrl) {
     const refused = await rejectIfInternal(u);
     if (refused) return refused;
 
+    // A declared probe describes ONE url -- the one the page names -- so it applies only while
+    // the chain is still there. If the host redirects somewhere else, the default HEAD/GET asks
+    // the only question we know how to ask at a URL nobody described.
+    const declared = declaredProbe && here === startHref ? declaredProbe : null;
+
     let res;
     try {
-      res = await once(u.href, 'HEAD');
-      // Plenty of hosts reject HEAD outright; a ranged GET is the cheap fallback.
-      // 406 belongs here with 405: www.metabolomicsworkbench.org/rest/ answers HEAD with
-      // 406 Not Acceptable and the identical URL with 200 application/json under GET.
-      // Without it, a live endpoint is reported dead.
-      //
-      // 400 and 404 are here for the same reason and were added later, each after a skill
-      // was written around the gap rather than into it. api.figshare.com answers HEAD with
-      // 400 and the identical URL with 200 (DepMap). entity.api.hubmapconsortium.org
-      // answers HEAD with 404 and the identical URL with 200 (HuBMAP). Both authors kept a
-      // live, correct URL out of `datasets:` because declaring it would have reported dead
-      // every night — the registry losing coverage to a quirk of this prober.
-      //
-      // Widening the list cannot mask a genuinely dead URL, because the fallback only
-      // decides anything when the GET *succeeds*: a URL that is really gone answers 404 to
-      // both verbs and is still reported dead. What it costs is one extra ranged GET on a
-      // truly-404 URL, which is the cheap direction to be wrong in.
-      //
-      // THE BLIND SPOT ABOVE THIS LINE, measured rather than guessed (#696). A HEAD that
-      // answers 2xx returns `ok` below without any GET, so a host answering HEAD 200 and GET
-      // 404 would be reported healthy. Swept 2026-12-27 over all 954 declared https:// URLs
-      // across 214 skills: 715 answered HEAD 200, and ZERO of those 715 answered the GET with a
-      // definitive non-2xx/3xx status. Nine looked like disagreements -- three biogrid URLs
-      // answering GET 429, six EBI and zenodo URLs failing at the network -- and all nine
-      // returned 200 or 206 to a GET issued alone four seconds later, so what disagreed was the
-      // sweep's own back-to-back pair, not the host. Measured against that zero, always issuing
-      // the GET would cost 715 extra requests per run at four runs a day and would turn clean
-      // rows into retries, since a paired HEAD+GET is itself enough to trip a rate limiter. A
-      // content-type or content-length heuristic is not on the table; this file has been burnt
-      // by those before. So: the bound is stated, not guarded. It holds at the DECLARED URL
-      // only -- a redirect target is not covered, nor is any URL added since -- and
-      // settle-probe-selftest.mjs pins the behaviour so a change to it fails and gets read.
-      if ([400, 403, 404, 405, 406, 501].includes(res.status)) res = await once(u.href, 'GET');
+      if (declared) {
+        // No HEAD first and no fallback list: the page has said what this endpoint answers, so
+        // asking anything else would be the same wrong question the key exists to stop asking.
+        //
+        // The HEAD-200/GET-404 bound recorded below is about the default path and stays true of it.
+        // It does not apply here, because here there is no HEAD to short-circuit a GET: the one
+        // declared request is the whole probe, and its status is the verdict.
+        res = await once(u.href, declared.method, { declared });
+      } else {
+        res = await once(u.href, 'HEAD');
+        // Plenty of hosts reject HEAD outright; a ranged GET is the cheap fallback.
+        // 406 belongs here with 405: www.metabolomicsworkbench.org/rest/ answers HEAD with
+        // 406 Not Acceptable and the identical URL with 200 application/json under GET.
+        // Without it, a live endpoint is reported dead.
+        //
+        // 400 and 404 are here for the same reason and were added later, each after a skill
+        // was written around the gap rather than into it. api.figshare.com answers HEAD with
+        // 400 and the identical URL with 200 (DepMap). entity.api.hubmapconsortium.org
+        // answers HEAD with 404 and the identical URL with 200 (HuBMAP). Both authors kept a
+        // live, correct URL out of `datasets:` because declaring it would have reported dead
+        // every night — the registry losing coverage to a quirk of this prober.
+        //
+        // Widening the list cannot mask a genuinely dead URL, because the fallback only
+        // decides anything when the GET *succeeds*: a URL that is really gone answers 404 to
+        // both verbs and is still reported dead. What it costs is one extra ranged GET on a
+        // truly-404 URL, which is the cheap direction to be wrong in.
+        //
+        // THE BLIND SPOT ABOVE THIS LINE, measured rather than guessed (#696). A HEAD that
+        // answers 2xx returns `ok` below without any GET, so a host answering HEAD 200 and GET
+        // 404 would be reported healthy. Swept 2026-12-27 over all 954 declared https:// URLs
+        // across 214 skills: 715 answered HEAD 200, and ZERO of those 715 answered the GET with a
+        // definitive non-2xx/3xx status. Nine looked like disagreements -- three biogrid URLs
+        // answering GET 429, six EBI and zenodo URLs failing at the network -- and all nine
+        // returned 200 or 206 to a GET issued alone four seconds later, so what disagreed was the
+        // sweep's own back-to-back pair, not the host. Measured against that zero, always issuing
+        // the GET would cost 715 extra requests per run at four runs a day and would turn clean
+        // rows into retries, since a paired HEAD+GET is itself enough to trip a rate limiter. A
+        // content-type or content-length heuristic is not on the table; this file has been burnt
+        // by those before. So: the bound is stated, not guarded. It holds at the DECLARED URL
+        // only -- a redirect target is not covered, nor is any URL added since -- and
+        // settle-probe-selftest.mjs pins the behaviour so a change to it fails and gets read.
+        if ([400, 403, 404, 405, 406, 501].includes(res.status)) res = await once(u.href, 'GET');
+      }
       // Limit 2 above: the token only ever answers a rate limit, never a first request.
+      //
+      // AND IT IS READ-ONLY, unconditionally. This deliberately does NOT consult `declared`: if it
+      // repeated the declared request with the token attached, a rate-limited reply would produce
+      // a POST carrying the runner's `github.token` on a request a contributor had chosen. No
+      // tuple in ALLOWED_PROBES names a host that receives a credential, but this must hold even
+      // if one ever did, so it is a property of this line rather than of the allow-list. The cost
+      // is that a declared probe which is rate-limited keeps its rate-limit verdict -- `transient`,
+      // so `probe()` retries and then reports it inconclusive. Not knowing is the right answer
+      // there; spending a credential to find out is not.
       if (isRateLimited(u, res) && ghAuthHeader(u.href).Authorization) {
         res = await once(u.href, 'GET', { auth: true });
         authenticated = true;
@@ -554,10 +635,10 @@ async function probeOnce(startUrl) {
   return { state: 'dead', reason: `more than ${MAX_REDIRECTS} redirects` };
 }
 
-async function probe(url) {
+async function probe(url, declaredProbe = null) {
   let last;
   for (let attempt = 0; attempt <= RETRIES; attempt++) {
-    last = await probeOnce(url);
+    last = await probeOnce(url, declaredProbe);
     if (last.state !== 'transient') return last;
     if (attempt < RETRIES) await new Promise((r) => setTimeout(r, 500 * 2 ** attempt));
   }
@@ -573,9 +654,24 @@ function collect() {
     // Real YAML, read exactly as validate.js reads it. A hand-rolled parser here was the
     // original bug: it split flow lists on every comma, so a URL with commas in its query
     // string was probed at a different, healthier address than the one declared.
+    // LINE ENDINGS FOLDED BEFORE THE FRONTMATTER IS CUT OUT, not after. This regex needs an `\n`,
+    // and a page written with bare CR line endings has none -- so `fm` came back `{}`, `datasets:`
+    // and `dataset_probes:` both vanished, the `## Try it` scanner still found its heading, this
+    // script built ZERO jobs for the page and exited 0. A silent green, which is the one failure
+    // this script exists to prevent. LF and CRLF were unaffected and still are; `\s*` already ate
+    // the CR of a CRLF opener, and normaliseEol is the identity on an LF page.
+    //
+    // CommonMark §2.1 counts a lone CR as a line ending and so does markdown-it, which is what
+    // renders these pages -- see the long note at normaliseEol in lib.js. Folding here is NOT the
+    // same as folding `raw` wholesale: every other reader of `raw` in this file and in validate.js
+    // still sees the bytes on disk, so nothing that was measured against those bytes moves.
+    // Measured over all 238 skills: identical frontmatter either way (no page contains a CR).
+    //
+    // Pre-existing on main, and fixed here rather than filed, because the shape it produces --
+    // zero jobs, exit 0 -- is the class this registry cares most about.
     let fm = {};
     let unparseable = false;
-    try { fm = yaml.load(raw.match(/^---\s*\n([\s\S]*?)\n---/)?.[1] ?? '') ?? {}; }
+    try { fm = yaml.load(normaliseEol(raw).match(/^---\s*\n([\s\S]*?)\n---/)?.[1] ?? '') ?? {}; }
     catch { unparseable = true; }
 
     const present = Object.prototype.hasOwnProperty.call(fm, 'datasets');
@@ -596,6 +692,18 @@ function collect() {
       if (DATASET_URL_RE.test(t)) urls.push(t);
       else unusable.push(typeof d === 'string' ? d : `(${Array.isArray(d) ? 'a list' : typeof d})`);
     }
+
+    // The same parser validate.js uses, so a declaration this script cannot read is a declaration
+    // CI already refused. Its errors become `unprobed` rows rather than being ignored: a probe
+    // override the prober silently dropped would leave it asking the wrong question while the
+    // report looked clean.
+    //
+    // Handed `declared`, the same raw list validate.js hands it, NOT the filtered `urls` above.
+    // One parser given two different inputs is two rules again: with `urls`, a probe naming a
+    // declared-but-unusable URL was refused here as "not in datasets:" and there as "not a usable
+    // URL", so the two readers disagreed about the same page in their text. The parser applies
+    // DATASET_URL_RE itself, so the filtering still happens -- once, in one place.
+    const { probes, errors: probeErrors } = parseDatasetProbes(fm.dataset_probes, declared);
 
     // Verification age, for the re-audit queue.
     const V = fm.verified;
@@ -623,6 +731,7 @@ function collect() {
       isData: fm.category === 'data',
       hasGetFiles: hasSection(raw, 'Get the files'),
       present, urls, unusable, unparseable, shapeError,
+      probes, probeErrors,
       // An explicit empty list is how a skill says "generated inline, nothing to fetch".
       intentionallyNone: present && Array.isArray(fm.datasets) && fm.datasets.length === 0,
     });
@@ -645,17 +754,23 @@ async function pool(items, n, fn) {
 }
 
 const skills = collect();
-const allJobs = skills.flatMap((s) => s.urls.map((url) => ({ slug: s.slug, url })));
+const allJobs = skills.flatMap((s) => s.urls.map((url) => ({ slug: s.slug, url, declaredProbe: s.probes.get(url) ?? null })));
 const jobs = ONLY_URLS ? allJobs.filter((j) => ONLY_URLS.has(j.url)) : allJobs;
-const notDeclared = ONLY_URLS ? [...ONLY_URLS].filter((u) => !allJobs.some((j) => j.url === u)) : [];
+// Redacted for the report, and the FILTER still compares the raw value -- the comparison is about
+// which declared job this names, and redacting before it would stop a credentialed entry matching
+// the job it is about. Operator input rather than contributor input, but it lands in the same
+// published report, so it goes through the same function.
+const notDeclared = ONLY_URLS
+  ? [...ONLY_URLS].filter((u) => !allJobs.some((j) => j.url === u)).map(publicUrl)
+  : [];
 
 
 // Ask every host-answered death once more, after a delay. A brief outage answers normally the
 // second time; a dataset that is actually gone answers the same way twice. The pass can only
 // exonerate — see applySettle() — so nothing here can turn a healthy URL into a finding, and a
 // second pass that fails wholesale leaves the first pass's findings exactly as they were.
-const { merged: probed, recovered } = await settlePass({
-  firstPassFn: () => pool(jobs, CONCURRENCY, async (j) => ({ ...j, ...(await probe(j.url)) })),
+const { merged: probedWithProbe, recovered: recoveredWithRawUrls } = await settlePass({
+  firstPassFn: () => pool(jobs, CONCURRENCY, async (j) => ({ ...j, ...(await probe(j.url, j.declaredProbe)) })),
   // A finding that is OURS rather than a host's is final on the first pass, so it is announced
   // on the first pass. Without this, a run holding both a malformed declaration and a real death
   // printed nothing for two minutes and then printed both at once, and the operator waiting on
@@ -668,7 +783,10 @@ const { merged: probed, recovered } = await settlePass({
   onFirstPass: (rows) => {
     const ours = rows.filter((x) => x.state === 'dead' && typeof x.status !== 'number');
     for (const r of ours) {
-      console.error(`  … ${r.slug}: ${r.url} — ${r.reason}; final, not waiting on a second ask`);
+      // `publicUrl`, because these are the RAW first-pass rows: `reportable` has not run yet and
+      // the credentialed-declaration row is exactly the kind that lands here -- `dead` with no
+      // numeric status is what "ours, not the host's" means, and that is this callback's filter.
+      console.error(`  … ${r.slug}: ${publicUrl(r.url)} — ${r.reason}; final, not waiting on a second ask`);
     }
   },
   settleMs: SETTLE_MS,
@@ -693,11 +811,41 @@ const { merged: probed, recovered } = await settlePass({
   // The probe's own blind spot — a HEAD 200 short-circuiting a GET 404 — is #696, and it is on
   // the first pass too. Fixing it there fixes both passes at once; fixing it only here left the
   // first pass wrong and produced three new silencing paths.
+  // `declaredProbe` is carried with the identity fields and for the same reason: it is part of
+  // WHICH question this row asks, not part of the first pass's answer. Dropping it would have the
+  // settle pass asking a GraphQL endpoint a bare GET -- the very thing this key is about -- so a
+  // declared-probe URL could never recover from a flap.
   probeFn: (cands) => pool(cands, CONCURRENCY, async (j) =>
-    ({ slug: j.slug, url: j.url, row: j.row, ...(await probe(j.url)) })),
+    ({ slug: j.slug, url: j.url, row: j.row, ...(await probe(j.url, j.declaredProbe ?? null)) })),
   onWait: (cands, ms) => console.error(`${cands.length} dataset${cands.length === 1 ? '' : 's'} answered as dead; `
     + `re-asking in ${Math.round(ms / 1000)}s before reporting`),
 });
+
+// THE DECLARATION IS NOT PART OF THE REPORT. `firstPassFn` above spreads the whole job into its
+// result so that `settleCandidates` can hand the declared probe to the second ask -- which it must,
+// or a declared-probe URL could never recover from a flap. The cost was that every `dead` and
+// `inconclusive` row carried `declaredProbe`, and for the one page that declares one it carried the
+// whole tuple INCLUDING THE BODY (#720 round 2, finding 5). A report row is read by a human and
+// pasted into an issue; the body is an egress detail and belongs in lib.js, where the decision to
+// send it was made, not in a row about whether a dataset answered.
+//
+// STRIPPED IN ONE PLACE, after the merge and before anything reads it. A `.map` on each of `dead`
+// and `inconclusive` would be two places to remember, and `recovered`-state rows reach `okUrls`
+// from here too. The existing leakage case inspected the SETTLE callback's return, where the field
+// never was: these rows come from the first pass, which is the pass the new cases drive.
+//
+// AND THE URL IS REDACTED HERE TOO, for the same reason and in the same pass. `probeOnce` refuses a
+// credentialed declaration and says so without quoting it, but the ROW it is refused on still
+// carried the URL -- the job carries `url` and the first pass spreads the job into its result -- and
+// the row's `url` is what the scheduled run quotes into a public issue. See `publicUrl` in lib.js.
+// Two concerns, one pass over the rows, because a row that is safe to publish is one thing a reader
+// of this file should be able to check in one place.
+const reportable = ({ declaredProbe, ...row }) => (
+  typeof row.url === 'string' ? { ...row, url: publicUrl(row.url) } : row);
+const probed = probedWithProbe.map(reportable);
+// `recovered` is built by applySettle from the first-pass rows, so it carries their URLs and needs
+// the same pass. It has no `declaredProbe` to strip; `reportable` is a no-op on that half.
+const recovered = recoveredWithRawUrls.map(reportable);
 
 const dead = probed.filter((r) => r.state === 'dead');
 // Every URL that answered. Without this a corroborator cannot distinguish "the other vantage
@@ -712,9 +860,13 @@ const inconclusive = probed.filter((r) => r.state === 'inconclusive');
 // not dead, not missing, absent from the output entirely, exit 0. That is exactly the false
 // green this script exists to prevent, so it is now a failure in its own right.
 const unprobed = skills.flatMap((s) => [
-  ...s.unusable.map((v) => ({ slug: s.slug, value: v, reason: 'not an https:// URL' })),
+  // `publicUrl` on the VALUE: these are the declared strings that failed the predicate, written by
+  // a contributor, and `http://u:secret@host/x` is one of them. The other three values below are
+  // literals this file wrote, so they need nothing.
+  ...s.unusable.map((v) => ({ slug: s.slug, value: publicUrl(v), reason: 'not an https:// URL' })),
   ...(s.unparseable ? [{ slug: s.slug, value: '(frontmatter)', reason: 'frontmatter is not valid YAML' }] : []),
   ...(s.shapeError ? [{ slug: s.slug, value: '(datasets)', reason: 'datasets must be a list, so nothing here was probed' }] : []),
+  ...s.probeErrors.map((e) => ({ slug: s.slug, value: '(dataset_probes)', reason: e })),
 ]);
 
 const missing = skills.filter((s) => s.hasTryIt && !s.present);
