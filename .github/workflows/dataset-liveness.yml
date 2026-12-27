@@ -280,13 +280,27 @@ jobs:
       # statuses, no reasons and nothing else in the body at all, is 81,911 characters — over
       # GitHub's 65,536 on its own. No field trimming fixes that.
       #
-      # So the list is bounded at 400 URLs and is ALL OR NOTHING. Past 400 of 954 the night is an
-      # infrastructure event — one network, one CDN, one bad morning — not 400 registry defects,
-      # and re-probing 400 URLs to confirm an outage tells nobody anything; the list is omitted
-      # whole, `deadUrlsOmitted` says so, and the human line says why. 400 does not bound the
-      # BYTES (400 x (216 + 8) is ~93,000, and the largest count that fits at maximum length is
+      # So the list is bounded at 400 DISTINCT URLs and is ALL OR NOTHING. Past 400 of 954 the night
+      # is an infrastructure event — one network, one CDN, one bad morning — not 400 registry
+      # defects, and re-probing 400 URLs to confirm an outage tells nobody anything; the list is
+      # omitted whole, `deadUrlsOmitted` says so, and the human line says why. 400 does not bound
+      # the BYTES (400 x 216 is ~89,600, and the largest count that fits at maximum URL length is
       # 250) — the same all-or-nothing omission holds those, on the same flag. Never a partial
       # list, for the reason below.
+      #
+      # DISTINCT, because this registry declares 954 URLs over 942 distinct ones, with one URL
+      # declared three times. Counting rows threw away a 389-URL list that fits in 40,309
+      # characters. The consumer de-duplicates into a Set anyway and `--only-urls` then matches
+      # every declaration of a listed URL, so one line re-probes all of them.
+      #
+      # Two counters travel with the list, and a consumer can check the arithmetic closes:
+      # `deadUrls.length + deadUrlsFiltered + deadUrlsDuplicate == counts.dead` on every published
+      # list. `deadUrlsFiltered` is rows with nothing re-probable — no `url`, or one this body
+      # cannot offer: not `https://`, containing whitespace (validate.js and the probe both accept
+      # a literal space; the consumer's regex drops it), or over 2,048 characters, which makes
+      # `--only-urls` refuse the WHOLE file before probing anything. Those two numbers are what
+      # make "no row was silently dropped" checkable instead of claimed, and they are why a future
+      # filter added without a counter fails the self-test rather than quietly shortening the basis.
       #
       # It used to embed the full `dead[]` and `inconclusive[]` ROWS here, and that cannot work. GitHub refuses
       # an issue body over 65,536 characters, and measured against the real registry of 972
@@ -357,11 +371,42 @@ jobs:
             // body is not evidence that this vantage reached everything.
             const body = fs.readFileSync('/tmp/basis.md', 'utf8');
             const title = 'CI dataset-liveness report (machine-readable, replaced each run)';
+            // ONE extractor, used on the body we are about to publish and on the one already
+            // there. Two readings of the same shape is how the two drift, and here they would
+            // drift into comparing a timestamp against something that is not one.
+            const stampOf = (text) => {
+              const m = /```json\n([\s\S]*?)\n```/.exec(text || '');
+              if (!m) return null;
+              try {
+                const t = Date.parse(JSON.parse(m[1]).checkedAt ?? '');
+                return Number.isFinite(t) ? t : null;
+              } catch { return null; }
+            };
             const existing = await github.rest.issues.listForRepo({
               owner: context.repo.owner, repo: context.repo.repo,
               state: 'open', labels: 'ci-liveness-report',
             });
             if (existing.data.length) {
+              // GitHub's scheduled runs are best-effort and this workflow has measurably fired
+              // five to seven hours late; four runs a day on a delayed queue can finish OUT OF
+              // ORDER, and the later writer wins the issue whatever it is carrying. An older
+              // report replacing a newer one leaves the basis saying something was reachable
+              // hours after a newer run found it dead — a stale basis that reads as current,
+              // which is the same failure as a rejected update by a different route.
+              //
+              // Only an older report is refused. An unparseable existing body, or one with no
+              // readable checkedAt, is replaced: an unreadable basis is not worth protecting. A
+              // new body we cannot read the stamp of is published too — it is this run's, and
+              // refusing would leave the older one standing.
+              const mine = stampOf(body);
+              const theirs = stampOf(existing.data[0].body);
+              if (mine !== null && theirs !== null && mine < theirs) {
+                core.warning(
+                  `the published basis is newer than this run's report (${new Date(theirs).toISOString()} vs `
+                  + `${new Date(mine).toISOString()}); leaving it alone rather than replacing a newer basis with an older one`,
+                );
+                return;
+              }
               await github.rest.issues.update({
                 owner: context.repo.owner, repo: context.repo.repo,
                 issue_number: existing.data[0].number, body,

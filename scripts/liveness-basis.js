@@ -107,12 +107,93 @@ export const SAMPLE_MAX = 10;
 // faces the same hostile input from the same report.
 export const FIELD_MAX = 300;
 
-const count = (v) => (Array.isArray(v) ? v.length : 0);
+// The longest line `check-datasets.js --only-urls` will accept, and the most lines. They are
+// repeated here, not imported, because that file is a script: importing it runs a 972-URL sweep.
+// basis-selftest.js reads both numbers back out of its source and asserts they still agree, so a
+// change there fails here rather than drifting quietly.
+//
+// The limit matters because the consumer applies it to the WHOLE FILE: one over-long line and
+// `--only-urls` exits 2 before probing anything, discarding every other URL in the list. So a URL
+// this body cannot offer safely is not offered at all.
+export const MAX_URL_CHARS = 2048;
+export const MAX_URL_LINES = 5000;
+
+// The arrays whose type says whether this is a check-datasets.js report at all, and — because
+// `counts` is built from this same list below — every array this file ever counts. Same list, and
+// the same reading, as corroborate.js `load()`: `|| []` defends against null and undefined but NOT
+// against a wrong type, so a wrong type has to be refused rather than guessed at.
+//
+// One list, used for both jobs, deliberately. They were two: a `TYPED_ARRAYS` to validate and a
+// hand-written `counts` object. Two lists that must agree is a field added to one and not the
+// other, and the field that slips through is then counted WITHOUT its type ever being checked —
+// which is the same false-green shape as F2, arriving by a different route.
+const TYPED_ARRAYS = ['dead', 'inconclusive', 'recovered', 'unprobed', 'okUrls'];
+
+// Absent reads as 0 — an older report with no `recovered` field is a report with no recoveries,
+// not a malformed one. Anything else present is already an array: `refuseMalformed` rejects every
+// other type for every field in TYPED_ARRAYS, and TYPED_ARRAYS is what `counts` is built from, so
+// there is no third case to defend against. An `Array.isArray(v) ? ... : 0` here would be a branch
+// no input can reach and no test can distinguish, which is worse than no branch at all: it reads
+// as protection while protecting nothing.
+const count = (v) => (v === undefined ? 0 : v.length);
+
+/** Thrown when the report cannot be summarised. The caller publishes nothing and goes red. */
+export class MalformedReport extends Error {}
+
+// WHY THIS REFUSES RATHER THAN COUNTING ZERO. An earlier version of this file read a malformed or
+// absent `dead` as "0 dead" and published the healthy-run body for it: zero counts,
+// `deadUrlsOmitted: false`, and the prose "nothing answered as dead at this vantage — which is
+// itself the evidence that downgrades the other vantage's dead result". That is a FALSE GREEN, and
+// it is worse than the overflow this file exists to fix: the overflow published something wrong,
+// this published something reassuring. A basis that cannot be built is not a basis that says
+// everything is fine.
+function refuseMalformed(r) {
+  for (const field of TYPED_ARRAYS) {
+    if (r[field] !== undefined && !Array.isArray(r[field])) {
+      throw new MalformedReport(
+        `report has a ${field} that is not an array (got ${Array.isArray(r[field]) ? 'array' : typeof r[field]})`
+        + ' — refusing rather than guessing at a malformed report',
+      );
+    }
+  }
+  // `dead` absent. check-datasets.js always emits it, so absence means the report was edited,
+  // truncated, or built by something else. It is the genuine healthy case ONLY when the report
+  // also says so: `ok: true` is the probe's own statement that nothing failed.
+  if (r.dead === undefined && r.ok !== true) {
+    throw new MalformedReport(
+      `report has no dead[] and does not say ok: true (ok is ${JSON.stringify(r.ok) ?? 'undefined'})`
+      + ' — refusing rather than publishing "nothing answered as dead" for a report that never said so',
+    );
+  }
+  // And the consistency check that catches the subtler shape: a report that declares failure while
+  // carrying nothing that failed. In check-datasets.js `ok === failed === 0` where
+  // `failed = dead.length + unprobed.length`, so `ok: false` with neither is self-contradictory —
+  // the shape left behind when a field is dropped between the probe and here.
+  const failed = count(r.dead) + count(r.unprobed);
+  if (r.ok === false && failed === 0) {
+    throw new MalformedReport(
+      'report says ok: false but carries no dead and no unprobed entries'
+      + ' — refusing rather than publishing a clean basis for a run that reported a failure',
+    );
+  }
+}
 
 // Every field below can come from a dataset host: `reason` quotes an upstream Content-Type and a
 // url is contributor-declared. Backtick runs are flattened so no field can close the ```json
 // fence, newlines are flattened so no field can start a line of its own, and each field is capped.
-const cleanField = (v) => String(v ?? '').replace(/`+/g, "'").replace(/[\r\n]+/g, ' ').slice(0, FIELD_MAX);
+//
+// `String(v)` is not safe on arbitrary JSON: `{"toString": null}` parses fine and then throws
+// `TypeError: Cannot convert object to primitive value`, which took the builder down with an
+// uncaught stack. A field that cannot be turned into text is named as such rather than crashing
+// the publish — the row is still counted, and the artifact still holds it verbatim.
+const text = (v) => {
+  try {
+    return String(v ?? '');
+  } catch {
+    return '[unstringifiable value]';
+  }
+};
+const cleanField = (v) => text(v).replace(/`+/g, "'").replace(/[\r\n]+/g, ' ').slice(0, FIELD_MAX);
 // A status is a number from `fetch`, and a number is worth keeping as one. Anything else is
 // treated as the hostile string it would be; absent reads as null rather than vanishing, because
 // a named field with no value says more than a missing key.
@@ -137,21 +218,20 @@ export function basisSummary(report, opts = {}) {
     vantage = 'github-actions/ubuntu-latest',
   } = opts;
 
-  // Counts read 0 for an absent or malformed array rather than throwing. A report that lost a
-  // field still has to publish, because the alternative is no basis at all for that run.
-  const counts = {
-    dead: count(r.dead),
-    inconclusive: count(r.inconclusive),
-    recovered: count(r.recovered),
-    unprobed: count(r.unprobed),
-    okUrls: count(r.okUrls),
-  };
+  // FIRST, before anything is counted or rendered: is this a report at all? A summary built from
+  // a malformed one reads as a clean run, which is the one output this whole system exists to
+  // prevent. See refuseMalformed above.
+  refuseMalformed(r);
+
+  // Built from TYPED_ARRAYS, so every counted field is a field whose type was checked above and
+  // vice versa. Adding a field to the list gives it a count and a type check together.
+  const counts = Object.fromEntries(TYPED_ARRAYS.map((f) => [f, count(r[f])]));
 
   const artifact = {
-    repo: repo === null ? null : String(repo),
-    runId: runId === null ? null : String(runId),
-    name: String(artifactName),
-    path: String(artifactPath),
+    repo: repo === null ? null : text(repo),
+    runId: runId === null ? null : text(runId),
+    name: text(artifactName),
+    path: text(artifactPath),
     retentionDays: numOrNull(retentionDays),
   };
 
@@ -160,13 +240,40 @@ export function basisSummary(report, opts = {}) {
   // The one actionable thing in this body: the URL strings to re-probe, and nothing else about
   // them. `url` only, never `value`. Two reasons, and they agree: in check-datasets.js a `dead`
   // row always carries `url` while `value` belongs to `unprobed` rows (a declaration that could
-  // not be turned into a URL at all), and the nightshift reads `d.url` alone. A row carrying only
-  // `value` has nothing to re-probe, so it is counted in `counts.dead` and left out of the list.
-  // Anything failing HTTPS_URL is left out the same way, rather than offered to a consumer that
-  // would reject it a moment later.
-  const reprobable = deadRows
-    .map((f) => (f && typeof f.url === 'string' ? f.url : ''))
-    .filter((u) => HTTPS_URL.test(u));
+  // not be turned into a URL at all), and the nightshift reads `d.url` alone.
+  //
+  // A row can leave the list for exactly two kinds of reason, and they are DIFFERENT FACTS that a
+  // consumer has to be able to tell apart:
+  //
+  //   FILTERED  — nothing re-probable: no `url` at all, or one this body cannot safely offer.
+  //               Evidence the consumer cannot act on, so it is counted in `deadUrlsFiltered` and
+  //               named in the prose with the actual reason. The earlier version said these rows
+  //               "declare no https:// URL to re-probe", which is a lie for a URL that is declared
+  //               and that OURS rejects -- a literal space in a path is accepted by validate.js
+  //               and by the probe (Node sends it as %20) and refused by HTTPS_URL's \S+.
+  //   DUPLICATE — the same URL already listed by another dead row. NOT lost evidence: the consumer
+  //               de-duplicates into a Set and `--only-urls` then matches every declaration of that
+  //               URL, so one line re-probes all of them. Counted separately in `deadUrlsDuplicate`.
+  //
+  // Those two counts exist so that, whenever a list is published,
+  //   deadUrls.length + deadUrlsFiltered + deadUrlsDuplicate === counts.dead
+  // exactly. basis-selftest.js asserts that identity on every published list, which is what makes
+  // "no row was silently dropped" a checkable property rather than a claim -- and what makes any
+  // future filter added without its counter fail immediately instead of quietly shortening the
+  // basis.
+  const listed = [];
+  const seen = new Set();
+  let filtered = 0, duplicate = 0;
+  const filterReasons = { nourl: 0, notReprobable: 0, tooLong: 0 };
+  for (const f of deadRows) {
+    const u = f && typeof f.url === 'string' ? f.url : null;
+    if (u === null || u === '') { filtered++; filterReasons.nourl++; continue; }
+    if (!HTTPS_URL.test(u)) { filtered++; filterReasons.notReprobable++; continue; }
+    if (u.length > MAX_URL_CHARS) { filtered++; filterReasons.tooLong++; continue; }
+    if (seen.has(u)) { duplicate++; continue; }
+    seen.add(u);
+    listed.push(u);
+  }
 
   const sample = deadRows.slice(0, SAMPLE_MAX).map((f) => ({
     slug: cleanField(f && f.slug),
@@ -179,7 +286,11 @@ export function basisSummary(report, opts = {}) {
   const build = (deadUrls, deadUrlsOmitted, omitWhy, deadSample, deadSampleComplete) => {
     const summary = {
       vantage,
-      checkedAt: r.checkedAt ?? null,
+      // Capped and flattened like every other field rendered as text, and stored in ONE form: the
+      // prose and the JSON used to carry two different renderings of this value, and a
+      // 60,000-character `checkedAt` then survived every reduction and died in the throw below with
+      // a message blaming the template. A valid ISO stamp is 24 characters and passes untouched.
+      checkedAt: r.checkedAt === undefined || r.checkedAt === null ? null : cleanField(r.checkedAt),
       skills: numOrNull(r.skills),
       datasets: numOrNull(r.datasets),
       ok: typeof r.ok === 'boolean' ? r.ok : null,
@@ -187,25 +298,36 @@ export function basisSummary(report, opts = {}) {
       rows: {
         complete: false,
         artifact,
-        note: `deadUrls is the actionable list and is complete unless deadUrlsOmitted is true, in which case no list is published for this run. The full rows, and okUrls, are in the ${artifact.name} artifact of this run; deadSample here is a capped excerpt for human eyes and is never a corroboration basis.`,
+        note: `deadUrls is the actionable list and is complete unless deadUrlsOmitted is true, in which case no list is published for this run. When a list is published, deadUrls.length + deadUrlsFiltered + deadUrlsDuplicate equals counts.dead. The full rows, and okUrls, are in the ${artifact.name} artifact of this run; deadSample here is a capped excerpt for human eyes and is never a corroboration basis.`,
       },
       deadUrls,
       deadUrlsOmitted,
+      // Dead rows with nothing re-probable, and dead rows whose URL another row already listed.
+      // Both describe the whole report, not the published list, so they are the same whether or
+      // not the list was omitted.
+      deadUrlsFiltered: filtered,
+      deadUrlsDuplicate: duplicate,
       deadSample,
       deadSampleComplete,
     };
     // `omitWhy` is rendered as prose and deliberately kept OUT of the summary. A consumer needs
     // one boolean to branch on; a second machine-readable field whose values nobody has agreed
     // would be a shape the far end starts matching on.
-    return { summary, body: render(summary, { runUrl, omitWhy }) };
+    return { summary, body: render(summary, { runUrl, omitWhy, filterReasons }) };
   };
 
   // ALL OR NOTHING, on both routes. The count bound comes first because it is about meaning: past
   // MAX_DEAD_URLS the night is an outage and a per-URL list of it is noise.
-  const overCount = deadRows.length > MAX_DEAD_URLS;
-  const urls = overCount ? [] : reprobable;
+  //
+  // The bound counts DISTINCT URLs, which is what the consumer probes -- not dead rows. Measured on
+  // this registry: 954 declared URLs are 942 distinct, one of them declared three times. So 401
+  // dead rows can be 389 distinct URLs, which fit a 40,309-character body comfortably, and counting
+  // rows threw that whole list away. The same reasoning says 5,000 rows all naming one URL is one
+  // line to re-probe, not an outage.
+  const overCount = listed.length > MAX_DEAD_URLS;
+  const urls = overCount ? [] : listed;
   const countWhy = overCount
-    ? `${deadRows.length} dead exceeds the ${MAX_DEAD_URLS}-URL bound, so no per-URL list is published for this run`
+    ? `${listed.length} distinct dead URLs exceeds the ${MAX_DEAD_URLS}-URL bound, so no per-URL list is published for this run`
     : null;
 
   // Then the byte bound, by construction, reducing decoration before basis: the excerpt is for a
@@ -228,27 +350,42 @@ export function basisSummary(report, opts = {}) {
   const noList = build([], true, lengthWhy, [], false);
   if (noList.body.length <= BODY_MAX) return noList;
 
-  // Unreachable by data: a counts-only body is a few hundred characters and nothing left in it
-  // scales with the report. Reaching here means the template itself grew past the bound, which is
-  // a programming error -- throw rather than post a body GitHub will refuse, or quietly publish
-  // a basis nobody can read.
-  throw new Error(
-    `liveness-basis: a counts-only body is ${noList.body.length} characters, over the ${BODY_MAX} bound. `
-    + 'That is a defect in the template, not in the report; refusing to publish.',
+  // Unreachable from the REPORT: nothing left in a counts-only body scales with it -- the counts
+  // are five numbers and `checkedAt` is capped at FIELD_MAX like any other text. What is left is
+  // caller-supplied: the artifact name and path, the vantage, the run URL. So the message names
+  // those rather than blaming "the template", which is what it used to say when a
+  // 60,000-character `checkedAt` reached here and sent a reader hunting the wrong defect.
+  throw new MalformedReport(
+    `a counts-only body is ${noList.body.length} characters, over the ${BODY_MAX} bound, with the report's`
+    + ' own fields already capped. The excess is in the caller-supplied options'
+    + ` (artifactName ${artifact.name.length} chars, artifactPath ${artifact.path.length}, vantage ${text(vantage).length},`
+    + ` runUrl ${text(runUrl).length}); refusing to publish.`,
   );
 }
 
 // The markdown. The first three lines are load-bearing: the marker is the consumer's provenance
 // check, and the two sentences after it are the two-vantage rule, carried over verbatim from the
 // v1 body because a human reading this issue needs them before anything else.
-function render(summary, { runUrl, omitWhy }) {
+function render(summary, { runUrl, omitWhy, filterReasons }) {
   const c = summary.counts;
   const a = summary.rows.artifact;
-  const runLine = runUrl ? String(runUrl) : '(run URL unavailable)';
+  const runLine = runUrl ? text(runUrl) : '(run URL unavailable)';
   const kept = a.retentionDays === null ? '' : `, kept ${a.retentionDays} days`;
   const listed = summary.deadUrls.length;
-  // One sentence about the list, and it says which of four things happened, because a reader who
-  // cannot tell "nothing is dead" from "the list was withheld" has no basis either way.
+  // Say what was actually rejected, and why, per reason. This used to say the missing rows
+  // "declare no `https://` URL to re-probe", which is false for a URL that IS declared and that
+  // ours rejects -- a literal space, or a length only the re-probe CLI refuses. A reader deciding
+  // whether to trust the basis needs the real reason, not a plausible one.
+  const why = [];
+  const fr = filterReasons || { nourl: 0, notReprobable: 0, tooLong: 0 };
+  if (fr.nourl) why.push(`${fr.nourl} carry no \`url\` at all`);
+  if (fr.notReprobable) why.push(`${fr.notReprobable} declare a URL this body cannot offer (not \`https://\`, or containing whitespace, which the re-probe step drops)`);
+  if (fr.tooLong) why.push(`${fr.tooLong} declare a URL over ${MAX_URL_CHARS} characters, which makes the re-probe step refuse the WHOLE list`);
+  const dup = summary.deadUrlsDuplicate
+    ? ` ${summary.deadUrlsDuplicate} further row(s) repeat a URL already listed; re-probing it once covers every declaration of it.`
+    : '';
+  // One sentence about the list, saying which of five things happened, because a reader who cannot
+  // tell "nothing is dead" from "the list was withheld" has no basis either way.
   const urlLine = summary.deadUrlsOmitted
     ? `**\`deadUrls\` is omitted** — ${cleanField(omitWhy ?? 'the list could not be published for this run')}. `
       + 'A partial list is never published: a cap keeps the front of a list built in skills-directory '
@@ -257,20 +394,21 @@ function render(summary, { runUrl, omitWhy }) {
     : listed === 0
       ? (c.dead === 0
         ? '`deadUrls` is empty because nothing answered as dead at this vantage — which is itself the evidence that downgrades the other vantage\'s dead result.'
-        : `\`deadUrls\` is empty although ${c.dead} row(s) are dead: none of them declares an \`https://\` URL to re-probe. They are in the artifact.`)
-      : listed === c.dead
+        : `\`deadUrls\` is empty although ${c.dead} row(s) are dead: ${why.join('; ')}. They are in the artifact.`)
+      : listed + summary.deadUrlsFiltered + summary.deadUrlsDuplicate === c.dead && !summary.deadUrlsFiltered && !summary.deadUrlsDuplicate
         ? `\`deadUrls\` carries all ${listed} dead URL(s) — the complete list to re-probe from your own network.`
-        : `\`deadUrls\` carries ${listed} of the ${c.dead} dead row(s); the other ${c.dead - listed} declare no \`https://\` URL to re-probe and are counted only.`;
+        : `\`deadUrls\` carries ${listed} URL(s) for the ${c.dead} dead row(s).`
+          + (why.length ? ` ${summary.deadUrlsFiltered} row(s) are counted but not listed: ${why.join('; ')}.` : '')
+          + dup;
   return [
     '<!-- ci-liveness v2 — replaced on every scheduled run; do not edit by hand -->',
     'The GitHub Actions vantage, published so the nightshift can corroborate against it.',
     '**A dataset is dead only when this report and the sweep agree** — neither vantage is entitled to a verdict alone.',
     '',
-    // The only report-derived value rendered as PROSE rather than inside the JSON, so it is the
-    // only one that could open a fence of its own and swallow the json block below it. It comes
-    // from `new Date().toISOString()` in our own probe, so this is belt and braces, not a live
-    // hole -- but it costs one call and the cost of being wrong is a body no consumer can read.
-    `Checked **${summary.checkedAt === null ? 'unknown' : cleanField(summary.checkedAt)}** — ${summary.datasets ?? '?'} datasets across ${summary.skills ?? '?'} skills · `
+    // Already cleaned and capped where it is stored, so prose and JSON carry the same value. It is
+    // the one report-derived value rendered as PROSE rather than inside the JSON, so without that
+    // cleaning it could open a fence of its own and swallow the json block below it.
+    `Checked **${summary.checkedAt === null ? 'unknown' : summary.checkedAt}** — ${summary.datasets ?? '?'} datasets across ${summary.skills ?? '?'} skills · `
       + `${c.dead} dead here · ${c.inconclusive} inconclusive here · ${c.recovered} recovered · ${c.unprobed} unprobed · `
       + `${c.okUrls} URLs answered.`,
     '',
@@ -301,13 +439,21 @@ function render(summary, { runUrl, omitWhy }) {
 //
 // Exit 0 wrote the body, or the report is absent and nothing was written · 2 refused.
 function main(argv) {
-  const arg = (name, fallback = null) => {
-    const i = argv.indexOf(name);
-    return i === -1 ? fallback : (argv[i + 1] ?? fallback);
-  };
   const die = (msg) => {
     console.error(`liveness-basis: ${msg}`);
     process.exit(2);
+  };
+  // A flag's value is the next argv UNLESS that is itself a flag. Without this,
+  // `--report --out /dev/stdout` read "--out" as the filename, found no such file, and exited 0
+  // with "no report at --out" -- a typo in the workflow would have been indistinguishable from a
+  // deliberately absent artifact, which is the one case that must stay quiet. Same rule and same
+  // wording as `--only-urls` in check-datasets.js.
+  const arg = (name, fallback = null) => {
+    const i = argv.indexOf(name);
+    if (i === -1) return fallback;
+    const v = argv[i + 1];
+    if (v === undefined || v.startsWith('-')) die(`${name} needs a value, and "${v ?? ''}" is not one`);
+    return v;
   };
   const reportPath = arg('--report');
   const outPath = arg('--out');
@@ -338,15 +484,25 @@ function main(argv) {
   }
 
   const retention = arg('--retention-days');
-  const { summary, body } = basisSummary(report, {
-    repo: arg('--repo'),
-    runId: arg('--run-id'),
-    runUrl: arg('--run-url'),
-    artifactName: arg('--artifact-name', 'ci-liveness-report'),
-    artifactPath: arg('--artifact-path', 'ci-liveness.json'),
-    retentionDays: retention === null ? null : Number(retention),
-    vantage: arg('--vantage', 'github-actions/ubuntu-latest'),
-  });
+  let summary, body;
+  try {
+    ({ summary, body } = basisSummary(report, {
+      repo: arg('--repo'),
+      runId: arg('--run-id'),
+      runUrl: arg('--run-url'),
+      artifactName: arg('--artifact-name', 'ci-liveness-report'),
+      artifactPath: arg('--artifact-path', 'ci-liveness.json'),
+      retentionDays: retention === null ? null : Number(retention),
+      vantage: arg('--vantage', 'github-actions/ubuntu-latest'),
+    }));
+  } catch (e) {
+    // A refusal, not a crash: same exit code as every other "I cannot do this safely" above, no
+    // body written, and the workflow's step fails so nothing is published. An uncaught throw here
+    // exited 1 with a stack, which in this repo's workflows is the code that means "a dataset is
+    // dead" -- a builder fault would have been read as a registry fault.
+    if (e instanceof MalformedReport) die(e.message);
+    throw e;
+  }
   try {
     fs.writeFileSync(outPath, body);
   } catch (e) {

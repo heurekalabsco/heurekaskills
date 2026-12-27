@@ -423,12 +423,24 @@ to re-probe), and a capped `deadSample` that is for a human reading the issue an
 a verdict. The body keeps a list because the consumer is anonymous — it reads the issue without
 auth, and an anonymous artifact *download* answers 401 — but it can never carry the complete basis:
 every declared URL dead is 81,911 characters as a bare array of URLs, over GitHub's 65,536 on its
-own. So `deadUrls` is **complete or absent, never partial**: past 400 URLs, or past what fits, the
-list is omitted whole and `deadUrlsOmitted` says so. Do not put the full rows back in the body, and
-do not make any list degrade gracefully — a cap keeps the front of a list built in
+own. So `deadUrls` is **complete or absent, never partial**: past 400 distinct URLs, or past what fits,
+the list is omitted whole and `deadUrlsOmitted` says so. `deadUrlsFiltered` and
+`deadUrlsDuplicate` travel with it, so that on every published list
+`deadUrls.length + deadUrlsFiltered + deadUrlsDuplicate == counts.dead` — which is what makes "no
+row was silently dropped" a checkable property rather than a claim. Do not put the full rows back
+in the body, and do not make any list degrade gracefully — a cap keeps the front of a list built in
 skills-directory order, so the same entries are withheld on every run, which is silencing rather
-than delay. `scripts/liveness-basis.js` builds the body and bounds it by construction, and
-`npm run basis-selftest` holds every bound in it.
+than delay.
+
+**A report that cannot be summarised is refused, not summarised as zero.** A malformed or missing
+`dead`, or `ok: false` with nothing that failed, makes the builder exit non-zero and publish
+nothing. Reading those as "0 dead" published the healthy-run body for a broken report, which is a
+worse failure than the overflow this machinery exists to fix: the overflow published something
+wrong, that published something reassuring.
+
+`scripts/liveness-basis.js` builds the body and bounds it by construction, and
+`npm run basis-selftest` holds every bound in it — including the publishing step's own text, read
+out of the workflow and run against stubs.
 
 **Declare the dataset in frontmatter, not just in prose:**
 
