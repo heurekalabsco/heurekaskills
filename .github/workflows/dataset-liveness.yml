@@ -344,14 +344,17 @@ jobs:
       # is counts by default and a row is the exception that needs an argument.
       # The one thing the move BUYS, beyond not overflowing: `okUrls` — every URL this vantage
       # fetched fine — has never fitted in the body and never can, 900 URLs being ~75,000
-      # characters at the measured mean. So corroborate.js's
-      # `theirCoverageKnown = Array.isArray(theirs.okUrls)` has always been false against the
-      # published basis. It changes no verdict — `confirmed` turns on `theirDead.get(url)` alone,
-      # and with `datasets` > 0 the same `downgraded` branch is taken either way — but it is why
-      # the corroborator can never say "they reached this URL" when a human asks which of the two
-      # networks to distrust, and why its disagreement notes read "unknown" where they could name
-      # what the other side saw. Against the artifact it reads `theirCoverageKnown: true`
-      # (measured), so coverage is available to anyone who can download it.
+      # characters at the measured mean. So corroborate.js reports `theirCoverageKnown: false` for
+      # every v2 basis, and now does so UNCONDITIONALLY rather than by testing
+      # `Array.isArray(theirs.okUrls)` on whatever object arrived: that test read a key this shape
+      # does not have, so a top-level `okUrls` injected into a basis flipped the flag to true and
+      # claimed coverage no publisher had published. The v2 view has no such field to read.
+      # It changes no verdict — `confirmed` turns on the dead-URL set alone, and with `datasets` > 0
+      # the same `downgraded` branch is taken either way — but it is why the corroborator can never
+      # say "they reached this URL" when a human asks which of the two networks to distrust, and why
+      # its disagreement notes read "unknown" where they could name what the other side saw. Against
+      # the artifact it reads `theirCoverageKnown: true` (measured), so coverage is available to
+      # anyone who can download it.
       #
       # A plain step rather than an inline `await import()`: this repo has no precedent for loading
       # an ESM module from CommonJS `github-script`, and a shell step can be run from a terminal

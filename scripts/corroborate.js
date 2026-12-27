@@ -16,7 +16,7 @@
 // refuses to believe a report whose failures cluster suspiciously WITHIN a run; this refuses to
 // believe one vantage ACROSS runs.
 //
-// TWO SHAPES ARE ACCEPTED AS `--theirs`, AND ONLY ONE AS `--ours`. See theirBasisOf below.
+// TWO SHAPES ARE ACCEPTED AS `--theirs`, AND ONLY ONE AS `--ours`.
 //
 //   v1-report          a full `check-datasets.js --json` report: `dead[]` rows with slug, status
 //                      and reason, plus `inconclusive[]` and `okUrls[]`. What the run artifact
@@ -32,6 +32,23 @@
 // against the scheduled vantage — a refusal that was correct about the shape and wrong about the
 // consequence, because "no corroborator" means no dataset is ever adjudicated dead.
 //
+// HOW THE TWO SHAPES ARE KEPT APART, and why it is a data structure rather than a set of guards.
+// The first version of the v2 work chose a path and left the rest of the file reading full-report
+// fields off whichever object arrived: `theirs.okUrls` decided whether coverage was known,
+// `theirs.inconclusive` was spread into the seen-set, `theirs.dead` fed the blanket-failure guard.
+// A v2 basis that happened to carry one of those keys — by a future publisher change, or by an
+// edited issue body — was then read as evidence it cannot be, and three separate defects fell out
+// of that one shape: an injected `okUrls` flipped `theirCoverageKnown` to true on a basis that has
+// no such list; an `inconclusive: [null]` reached the spread and threw, exiting 1, which is this
+// script's "a dataset is confirmed dead" signal; and a basis contradicting its own published
+// completeness arithmetic downgraded three real deaths and exited 0.
+//
+// So the shape is detected ONCE and immediately normalised into a view — `v1View` or `v2View` —
+// that exposes only what that shape can support. Everything after that point reads the view and
+// never the raw object, which makes reading a v1-only field off a v2 basis unexpressible rather
+// than merely wrong. Each view also validates its OWN fields, so a field one shape does not use
+// cannot refuse the other (see v2 basis fields vs. #725 round 2, finding 4).
+//
 // Usage:
 //   node scripts/corroborate.js --ours <report.json> --theirs <report.json> [--json]
 //   node scripts/corroborate.js --ours - --theirs ci.json          # `-` reads stdin
@@ -39,6 +56,13 @@
 // Exit 0 nothing to act on · 1 at least one corroborated dead, OR a declared dataset that was
 // never probed · 2 refused to run.
 import fs from 'node:fs';
+// The publisher's own rules for what it will put in `deadUrls`, IMPORTED rather than copied. A
+// reader that accepts a string the publisher would have filtered is reading something no publisher
+// produced, and two copies of a regex are two regexes: liveness-basis.js already learned that the
+// `--only-urls` line limits had to be pinned by a test because a paraphrase drifts. Importing is
+// one step better than copying — there is only one object. Safe to import: that file runs its CLI
+// only when it IS the entry point.
+import { HTTPS_URL, MAX_URL_CHARS, LONE_SURROGATE } from './liveness-basis.js';
 
 const arg = (name) => {
   const i = process.argv.indexOf(name);
@@ -67,6 +91,12 @@ function die(msg) {
   process.exit(2);
 }
 
+// Read and parse. NOTHING about shape is decided here, deliberately. It used to pre-validate the
+// union of both shapes' array fields before anything chose a shape, which made a field belonging to
+// one shape refuse a report of the other: a v1 report carrying a stray non-array `deadUrls` — a key
+// a full report has no use for — was confirmed before this change and refused after it, a change in
+// the v1 ACCEPT direction that this file had promised not to make. Validation now lives in the
+// view that uses the field.
 function load(flag, label) {
   const path = arg(flag);
   if (!path) die(`${flag} <report.json> is required — refusing to run. Corroboration with one report is not corroboration.`);
@@ -82,23 +112,13 @@ function load(flag, label) {
   } catch (e) {
     die(`${label} report at ${path} is not valid JSON: ${e.message}`);
   }
-  // Every array this file later spreads or reads, including `dead` itself and v2's `deadUrls`.
-  // `|| []` defends against null and undefined but NOT against a wrong type, so `inconclusive: {}`
-  // used to reach the spread and throw an unhandled TypeError — which exits 1, and 1 is this
-  // script's "corroborated dead" signal. A malformed report was indistinguishable from a real death
-  // to any caller reading the exit code, which is the precise failure this file exists to prevent
-  // one layer down.
-  //
-  // `dead` is in the list so a wrong-typed `dead` still refuses rather than falling through to the
-  // v2 branch and being read as "this side carries no rows". A shape is chosen below from what IS
-  // an array; a field that is the wrong type is a malformed report either way.
-  for (const field of ['dead', 'inconclusive', 'unprobed', 'okUrls', 'deadUrls']) {
-    if (report[field] !== undefined && !Array.isArray(report[field])) {
-      die(`${label} report has a ${field} that is not an array — refusing rather than guessing at a malformed report`);
-    }
+  if (report === null || typeof report !== 'object' || Array.isArray(report)) {
+    die(`${label} report at ${path} is not a JSON object — refusing rather than guessing at a malformed report`);
   }
   return report;
 }
+
+const describe = (v) => (Array.isArray(v) ? `an array of ${v.length}` : v === null ? 'null' : `a ${typeof v}`);
 
 // Positive integers only, and NaN must not degrade to "no limit". Same rule as check-egress.js:
 // a guard that silently becomes a no-op on a bad value is worse than no guard.
@@ -109,32 +129,141 @@ if (!Number.isFinite(MAX_GAP_HOURS) || MAX_GAP_HOURS <= 0) {
   die(`CORROBORATE_MAX_GAP_HOURS must be a positive number; got "${process.env.CORROBORATE_MAX_GAP_HOURS}"`);
 }
 
-const ours = load('--ours', 'ours');
-const theirs = load('--theirs', 'theirs');
+// ---------------------------------------------------------------------------
+// Validation, per shape. Each function validates exactly the fields the view built from it reads.
 
-// THE `--ours` SIDE IS ALWAYS A FULL REPORT. Every verdict this file issues originates in an
-// `ours.dead` row and is published with that row's slug, status and reason; a v2 basis carries URL
-// strings and nothing else, so there would be nothing to adjudicate and nothing to name in the
-// output. Refusing here is the same refusal as before for the same input — only the message now
-// says which of the two shapes was wanted.
-if (!Array.isArray(ours.dead)) {
-  die('ours report has no dead[] array — that is not a check-datasets.js --json report.'
-    + ' The --ours side must carry the full rows: a ci-liveness v2 basis publishes URL strings only,'
-    + ' with no slug, status or reason to adjudicate.');
+// Every array a full report contributes, AND the members inside the row arrays. `|| []` defends
+// against null and undefined but NOT against a wrong type, so `inconclusive: {}` used to reach a
+// spread and throw an unhandled TypeError — which exits 1, and 1 is this script's "corroborated
+// dead" signal. The member check is the same failure one level in: `inconclusive: [null]` IS an
+// array, so the type check passed it, and `.map((d) => d.url)` then threw on the null member. Both
+// are malformed reports and both must refuse, because a caller reading only the exit code cannot
+// tell a crash from a verdict.
+const ROW_ARRAYS = ['dead', 'inconclusive', 'unprobed'];
+function validateFullReport(r, label) {
+  for (const field of [...ROW_ARRAYS, 'okUrls']) {
+    if (r[field] !== undefined && !Array.isArray(r[field])) {
+      die(`${label} report has a ${field} that is not an array — refusing rather than guessing at a malformed report`);
+    }
+  }
+  // A row is read for `url`, `slug`, `status` and `reason`. Anything that is not an object has
+  // none of them, and reading one off it either throws or silently yields undefined.
+  for (const field of ROW_ARRAYS) {
+    (r[field] || []).forEach((row, i) => {
+      if (row === null || typeof row !== 'object' || Array.isArray(row)) {
+        die(`${label} report has a ${field} entry at index ${i} that is not a row object (got ${describe(row)})`
+          + ' — refusing rather than guessing at a malformed report');
+      }
+    });
+  }
+  // `okUrls` members are deliberately NOT type-checked. The set they build is only ever read with
+  // `.has(url)` against a string, so a non-string member cannot match, cannot throw, and cannot
+  // produce a wrong answer — it behaves exactly as if it were absent. Refusing on it would change
+  // what this file accepts on the v1 path to buy a guard with nothing behind it, which is the
+  // trade finding 4 of #725 round 2 was about.
 }
 
-/**
- * Which basis is the other vantage offering? DECIDED, never guessed, and recorded in the output
- * so a human can see which shape adjudicated.
- *
- * @returns {'v1-report'|'v2-liveness-basis'}
- */
-function theirBasisOf(t) {
-  // v1 first. A full report's `dead[]` carries the status and reason a confirmation quotes, so when
-  // both keys are somehow present the richer one wins and the v1 path runs exactly as it did
-  // before this function existed. It is also what keeps `deadUrlsOmitted` below scoped to the v2
-  // path: a full report is a complete basis whatever a summary flag alongside it says.
-  if (Array.isArray(t.dead)) return 'v1-report';
+const isCount = (v) => typeof v === 'number' && Number.isInteger(v) && v >= 0;
+
+// A published `deadUrls` list, checked against the rules its own publisher applied when building
+// it. Returns the distinct URL set.
+//
+// Each member is the join key, so a member the publisher would have filtered is not a URL that
+// fails to match — it is a basis whose integrity is unknown. Refuse rather than drop it: a dropped
+// member downgrades a real death to inconclusive without anyone being told the list was short, and
+// `deadUrlsFiltered` is the field that exists to make exactly that visible.
+function validateDeadUrls(list) {
+  const seen = new Set();
+  list.forEach((u, i) => {
+    if (typeof u !== 'string') {
+      die(`theirs basis has a deadUrls entry at index ${i} that is not a string (a ${u === null ? 'null' : typeof u})`
+        + ' — refusing rather than guessing at a malformed basis');
+    }
+    // HTTPS_URL is the publisher's filter and rejects '' and anything with whitespace or a
+    // non-https scheme. A URL the publisher would not have listed did not come from the publisher.
+    if (!HTTPS_URL.test(u)) {
+      die(`theirs basis has a deadUrls entry at index ${i} that is not a re-probable https URL`
+        + ` (${u === '' ? 'the empty string' : `${u.length} characters`}) — the publisher filters these into`
+        + ' deadUrlsFiltered and never lists one, so refusing rather than joining on a key no publisher produced');
+    }
+    if (u.length > MAX_URL_CHARS) {
+      die(`theirs basis has a deadUrls entry at index ${i} of ${u.length} characters, over the ${MAX_URL_CHARS}`
+        + ' the publisher will list — refusing rather than joining on a key no publisher produced');
+    }
+    if (LONE_SURROGATE.test(u)) {
+      die(`theirs basis has a deadUrls entry at index ${i} holding an unpaired surrogate, which the publisher`
+        + ' filters as not transportable — refusing rather than joining on a key no publisher produced');
+    }
+    // The publisher de-duplicates into `seen` and counts the rest in `deadUrlsDuplicate`, so a
+    // published list never repeats a URL. A repeat matters beyond tidiness: the join collapses it
+    // into a Set while the completeness arithmetic below counts the array, so one duplicate buys
+    // one row of slack in an identity whose whole job is to have none.
+    if (seen.has(u)) {
+      die(`theirs basis lists the deadUrls entry at index ${i} twice — the publisher de-duplicates and counts`
+        + ' repeats in deadUrlsDuplicate, so a repeated entry is not a basis this reader can check for completeness');
+    }
+    seen.add(u);
+  });
+  return seen;
+}
+
+// ---------------------------------------------------------------------------
+// The two views. Each carries ONLY what its shape can support, and downstream code reads nothing
+// else. Same keys on both, so no caller branches on the basis to find a field.
+//
+//   basis          which shape adjudicated, for the output and the log
+//   checkedAt      the other vantage's timestamp, as published
+//   deadUrls       Set of URL strings — the join key, and the verdict
+//   deadRow        Map url -> row, for the status and reason a confirmation quotes. v2: empty
+//   deadRows       the rows themselves, for the blanket-failure guard. v2: null (it has none)
+//   seen           Set of URLs that vantage names as reached or as unreadable. v2: empty
+//   coverageKnown  whether it can say WHICH URLs answered. v2: false, unconditionally
+//   probed         how many datasets it probed, or null
+//   deadReported   how many dead rows it FOUND — not how many it listed
+//   unlistedDead   dead rows it counted and could not list. v1: null (it lists every row)
+//   duplicateDead  dead rows whose URL another row already listed. v1: null
+
+function v1View(t) {
+  validateFullReport(t, 'theirs');
+  const rows = t.dead;
+  return {
+    basis: 'v1-report',
+    checkedAt: t.checkedAt,
+    deadUrls: new Set(rows.map((d) => d.url)),
+    deadRow: new Map(rows.map((d) => [d.url, d])),
+    deadRows: rows,
+    // Every URL the other vantage looked at and did NOT call dead. Needed to tell "they saw it and
+    // it was fine" from "they never saw it at all" — those are different, and only the first is
+    // evidence. `okUrls` is the load-bearing entry, and check-datasets.js only began emitting it
+    // alongside this file. Before that this set could hold nothing but dead-and-inconclusive URLs
+    // — the one category it exists to exclude — so a URL the other vantage had fetched
+    // successfully came back as "not in their report": the exact inverse of the truth, in the
+    // field a human uses to decide which network to distrust.
+    seen: new Set([
+      ...rows.map((d) => d.url),
+      ...(t.inconclusive || []).map((d) => d.url),
+      ...(t.okUrls || []),
+    ]),
+    // Whether the other report can speak to coverage at all. Without `okUrls` it cannot, and
+    // saying "they did not probe this" on that basis would be a guess dressed as a finding.
+    coverageKnown: Array.isArray(t.okUrls),
+    probed: typeof t.datasets === 'number' && Number.isFinite(t.datasets) ? t.datasets : null,
+    deadReported: rows.length,
+    unlistedDead: null,
+    duplicateDead: null,
+  };
+}
+
+function v2View(t) {
+  // `deadUrlsOmitted` is the one boolean a consumer branches on, so it is a boolean or it is
+  // nothing. `"true"`, the string, is neither true nor false: it slipped past the `=== true` test
+  // below and the basis was then read as though a complete list had been published. Same failure
+  // and same fix as `ok` in liveness-basis.js — a field this load-bearing is not a field to coerce.
+  if (t.deadUrlsOmitted !== undefined && typeof t.deadUrlsOmitted !== 'boolean') {
+    die(`theirs basis has a deadUrlsOmitted that is not a boolean (got ${describe(t.deadUrlsOmitted)})`
+      + ' — refusing rather than reading it as neither true nor false. It is the one flag that says'
+      + ' whether a list was published at all.');
+  }
   // AN OMITTED LIST IS NOT AN EMPTY LIST. When the publisher cannot fit the dead URLs it sets this
   // flag and publishes NO list — `deadUrls` absent, or present and empty. Reading either as
   // "nothing died" is the silent all-clear the whole two-vantage design exists to prevent, and it
@@ -148,57 +277,96 @@ function theirBasisOf(t) {
       + ' silent all-clear two vantages exist to prevent. Use the run artifact, or treat this run'
       + ' as giving you no corroborator and say so.');
   }
+  // We are on this path because `dead` is not an array. If it is PRESENT and not an array, that is
+  // a malformed report whichever shape it claims to be, and reading it as "this side carries no
+  // rows" would be reading a type error as an absence.
+  if (t.dead !== undefined) {
+    die(`theirs report has a dead that is not an array (got ${describe(t.dead)})`
+      + ' — refusing rather than reading a malformed full report as a v2 basis carrying no rows');
+  }
+  // Present and the wrong type refuses ON TYPE rather than falling through to "neither shape": a
+  // reader told "no deadUrls[] array" about a body that HAS the key learns the wrong thing, and the
+  // two cases are indistinguishable by exit code.
+  if (t.deadUrls !== undefined && !Array.isArray(t.deadUrls)) {
+    die(`theirs report has a deadUrls that is not an array (got ${describe(t.deadUrls)})`
+      + ' — refusing rather than guessing at a malformed basis');
+  }
   if (!Array.isArray(t.deadUrls)) {
     die('theirs report has neither a dead[] array (a check-datasets.js --json report)'
       + ' nor a deadUrls[] array (a ci-liveness v2 basis) — refusing rather than reading an absent'
       + ' list as "nothing died"');
   }
-  // Each member is the join key, so a non-string member is not a URL that fails to match — it is a
-  // basis whose integrity is unknown. Refuse rather than drop it: a dropped member downgrades a
-  // real death to inconclusive without anyone being told the list was short.
-  t.deadUrls.forEach((u, i) => {
-    if (typeof u !== 'string') {
-      die(`theirs basis has a deadUrls entry at index ${i} that is not a string (a ${u === null ? 'null' : typeof u})`
-        + ' — refusing rather than guessing at a malformed basis');
+  const deadUrls = validateDeadUrls(t.deadUrls);
+
+  // THE PUBLISHER'S OWN COMPLETENESS INVARIANT, CHECKED. The body states it in `rows.note`:
+  // "When a list is published, deadUrls.length + deadUrlsFiltered + deadUrlsDuplicate equals
+  // counts.dead." basis-selftest.js asserts it on the producing side; nothing asserted it on the
+  // reading side, so a basis that contradicted itself was believed. Measured: with `counts.dead: 1`,
+  // an empty `deadUrls` and both counters zero, three genuinely dead URLs were downgraded and the
+  // run exited 0 — a clean night off a body whose own arithmetic said a death was missing from its
+  // list. A list that does not account for every dead row is not a complete list, and "complete"
+  // is the only reason absence from it is allowed to mean anything.
+  const counts = t.counts !== null && typeof t.counts === 'object' && !Array.isArray(t.counts) ? t.counts : null;
+  const counted = counts ? counts.dead : undefined;
+  for (const [name, value] of [['counts.dead', counted], ['deadUrlsFiltered', t.deadUrlsFiltered], ['deadUrlsDuplicate', t.deadUrlsDuplicate]]) {
+    if (!isCount(value)) {
+      die(`theirs basis publishes a dead-URL list but its ${name} is not a count (got ${describe(value)})`
+        + ' — refusing. Without all three this reader cannot check the completeness identity the basis'
+        + ' itself states, and an unchecked list is not a complete one.');
     }
-  });
-  return 'v2-liveness-basis';
+  }
+  const accounted = t.deadUrls.length + t.deadUrlsFiltered + t.deadUrlsDuplicate;
+  if (accounted !== counted) {
+    die(`theirs basis contradicts its own completeness identity: deadUrls.length ${t.deadUrls.length}`
+      + ` + deadUrlsFiltered ${t.deadUrlsFiltered} + deadUrlsDuplicate ${t.deadUrlsDuplicate} = ${accounted},`
+      + ` but counts.dead is ${counted} — refusing. The basis publishes that identity in its own rows.note,`
+      + ` and ${Math.abs(counted - accounted)} dead row(s) are ${counted > accounted ? 'unaccounted for' : 'accounted for twice'}.`
+      + ' Absence from the list only means something when the list accounts for every dead row.');
+  }
+
+  return {
+    basis: 'v2-liveness-basis',
+    checkedAt: t.checkedAt,
+    deadUrls,
+    // A v2 basis is joined on `deadUrls` and on nothing else. NOT on `deadSample`: its own
+    // publisher writes in the body that the sample "is a capped excerpt for human eyes and is
+    // never a corroboration basis", and the cap is the reason — ten rows out of up to four
+    // hundred, taken from the front of a list built in skills-directory order, so reading it for a
+    // verdict would confirm the first ten deaths and silently downgrade the rest on every run.
+    // There is no field here that could carry it.
+    deadRow: new Map(),
+    // No rows at all, so the blanket-failure guard has nothing to test on this side. Said as a
+    // null rather than an empty array, because an empty array reads as "tested, nothing found".
+    deadRows: null,
+    // EMPTY BY CONSTRUCTION, and deliberately so: this basis publishes no `okUrls` and no
+    // `inconclusive[]`, so it names no URL as reached and none as unreadable. Adding `deadUrls` to
+    // it would change nothing — a URL in `deadUrls` is confirmed below and never reaches the
+    // branches that read this set — and would read as if the basis had said something about
+    // coverage. It said nothing.
+    seen: new Set(),
+    // FALSE FOR EVERY v2 BASIS, UNCONDITIONALLY, and that is the honest answer rather than a gap to
+    // fill. This was `Array.isArray(theirs.okUrls)` on whichever object arrived, so injecting a
+    // top-level `okUrls` into a v2 basis flipped it to true — a claim about which URLs that
+    // vantage reached, off a shape that has no such list. `counts.okUrls` is published and says
+    // how MANY URLs answered; it can never say WHICH, and a verdict about one URL needs which.
+    // Coverage is in the run artifact, where the v1 view reads it true.
+    coverageKnown: false,
+    probed: typeof t.datasets === 'number' && Number.isFinite(t.datasets) ? t.datasets : null,
+    // What that vantage FOUND dead, which is not what it listed. The log's all-clear used to turn
+    // on the listed count, so a basis reporting one death it could not list read as a clean night
+    // on both networks.
+    deadReported: counted,
+    // Dead rows the other vantage counted but could not list: no `url`, a URL its body cannot
+    // carry, or one that cannot survive the text the consumer reads. They matter here because
+    // their absence from `deadUrls` is NOT evidence that the other vantage reached the URL — it is
+    // evidence that the other vantage could not publish what it found. Only `deadUrlsFiltered` has
+    // that effect; `deadUrlsDuplicate` rows are each represented by a URL that IS listed.
+    unlistedDead: t.deadUrlsFiltered,
+    duplicateDead: t.deadUrlsDuplicate,
+  };
 }
-const theirBasis = theirBasisOf(theirs);
 
-// A report with no timestamp cannot be aged, and an un-ageable corroborator is exactly the thing
-// that vouches for a network it never measured. Refuse rather than assume it is fresh.
-// Both reports are aged, not just `theirs`. An earlier version checked only the corroborator,
-// which had it exactly backwards: every confirmed-dead entry originates in `ours.dead`, so a
-// stale `ours` produces stale *verdicts*, while a stale `theirs` only produces stale
-// corroboration. A 40-day-old `ours` was accepted and issued verdicts.
-const ageOf = (report, label) => {
-  const stamp = Date.parse(report.checkedAt ?? '');
-  if (!Number.isFinite(stamp)) {
-    die(`the ${label} report has no readable checkedAt — refusing to reason about a report of unknown age`);
-  }
-  const hours = (Date.now() - stamp) / 3_600_000;
-  if (hours > MAX_AGE_HOURS) {
-    die(`the ${label} report is ${hours.toFixed(1)}h old (limit ${MAX_AGE_HOURS}h) — refusing. A stale report vouches for a network nobody measured today.`);
-  }
-  // A report from the future is a clock problem, and a clock problem is exactly what makes an
-  // age check meaningless. Allow a few minutes of skew and refuse beyond it.
-  if (hours < -0.25) {
-    die(`the ${label} report is dated ${Math.abs(hours).toFixed(1)}h in the future — refusing on a clock mismatch`);
-  }
-  return hours;
-};
-const ourAgeHours = ageOf(ours, 'ours');
-const ageHours = ageOf(theirs, "other vantage's");
-
-// Two reports far apart in time are not two views of the same moment, and corroboration is a
-// claim about a moment. The designed cadence is an hour (CI at 07:00, the sweep at 08:00);
-// this bounds how far that may drift before the comparison stops meaning anything.
-const gapHours = Math.abs(ourAgeHours - ageHours);
-if (gapHours > MAX_GAP_HOURS) {
-  die(`the two reports are ${gapHours.toFixed(1)}h apart (limit ${MAX_GAP_HOURS}h) — refusing. Corroboration is a claim about one moment, and these are two.`);
-}
-
+// ---------------------------------------------------------------------------
 // Two identically-broken vantages used to confirm each other. Reproduced: three unrelated hosts,
 // identical HTTP 403, both reports agreeing — three "BOTH vantages agree" verdicts, which is
 // precisely the blanket-egress signature this whole file was written about. Agreement between two
@@ -217,9 +385,9 @@ if (gapHours > MAX_GAP_HOURS) {
 // at a time; the blanket refusals on record hit twelve to fifteen hosts at once.
 const PATH_LEVEL_STATUSES = new Set([404, 410]);
 const PATH_LEVEL_HOSTS = 6;
-function blanketFailureSignature(report) {
+function blanketFailureSignature(rows) {
   const byStatus = new Map();
-  for (const d of report.dead || []) {
+  for (const d of rows || []) {
     const status = d.status ? `HTTP ${d.status}` : (d.reason || 'unknown');
     let host;
     try { host = new URL(d.url).host; } catch { host = String(d.url); }
@@ -233,201 +401,252 @@ function blanketFailureSignature(report) {
   return null;
 }
 
-// AGAINST A v2 BASIS THIS GUARD CANNOT RUN ON THE OTHER VANTAGE, and that is a real weakening
-// rather than a thing this change fixes. The signature is "N unrelated hosts failing on ONE
-// status", and a v2 basis publishes no statuses at all: `deadUrls` is URL strings, and `deadSample`
-// is capped at ten rows and is documented by its own publisher as never a corroboration basis. A
-// host count without statuses is a different test with no measured threshold, and inventing one
-// here is how a guard starts refusing good nights. So `ours` is still checked — which is what stops
-// a confirmation from a run whose own network was blanket-failing — and the other side is checked
-// only when it arrives as a full report. Filed with its measurements and the cheapest fix (#724)
-// rather than half-fixed here.
-for (const [report, label] of [[theirs, "the other vantage's"], [ours, 'the ours']]) {
-  const blanket = blanketFailureSignature(report);
-  if (blanket) {
-    die(`${label} report has ${blanket.hosts.length} unrelated hosts (${blanket.hosts.join(', ')}) all failing with ${blanket.status} — that is the signature of that run's network, not of several datasets dying at once. Refusing: agreement between two networks is only evidence if both were working.`);
+// ---------------------------------------------------------------------------
+// EVERYTHING IS COMPUTED BEFORE ANYTHING IS PRINTED, and the exit code is set last. The log used to
+// be written as it was decided, so a throw after the headline left a half-written log and an exit
+// of 1 — the code that means "a dataset is confirmed dead" in these workflows. The nightshift and
+// the liveness workflow both read that code alone, so a crash was indistinguishable from a verdict.
+// Now a throw cannot reach the printing step at all, and the catch at the bottom turns an
+// unexpected one into the exit 2 every other "I cannot do this safely" uses.
+function adjudicate() {
+  const ours = load('--ours', 'ours');
+  const theirs = load('--theirs', 'theirs');
+
+  // THE `--ours` SIDE IS ALWAYS A FULL REPORT. Every verdict this file issues originates in an
+  // `ours.dead` row and is published with that row's slug, status and reason; a v2 basis carries
+  // URL strings and nothing else, so there would be nothing to adjudicate and nothing to name in
+  // the output.
+  if (!Array.isArray(ours.dead)) {
+    die('ours report has no dead[] array — that is not a check-datasets.js --json report.'
+      + ' The --ours side must carry the full rows: a ci-liveness v2 basis publishes URL strings only,'
+      + ' with no slug, status or reason to adjudicate.');
   }
-}
+  validateFullReport(ours, 'ours');
 
-// The join. Two structures rather than one, because the two bases carry different amounts:
-// membership is the verdict and is available from both, while the row behind it exists only in a
-// v1 report. `has` decides; `get` only decorates.
-//
-// A v2 basis is joined on `deadUrls` and on nothing else. NOT on `deadSample`: its own publisher
-// writes in the body that the sample "is a capped excerpt for human eyes and is never a
-// corroboration basis", and the cap is the reason — ten rows out of up to four hundred, taken from
-// the front of a list built in skills-directory order, so reading it for a verdict would confirm
-// the first ten deaths and silently downgrade the rest on every run.
-const theirDeadUrls = theirBasis === 'v1-report'
-  ? new Set((theirs.dead || []).map((d) => d.url))
-  : new Set(theirs.deadUrls);
-const theirDeadRow = theirBasis === 'v1-report'
-  ? new Map((theirs.dead || []).map((d) => [d.url, d]))
-  : new Map();
-// Every URL the other vantage looked at and did NOT call dead. Needed to tell "they saw it and it
-// was fine" from "they never saw it at all" — those are different, and only the first is evidence.
-//
-// `okUrls` is the load-bearing entry, and check-datasets.js only began emitting it alongside this
-// file. Before that this set could hold nothing but dead-and-inconclusive URLs — the one category
-// it exists to exclude — so a URL the other vantage had fetched successfully came back as "not in
-// their report": the exact inverse of the truth, in the field a human uses to decide which network
-// to distrust.
-// Under a v2 basis this set is EMPTY by construction, and deliberately so: that basis publishes no
-// `okUrls` and no `inconclusive[]`, so it names no URL as reached and none as unreadable. Adding
-// `deadUrls` to it would change nothing — a URL in `deadUrls` is confirmed above and never reaches
-// the branches that read this set — and would read as if the basis had said something about
-// coverage. It said nothing.
-const theirSeen = new Set([
-  ...(theirs.dead || []).map((d) => d.url),
-  ...(theirs.inconclusive || []).map((d) => d.url),
-  ...(theirs.okUrls || []),
-]);
-const theyProbed = typeof theirs.datasets === 'number' ? theirs.datasets : null;
-// Whether the other report can speak to coverage at all. Without `okUrls` it cannot, and saying
-// "they did not probe this" on that basis would be a guess dressed as a finding.
-//
-// FALSE FOR EVERY v2 BASIS, and that is the honest answer rather than a gap to fill. `counts.okUrls`
-// is published and says how MANY URLs answered; it can never say WHICH, and a verdict about one URL
-// needs which. Coverage is in the run artifact, where this reads true.
-const theirCoverageKnown = Array.isArray(theirs.okUrls);
+  // WHICH BASIS IS THE OTHER VANTAGE OFFERING? Decided here, once, and then normalised. v1 first:
+  // a full report's `dead[]` carries the status and reason a confirmation quotes, so when both keys
+  // are somehow present the richer one wins and the v1 path runs exactly as it did before the v2
+  // shape was accepted. It is also what keeps the v2 rules — `deadUrlsOmitted`, the URL filters,
+  // the completeness identity — scoped to the v2 path: a full report is a complete basis whatever a
+  // summary flag alongside it says.
+  const their = Array.isArray(theirs.dead) ? v1View(theirs) : v2View(theirs);
 
-const num = (v) => (typeof v === 'number' && Number.isFinite(v) ? v : null);
-// Dead rows the other vantage counted but could not list: no `url`, a URL its body cannot carry, or
-// one that cannot survive the text the consumer reads. They matter here because their absence from
-// `deadUrls` is NOT evidence that the other vantage reached the URL — it is evidence that the other
-// vantage could not publish what it found. Only `deadUrlsFiltered` has that effect;
-// `deadUrlsDuplicate` rows are each represented by a URL that IS listed.
-const theirUnlistedDead = theirBasis === 'v1-report' ? null : num(theirs.deadUrlsFiltered);
+  // A report with no timestamp cannot be aged, and an un-ageable corroborator is exactly the thing
+  // that vouches for a network it never measured. Refuse rather than assume it is fresh.
+  // Both reports are aged, not just `theirs`. An earlier version checked only the corroborator,
+  // which had it exactly backwards: every confirmed-dead entry originates in `ours.dead`, so a
+  // stale `ours` produces stale *verdicts*, while a stale `theirs` only produces stale
+  // corroboration. A 40-day-old `ours` was accepted and issued verdicts.
+  const ageOf = (checkedAt, label) => {
+    const stamp = Date.parse(checkedAt ?? '');
+    if (!Number.isFinite(stamp)) {
+      die(`the ${label} report has no readable checkedAt — refusing to reason about a report of unknown age`);
+    }
+    const hours = (Date.now() - stamp) / 3_600_000;
+    if (hours > MAX_AGE_HOURS) {
+      die(`the ${label} report is ${hours.toFixed(1)}h old (limit ${MAX_AGE_HOURS}h) — refusing. A stale report vouches for a network nobody measured today.`);
+    }
+    // A report from the future is a clock problem, and a clock problem is exactly what makes an
+    // age check meaningless. Allow a few minutes of skew and refuse beyond it.
+    if (hours < -0.25) {
+      die(`the ${label} report is dated ${Math.abs(hours).toFixed(1)}h in the future — refusing on a clock mismatch`);
+    }
+    return hours;
+  };
+  const ourAgeHours = ageOf(ours.checkedAt, 'ours');
+  const ageHours = ageOf(their.checkedAt, "other vantage's");
 
-const confirmed = [];
-const downgraded = [];
-
-for (const d of ours.dead || []) {
-  if (theirDeadUrls.has(d.url)) {
-    // A v1 row brings its own status and reason. A v2 basis brings the URL and nothing else, so
-    // both are null AND the basis is named alongside them — a bare null here would be
-    // indistinguishable from a full report that happened to carry no status, and a status invented
-    // from `deadSample` would be a measurement this vantage never published.
-    const match = theirDeadRow.get(d.url);
-    confirmed.push({
-      ...d,
-      alsoDeadAt: {
-        checkedAt: theirs.checkedAt,
-        status: match ? (match.status ?? null) : null,
-        reason: match ? (match.reason ?? null) : null,
-        basis: theirBasis,
-        note: match
-          ? null
-          : 'the other vantage published only the URL — its v2 basis carries no per-row status or'
-            + ' reason, so neither is recorded here rather than one it never published',
-      },
-    });
-    continue;
+  // Two reports far apart in time are not two views of the same moment, and corroboration is a
+  // claim about a moment. The designed cadence is an hour (CI at 07:00, the sweep at 08:00);
+  // this bounds how far that may drift before the comparison stops meaning anything.
+  const gapHours = Math.abs(ourAgeHours - ageHours);
+  if (gapHours > MAX_GAP_HOURS) {
+    die(`the two reports are ${gapHours.toFixed(1)}h apart (limit ${MAX_GAP_HOURS}h) — refusing. Corroboration is a claim about one moment, and these are two.`);
   }
-  // They probed this URL and did not call it dead — a real disagreement, and the case this exists
-  // for. Downgrade and say who saw what, so a human can tell which network to distrust.
+
+  // AGAINST A v2 BASIS THIS GUARD CANNOT RUN ON THE OTHER VANTAGE, and that is a real weakening
+  // rather than a thing the v2 change fixes. The signature is "N unrelated hosts failing on ONE
+  // status", and a v2 basis publishes no statuses at all: `deadUrls` is URL strings, and
+  // `deadSample` is capped at ten rows and is documented by its own publisher as never a
+  // corroboration basis. A host count without statuses is a different test with no measured
+  // threshold, and inventing one here is how a guard starts refusing good nights. So `ours` is
+  // still checked — which is what stops a confirmation from a run whose own network was
+  // blanket-failing — and the other side is checked only when it arrives as a full report.
   //
-  // A v2 BASIS CANNOT TELL "THEY REACHED IT FINE" FROM "THEY COULD NOT TELL". It publishes
-  // `counts.inconclusive` and no inconclusive list: on the run this was written against, 32 of 955
-  // URLs were inconclusive at that vantage and are named nowhere the consumer can read. So under v2
-  // the absence of a URL from `deadUrls` is not a disagreement — it is one of three things this
-  // basis does not distinguish — and the text below must not call it one. The verdict is the same
-  // either way (downgraded, never confirmed); only what a human is told about WHY differs.
-  if (theirSeen.has(d.url) || !theirCoverageKnown || (theyProbed !== null && theyProbed > 0)) {
-    const absence = theirBasis === 'v1-report'
-      ? `but the other vantage did not find it dead (checked ${theirs.checkedAt}); two networks disagree, so this is not knowledge`
-      : `but the other vantage's v2 basis does not list it among its dead URLs (checked ${theirs.checkedAt}).`
-        + ' That basis names no URL as reached and none as inconclusive, so it cannot say whether'
-        + ' that vantage fetched this one fine or could not tell'
-        + (theirUnlistedDead ? `, and ${theirUnlistedDead} dead row(s) there are counted but not listed` : '')
-        + '; either way nothing corroborates it';
+  // THE GAP IS REACHABLE WITH PUBLISHER-GENERATED INPUT, not only in principle. Measured: a
+  // three-host HTTP 403 report refuses with exit 2 as a full report, and after liveness-basis.js
+  // converts that same report to a v2 basis the overlapping URL is CONFIRMED and the run exits 1.
+  // So the real scheduled workflow can produce a basis that walks past this guard. Filed with its
+  // measurements and the cheapest fix (#724) rather than half-fixed here, because the fix needs a
+  // threshold nobody has measured.
+  for (const [rows, label] of [[their.deadRows, "the other vantage's"], [ours.dead, 'the ours']]) {
+    if (rows === null) continue;
+    const blanket = blanketFailureSignature(rows);
+    if (blanket) {
+      die(`${label} report has ${blanket.hosts.length} unrelated hosts (${blanket.hosts.join(', ')}) all failing with ${blanket.status} — that is the signature of that run's network, not of several datasets dying at once. Refusing: agreement between two networks is only evidence if both were working.`);
+    }
+  }
+
+  const confirmed = [];
+  const downgraded = [];
+
+  for (const d of ours.dead) {
+    if (their.deadUrls.has(d.url)) {
+      // A v1 row brings its own status and reason. A v2 basis brings the URL and nothing else, so
+      // both are null AND the basis is named alongside them — a bare null here would be
+      // indistinguishable from a full report that happened to carry no status, and a status
+      // invented from `deadSample` would be a measurement this vantage never published.
+      const match = their.deadRow.get(d.url);
+      confirmed.push({
+        ...d,
+        alsoDeadAt: {
+          checkedAt: their.checkedAt,
+          status: match ? (match.status ?? null) : null,
+          reason: match ? (match.reason ?? null) : null,
+          basis: their.basis,
+          note: match
+            ? null
+            : 'the other vantage published only the URL — its v2 basis carries no per-row status or'
+              + ' reason, so neither is recorded here rather than one it never published',
+        },
+      });
+      continue;
+    }
+    // They probed this URL and did not call it dead — a real disagreement, and the case this exists
+    // for. Downgrade and say who saw what, so a human can tell which network to distrust.
+    //
+    // A v2 BASIS CANNOT TELL "THEY REACHED IT FINE" FROM "THEY COULD NOT TELL" FROM "THEY NEVER
+    // LOOKED". It publishes `counts.inconclusive` and no inconclusive list, no `okUrls`, and no
+    // per-URL record of what it probed: on the run this was written against, 32 of 955 URLs were
+    // inconclusive at that vantage and are named nowhere the consumer can read. So under v2 the
+    // absence of a URL from `deadUrls` is not a disagreement — it is one of THREE things this
+    // basis does not distinguish — and the text below must name all three rather than two. The
+    // verdict is the same either way (downgraded, never confirmed); only what a human is told
+    // about WHY differs.
+    if (their.seen.has(d.url) || !their.coverageKnown || (their.probed !== null && their.probed > 0)) {
+      const absence = their.basis === 'v1-report'
+        ? `but the other vantage did not find it dead (checked ${their.checkedAt}); two networks disagree, so this is not knowledge`
+        : `but the other vantage's v2 basis does not list it among its dead URLs (checked ${their.checkedAt}).`
+          + ' That basis names no URL as reached, none as inconclusive and none as probed, so it cannot'
+          + ' say whether that vantage fetched this one fine, tried and could not tell, or never'
+          + ' probed it at all'
+          + (their.unlistedDead ? `, and ${their.unlistedDead} dead row(s) there are counted but not listed` : '')
+          + '; either way nothing corroborates it';
+      downgraded.push({
+        ...d,
+        state: 'inconclusive',
+        reason: `${d.reason} — ${absence}`,
+        disagreement: {
+          oursSaid: d.reason ?? null,
+          theirsSaid: their.seen.has(d.url)
+            ? 'reached it, or could not attribute a failure to it'
+            : (their.coverageKnown ? 'not in their report' : 'unknown — their report does not record which URLs answered'),
+        },
+      });
+      continue;
+    }
     downgraded.push({
       ...d,
       state: 'inconclusive',
-      reason: `${d.reason} — ${absence}`,
-      disagreement: {
-        oursSaid: d.reason ?? null,
-        theirsSaid: theirSeen.has(d.url)
-          ? 'reached it, or could not attribute a failure to it'
-          : (theirCoverageKnown ? 'not in their report' : 'unknown — their report does not record which URLs answered'),
-      },
+      reason: `${d.reason} — the other vantage did not probe this URL, so nothing corroborates it`,
+      disagreement: { oursSaid: d.reason ?? null, theirsSaid: 'not probed' },
     });
-    continue;
   }
-  downgraded.push({
-    ...d,
-    state: 'inconclusive',
-    reason: `${d.reason} — the other vantage did not probe this URL, so nothing corroborates it`,
-    disagreement: { oursSaid: d.reason ?? null, theirsSaid: 'not probed' },
-  });
-}
 
-const out = {
-  ...ours,
-  corroboration: {
-    ourCheckedAt: ours.checkedAt ?? null,
-    theirCheckedAt: theirs.checkedAt,
-    theirAgeHours: Number(ageHours.toFixed(2)),
-    ourDead: (ours.dead || []).length,
-    theirDead: theirDeadUrls.size,
-    confirmedDead: confirmed.length,
-    downgraded: downgraded.length,
-    unprobed: (ours.unprobed || []).length,
-    theirCoverageKnown,
-    ourAgeHours: Number(ourAgeHours.toFixed(2)),
-    gapHours: Number(gapHours.toFixed(2)),
-    // Which shape adjudicated, and how much of the other vantage's dead set this run could see.
-    // `theirDead` above counts what was COMPARABLE — distinct dead URLs — and under v2 that can be
-    // fewer than what the other vantage actually found, so the counted total is published beside it
-    // rather than left for a reader to infer from a number that looks complete.
-    theirBasis,
-    theirDeadCounted: theirBasis === 'v1-report'
-      ? (theirs.dead || []).length
-      : num(theirs.counts && typeof theirs.counts === 'object' ? theirs.counts.dead : null),
-    theirDeadUrlsFiltered: theirUnlistedDead,
-    theirDeadUrlsDuplicate: theirBasis === 'v1-report' ? null : num(theirs.deadUrlsDuplicate),
-  },
-  dead: confirmed,
-  inconclusive: [...(ours.inconclusive || []), ...downgraded],
-};
-out.ok = confirmed.length === 0 && (out.unprobed || []).length === 0;
+  const out = {
+    ...ours,
+    corroboration: {
+      ourCheckedAt: ours.checkedAt ?? null,
+      theirCheckedAt: their.checkedAt,
+      theirAgeHours: Number(ageHours.toFixed(2)),
+      ourDead: ours.dead.length,
+      theirDead: their.deadUrls.size,
+      confirmedDead: confirmed.length,
+      downgraded: downgraded.length,
+      unprobed: (ours.unprobed || []).length,
+      theirCoverageKnown: their.coverageKnown,
+      ourAgeHours: Number(ourAgeHours.toFixed(2)),
+      gapHours: Number(gapHours.toFixed(2)),
+      // Which shape adjudicated, and how much of the other vantage's dead set this run could see.
+      // `theirDead` above counts what was COMPARABLE — distinct dead URLs — and under v2 that can
+      // be fewer than what the other vantage actually found, so the counted total is published
+      // beside it rather than left for a reader to infer from a number that looks complete.
+      theirBasis: their.basis,
+      theirDeadCounted: their.deadReported,
+      theirDeadUrlsFiltered: their.unlistedDead,
+      theirDeadUrlsDuplicate: their.duplicateDead,
+    },
+    dead: confirmed,
+    inconclusive: [...(ours.inconclusive || []), ...downgraded],
+  };
+  out.ok = confirmed.length === 0 && (out.unprobed || []).length === 0;
 
-if (JSON_OUT) {
-  console.log(JSON.stringify(out, null, 2));
-} else {
+  const lines = [];
   // Name the basis in the line a person reads first. "Corroborated against a vantage" says nothing
   // about how much that vantage published, and under v2 the difference decides what the rest of
   // this log can and cannot mean.
-  const basisSaid = theirBasis === 'v1-report'
+  const basisSaid = their.basis === 'v1-report'
     ? 'their full report'
-    : `their v2 basis (${theirDeadUrls.size} dead URL(s) listed of ${out.corroboration.theirDeadCounted ?? '?'} counted; no statuses, no coverage)`;
-  console.log(`Corroborated ${(ours.dead || []).length} dead result(s) against a vantage checked ${theirs.checkedAt} (${ageHours.toFixed(1)}h ago) — basis: ${basisSaid}.`);
-  const agree = theirBasis === 'v1-report'
+    : `their v2 basis (${their.deadUrls.size} dead URL(s) listed of ${their.deadReported} counted; no statuses, no coverage)`;
+  lines.push(`Corroborated ${ours.dead.length} dead result(s) against a vantage checked ${their.checkedAt} (${ageHours.toFixed(1)}h ago) — basis: ${basisSaid}.`);
+  const agree = their.basis === 'v1-report'
     ? 'BOTH vantages agree'
     : 'BOTH vantages agree (their basis lists the URL only)';
-  for (const d of confirmed) console.log(`  ✗ ${d.slug}: ${d.url} — ${d.reason} · ${agree}`);
-  for (const d of downgraded) console.log(`  ? ${d.slug}: ${d.url} — ${d.reason}`);
+  for (const d of confirmed) lines.push(`  ✗ ${d.slug}: ${d.url} — ${d.reason} · ${agree}`);
+  for (const d of downgraded) lines.push(`  ? ${d.slug}: ${d.url} — ${d.reason}`);
   // `unprobed` also fails the run, and printing nothing for it produced a log that read ✓ on a
   // run exiting 1 — a false green in the surface a person actually reads, in a repo whose stated
   // rule is that a false green is far worse than a false red. Corroboration cannot speak to these
   // either way: a URL that was never probed has no second opinion to compare against.
   for (const u of ours.unprobed || []) {
-    console.log(`  ✗ ${u.slug}: declared "${u.value}" — ${u.reason}, so it was never probed and cannot be corroborated`);
+    lines.push(`  ✗ ${u.slug}: declared "${u.value}" — ${u.reason}, so it was never probed and cannot be corroborated`);
   }
   const unprobedCount = (ours.unprobed || []).length;
+  // A dead row the other vantage counted but could not list leaves its list short, and every ✓
+  // below has to say so where it applies. Absence from a short list is not evidence that vantage
+  // reached the URL — it is evidence that vantage could not publish what it found.
+  const short = their.unlistedDead
+    ? ` The other vantage counted ${their.unlistedDead} dead row(s) it could not list, so its list being short is not evidence it reached them.`
+    : '';
   if (!confirmed.length && !downgraded.length && !unprobedCount) {
     // "Neither vantage reported a dead dataset" was printed whenever OURS reported none, whatever
     // the other side said — so a run where the other vantage listed dead URLs this one did not
-    // reach read as a clean night on both networks. Predates the v2 work and is wrong under either
-    // basis; the only asymmetry v2 adds is that the other side's count is all there is to quote.
-    console.log(theirDeadUrls.size
-      ? `  ✓ nothing this vantage probed came back dead; the other vantage reported ${theirDeadUrls.size} dead URL(s) that this one did not`
-      : '  ✓ neither vantage reported a dead dataset');
+    // reach read as a clean night on both networks. It then survived one round of that fix,
+    // because the fix branched on how many URLs the other side LISTED: a publisher-generated basis
+    // reporting one death it could not list has an empty list, and printed the all-clear again.
+    // The branch is on what that vantage FOUND.
+    if (their.deadReported > 0) {
+      const listedOfCounted = their.deadUrls.size === their.deadReported
+        ? `${their.deadReported} dead URL(s)`
+        : `${their.deadReported} dead row(s), of which it listed ${their.deadUrls.size},`;
+      lines.push(`  ✓ nothing this vantage probed came back dead; the other vantage reported ${listedOfCounted} that this one did not.${short}`);
+    } else {
+      lines.push('  ✓ neither vantage reported a dead dataset');
+    }
   } else if (!confirmed.length && !unprobedCount) {
-    console.log(`  ✓ nothing survives corroboration — ${downgraded.length} downgraded to inconclusive`);
+    lines.push(`  ✓ nothing survives corroboration — ${downgraded.length} downgraded to inconclusive.${short}`);
   } else if (!confirmed.length) {
-    console.log(`  ✗ nothing survives corroboration, but ${unprobedCount} declared dataset(s) were never probed — that is its own failure`);
+    lines.push(`  ✗ nothing survives corroboration, but ${unprobedCount} declared dataset(s) were never probed — that is its own failure`);
   }
+
+  return { out, lines, exitCode: (confirmed.length || (out.unprobed || []).length) ? 1 : 0 };
 }
 
-process.exitCode = (confirmed.length || (out.unprobed || []).length) ? 1 : 0;
+let result;
+try {
+  result = adjudicate();
+} catch (e) {
+  // A refusal above exits 2 directly, so anything arriving here is a fault in this script or an
+  // input shape no validator named. It must still be exit 2: 1 means "a dataset is confirmed dead"
+  // and both consumers read the code alone. Name the type, never the content — a diagnostic that
+  // serialises what it was given can fail on what it was given.
+  die(`failed while adjudicating: ${e && e.stack ? e.stack.split('\n').slice(0, 3).join(' | ') : String(e)}`
+    + ' — refusing. This is a fault in the corroborator, not a verdict about a dataset.');
+}
+
+if (JSON_OUT) {
+  console.log(JSON.stringify(result.out, null, 2));
+} else {
+  for (const line of result.lines) console.log(line);
+}
+process.exitCode = result.exitCode;

@@ -1,0 +1,9 @@
+{"vantage":"github-actions/ubuntu-latest","checkedAt":"__MINUS_30H__","skills":2,"datasets":2,"ok":false,
+ "counts":{"dead":1,"inconclusive":0,"recovered":0,"unprobed":0,"okUrls":1},
+ "rows":{"complete":false,
+   "artifact":{"repo":"o/r","runId":"1","name":"ci-liveness-report","path":"ci-liveness.json","retentionDays":7},
+   "note":"deadUrls is the actionable list and is complete unless deadUrlsOmitted is true."},
+ "deadUrls":["https://h1.test/gone.csv"],
+ "deadUrlsOmitted":false,"deadUrlsFiltered":0,"deadUrlsDuplicate":0,
+ "deadSample":[{"slug":"gone","url":"https://h1.test/gone.csv","status":404,"reason":"HTTP 404","via":""}],
+ "deadSampleComplete":true}

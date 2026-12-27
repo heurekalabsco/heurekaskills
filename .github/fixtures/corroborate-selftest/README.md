@@ -2,10 +2,17 @@
 
 Committed inputs for `scripts/corroborate.js`, exercised on every PR that touches it.
 
-`__NOW__` and `__MINUS_1H__` are substituted at run time. The dates cannot be hardcoded: the
-script refuses a report older than `CORROBORATE_MAX_AGE_HOURS`, so a fixed timestamp would
-start passing for the wrong reason the day after it was written — the guard would fire before
-the logic under test ever ran, and the selftest would go green on a refusal.
+`__NOW__`, `__MINUS_1H__`, `__MINUS_13H__` and `__MINUS_30H__` are substituted at run time. The
+dates cannot be hardcoded: the script refuses a report older than `CORROBORATE_MAX_AGE_HOURS`, so a
+fixed timestamp would start passing for the wrong reason the day after it was written — the guard
+would fire before the logic under test ever ran, and the selftest would go green on a refusal.
+
+**Many cases are DERIVED, not committed.** `corroborate-selftest.sh` has a `derive` helper that
+reads an accepted fixture, applies one statement to it, and writes the result to the temp directory.
+A hand-written near-copy drifts from the fixture it mirrors, and — because almost every refusal
+case below has an accepted twin — deriving makes each refusal a negative control over a known
+positive: "this input refuses" means nothing unless the same input *without* the one change is
+known to pass. Read the derived cases in that file; they are not here.
 
 `v2-*` fixtures are the **bounded summary** the scheduled vantage publishes to its liveness issue,
 not a full report: `deadUrls` (a flat array of URL strings, complete unless `deadUrlsOmitted` is
@@ -40,3 +47,15 @@ Each case pins a behaviour that was wrong in the first version of the script, fo
 | `v2-nolist-theirs` | `deadUrlsOmitted: false` with no list refuses as neither shape | — |
 | `v2-badurls-theirs` | a non-string in `deadUrls` refuses rather than being dropped | a dropped member downgrades a real death with nobody told |
 | `v2-badtype-theirs` | a wrong-typed `deadUrls` refuses on type, not as "neither shape" | same reading as a wrong-typed `inconclusive` |
+| `v2-unlisted-*` | a URL in `deadSample` that `deadUrls` does not carry is NOT corroborated, and the footer does not print an all-clear for the death the other vantage counted | `v2-capped-*` catches a build that *swaps* the join to `deadSample`; it cannot catch one that *adds* it, because there every sampled URL is also listed. The footer printed "neither vantage reported a dead dataset" against a basis reporting one death it could not list |
+| `v2-stale-age-theirs` | a 30h-old v2 basis refuses on AGE, which is a different bound from the gap | deleting the age check left the suite green: no case reached it through the v2 path |
+| `v2-blanket-ours` | the blanket-failure guard still runs on `ours` when `theirs` is a v2 basis | deleting that check left the suite green for the same reason |
+| `stale-age-ours` | a 30h-old `ours` refuses on age. Every confirmed death originates in an `ours.dead` row, so a stale `ours` produces stale *verdicts* | nothing tested it: replacing the `ours` age computation with a constant passed the whole suite |
+| `v2-3host-*` | **a known gap, pinned.** Three unrelated hosts on HTTP 403 is refused as a full report and *confirmed* as a published v2 basis, because that shape carries no statuses for the guard to count. This is #724, reachable with publisher-generated input | the guard's comment called the gap theoretical |
+
+`v2-unlisted-theirs` is `liveness-basis.js` output, not hand-written: it is what the publisher emits
+for a report with one dead row whose URL contains a space, which `HTTPS_URL` filters out of
+`deadUrls` and `cleanField` keeps verbatim in `deadSample`. `v2-3host-theirs` has
+`deadSampleComplete: true` and samples all three of its rows, so renaming `deadSample` to `dead`
+yields that whole report with its statuses — which is how the #724 pair compares the same evidence
+through both shapes.

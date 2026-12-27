@@ -685,9 +685,13 @@ const refuses = (what, report, expect) => {
 
 { // NO TOP-LEVEL `dead`. It is what makes corroborate.js read this body as the v2 basis it is:
   // that script picks its basis from which key is an array and takes the v1 full-report path
-  // whenever `dead` is one. So a rename satisfying `Array.isArray(report.dead)` would have it read
-  // this summary as a full report carrying no dead rows, and downgrade every death off a body that
-  // never claimed to carry rows. The absence is the signal, not an omission.
+  // whenever `dead` is one. So a rename satisfying `Array.isArray(report.dead)` would make the
+  // CAPPED EXCERPT the basis, and what follows is not one outcome but three, each measured in
+  // corroborate-selftest.sh under "renaming the sample": where the sample holds every dead row it
+  // CONFIRMS them and quotes the excerpt's status and reason as a verdict; where it spans three
+  // unrelated hosts on one status the blanket-failure guard refuses the night off ten chosen rows;
+  // and only past the ten-row cap is a death downgraded, to the same entries on every run because
+  // the list is built in skills-directory order. The absence is the signal, not an omission.
   const { summary, body } = build(synth({ dead: 5 }));
   ok('the summary has no top-level dead', !('dead' in summary));
   ok('and the published json block has none either', jsonBlock(body) !== null && !('dead' in jsonBlock(body)));

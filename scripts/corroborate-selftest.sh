@@ -19,11 +19,32 @@ TMP=$(mktemp -d); trap 'rm -rf "$TMP"' EXIT
 NOW=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 MINUS_1H=$(date -u -d '1 hour ago' +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || date -u -v-1H +%Y-%m-%dT%H:%M:%SZ)
 MINUS_13H=$(date -u -d '13 hours ago' +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || date -u -v-13H +%Y-%m-%dT%H:%M:%SZ)
+MINUS_30H=$(date -u -d '30 hours ago' +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || date -u -v-30H +%Y-%m-%dT%H:%M:%SZ)
 for f in "$FIX"/*.json; do
-  sed -e "s/__NOW__/$NOW/" -e "s/__MINUS_1H__/$MINUS_1H/" -e "s/__MINUS_13H__/$MINUS_13H/" "$f" > "$TMP/$(basename "$f")"
+  sed -e "s/__NOW__/$NOW/" -e "s/__MINUS_1H__/$MINUS_1H/" -e "s/__MINUS_13H__/$MINUS_13H/" \
+      -e "s/__MINUS_30H__/$MINUS_30H/" "$f" > "$TMP/$(basename "$f")"
 done
 
+# DERIVE a case from an ACCEPTED fixture by changing exactly one thing, rather than hand-writing a
+# near-copy. Two reasons, and the second is the important one: a hand-written copy drifts from the
+# fixture it was meant to mirror, and — because every case below that refuses has a twin above it
+# that is accepted — deriving makes each refusal a negative control over a known positive. "This
+# input refuses" means nothing unless the same input WITHOUT the one change is known to pass.
+derive () { # <src.json> <dst.json> <statement over the parsed object `o`>
+  node -e '
+    const fs = require("node:fs");
+    const o = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
+    new Function("o", process.argv[3])(o);
+    fs.writeFileSync(process.argv[2], JSON.stringify(o, null, 1));
+  ' "$TMP/$1" "$TMP/$2" "$3"
+}
+
 fail=0
+# EVERY HELPER ASSERTS THE ADJUDICATOR'S OWN EXIT CODE. It did not, and an independent sweep then
+# caught only 19 of 30 mutations against this suite. Two of the survivors were this: `assert_json`
+# and `expect_log` read only the artefact the run left behind, so a build that printed its headline
+# and then threw — exiting 1, the code that means "a dataset is confirmed dead" — passed the v2
+# agreement and log cases. A case that passes on a crash is a case that cannot fail.
 expect () { # <expected-exit> <label> <ours> <theirs>
   local want=$1 label=$2 ours=$3 theirs=$4
   node scripts/corroborate.js --ours "$TMP/$ours" --theirs "$TMP/$theirs" >"$TMP/out.txt" 2>&1
@@ -57,22 +78,42 @@ expect_msg () { # <expected-exit> <label> <ours> <theirs> <fixed-substring of th
   fi
 }
 
-# Assert on the --json output. The expression is evaluated with the parsed report bound to `r`, so a
-# case can pin a FIELD rather than an exit code — which is what the v2 work needs: the verdict and
-# the exit code are identical under both bases, and everything that differs is in the output.
-assert_json () { # <label> <ours> <theirs> <expression over r>
-  local label=$1 ours=$2 theirs=$3 expr=$4
+# Assert on the --json output AND on the exit code that produced it. The expression is evaluated
+# with the parsed report bound to `r`, so a case can pin a FIELD as well as an exit code — which is
+# what the v2 work needs: the verdict and the exit code are identical under both bases, and
+# everything that differs is in the output.
+#
+# The exit code is a parameter rather than an assumption because `--json` writes nothing until the
+# run has succeeded, so a crash leaves an EMPTY file: the assertion then failed on a parse error
+# and the case went red for the wrong reason, or — worse, in the version this replaces — the file
+# still held a previous case's output and the assertion passed on it. Both are read here: the code
+# first, then that the file parses, then the claim.
+assert_json () { # <expected-exit> <label> <ours> <theirs> <expression over r>
+  local want=$1 label=$2 ours=$3 theirs=$4 expr=$5
+  rm -f "$TMP/j.json"
   node scripts/corroborate.js --ours "$TMP/$ours" --theirs "$TMP/$theirs" --json >"$TMP/j.json" 2>"$TMP/j.err"
+  local got=$?
+  if [ "$got" != "$want" ]; then
+    printf '  FAIL %-58s exit=%s, wanted %s\n' "$label" "$got" "$want"
+    sed 's/^/       /' "$TMP/j.err"; fail=1
+    return
+  fi
   if node -e '
     const fs = require("node:fs");
-    const r = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
+    let r;
+    try {
+      r = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
+    } catch (e) {
+      console.error(`       no parseable JSON was written: ${e.message}`);
+      process.exit(1);
+    }
     if (!new Function("r", `return (${process.argv[2]});`)(r)) {
       console.error(`       assertion is false: ${process.argv[2]}`);
       console.error(`       corroboration: ${JSON.stringify(r.corroboration)}`);
       process.exit(1);
     }
   ' "$TMP/j.json" "$expr" 2>>"$TMP/j.err"; then
-    printf '  ok   %-58s\n' "$label"
+    printf '  ok   %-58s exit=%s\n' "$label" "$got"
   else
     printf '  FAIL %-58s\n' "$label"; sed 's/^/       /' "$TMP/j.err"; fail=1
   fi
@@ -85,9 +126,22 @@ assert_json () { # <label> <ours> <theirs> <expression over r>
 # trivially true of a log that was never written, so a case asserting absence would go green against
 # a build that refused the fixture outright — passing for the exact reason it was written to rule
 # out. Any `corroborate: ` line means the script refused, and refusal fails here whichever mode.
-expect_log () { # <label> <ours> <theirs> <fixed-substring> [absent|present]
-  local label=$1 ours=$2 theirs=$3 want_text=$4 mode=${5:-present}
+#
+# NEITHER IS A CRASH, which is why the exit code is a parameter. The log is written line by line,
+# so a build that printed the headline and then threw left a log holding exactly the text these
+# cases grep for and exited 1 — and the `corroborate: ` test above does not see a stack trace. Two
+# v2 cases passed that way. The expected code is stated per case rather than assumed non-2, because
+# a case that reads the log of a confirmed death (exit 1) and one that reads a clean night (exit 0)
+# must not pass on each other's run either.
+expect_log () { # <expected-exit> <label> <ours> <theirs> <fixed-substring> [absent|present]
+  local want=$1 label=$2 ours=$3 theirs=$4 want_text=$5 mode=${6:-present}
   node scripts/corroborate.js --ours "$TMP/$ours" --theirs "$TMP/$theirs" >"$TMP/log.txt" 2>&1
+  local got=$?
+  if [ "$got" != "$want" ]; then
+    printf '  FAIL %-58s exit=%s, wanted %s\n' "$label" "$got" "$want"
+    sed 's/^/       /' "$TMP/log.txt"; fail=1
+    return
+  fi
   if grep -qF -- 'corroborate: ' "$TMP/log.txt"; then
     printf '  FAIL %-58s (refused; nothing to read)\n' "$label"
     sed 's/^/       /' "$TMP/log.txt"; fail=1
@@ -95,7 +149,7 @@ expect_log () { # <label> <ours> <theirs> <fixed-substring> [absent|present]
   fi
   if { [ "$mode" = present ] && grep -qF -- "$want_text" "$TMP/log.txt"; } \
     || { [ "$mode" = absent ] && ! grep -qF -- "$want_text" "$TMP/log.txt"; }; then
-    printf '  ok   %-58s\n' "$label"
+    printf '  ok   %-58s exit=%s\n' "$label" "$got"
   else
     printf '  FAIL %-58s (%s "%s")\n' "$label" "$mode" "$want_text"
     sed 's/^/       /' "$TMP/log.txt"; fail=1
@@ -124,12 +178,11 @@ expect 0 "a report carrying recovered rows reads like one without" agree-ours.js
 expect 0 "the same report with the recovered key absent"           agree-ours.json settled-blanket-hidden-theirs.json
 
 # Exit 1 is also what an uncaught exception gives, so check the 3-host case said what it should.
-node scripts/corroborate.js --ours "$TMP/path404-ours.json" --theirs "$TMP/path404-theirs.json" >"$TMP/p404.txt" 2>&1
-if grep -q 'Corroborated 3 dead' "$TMP/p404.txt"; then
-  printf '  ok   %-58s\n' "3-host 404 case confirms all three, not a crash"
-else
-  printf '  FAIL %-58s\n' "3-host 404 case confirms all three, not a crash"; fail=1
-fi
+# It used to grep the headline for "Corroborated 3 dead", which counts `ours.dead` — the local
+# CANDIDATES, printed before any of them is adjudicated. That assertion passed with one confirmation
+# and two downgrades, and would pass with none. Count the confirmations instead.
+assert_json 1 "3-host 404 case confirms all three, not a crash" path404-ours.json path404-theirs.json \
+  'r.corroboration.confirmedDead === 3 && r.corroboration.downgraded === 0 && r.dead.length === 3'
 expect_msg 2 "corroborator has wrong-typed inconclusive"     agree-ours.json    badtype-theirs.json \
   "has a inconclusive that is not an array"
 # The gap bound is a measured constant, not a chosen one: the liveness workflow's cron said 07:00
@@ -162,7 +215,7 @@ expect 0 "v2 basis: only ours saw it -> downgraded"            disagree-ours.jso
 # URLs on ONE host, which must NOT read as a blanket (the guard counts unrelated hosts) and must
 # confirm all three.
 expect 1 "v2 basis: the real published shape confirms all 3"   v2-real-ours.json  v2-real-theirs.json
-assert_json "v2 basis: all three confirmed, none invented"     v2-real-ours.json  v2-real-theirs.json \
+assert_json 1 "v2 basis: all three confirmed, none invented"   v2-real-ours.json  v2-real-theirs.json \
   'r.dead.length === 3 && r.dead.every((d) => d.alsoDeadAt.status === null && d.alsoDeadAt.reason === null)'
 # `deadSample` IS NOT A BASIS, and this is the case that can tell. Twelve dead URLs, a ten-row
 # sample taken from the front of the list, and ours is the eleventh — so a build that read the
@@ -178,34 +231,34 @@ expect_msg 2 "v2 basis 13h apart is still too far apart"       agree-ours.json  
 
 # WHICH SHAPE ADJUDICATED IS IN THE OUTPUT. Both bases reach the same verdict and the same exit
 # code, so a human reading a confirmation can only tell them apart from a recorded field.
-assert_json "v1 confirmation quotes their status"              agree-ours.json    agree-theirs.json \
+assert_json 1 "v1 confirmation quotes their status"            agree-ours.json    agree-theirs.json \
   'r.corroboration.theirBasis === "v1-report" && r.dead[0].alsoDeadAt.status === 404 && r.dead[0].alsoDeadAt.note === null'
 # A v2 confirmation must carry null for both AND name the basis. A bare null is indistinguishable
 # from a full report that happened to carry no status; a status copied out of `deadSample` would be
 # a measurement the other vantage never published.
-assert_json "v2 confirmation invents no status and names why"  agree-ours.json    v2-agree-theirs.json \
+assert_json 1 "v2 confirmation invents no status and names why" agree-ours.json   v2-agree-theirs.json \
   'r.corroboration.theirBasis === "v2-liveness-basis" && r.dead[0].alsoDeadAt.status === null
    && r.dead[0].alsoDeadAt.reason === null && /published only the URL/.test(r.dead[0].alsoDeadAt.note)'
 # Coverage is genuinely unknown under v2 and the honest branch is the existing one. `counts.okUrls`
 # says how many URLs answered and can never say which, so it must not become a coverage signal.
-assert_json "v2 downgrade keeps the honest coverage answer"    disagree-ours.json v2-disagree-theirs.json \
+assert_json 0 "v2 downgrade keeps the honest coverage answer"  disagree-ours.json v2-disagree-theirs.json \
   'r.corroboration.theirCoverageKnown === false
    && r.inconclusive[0].disagreement.theirsSaid === "unknown — their report does not record which URLs answered"'
 # And must not be described as a disagreement. A v2 basis publishes `counts.inconclusive` with no
 # list, so "not in deadUrls" covers three different facts and names none of them.
-assert_json "v2 downgrade does not claim two networks disagree" disagree-ours.json v2-disagree-theirs.json \
+assert_json 0 "v2 downgrade does not claim two networks disagree" disagree-ours.json v2-disagree-theirs.json \
   '!/two networks disagree/.test(r.inconclusive[0].reason) && /cannot say whether/.test(r.inconclusive[0].reason)'
-assert_json "v1 downgrade still says two networks disagree"    disagree-ours.json disagree-theirs.json \
+assert_json 0 "v1 downgrade still says two networks disagree"  disagree-ours.json disagree-theirs.json \
   '/two networks disagree/.test(r.inconclusive[0].reason)'
 # A dead row the other vantage counted but could NOT list leaves the list short, so absence from it
 # is not evidence that vantage reached the URL. `deadUrlsFiltered` is the count that says so.
 expect 0 "v2 basis with filtered rows -> still downgraded"     disagree-ours.json v2-filtered-theirs.json
-assert_json "v2 downgrade says the list was short"             disagree-ours.json v2-filtered-theirs.json \
+assert_json 0 "v2 downgrade says the list was short"           disagree-ours.json v2-filtered-theirs.json \
   '/1 dead row\(s\) there are counted but not listed/.test(r.inconclusive[0].reason)'
 # The log a person reads must not overstate the basis either.
-expect_log "v2 log names the basis it used"                    agree-ours.json    v2-agree-theirs.json \
+expect_log 1 "v2 log names the basis it used"                  agree-ours.json    v2-agree-theirs.json \
   "basis: their v2 basis (1 dead URL(s) listed of 1 counted; no statuses, no coverage)"
-expect_log "v2 log does not claim a full report"               agree-ours.json    v2-agree-theirs.json \
+expect_log 1 "v2 log does not claim a full report"             agree-ours.json    v2-agree-theirs.json \
   "basis: their full report" absent
 
 # REFUSALS ON THE v2 PATH. Each asserts its own message: see expect_msg above.
@@ -238,20 +291,232 @@ expect_msg 2 "a v2 basis as --ours -> refused"                 v2-agree-theirs.j
 # same reason a wrong-typed `inconclusive` does.
 expect_msg 2 "a wrong-typed deadUrls -> refused on type"       agree-ours.json    v2-badtype-theirs.json \
   "has a deadUrls that is not an array"
+# A wrong-typed `dead` must not be read as "this side carries no rows" and fall through to the v2
+# path. Dispatch is `Array.isArray(dead)`, so a `dead` of the wrong type dispatches to v2, and the
+# v2 validator refuses it: a malformed full report is malformed whichever shape it claims.
+derive v2-agree-theirs.json v2-baddead-theirs.json 'o.dead = {};'
+expect_msg 2 "a wrong-typed dead on a v2 body -> refused"      agree-ours.json    v2-baddead-theirs.json \
+  "has a dead that is not an array"
+
+# ---------------------------------------------------------------------------
+# A v2 BASIS CANNOT CARRY FULL-REPORT EVIDENCE, whatever keys turn up in it.
+#
+# Each case below is `v2-agree-theirs.json` — an ACCEPTED fixture, confirmed one line above — plus
+# exactly one injected key, so the case measures the key and nothing else. All three of these were
+# live defects: the basis was detected as v2 and the rest of the file then read `theirs.okUrls`,
+# `theirs.inconclusive` and `theirs.dead` off whatever object had arrived. They are fixed by
+# normalising into a view that has no such fields rather than by guarding each read, which is why
+# these cases assert a CORRECT VERDICT rather than a refusal: the stray key is now unreadable, not
+# rejected.
+#
+# `okUrls` is the one a human relies on. It decides `theirCoverageKnown`, which decides what the
+# disagreement note says about which network to distrust — and a v2 basis has no such list at any
+# count, only `counts.okUrls`, a number that says how many answered and never which.
+derive v2-agree-theirs.json v2-okurls-theirs.json 'o.okUrls = [o.deadUrls[0]];'
+assert_json 1 "an injected okUrls does not create coverage"    agree-ours.json    v2-okurls-theirs.json \
+  'r.corroboration.theirBasis === "v2-liveness-basis" && r.corroboration.theirCoverageKnown === false
+   && r.corroboration.confirmedDead === 1'
+# `inconclusive: [null]` used to reach a spread and throw a TypeError — exiting 1, which is this
+# script's "a dataset is confirmed dead" signal, with no JSON written at all. A consumer reading the
+# exit code, which is what both consumers do, could not tell a crash from a verdict. `assert_json`
+# now reads the code and requires parseable output, so this case cannot pass on a crash.
+derive v2-agree-theirs.json v2-incnull-theirs.json 'o.inconclusive = [null];'
+assert_json 1 "an injected inconclusive is unread, not a crash" agree-ours.json   v2-incnull-theirs.json \
+  'r.corroboration.confirmedDead === 1 && r.corroboration.theirCoverageKnown === false'
+
+# ---------------------------------------------------------------------------
+# THE PUBLISHER'S COMPLETENESS IDENTITY, CHECKED BY THE READER.
+#
+# liveness-basis.js states it in the body's own `rows.note`: when a list is published,
+# `deadUrls.length + deadUrlsFiltered + deadUrlsDuplicate` equals `counts.dead`. The producing side
+# asserts it (basis-selftest.js); nothing asserted it here, so a basis contradicting itself was
+# believed. Measured against the live #282 body with `counts.dead` cut to 1 and the list emptied:
+# three genuinely dead URLs downgraded, exit 0, a clean night off arithmetic that said a death was
+# missing. Absence from a list only means something when the list accounts for every dead row.
+derive v2-agree-theirs.json v2-short-theirs.json 'o.counts.dead = 2;'
+expect_msg 2 "a list short of counts.dead -> refused"          agree-ours.json    v2-short-theirs.json \
+  "but counts.dead is 2"
+derive v2-agree-theirs.json v2-over-theirs.json 'o.counts.dead = 0;'
+expect_msg 2 "a list longer than counts.dead -> refused"       agree-ours.json    v2-over-theirs.json \
+  "accounted for twice"
+# And the identity cannot be checked at all without all three numbers, so a basis missing one is
+# refused rather than accepted unchecked. The publisher emits all three on every run.
+derive v2-agree-theirs.json v2-nocounts-theirs.json 'delete o.counts;'
+expect_msg 2 "a published list with no counts.dead -> refused"  agree-ours.json   v2-nocounts-theirs.json \
+  "its counts.dead is not a count"
+derive v2-agree-theirs.json v2-nofiltered-theirs.json 'delete o.deadUrlsFiltered;'
+expect_msg 2 "a published list with no filtered count -> refused" agree-ours.json v2-nofiltered-theirs.json \
+  "its deadUrlsFiltered is not a count"
+
+# ---------------------------------------------------------------------------
+# A LISTED URL MUST BE ONE THE PUBLISHER WOULD HAVE LISTED. HTTPS_URL, MAX_URL_CHARS and
+# LONE_SURROGATE are imported from liveness-basis.js rather than copied, so there is one rule and
+# not two spellings of one.
+#
+# Every case here also bumps `counts.dead` so the identity above still holds — otherwise the
+# refusal could come from the arithmetic and the member rule would never be reached, which is the
+# "a case whose fixture is caught upstream of the branch it was written for" failure this file
+# already names.
+derive v2-agree-theirs.json v2-emptyurl-theirs.json 'o.deadUrls.push(""); o.counts.dead = 2;'
+expect_msg 2 "an empty string in deadUrls -> refused"          agree-ours.json    v2-emptyurl-theirs.json \
+  "is not a re-probable https URL (the empty string)"
+derive v2-agree-theirs.json v2-nonurl-theirs.json 'o.deadUrls.push("not a url"); o.counts.dead = 2;'
+expect_msg 2 "a non-URL string in deadUrls -> refused"         agree-ours.json    v2-nonurl-theirs.json \
+  "is not a re-probable https URL"
+# WHITESPACE, which is the case that distinguishes HTTPS_URL from a paraphrase of it. `\S+` rejects
+# a URL with a space; `startsWith("https://")` accepts one. The publisher filters it (validate.js and
+# the probe both accept a literal space — Node sends it as %20 — and the re-probe step drops it), so
+# a listed one did not come from the publisher. Without this case, replacing the imported regex with
+# a prefix test passes the whole suite.
+derive v2-agree-theirs.json v2-spaceurl-theirs.json 'o.deadUrls.push("https://h1.test/a b.csv"); o.counts.dead = 2;'
+expect_msg 2 "a URL containing a space in deadUrls -> refused" agree-ours.json    v2-spaceurl-theirs.json \
+  "is not a re-probable https URL"
+# A lone surrogate passes `\S+` and the length bound, and `LONE_SURROGATE` is the only rule that
+# rejects it: UTF-8 serialisation replaces it with U+FFFD, so the consumer would re-probe a different
+# string than the one the publisher meant. Nothing exercised that rule before this case.
+derive v2-agree-theirs.json v2-surrogate-theirs.json 'o.deadUrls.push("https://h1.test/\ud800x.csv"); o.counts.dead = 2;'
+expect_msg 2 "an unpaired surrogate in deadUrls -> refused"    agree-ours.json    v2-surrogate-theirs.json \
+  "holding an unpaired surrogate"
+derive v2-agree-theirs.json v2-longurl-theirs.json 'o.deadUrls.push("https://h9.test/" + "x".repeat(2048)); o.counts.dead = 2;'
+expect_msg 2 "an over-long URL in deadUrls -> refused"         agree-ours.json    v2-longurl-theirs.json \
+  "the publisher will list"
+# A duplicate is the one that needs the identity to hold to be worth testing: the join collapses it
+# into a Set while the identity counts the array, so one repeat buys one row of slack in an identity
+# whose whole job is to have none. The publisher de-duplicates and counts repeats separately.
+derive v2-agree-theirs.json v2-dupurl-theirs.json 'o.deadUrls.push(o.deadUrls[0]); o.counts.dead = 2;'
+expect_msg 2 "a repeated URL in deadUrls -> refused"           agree-ours.json    v2-dupurl-theirs.json \
+  "lists the deadUrls entry at index 1 twice"
+# `deadUrlsOmitted` is the one boolean a consumer branches on. The string "true" is neither true nor
+# false: it slipped past `=== true` and the basis was read as though a complete list was published.
+derive v2-agree-theirs.json v2-omitstr-theirs.json 'o.deadUrlsOmitted = "true";'
+expect_msg 2 "deadUrlsOmitted as the string true -> refused"   agree-ours.json    v2-omitstr-theirs.json \
+  "has a deadUrlsOmitted that is not a boolean"
+
+# ---------------------------------------------------------------------------
+# THE GUARDS THAT ARE NOT SHAPE-SPECIFIC MUST STILL RUN ON A v2 RUN. Each of these survived the
+# auditor's mutation sweep — deleting the check left the suite green — because no case exercised it
+# through the v2 path.
+#
+# The AGE bound, which is a different check from the gap bound already covered above: a 30h-old
+# basis vouches for a network nobody measured today whatever the gap.
+expect_msg 2 "a 30h-old v2 basis -> refused on age"            agree-ours.json    v2-stale-age-theirs.json \
+  "h old (limit 24h)"
+# And the blanket-failure guard on OURS, which is the only side it can run on under v2. It is what
+# stops a confirmation coming out of a run whose own network was failing across unrelated hosts, and
+# nothing exercised it against a v2 corroborator.
+expect_msg 2 "ours blanket-failing on a v2 run -> refused"     v2-blanket-ours.json v2-agree-theirs.json \
+  "the ours report has 3 unrelated hosts"
+# OURS IS AGED TOO, and nothing here tested that. Every confirmed death originates in an `ours.dead`
+# row, so a stale `ours` produces stale VERDICTS while a stale `theirs` only produces stale
+# corroboration — a 40-day-old `ours` was once accepted and issued them. With no case for it,
+# replacing `ageOf(ours.checkedAt)` with a constant 0 passed the whole suite.
+expect_msg 2 "a 30h-old ours -> refused on age"                stale-age-ours.json agree-theirs.json \
+  "the ours report is"
+# AND THE LAST LINE OF DEFENCE: an unexpected throw must exit 2, not 1. This is the only input that
+# reaches it. A `url` of `{"toString": null}` parses as valid JSON, is a row object, and is not a
+# string — so `new URL(d.url)` throws in the blanket-failure guard AND the `String(d.url)` fallback
+# beside it throws too, which is how `liveness-basis.js` learned the same lesson. Before the catch
+# existed that escaped as exit 1: the code that means "a dataset is confirmed dead", from a fault in
+# the corroborator. A non-string `url` is deliberately not validated away, because then nothing
+# would reach this path and the catch would be a guard no test can distinguish from no guard.
+derive agree-ours.json unstringifiable-ours.json 'o.dead[0].url = { toString: null };'
+expect_msg 2 "an unstringifiable url exits 2, not 1"           unstringifiable-ours.json agree-theirs.json \
+  "This is a fault in the corroborator, not a verdict about a dataset."
+
+# ---------------------------------------------------------------------------
+# `deadSample` IS NOT A BASIS — BY ADDITION, NOT ONLY BY REPLACEMENT.
+#
+# `v2-capped-*` above catches a build that SWAPS the join from `deadUrls` to `deadSample`. It does
+# not catch one that adds the sample to the join, because in that fixture every sampled URL is also
+# listed. This pair is the publisher's own output for a dead row it cannot offer: a URL containing
+# a space, which `HTTPS_URL` filters out of `deadUrls` and `cleanField` keeps verbatim in
+# `deadSample`. So the sample names a URL the list does not, and `ours` declares that same URL dead.
+# A build that unioned the two would CONFIRM it and exit 1 off a capped excerpt its own publisher
+# says is never a basis.
+assert_json 0 "a sampled-but-unlisted URL is not corroborated" v2-unlisted-ours.json v2-unlisted-theirs.json \
+  'r.corroboration.confirmedDead === 0 && r.corroboration.downgraded === 1
+   && r.corroboration.theirDeadUrlsFiltered === 1'
+
+# ---------------------------------------------------------------------------
+# THE FOOTER IS A VERDICT TOO, and it is the line a person reads. "Neither vantage reported a dead
+# dataset" was printed whenever OURS reported none, whatever the other side said. That was fixed
+# once, by branching on how many URLs the other side LISTED — and this basis, which the publisher
+# produces for one counted death it cannot list, lists none, so the all-clear printed again. The
+# branch is on what that vantage FOUND.
+expect_log 0 "a counted-but-unlisted death is not an all-clear" v2-unlisted-clean-ours.json v2-unlisted-theirs.json \
+  "neither vantage reported a dead dataset" absent
+expect_log 0 "and the footer says what the other side found"   v2-unlisted-clean-ours.json v2-unlisted-theirs.json \
+  "the other vantage reported 1 dead row(s), of which it listed 0"
+
+# ---------------------------------------------------------------------------
+# THE v1 ACCEPT DIRECTION, pinned. A guard written for bad input that starts refusing good input is
+# the failure this repo keeps repeating, and the first version of the v2 work did exactly that: it
+# pre-validated the UNION of both shapes' fields before anything chose a shape, so a full report
+# carrying a stray non-array `deadUrls` — a key a full report has no use for — was confirmed on the
+# base commit and refused after the change. Validation now lives in the view that reads the field.
+derive agree-theirs.json v1-stray-deadurls-theirs.json 'o.deadUrls = {};'
+expect 1 "a v1 report with a stray deadUrls still confirms"    agree-ours.json    v1-stray-deadurls-theirs.json
+# Same reasoning for the omission flag: a full report is a complete basis whatever a summary flag
+# alongside it says, and `deadUrlsOmitted` is scoped to the shape that has no rows.
+derive agree-theirs.json v1-stray-omitted-theirs.json 'o.deadUrlsOmitted = true;'
+expect 1 "a v1 report with a stray deadUrlsOmitted confirms"   agree-ours.json    v1-stray-omitted-theirs.json
+# A non-string in `okUrls` is deliberately NOT refused. That set is only read with `.has(url)`
+# against a string, so a non-string member behaves exactly as if absent — refusing on it would
+# narrow what the v1 path accepts to buy a guard with nothing behind it.
+derive agree-theirs.json v1-numeric-okurls-theirs.json 'o.okUrls = [404];'
+expect 1 "a non-string okUrls member is accepted, not refused" agree-ours.json    v1-numeric-okurls-theirs.json
+# A null ROW is a different matter: `dead`, `inconclusive` and `unprobed` are read for `url`, `slug`
+# and `reason`, so a null member threw a TypeError and exited 1 — the confirmed-dead code. Both
+# sides, because both sides' row arrays are read.
+derive agree-theirs.json v1-nullrow-theirs.json 'o.dead.push(null);'
+expect_msg 2 "a null row in theirs dead[] -> refused"          agree-ours.json    v1-nullrow-theirs.json \
+  "has a dead entry at index 1 that is not a row object"
+derive agree-ours.json v1-nullrow-ours.json 'o.unprobed = [null];'
+expect_msg 2 "a null row in ours unprobed[] -> refused"        v1-nullrow-ours.json agree-theirs.json \
+  "ours report has a unprobed entry at index 0 that is not a row object"
+
+# ---------------------------------------------------------------------------
+# WHAT RENAMING `deadSample` TO `dead` WOULD ACTUALLY DO. liveness-basis.js and basis-selftest.js
+# both carry a comment about this, because the absence of a top-level `dead` is what makes this
+# script read the published body as the v2 basis it is. Those comments said the rename would
+# "downgrade every death", which is false, so these three cases are what they say instead — the
+# claim and its demonstration in the same repository.
+rename_sample () { # <src.json> <dst.json>
+  derive "$1" "$2" 'o.dead = o.deadSample; delete o.deadSample;'
+}
+# The real published body: three dead rows, all sampled. The v1 path runs, CONFIRMS all three, and
+# quotes a status and reason out of an excerpt published for human eyes.
+rename_sample v2-real-theirs.json v2-renamed-real-theirs.json
+assert_json 1 "renaming the sample confirms, quoting its status" v2-real-ours.json v2-renamed-real-theirs.json \
+  'r.corroboration.theirBasis === "v1-report" && r.corroboration.confirmedDead === 3
+   && r.dead[0].alsoDeadAt.status === 404 && r.dead[0].alsoDeadAt.reason === "HTTP 404"'
+# Twelve dead, a ten-row sample from the front of a skills-directory-ordered list, and ours is the
+# eleventh. THIS is where the downgrade claim is true, and only here: past the cap.
+rename_sample v2-capped-theirs.json v2-renamed-capped-theirs.json
+assert_json 0 "renaming downgrades only deaths past the cap"   v2-capped-ours.json v2-renamed-capped-theirs.json \
+  'r.corroboration.confirmedDead === 0 && r.corroboration.downgraded === 1
+   && /two networks disagree/.test(r.inconclusive[0].reason)'
+# And a sample spanning three hosts on one status makes the blanket-failure guard refuse the whole
+# night off ten rows chosen for a reader.
+rename_sample v2-3host-theirs.json v2-renamed-3host-theirs.json
+expect_msg 2 "renaming makes the blanket guard read the excerpt" v2-3host-ours.json v2-renamed-3host-theirs.json \
+  "3 unrelated hosts"
+# THE SAME EVIDENCE AS A PUBLISHED v2 BASIS IS CONFIRMED, AND THAT IS #724. The pair is exact:
+# `v2-3host-theirs.json` has `deadSampleComplete: true` and a sample holding every one of its three
+# dead rows, so the renamed fixture one line above IS that whole report with its statuses — and it
+# refuses. As the published basis the statuses are gone, the guard has nothing to count, and the
+# overlapping URL is confirmed. So the gap is reachable with publisher-generated input, not only in
+# principle. This case pins the GAP rather than a wanted behaviour: it is the measurement #724 asks
+# for, and whoever closes #724 should expect it to go red and update it then.
+expect 1 "KNOWN GAP #724: 3-host 403 as a v2 basis confirms"   v2-3host-ours.json v2-3host-theirs.json
 
 # The downgrade must say the other vantage REACHED it. Before okUrls existed this read "not in
 # their report" — the inverse of the truth, in the field a human uses to pick which network to
-# distrust.
-node scripts/corroborate.js --ours "$TMP/disagree-ours.json" --theirs "$TMP/disagree-theirs.json" --json >"$TMP/j.json" 2>/dev/null
-if node -e '
-  const r = require(process.argv[1]);
-  const said = r.inconclusive?.[0]?.disagreement?.theirsSaid || "";
-  if (!/reached it/.test(said)) { console.error("       got: " + said); process.exit(1); }
-' "$TMP/j.json"; then
-  printf '  ok   %-58s\n' "downgrade names what the other vantage actually saw"
-else
-  printf '  FAIL %-58s\n' "downgrade names what the other vantage actually saw"; fail=1
-fi
+# distrust. Written through `assert_json` rather than by hand, for the reason that helper now
+# states: the hand-rolled version read whatever `j.json` held and asserted nothing about the run
+# that wrote it, so it passed on a stale file from the case before it.
+assert_json 0 "downgrade names what the other vantage actually saw" disagree-ours.json disagree-theirs.json \
+  '/reached it/.test(r.inconclusive[0].disagreement.theirsSaid)'
 
 [ "$fail" = 0 ] && echo "  all cases pass" || echo "  SELFTEST FAILED"
 exit $fail

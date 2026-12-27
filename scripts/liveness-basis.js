@@ -68,14 +68,25 @@
 //     and say why in the run log") instead of reading `dead || []` as an empty list and recording
 //     "nothing died tonight";
 //   - corroborate.js decides which of the two bases it was handed from which key IS an array, and
-//     takes the v1 full-report path whenever `dead` is one. So a rename that satisfied
-//     `Array.isArray(report.dead)` would have it read this summary as a full report carrying no
-//     dead rows: every death downgraded to inconclusive, silently, off a body that never claimed to
-//     carry rows at all. With `dead` absent it finds `deadUrls` instead, refuses outright when
-//     `deadUrlsOmitted` says no list was published for that run, and records null rather than a
-//     status for rows this body does not carry. That is the second safety net now; it used to be a
-//     flat refusal of this whole shape, which was safe and also meant no dataset could be
-//     adjudicated dead at all against the only basis the anonymous consumer can read.
+//     takes the v1 full-report path whenever `dead` is one. So a rename satisfying
+//     `Array.isArray(report.dead)` would make the CAPPED EXCERPT the basis — ten rows at most,
+//     taken from the front of a list built in skills-directory order. Measured on real input, in
+//     corroborate-selftest.sh under "renaming the sample", three things follow, and the first two
+//     are worse than the summary this comment used to give ("every death downgraded"):
+//       * where the sample holds every dead row, as on the live #282 body's three, the rename
+//         CONFIRMS all three and quotes `status: 404` and `reason: "HTTP 404"` from the excerpt —
+//         a per-row measurement published for human eyes becomes a quoted verdict;
+//       * where the sample spans three unrelated hosts on one status, the blanket-failure guard
+//         reads the excerpt's hosts and REFUSES the whole night, exit 2, off ten chosen rows;
+//       * only past the cap is the downgrade claim true: with twelve dead and the other vantage
+//         finding the eleventh, that death is downgraded as "two networks disagree" — off a body
+//         that never claimed to carry rows, to the same entries on every run.
+//     With `dead` absent it finds `deadUrls` instead, refuses outright when `deadUrlsOmitted` says
+//     no list was published for that run, checks the completeness identity this file publishes in
+//     `rows.note`, and records null rather than a status for rows this body does not carry. That is
+//     the second safety net now; it used to be a flat refusal of this whole shape, which was safe
+//     and also meant no dataset could be adjudicated dead at all against the only basis the
+//     anonymous consumer can read.
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
