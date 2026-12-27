@@ -683,10 +683,13 @@ const refuses = (what, report, expect) => {
   ok('and not with v1', !body.startsWith('<!-- ci-liveness v1'));
 }
 
-{ // NO TOP-LEVEL `dead`. It is what makes corroborate.js read this body as the v2 basis it is:
-  // that script picks its basis from which key is an array and takes the v1 full-report path
-  // whenever `dead` is one. So a rename satisfying `Array.isArray(report.dead)` would make the
-  // CAPPED EXCERPT the basis, and what follows is not one outcome but three, each measured in
+{ // NO TOP-LEVEL `dead`. corroborate.js reads this body as the v2 basis it is from what it
+  // DECLARES — `rows.complete: false` with `rows.artifact` — and refuses a body that declares that
+  // and carries a `dead[]` anyway, as ambiguous provenance (#725 round 3; it used to pick its basis
+  // from which key is an array, which made adding `dead: []` to this body a one-move bypass of every
+  // v2 check). So a rename to `dead` would not quietly become a basis: it would refuse the night
+  // until the consumer was updated. Strip the declaration AND `deadUrls` as well and the CAPPED
+  // EXCERPT does become the basis, and what follows is not one outcome but three, each measured in
   // corroborate-selftest.sh under "renaming the sample": where the sample holds every dead row it
   // CONFIRMS them and quotes the excerpt's status and reason as a verdict; where it spans three
   // unrelated hosts on one status the blanket-failure guard refuses the night off ten chosen rows;

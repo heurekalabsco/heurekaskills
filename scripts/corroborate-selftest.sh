@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Exercise scripts/corroborate.js against committed fixtures and assert the EXIT CODE of each.
+# Exercise scripts/corroborate.js against committed fixtures and assert, for every case, its EXIT
+# CODE *and* that the run actually produced the output that code claims.
 #
 # Every case below pins a behaviour that was wrong in the first version of that script and was
 # found by audit rather than by use. The repo's own rule — "an alarm nobody has watched fire is
@@ -7,7 +8,9 @@
 # and none of these bugs would have survived one run of this file.
 #
 # Exit codes are the contract, because the workflow reads them: 0 nothing to act on, 1 a
-# corroborated dead dataset (or one never probed), 2 refused to run.
+# corroborated dead dataset (or one never probed), 2 refused to run. They are not sufficient as an
+# assertion, and that is the lesson of the round that added the second clause above: an uncaught
+# throw also exits 1, so every case expecting 1 could pass ON A CRASH. See `run` below.
 set -uo pipefail
 cd "$(dirname "$0")/.."
 FIX=.github/fixtures/corroborate-selftest
@@ -40,42 +43,77 @@ derive () { # <src.json> <dst.json> <statement over the parsed object `o`>
 }
 
 fail=0
-# EVERY HELPER ASSERTS THE ADJUDICATOR'S OWN EXIT CODE. It did not, and an independent sweep then
-# caught only 19 of 30 mutations against this suite. Two of the survivors were this: `assert_json`
-# and `expect_log` read only the artefact the run left behind, so a build that printed its headline
-# and then threw — exiting 1, the code that means "a dataset is confirmed dead" — passed the v2
-# agreement and log cases. A case that passes on a crash is a case that cannot fail.
-expect () { # <expected-exit> <label> <ours> <theirs>
-  local want=$1 label=$2 ours=$3 theirs=$4
-  node scripts/corroborate.js --ours "$TMP/$ours" --theirs "$TMP/$theirs" >"$TMP/out.txt" 2>&1
-  local got=$?
-  if [ "$got" = "$want" ]; then
-    printf '  ok   %-58s exit=%s\n' "$label" "$got"
-  else
-    printf '  FAIL %-58s exit=%s, wanted %s\n' "$label" "$got" "$want"
-    sed 's/^/       /' "$TMP/out.txt"
-    fail=1
-  fi
+show () { [ -s "$1" ] && sed 's/^/       /' "$1"; return 0; }
+
+# ONE PLACE RUNS THE ADJUDICATOR, AND IT KEEPS stdout AND stderr APART. That separation is itself
+# the assertion the helpers below rely on: this script writes its verdict to stdout and NOTHING to
+# stderr on a run that reached one, and writes its refusal to stderr and NOTHING to stdout on a run
+# that refused. An uncaught throw writes a stack trace to stderr and exits 1 — the code that means
+# "a dataset is confirmed dead" — so "stderr is empty" is what tells a verdict from a crash wearing
+# a verdict's exit code. The helpers used to merge the two streams and could not make that test.
+run () { # <ours> <theirs> [extra flags...]
+  local ours=$1 theirs=$2
+  shift 2
+  node scripts/corroborate.js --ours "$TMP/$ours" --theirs "$TMP/$theirs" "$@" \
+    >"$TMP/out.txt" 2>"$TMP/err.txt"
 }
 
-# EVERY REFUSAL ASSERTS ITS MESSAGE, not just a non-zero exit. Exit 2 is one value covering every
-# refusal in the script, so a case named for one guard passes on any other guard firing first — and
-# a case whose fixture is caught upstream of the branch it was written for is a case that cannot
-# fail. Two pairs below are indistinguishable by exit code alone and are the reason this exists:
-# `v2-omitted-nolist-theirs` refuses as "no list published" with the guard in place and as "neither
-# shape" with it removed, both exit 2; and the blanket guard and the shape guard both answer 2 for a
-# report carrying no `dead[]`.
-expect_msg () { # <expected-exit> <label> <ours> <theirs> <fixed-substring of the message>
-  local want=$1 label=$2 ours=$3 theirs=$4 want_text=$5
-  node scripts/corroborate.js --ours "$TMP/$ours" --theirs "$TMP/$theirs" >"$TMP/out.txt" 2>&1
+# EVERY HELPER ASSERTS THE ADJUDICATOR'S EXIT CODE *AND* THAT THE RUN ACTUALLY PRODUCED ITS OUTPUT.
+# The code alone is not enough, and that is measured rather than argued: an independent sweep passed
+# this whole suite with a mutation throwing after the text headline, and again with one throwing
+# after valid JSON had been emitted. Both crashed, both exited 1, and every case expecting 1 went
+# green ON THE CRASH. A case that passes on a crash is a case that cannot fail — the same hole as the
+# round before it, one layer down, because asserting an exit code cannot work when the failure mode
+# PRODUCES that exit code.
+#
+# `expect` takes only 0 or 1: every refusal goes through `expect_msg`, because exit 2 is one value
+# covering every refusal in the script and a case named for one guard otherwise passes on any other
+# guard firing first.
+expect () { # <expected-exit 0|1> <label> <ours> <theirs>
+  local want=$1 label=$2 ours=$3 theirs=$4
+  run "$ours" "$theirs"
   local got=$?
-  if [ "$got" = "$want" ] && grep -qF -- "$want_text" "$TMP/out.txt"; then
-    printf '  ok   %-58s exit=%s\n' "$label" "$got"
-  else
-    printf '  FAIL %-58s exit=%s, wanted %s saying "%s"\n' "$label" "$got" "$want" "$want_text"
-    sed 's/^/       /' "$TMP/out.txt"
-    fail=1
+  if [ "$got" != "$want" ]; then
+    printf '  FAIL %-58s exit=%s, wanted %s\n' "$label" "$got" "$want"
+    show "$TMP/out.txt"; show "$TMP/err.txt"; fail=1; return
   fi
+  if [ -s "$TMP/err.txt" ]; then
+    printf '  FAIL %-58s exit=%s, but a verdict writes nothing to stderr\n' "$label" "$got"
+    show "$TMP/err.txt"; fail=1; return
+  fi
+  if ! grep -q '^Corroborated ' "$TMP/out.txt"; then
+    printf '  FAIL %-58s exit=%s with no verdict on stdout\n' "$label" "$got"
+    show "$TMP/out.txt"; fail=1; return
+  fi
+  printf '  ok   %-58s exit=%s\n' "$label" "$got"
+}
+
+# EVERY REFUSAL ASSERTS ITS MESSAGE, not just a non-zero exit, and that it wrote NO VERDICT. Exit 2
+# is one value covering every refusal, so a case whose fixture is caught upstream of the branch it
+# was written for is a case that cannot fail. Several pairs below are indistinguishable by exit code
+# alone and are the reason this exists: `v2-omitted-nolist-theirs` refuses as "no list published"
+# with the guard in place and as "neither shape" with it removed; the blanket guard and the shape
+# guard both answer 2 for a report carrying no `dead[]`; and the dispatch now has three refusals
+# whose only difference is what they name.
+# The optional sixth argument is passed to the adjudicator, so a refusal that only one output mode
+# can reach — `--json`, where the serialiser runs — is still assertable here.
+expect_msg () { # <expected-exit> <label> <ours> <theirs> <fixed-substring of the refusal> [flag]
+  local want=$1 label=$2 ours=$3 theirs=$4 want_text=$5 flag=${6:-}
+  run "$ours" "$theirs" ${flag:+"$flag"}
+  local got=$?
+  if [ "$got" != "$want" ]; then
+    printf '  FAIL %-58s exit=%s, wanted %s\n' "$label" "$got" "$want"
+    show "$TMP/out.txt"; show "$TMP/err.txt"; fail=1; return
+  fi
+  if [ -s "$TMP/out.txt" ]; then
+    printf '  FAIL %-58s refused but wrote a verdict to stdout\n' "$label"
+    show "$TMP/out.txt"; fail=1; return
+  fi
+  if ! grep -qF -- "$want_text" "$TMP/err.txt"; then
+    printf '  FAIL %-58s exit=%s, wanted it to say "%s"\n' "$label" "$got" "$want_text"
+    show "$TMP/err.txt"; fail=1; return
+  fi
+  printf '  ok   %-58s exit=%s\n' "$label" "$got"
 }
 
 # Assert on the --json output AND on the exit code that produced it. The expression is evaluated
@@ -83,20 +121,20 @@ expect_msg () { # <expected-exit> <label> <ours> <theirs> <fixed-substring of th
 # what the v2 work needs: the verdict and the exit code are identical under both bases, and
 # everything that differs is in the output.
 #
-# The exit code is a parameter rather than an assumption because `--json` writes nothing until the
-# run has succeeded, so a crash leaves an EMPTY file: the assertion then failed on a parse error
-# and the case went red for the wrong reason, or — worse, in the version this replaces — the file
-# still held a previous case's output and the assertion passed on it. Both are read here: the code
-# first, then that the file parses, then the claim.
-assert_json () { # <expected-exit> <label> <ours> <theirs> <expression over r>
+# Three things are read, in this order: the exit code, that nothing went to stderr, and that the
+# file parses — THEN the claim. A crash after valid JSON leaves a file that parses and an exit of 1,
+# so the stderr test is the only one of the three that can see it.
+assert_json () { # <expected-exit 0|1> <label> <ours> <theirs> <expression over r>
   local want=$1 label=$2 ours=$3 theirs=$4 expr=$5
-  rm -f "$TMP/j.json"
-  node scripts/corroborate.js --ours "$TMP/$ours" --theirs "$TMP/$theirs" --json >"$TMP/j.json" 2>"$TMP/j.err"
+  run "$ours" "$theirs" --json
   local got=$?
   if [ "$got" != "$want" ]; then
     printf '  FAIL %-58s exit=%s, wanted %s\n' "$label" "$got" "$want"
-    sed 's/^/       /' "$TMP/j.err"; fail=1
-    return
+    show "$TMP/out.txt"; show "$TMP/err.txt"; fail=1; return
+  fi
+  if [ -s "$TMP/err.txt" ]; then
+    printf '  FAIL %-58s exit=%s, but a verdict writes nothing to stderr\n' "$label" "$got"
+    show "$TMP/err.txt"; fail=1; return
   fi
   if node -e '
     const fs = require("node:fs");
@@ -112,10 +150,10 @@ assert_json () { # <expected-exit> <label> <ours> <theirs> <expression over r>
       console.error(`       corroboration: ${JSON.stringify(r.corroboration)}`);
       process.exit(1);
     }
-  ' "$TMP/j.json" "$expr" 2>>"$TMP/j.err"; then
+  ' "$TMP/out.txt" "$expr" 2>"$TMP/assert.err"; then
     printf '  ok   %-58s exit=%s\n' "$label" "$got"
   else
-    printf '  FAIL %-58s\n' "$label"; sed 's/^/       /' "$TMP/j.err"; fail=1
+    printf '  FAIL %-58s\n' "$label"; show "$TMP/assert.err"; fail=1
   fi
 }
 
@@ -125,47 +163,61 @@ assert_json () { # <expected-exit> <label> <ours> <theirs> <expression over r>
 # A REFUSAL IS NOT A PASS, including for an `absent` case. "This text is not in the log" is
 # trivially true of a log that was never written, so a case asserting absence would go green against
 # a build that refused the fixture outright — passing for the exact reason it was written to rule
-# out. Any `corroborate: ` line means the script refused, and refusal fails here whichever mode.
+# out. A refusal writes to stderr and no verdict to stdout, so both tests below catch it.
 #
-# NEITHER IS A CRASH, which is why the exit code is a parameter. The log is written line by line,
-# so a build that printed the headline and then threw left a log holding exactly the text these
-# cases grep for and exited 1 — and the `corroborate: ` test above does not see a stack trace. Two
-# v2 cases passed that way. The expected code is stated per case rather than assumed non-2, because
-# a case that reads the log of a confirmed death (exit 1) and one that reads a clean night (exit 0)
-# must not pass on each other's run either.
-expect_log () { # <expected-exit> <label> <ours> <theirs> <fixed-substring> [absent|present]
+# NEITHER IS A CRASH, which is why the exit code is a parameter AND why the headline is required:
+# a build that threw while emitting left a log holding exactly the text these cases grep for and
+# exited 1. The expected code is stated per case rather than assumed non-2, because a case that
+# reads the log of a confirmed death (exit 1) and one that reads a clean night (exit 0) must not
+# pass on each other's run either.
+expect_log () { # <expected-exit 0|1> <label> <ours> <theirs> <fixed-substring> [absent|present]
   local want=$1 label=$2 ours=$3 theirs=$4 want_text=$5 mode=${6:-present}
-  node scripts/corroborate.js --ours "$TMP/$ours" --theirs "$TMP/$theirs" >"$TMP/log.txt" 2>&1
+  run "$ours" "$theirs"
   local got=$?
   if [ "$got" != "$want" ]; then
     printf '  FAIL %-58s exit=%s, wanted %s\n' "$label" "$got" "$want"
-    sed 's/^/       /' "$TMP/log.txt"; fail=1
-    return
+    show "$TMP/out.txt"; show "$TMP/err.txt"; fail=1; return
   fi
-  if grep -qF -- 'corroborate: ' "$TMP/log.txt"; then
-    printf '  FAIL %-58s (refused; nothing to read)\n' "$label"
-    sed 's/^/       /' "$TMP/log.txt"; fail=1
-    return
+  if [ -s "$TMP/err.txt" ]; then
+    printf '  FAIL %-58s exit=%s, but a verdict writes nothing to stderr\n' "$label" "$got"
+    show "$TMP/err.txt"; fail=1; return
   fi
-  if { [ "$mode" = present ] && grep -qF -- "$want_text" "$TMP/log.txt"; } \
-    || { [ "$mode" = absent ] && ! grep -qF -- "$want_text" "$TMP/log.txt"; }; then
+  if ! grep -q '^Corroborated ' "$TMP/out.txt"; then
+    printf '  FAIL %-58s exit=%s with no verdict to read\n' "$label" "$got"
+    show "$TMP/out.txt"; fail=1; return
+  fi
+  if { [ "$mode" = present ] && grep -qF -- "$want_text" "$TMP/out.txt"; } \
+    || { [ "$mode" = absent ] && ! grep -qF -- "$want_text" "$TMP/out.txt"; }; then
     printf '  ok   %-58s exit=%s\n' "$label" "$got"
   else
     printf '  FAIL %-58s (%s "%s")\n' "$label" "$mode" "$want_text"
-    sed 's/^/       /' "$TMP/log.txt"; fail=1
+    show "$TMP/out.txt"; fail=1
   fi
 }
 
 echo "corroborate selftest"
 expect 1 "both vantages saw it die -> stays dead"            agree-ours.json    agree-theirs.json
 expect 0 "only one vantage saw it -> downgraded"             disagree-ours.json disagree-theirs.json
-expect 2 "corroborator failed across 3 hosts -> refused"     agree-ours.json    blanket-theirs.json
+# The two blanket refusals assert their host COUNT. They checked the exit code alone for two rounds,
+# which cannot tell one guard from another and cannot tell either from a crash; the count is the
+# whole point of having both cases.
+expect_msg 2 "corroborator failed across 3 hosts -> refused"  agree-ours.json    blanket-theirs.json \
+  "report has 3 unrelated hosts"
 # A 404 or 410 is a host answering about one path; three of them on unrelated hosts are three
 # removals, not a blocked network. Both vantages agreeing must confirm them, not refuse.
 expect 1 "3 unrelated hosts, all 404, both agree -> dead"   path404-ours.json  path404-theirs.json
+# 410 is in that exemption beside 404 and nothing reached it: deleting 410 from PATH_LEVEL_STATUSES
+# left the suite green. Same three unrelated hosts, answering Gone instead of Not Found.
+to410 () { # <src.json> <dst.json>
+  derive "$1" "$2" 'for (const r of o.dead || []) if (r && r.status === 404) { r.status = 410; r.reason = "HTTP 410"; }'
+}
+to410 path404-ours.json   path410-ours.json
+to410 path404-theirs.json path410-theirs.json
+expect 1 "3 unrelated hosts, all 410, both agree -> dead"   path410-ours.json  path410-theirs.json
 # But not outright exempt: a shared CDN or proxy can 404 every name. At six unrelated hosts a
 # path-level status counts as a blanket like any other.
-expect 2 "6 unrelated hosts, all 404 -> refused as a blanket"  path404x6-ours.json path404x6-theirs.json
+expect_msg 2 "6 unrelated hosts, all 404 -> refused as a blanket" path404x6-ours.json path404x6-theirs.json \
+  "report has 6 unrelated hosts"
 # A report carrying `recovered` rows (see #691) must be read exactly as one without them. The
 # settle pass publishes recoveries for a human to see; corroboration's blanket-failure guard
 # deliberately does NOT count them. Counting them was tried and withdrawn: it refused deaths
@@ -190,12 +242,6 @@ expect_msg 2 "corroborator has wrong-typed inconclusive"     agree-ours.json    
 # every night. Pin it, or the next person "tidies" it back to something the scheduler cannot meet.
 expect_msg 2 "reports 13h apart -> too far apart to corroborate" agree-ours.json stale-gap-theirs.json \
   "h apart (limit 12h)"
-# The two blanket refusals assert their host COUNT, because the two thresholds are the whole point
-# of having both cases and exit 2 cannot tell them apart.
-expect_msg 2 "the 3-host refusal is the blanket guard, not another" agree-ours.json blanket-theirs.json \
-  "report has 3 unrelated hosts"
-expect_msg 2 "the 6-host 404 refusal is the blanket guard"   path404x6-ours.json path404x6-theirs.json \
-  "report has 6 unrelated hosts"
 
 # ---------------------------------------------------------------------------
 # THE v2 LIVENESS BASIS AS `--theirs`.
@@ -255,6 +301,26 @@ assert_json 0 "v1 downgrade still says two networks disagree"  disagree-ours.jso
 expect 0 "v2 basis with filtered rows -> still downgraded"     disagree-ours.json v2-filtered-theirs.json
 assert_json 0 "v2 downgrade says the list was short"           disagree-ours.json v2-filtered-theirs.json \
   '/1 dead row\(s\) there are counted but not listed/.test(r.inconclusive[0].reason)'
+# AND IT IS A FOURTH POSSIBILITY, not an aside. The three the text named are all about coverage —
+# reached it, could not tell, never looked — and a row that vantage FOUND dead and could not publish
+# is none of them: it is the one case where absence from the list is evidence FOR our own verdict.
+assert_json 0 "the filtered case is named as a fourth possibility" disagree-ours.json v2-filtered-theirs.json \
+  '/and a fourth: 1 dead row\(s\)/.test(r.inconclusive[0].reason)
+   && /may have found this one dead and been unable to publish it/.test(r.inconclusive[0].reason)'
+# A ROW OUR OWN SIDE CAN SEE IS UNLISTABLE IS NAMED AS SUCH. The publisher's filters are imported, so
+# the reader can apply them to the row it is downgrading: when OUR URL is one that basis could not
+# have listed whatever it found, absence from the list is not weak evidence, it is none. This pair is
+# publisher-generated — a URL with a literal space, which HTTPS_URL filters out of deadUrls and
+# cleanField keeps verbatim in deadSample.
+assert_json 0 "a URL that basis could not list says so"        v2-unlisted-ours.json v2-unlisted-theirs.json \
+  '/is not a re-probable https URL, so that vantage could not have listed it/.test(r.inconclusive[0].reason)'
+# And the length case the audit measured: a 2,049-character https URL passes validate.js's
+# declaration regex and is probed and found dead here, while basisSummary drops it into
+# deadUrlsFiltered. The row is nameable — it is right here in ours.dead — and the reason says why.
+derive v2-unlisted-ours.json v2-longours-ours.json \
+  'o.dead[0].url = "https://h9.test/" + "x".repeat(2049 - "https://h9.test/".length);'
+assert_json 0 "a 2049-character URL says the basis cannot list it" v2-longours-ours.json v2-unlisted-theirs.json \
+  '/is 2049 characters, over the 2048 that basis lists/.test(r.inconclusive[0].reason)'
 # The log a person reads must not overstate the basis either.
 expect_log 1 "v2 log names the basis it used"                  agree-ours.json    v2-agree-theirs.json \
   "basis: their v2 basis (1 dead URL(s) listed of 1 counted; no statuses, no coverage)"
@@ -299,6 +365,48 @@ expect_msg 2 "a wrong-typed dead on a v2 body -> refused"      agree-ours.json  
   "has a dead that is not an array"
 
 # ---------------------------------------------------------------------------
+# THE DISPATCH WAS ITS OWN BYPASS, and these are the cases that say so.
+#
+# It read `Array.isArray(theirs.dead) ? v1View : v2View`, so the PRESENCE of one key selected a path
+# that skips every v2 validation — `deadUrlsOmitted`, the URL filters, the publisher's list bounds,
+# the completeness identity. Measured on the committed published basis: adding nothing but
+# `dead: []` turned exit 1 with three confirmations into exit 0 with three downgrades. The basis
+# lives in a GitHub issue body that anyone with write access can edit, which is why the consumer has
+# a provenance check at all, so "no producer emits both keys" says nothing about what arrives.
+#
+# Dispatch now reads what the body DECLARES: `rows.complete: false` with `rows.artifact` naming
+# where the rows are, which `basisSummary` writes on every run and in every branch and which
+# check-datasets.js does not write at all. Two dead-row sources fail closed.
+derive v2-real-theirs.json v2-plusdead-theirs.json 'o.dead = [];'
+expect_msg 2 "dead:[] on the published basis -> ambiguous, refused" v2-real-ours.json v2-plusdead-theirs.json \
+  "declares itself a v2 liveness basis"
+# And the other direction of the same bypass: a matching dead ROW injected into a basis whose own
+# list is empty and whose counts.dead is zero. That confirmed a death the basis says it never found.
+derive v2-real-theirs.json v2-plusrow-theirs.json \
+  'o.dead = [{ slug: "cbioportal", url: o.deadUrls[0], status: 404, reason: "HTTP 404" }]; o.deadUrls = []; o.counts.dead = 0;'
+expect_msg 2 "an injected dead row beside an emptied list -> refused" v2-real-ours.json v2-plusrow-theirs.json \
+  "declares itself a v2 liveness basis"
+# The same ambiguity with the declaration stripped too: a full report's dead[] beside a basis's
+# deadUrls[] is two dead-URL sources that can disagree, and picking either is a guess.
+derive v2-real-theirs.json v2-twosources-theirs.json 'o.dead = []; delete o.rows;'
+expect_msg 2 "dead[] beside deadUrls[] with no declaration -> refused" v2-real-ours.json v2-twosources-theirs.json \
+  "offers two dead-URL sources"
+# THE ACCEPT DIRECTION OF THE ANCHOR. A published basis declares itself and carries no dead key, and
+# must still confirm — `v2-real` above is that case, run here against the declaration specifically:
+# strip only `rows` and the body is still read as a basis, because it still has no dead[] to read.
+# The anchor adds a path; it does not take the old one away.
+derive v2-real-theirs.json v2-norows-theirs.json 'delete o.rows;'
+expect 1 "a basis with no declaration and no dead[] still confirms" v2-real-ours.json v2-norows-theirs.json
+# BOTH HALVES OF THE DECLARATION ARE REQUIRED, and these pin it in the v1 ACCEPT direction — a full
+# report that carries a `rows` key for some other reason is not a summary and must still be read as
+# the report it is. Dropping either half from `declaresSummary` makes one of these refuse: the body
+# would be dispatched to the v2 view, where its `dead[]` is ambiguous.
+derive agree-theirs.json v1-rows-noflag-theirs.json 'o.rows = { artifact: { name: "a", path: "p" } };'
+expect 1 "rows without complete:false is not a declaration"      agree-ours.json    v1-rows-noflag-theirs.json
+derive agree-theirs.json v1-rows-noartifact-theirs.json 'o.rows = { complete: false };'
+expect 1 "rows without an artifact is not a declaration"         agree-ours.json    v1-rows-noartifact-theirs.json
+
+# ---------------------------------------------------------------------------
 # A v2 BASIS CANNOT CARRY FULL-REPORT EVIDENCE, whatever keys turn up in it.
 #
 # Each case below is `v2-agree-theirs.json` — an ACCEPTED fixture, confirmed one line above — plus
@@ -323,6 +431,15 @@ assert_json 1 "an injected okUrls does not create coverage"    agree-ours.json  
 derive v2-agree-theirs.json v2-incnull-theirs.json 'o.inconclusive = [null];'
 assert_json 1 "an injected inconclusive is unread, not a crash" agree-ours.json   v2-incnull-theirs.json \
   'r.corroboration.confirmedDead === 1 && r.corroboration.theirCoverageKnown === false'
+# The `seen` SET IS EMPTY BY CONSTRUCTION on this shape, and this is the case that can tell. The
+# injected-okUrls case above names a URL that IS listed, so it is confirmed before any branch reads
+# the set — a build that folded `okUrls` into `seen` passed it. Here the injected name is a URL the
+# basis does NOT list and ours calls dead, so the set decides what the downgrade says that vantage
+# saw: it must stay "unknown", because `counts.okUrls` is a number and can never say WHICH answered.
+derive v2-disagree-theirs.json v2-seeninject-theirs.json 'o.okUrls = ["https://h3.test/w.ckpt"];'
+assert_json 0 "an injected okUrls does not become coverage either" disagree-ours.json v2-seeninject-theirs.json \
+  'r.corroboration.confirmedDead === 0
+   && r.inconclusive[0].disagreement.theirsSaid === "unknown — their report does not record which URLs answered"'
 
 # ---------------------------------------------------------------------------
 # THE PUBLISHER'S COMPLETENESS IDENTITY, CHECKED BY THE READER.
@@ -347,6 +464,55 @@ expect_msg 2 "a published list with no counts.dead -> refused"  agree-ours.json 
 derive v2-agree-theirs.json v2-nofiltered-theirs.json 'delete o.deadUrlsFiltered;'
 expect_msg 2 "a published list with no filtered count -> refused" agree-ours.json v2-nofiltered-theirs.json \
   "its deadUrlsFiltered is not a count"
+
+# ---------------------------------------------------------------------------
+# THE IDENTITY IS NECESSARY AND NOT SUFFICIENT. The arithmetic says the list accounts for every dead
+# row; it cannot say the list was one the publisher could have PUBLISHED. Three lists satisfied it
+# and none of them can come off a run of `basisSummary`, each measured against this reader:
+#
+#   * 401 distinct URLs — past MAX_DEAD_URLS the publisher lists nothing and sets deadUrlsOmitted;
+#   * URLs running past BODY_MAX characters — the body cannot hold them, so the list is dropped;
+#   * an empty list with one counted DUPLICATE — the publisher counts a repeat only of a URL it has
+#     already listed, so an empty list cannot have one. This is the sharpest of the three: the
+#     identity holds exactly (0 + 0 + 1 = counts.dead 1) and the list accounts for nothing.
+#
+# MAX_DEAD_URLS and BODY_MAX are imported from liveness-basis.js for the same reason HTTPS_URL is:
+# one object, not two spellings of one. Each refusal here has an ACCEPTED twin, so none of them is
+# a refusal nobody has watched a good input survive.
+derive v2-agree-theirs.json v2-atcount-theirs.json \
+  'const x = Array.from({ length: 399 }, (_, i) => `https://h${i}.over/x.csv`); o.deadUrls.push(...x); o.counts.dead = 1 + x.length;'
+expect 1 "a list of exactly 400 URLs is accepted"              agree-ours.json    v2-atcount-theirs.json
+derive v2-agree-theirs.json v2-overcount-theirs.json \
+  'const x = Array.from({ length: 400 }, (_, i) => `https://h${i}.over/x.csv`); o.deadUrls.push(...x); o.counts.dead = 1 + x.length;'
+expect_msg 2 "401 distinct URLs -> over the publisher's bound" agree-ours.json    v2-overcount-theirs.json \
+  "over the 400 distinct URLs the publisher will list"
+derive v2-agree-theirs.json v2-overbody-theirs.json \
+  'const x = Array.from({ length: 300 }, (_, i) => "https://h" + i + ".over/" + "y".repeat(200)); o.deadUrls.push(...x); o.counts.dead = 1 + x.length;'
+expect_msg 2 "URLs past the publisher's body bound -> refused" agree-ours.json    v2-overbody-theirs.json \
+  "more than the whole 60000-character body"
+derive v2-agree-theirs.json v2-dupnolist-theirs.json 'o.deadUrls = []; o.deadUrlsDuplicate = 1;'
+expect_msg 2 "duplicates counted against an empty list -> refused" agree-ours.json v2-dupnolist-theirs.json \
+  "duplicate dead URL(s) and lists none"
+# Its accepted twin: the same duplicate count against a list that HAS something in it, which is the
+# only shape the publisher can emit it in and the one the eleven generated bases produce.
+derive v2-agree-theirs.json v2-duplisted-theirs.json 'o.deadUrlsDuplicate = 1; o.counts.dead = 2;'
+expect 1 "a duplicate against a non-empty list is accepted"     agree-ours.json    v2-duplisted-theirs.json
+# THE BODY BOUND'S OWN BOUNDARY. The rule is `chars > BODY_MAX`, so a list whose URLs total exactly
+# BODY_MAX must be accepted — changing it to `>=` otherwise passes the whole suite, the same
+# off-by-one the per-member length rule has a pair for.
+#
+# The bound is LOOSE ON PURPOSE and this pair is where that is recorded. It is a necessary condition
+# only — the body embeds every listed URL verbatim, so a published body is at least as long as its
+# URLs — which is what makes it unable to refuse a list the publisher did publish. It is not tight:
+# measured, `basisSummary` omits a 59,700-character list of 300 URLs, which this reader accepts.
+# Tightening it would mean modelling the body's render on the reading side, and a second spelling of
+# that render is exactly what importing the bounds avoids. Do not tighten without measuring.
+derive v2-agree-theirs.json v2-atbody-theirs.json \
+  'o.deadUrls = [o.deadUrls[0], ...Array.from({ length: 204 }, (_, i) => "https://h" + String(i).padStart(3, "0") + ".test/" + "y".repeat(276))]; o.counts.dead = 205;'
+expect 1 "URLs totalling exactly the body bound are accepted"   agree-ours.json    v2-atbody-theirs.json
+derive v2-atbody-theirs.json v2-overbody1-theirs.json 'o.deadUrls[1] += "y";'
+expect_msg 2 "one character over the body bound -> refused"     agree-ours.json    v2-overbody1-theirs.json \
+  "running to 60001 characters"
 
 # ---------------------------------------------------------------------------
 # A LISTED URL MUST BE ONE THE PUBLISHER WOULD HAVE LISTED. HTTPS_URL, MAX_URL_CHARS and
@@ -380,6 +546,12 @@ expect_msg 2 "an unpaired surrogate in deadUrls -> refused"    agree-ours.json  
 derive v2-agree-theirs.json v2-longurl-theirs.json 'o.deadUrls.push("https://h9.test/" + "x".repeat(2048)); o.counts.dead = 2;'
 expect_msg 2 "an over-long URL in deadUrls -> refused"         agree-ours.json    v2-longurl-theirs.json \
   "the publisher will list"
+# AND THE BOUNDARY ITSELF, which nothing pinned: the rule is `> MAX_URL_CHARS`, and changing it to
+# `>=` refused a URL of exactly 2048 characters — a length the publisher does list — with the whole
+# suite still green. The accepted twin of the case above, one character shorter.
+derive v2-agree-theirs.json v2-limiturl-theirs.json \
+  'o.deadUrls.push("https://h9.test/" + "x".repeat(2048 - "https://h9.test/".length)); o.counts.dead = 2;'
+expect 1 "a URL at exactly the length limit is accepted"        agree-ours.json    v2-limiturl-theirs.json
 # A duplicate is the one that needs the identity to hold to be worth testing: the join collapses it
 # into a Set while the identity counts the array, so one repeat buys one row of slack in an identity
 # whose whole job is to have none. The publisher de-duplicates and counts repeats separately.
@@ -412,6 +584,30 @@ expect_msg 2 "ours blanket-failing on a v2 run -> refused"     v2-blanket-ours.j
 # replacing `ageOf(ours.checkedAt)` with a constant 0 passed the whole suite.
 expect_msg 2 "a 30h-old ours -> refused on age"                stale-age-ours.json agree-theirs.json \
   "the ours report is"
+# A REPORT FROM THE FUTURE is a clock problem, and a clock problem is exactly what makes an age
+# check meaningless — a stale report dated forward passes every age bound there is. Nothing reached
+# that branch: deleting it left the suite green. Derived rather than committed because a fixed
+# future date stops being one.
+derive agree-theirs.json future-theirs.json 'o.checkedAt = new Date(Date.now() + 3 * 3600e3).toISOString();'
+expect_msg 2 "a theirs report dated 3h ahead -> clock mismatch" agree-ours.json    future-theirs.json \
+  "in the future — refusing on a clock mismatch"
+derive agree-ours.json future-ours.json 'o.checkedAt = new Date(Date.now() + 3 * 3600e3).toISOString();'
+expect_msg 2 "an ours report dated 3h ahead -> clock mismatch"  future-ours.json   agree-theirs.json \
+  "the ours report is dated"
+# `unprobed` FAILS THE RUN ON ITS OWN. A declared dataset that was never probed has no second
+# opinion to compare against and is its own failure, which is why it is in the exit-code expression
+# beside the confirmations. Dropping it from there left the suite green: every case either confirmed
+# something or carried no unprobed rows. Derived from the fixture that exits 0, so the only change
+# is the row.
+derive disagree-ours.json unprobed-only-ours.json \
+  'o.unprobed = [{ slug: "nourl", value: "not a url", reason: "the declaration holds no https URL" }];'
+expect 1 "an unprobed row alone fails the run"                 unprobed-only-ours.json disagree-theirs.json
+expect_log 1 "and the log names it rather than reading clean"  unprobed-only-ours.json disagree-theirs.json \
+  "so it was never probed and cannot be corroborated"
+# `out.ok` CARRIES THE SAME FACT and is read by consumers that never see the exit code. Dropping
+# `unprobed` from it left the suite green: nothing asserted `ok` on a run with no confirmations.
+assert_json 1 "and ok is false with no confirmations at all"   unprobed-only-ours.json disagree-theirs.json \
+  'r.ok === false && r.corroboration.confirmedDead === 0 && r.corroboration.unprobed === 1'
 # AND THE LAST LINE OF DEFENCE: an unexpected throw must exit 2, not 1. This is the only input that
 # reaches it. A `url` of `{"toString": null}` parses as valid JSON, is a row object, and is not a
 # string — so `new URL(d.url)` throws in the blanket-failure guard AND the `String(d.url)` fallback
@@ -422,6 +618,41 @@ expect_msg 2 "a 30h-old ours -> refused on age"                stale-age-ours.js
 derive agree-ours.json unstringifiable-ours.json 'o.dead[0].url = { toString: null };'
 expect_msg 2 "an unstringifiable url exits 2, not 1"           unstringifiable-ours.json agree-theirs.json \
   "This is a fault in the corroborator, not a verdict about a dataset."
+# AND `--json` MUST NOT DEPEND ON BUILDING THE PROSE AT ALL. A finished, correct verdict was being
+# thrown away because the renderer choked on a row the JSON carries verbatim: one otherwise-confirmed
+# death plus an unrelated `unprobed` row whose `value` is `{"toString": null}` exited 2 with no JSON,
+# where the same input before the output was buffered printed the confirmation and exited 1.
+derive agree-ours.json renderfail-ours.json \
+  'o.unprobed = [{ slug: "weird", value: { toString: null }, reason: "the declaration holds no https URL" }];'
+assert_json 1 "a row the prose cannot render still emits JSON" renderfail-ours.json agree-theirs.json \
+  'r.corroboration.confirmedDead === 1 && r.corroboration.unprobed === 1 && r.ok === false'
+# In TEXT mode the prose IS the output, so the same row is a refusal rather than a verdict nobody
+# can read. Both directions are stated, because exit 1 with no output is indistinguishable from a
+# confirmed death and that is the failure this pair exists to rule out.
+expect_msg 2 "and in text mode it refuses rather than half-printing" renderfail-ours.json agree-theirs.json \
+  "This is a fault in the corroborator, not a verdict about a dataset."
+# A DEEPLY NESTED FIELD THIS SCRIPT ONLY PASSES THROUGH. `JSON.stringify` ran outside the handler, so
+# a `recovered` field 20,000 levels deep threw a RangeError on a run that had already reached a
+# correct verdict: zero bytes of stdout and exit 1, from a serialiser. Text mode is unaffected, which
+# is what makes the pair worth having — the verdict was never in doubt, only the writing of it.
+# Written here rather than committed as a fixture: `derive` writes with JSON.stringify, which cannot
+# emit this, so the depth is built as text.
+#
+# THE DEPTH IS THE HAZARD AND IT IS NOT GUARANTEED. 20,000 levels is far past the default stack, and
+# `JSON.stringify` is recursive in V8 today. If a future V8 makes it iterative this input stops
+# throwing and this case goes red — a false RED, which is the right direction, but whoever sees it
+# should check whether the hazard is gone before deleting the case rather than after. What is being
+# pinned is that a serialiser failure exits 2 and not 1, not this particular depth.
+node -e '
+  const fs = require("node:fs");
+  const o = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
+  const n = 20000;
+  const deep = "{\"a\":".repeat(n) + "1" + "}".repeat(n);
+  fs.writeFileSync(process.argv[2], JSON.stringify(o).slice(0, -1) + ",\"recovered\":[" + deep + "]}");
+' "$TMP/agree-ours.json" "$TMP/deep-ours.json"
+expect_msg 2 "a report JSON.stringify cannot serialise -> exit 2" deep-ours.json agree-theirs.json \
+  "This is a fault in the corroborator, not a verdict about a dataset." --json
+expect 1 "and the same report still reaches a verdict in text mode" deep-ours.json agree-theirs.json
 
 # ---------------------------------------------------------------------------
 # `deadSample` IS NOT A BASIS — BY ADDITION, NOT ONLY BY REPLACEMENT.
@@ -447,6 +678,11 @@ expect_log 0 "a counted-but-unlisted death is not an all-clear" v2-unlisted-clea
   "neither vantage reported a dead dataset" absent
 expect_log 0 "and the footer says what the other side found"   v2-unlisted-clean-ours.json v2-unlisted-theirs.json \
   "the other vantage reported 1 dead row(s), of which it listed 0"
+# AND WHY A SHORT LIST IS NOT EVIDENCE, which is the sentence that makes the count mean something.
+# Nothing asserted it: blanking the clause left the suite green and the footer then reported a count
+# with no reading attached to it.
+expect_log 0 "and why its list being short proves nothing"     v2-unlisted-clean-ours.json v2-unlisted-theirs.json \
+  "so its list being short is not evidence it reached them"
 
 # ---------------------------------------------------------------------------
 # THE v1 ACCEPT DIRECTION, pinned. A guard written for bad input that starts refusing good input is
@@ -471,6 +707,29 @@ expect 1 "a non-string okUrls member is accepted, not refused" agree-ours.json  
 derive agree-theirs.json v1-nullrow-theirs.json 'o.dead.push(null);'
 expect_msg 2 "a null row in theirs dead[] -> refused"          agree-ours.json    v1-nullrow-theirs.json \
   "has a dead entry at index 1 that is not a row object"
+# AN ARRAY IS ALSO NOT A ROW, and that clause had no case: dropping `Array.isArray(row)` from the row
+# check left the suite green while `dead: [[]]` went through and was downgraded with an `undefined`
+# slug and an `undefined` url in the log a person reads.
+derive agree-theirs.json v1-arrayrow-theirs.json 'o.dead.push([]);'
+expect_msg 2 "an array member in theirs dead[] -> refused"     agree-ours.json    v1-arrayrow-theirs.json \
+  "has a dead entry at index 1 that is not a row object (got an array of 0)"
+# A WRONG-TYPED `okUrls` is a different matter from a wrong-typed MEMBER of it: the set is built by
+# spreading it, so an object reached the spread and threw. Refusing by name says which field; without
+# the type check the catch at the bottom says only that something failed. Both exit 2, which is why
+# this case asserts the message.
+derive agree-theirs.json v1-badokurls-theirs.json 'o.okUrls = {};'
+expect_msg 2 "a wrong-typed okUrls -> refused by name"         agree-ours.json    v1-badokurls-theirs.json \
+  "report has a okUrls that is not an array"
+# A REPORT WITH NO READABLE TIMESTAMP cannot be aged, and an un-ageable corroborator is exactly the
+# thing that vouches for a network it never measured. Deleting that check left the suite green: with
+# no `checkedAt` the age is NaN, every `>` and `<` bound against NaN is false, and the report sailed
+# through all three of them and was published with `theirAgeHours: null`.
+derive agree-theirs.json v1-nostamp-theirs.json 'delete o.checkedAt;'
+expect_msg 2 "a theirs report with no checkedAt -> refused"    agree-ours.json    v1-nostamp-theirs.json \
+  "has no readable checkedAt"
+derive agree-ours.json v1-nostamp-ours.json 'delete o.checkedAt;'
+expect_msg 2 "an ours report with no checkedAt -> refused"     v1-nostamp-ours.json agree-theirs.json \
+  "the ours report has no readable checkedAt"
 derive agree-ours.json v1-nullrow-ours.json 'o.unprobed = [null];'
 expect_msg 2 "a null row in ours unprobed[] -> refused"        v1-nullrow-ours.json agree-theirs.json \
   "ours report has a unprobed entry at index 0 that is not a row object"
@@ -481,8 +740,21 @@ expect_msg 2 "a null row in ours unprobed[] -> refused"        v1-nullrow-ours.j
 # script read the published body as the v2 basis it is. Those comments said the rename would
 # "downgrade every death", which is false, so these three cases are what they say instead — the
 # claim and its demonstration in the same repository.
+#
+# UNDER THE DECLARATION ANCHOR THE RENAME ALONE NO LONGER REACHES THE v1 PATH AT ALL, and that is
+# the real answer for a publisher-side rename: the body still says `rows.complete: false`, a `dead[]`
+# beside that statement is ambiguous, and the night is refused outright. It is a better outcome than
+# any of the three below, and it is the first case here.
+derive v2-real-theirs.json v2-renamed-declared-theirs.json 'o.dead = o.deadSample; delete o.deadSample;'
+expect_msg 2 "renaming the sample on a declared basis -> refused" v2-real-ours.json v2-renamed-declared-theirs.json \
+  "declares itself a v2 liveness basis"
+# The three measured outcomes need the DECLARATION and the LIST to go as well — that is how much has
+# to be stripped before an excerpt can become a basis, and it is the measure of what the anchor is
+# worth. Each case below is what the v1 path does with ten rows published for human eyes once they
+# are the body's only dead-row source; the field's name is the second line of defence behind the
+# anchor, and these are why it is worth keeping.
 rename_sample () { # <src.json> <dst.json>
-  derive "$1" "$2" 'o.dead = o.deadSample; delete o.deadSample;'
+  derive "$1" "$2" 'o.dead = o.deadSample; delete o.deadSample; delete o.rows; delete o.deadUrls;'
 }
 # The real published body: three dead rows, all sampled. The v1 path runs, CONFIRMS all three, and
 # quotes a status and reason out of an excerpt published for human eyes.

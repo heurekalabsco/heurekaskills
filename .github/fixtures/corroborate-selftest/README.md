@@ -24,6 +24,25 @@ as `--theirs` alongside the full report it has always accepted.
 `v2-real-*` is the published summary taken byte-for-byte from the scheduled report, re-stamped:
 three dead URLs on ONE host, which must confirm and must not read as a blanket failure.
 
+**Which shape adjudicated is decided by what the body DECLARES**, not by which keys it carries:
+`rows.complete: false` with `rows.artifact` naming the artifact that holds the rows. `basisSummary`
+writes that on every run and in every branch; a `check-datasets.js --json` report carries no `rows`
+key at all. Dispatch used to read `Array.isArray(theirs.dead)`, which made it its own bypass —
+adding nothing but `dead: []` to `v2-real-theirs.json` selected the v1 path and skipped
+`deadUrlsOmitted`, the URL filters, the list bounds and the completeness identity in one move, and
+the same input went from exit 1 with three confirmations to exit 0 with three downgrades. The basis
+lives in a GitHub issue body that anyone with write access can edit, so "no producer emits both
+keys" is a statement about producers and not about inputs. A body that declares itself a summary and
+carries a `dead[]` anyway, or one that carries a `dead[]` beside a `deadUrls[]`, is refused as
+ambiguous provenance.
+
+**`mutations.tsv` and `mutate.mjs`** are the mutation set for `scripts/corroborate.js` and the runner
+that applies it one mutation at a time. They are not part of the `validate` workflow — the runner
+rewrites a tracked file in place and takes minutes — and they are committed so that a mutation count
+quoted in a PR body can be re-run rather than taken on trust. A `find` that does not match exactly
+once is reported as *unapplied* and never counted: a mutation that did not apply is reported by a
+green suite as a survivor and reads exactly like a guard nobody tests.
+
 Each case pins a behaviour that was wrong in the first version of the script, found by audit:
 
 | fixture pair | asserts | was |
@@ -51,7 +70,7 @@ Each case pins a behaviour that was wrong in the first version of the script, fo
 | `v2-stale-age-theirs` | a 30h-old v2 basis refuses on AGE, which is a different bound from the gap | deleting the age check left the suite green: no case reached it through the v2 path |
 | `v2-blanket-ours` | the blanket-failure guard still runs on `ours` when `theirs` is a v2 basis | deleting that check left the suite green for the same reason |
 | `stale-age-ours` | a 30h-old `ours` refuses on age. Every confirmed death originates in an `ours.dead` row, so a stale `ours` produces stale *verdicts* | nothing tested it: replacing the `ours` age computation with a constant passed the whole suite |
-| `v2-3host-*` | **a known gap, pinned.** Three unrelated hosts on HTTP 403 is refused as a full report and *confirmed* as a published v2 basis, because that shape carries no statuses for the guard to count. This is #724, reachable with publisher-generated input | the guard's comment called the gap theoretical |
+| `v2-3host-*` | **a known gap, pinned.** Three unrelated hosts on HTTP 403 is refused as a full report and *confirmed* as a published v2 basis, because that shape carries no statuses for the guard to count. This is #724, reachable with publisher-generated input — a blocked network becoming a death verdict | the guard's comment called the gap theoretical |
 
 `v2-unlisted-theirs` is `liveness-basis.js` output, not hand-written: it is what the publisher emits
 for a report with one dead row whose URL contains a space, which `HTTPS_URL` filters out of
@@ -59,3 +78,8 @@ for a report with one dead row whose URL contains a space, which `HTTPS_URL` fil
 `deadSampleComplete: true` and samples all three of its rows, so renaming `deadSample` to `dead`
 yields that whole report with its statuses — which is how the #724 pair compares the same evidence
 through both shapes.
+
+That rename is also where the declaration anchor shows its worth. Applied to a published body it is
+refused as ambiguous, because the body still says `rows.complete: false`; the three measured
+outcomes of the v1 path reading a human-facing excerpt need `rows` **and** `deadUrls` stripped as
+well, which is how much has to be removed before ten rows chosen for a reader can become a basis.
