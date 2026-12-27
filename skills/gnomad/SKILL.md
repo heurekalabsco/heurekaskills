@@ -91,8 +91,16 @@ pinned analysis, use the files and record which ones.
 
 ## The API: limits that fail loudly, and some that do not
 
-`POST https://gnomad.broadinstitute.org/api` with `{"query": ..., "variables": ...}`. Measured
-2026-11-15:
+`POST https://gnomad.broadinstitute.org/api` with `{"query": ..., "variables": ...}`. **POST, and
+never a bare GET.** Measured 2026-12-27: `GET /api` with no query string returned HTTP 200 with
+`x-cached: HIT` and a 78,032-byte body belonging to somebody else's request — `v0` was
+`X-47198795-T-G`, with allele counts and population breakdowns, and nothing had been asked for. The
+same URL with any cache-busting query string returned `400 {"errors":[{"message":"Must provide query
+string."}]}`. So a GET here does not report whether the endpoint is up: it reports whatever happens
+to be in nginx's cache under that key, which is a different query's answer when the cache is warm and
+a 400 when it is cold. Treat a 200 from a bare GET as no evidence at all.
+
+The rest of the limits, measured 2026-11-15:
 
 | limit | what happens |
 |---|---|
@@ -101,7 +109,7 @@ pinned analysis, use the files and record which ones.
 | variants in a region | HTTP 500 `This region has too many variants to display`. Count-based: 75 kb of chr19 (28,413 variants) passed, 100 kb failed; 100 kb of chr5 (26,380) passed. A 2.6 Mb span failed with `Select a smaller region` regardless of count. |
 | variants in a gene | none seen: TTN returned 112,412 variants in one call (9 s). |
 | server load | **HTTP 200** with the GraphQL error `Service overloaded`, which carries no `path` either. Seen once on 2026-11-15, on a four-alias batch. A reader that maps aliases by position and treats every null as absent writes that as "not found". `check_batch()` raises `Overloaded`, and `variants()` retries the batch three times, 30 s apart. |
-| request body over about 10,240 bytes | **HTTP 200 with someone else's answer.** The body is answered from a cache (`X-Cached: HIT`) with one fixed 285,326-byte response: aliases `v0` to `v19` holding chr11 and chr12 variants (`v0` is `11-46320530-TG-T`), whatever was asked. A plain `GET /api` returns the same body. A one-alias query padded to 9,492 or 10,015 bytes came back `MISS` and correct; padded to 10,315 or 10,392 bytes it came back `HIT` with that body. In a separate audit, 10 of 10 bodies at or under 10,240 bytes were correct and 7 of 12 at or over 10,241 were wrong. The mechanism is not known. 25 variant lookups with this page's full field set make a body of about 10,450 bytes, so a full-cost batch can cross the line. |
+| request body over about 10,240 bytes | **HTTP 200 with someone else's answer.** The body is answered from a cache (`X-Cached: HIT`) carrying a response to a request nobody here made. On 2026-11-15 that was a 285,326-byte body holding chr11 and chr12 variants under aliases `v0` to `v19` (`v0` was `11-46320530-TG-T`); on 2026-12-27 the same cache key served a 78,032-byte body whose `v0` was `X-47198795-T-G`. **The cached body is not a fixed value — it is whatever was last asked under that key**, so a reader cannot recognise the fault by comparing against a known wrong answer. A one-alias query padded to 9,492 or 10,015 bytes came back `MISS` and correct; padded to 10,315 or 10,392 bytes it came back `HIT` with the cached body. In a separate audit, 10 of 10 bodies at or under 10,240 bytes were correct and 7 of 12 at or over 10,241 were wrong. The mechanism is not known. 25 variant lookups with this page's full field set make a body of about 10,450 bytes, so a full-cost batch can cross the line. |
 
 The silent ones. **A lookup that fails, or an overloaded server, returns HTTP 200** with `"data": {"variant": null}` and an
 `errors` list. In a batch, the error messages carry no `path`, so they cannot be matched to the

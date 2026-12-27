@@ -20,7 +20,7 @@ import net from 'node:net';
 import dns from 'node:dns/promises';
 import { fileURLToPath } from 'node:url';
 import yaml from 'js-yaml';
-import { listSkillDirs, hasSection, settlePass, DATASET_URL_RE, parseDatasetProbes } from './lib.js';
+import { listSkillDirs, hasSection, settlePass, DATASET_URL_RE, parseDatasetProbes, normaliseEol } from './lib.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, '..');
@@ -426,6 +426,35 @@ async function probeOnce(startUrl, declaredProbe = null) {
     try { u = new URL(url); } catch { return { state: 'dead', reason: `not a valid URL: ${url}` }; }
     const here = sameTarget(u.href);
 
+    // USERINFO IS REFUSED BEFORE IT IS SENT, at every hop including hop 0. The redirect branch
+    // below has refused a userinfo-bearing `Location` since #709; hop 0 -- the URL the page
+    // DECLARES -- was not covered, and what happened there instead was worse than a missing check.
+    // Node's `Request` constructor throws on such a URL, the catch below turns the throw into
+    // `transient`, `probe()` retries it and reports `inconclusive`, and the run exits 0: a
+    // malformed declaration was indistinguishable from a healthy one (#720 round 2, finding 2).
+    // And the TypeError's own message quotes the whole URL back, while `redactToken` only knows
+    // about GITHUB_TOKEN -- so `https://u:secret@host/f` copied `secret` into the run log and into
+    // the public issue the scheduled run files.
+    //
+    // `parseDatasetProbes` now refuses userinfo in a `dataset_probes` url too, and that is the
+    // check an author sees on their PR. This one is here rather than only there for the reason the
+    // credentialed-retry rule is a property of `once()` rather than of the allow-list: a
+    // `datasets:` entry reaches this line with no probe declared at all, and DATASET_URL_RE
+    // accepts userinfo, so the parser cannot be the only place this is caught. Reported `dead`,
+    // not transient: a URL a reader cannot fetch and this prober cannot send is a finding, and it
+    // does not become one by asking again. NOTHING from the URL reaches the reason -- not even its
+    // host, which `provenance` would add: this row only ever comes from hop 0, because the redirect
+    // branch refuses a credentialed `Location` before `url` is ever set to one, so the declared host
+    // and the answering host are the same and `provenance` returns {} for it anyway.
+    //
+    // THE TWO MESSAGES STAY DISTINCT and both checks stay. They are different facts with different
+    // owners -- the page wrote a credential into its own declaration, or the host redirected to one
+    // -- and a reader fixes them in different places. Delete the redirect branch and the chain
+    // would reach THIS line one hop later wearing the wrong reason, which is the worse failure.
+    if (u.username || u.password) {
+      return { state: 'dead', reason: 'the declared URL carries credentials in its userinfo, which cannot be sent' };
+    }
+
     // See above. A no-op on hop 0, where the flag is false already.
     if (here === startHref) authenticated = false;
 
@@ -621,9 +650,24 @@ function collect() {
     // Real YAML, read exactly as validate.js reads it. A hand-rolled parser here was the
     // original bug: it split flow lists on every comma, so a URL with commas in its query
     // string was probed at a different, healthier address than the one declared.
+    // LINE ENDINGS FOLDED BEFORE THE FRONTMATTER IS CUT OUT, not after. This regex needs an `\n`,
+    // and a page written with bare CR line endings has none -- so `fm` came back `{}`, `datasets:`
+    // and `dataset_probes:` both vanished, the `## Try it` scanner still found its heading, this
+    // script built ZERO jobs for the page and exited 0. A silent green, which is the one failure
+    // this script exists to prevent. LF and CRLF were unaffected and still are; `\s*` already ate
+    // the CR of a CRLF opener, and normaliseEol is the identity on an LF page.
+    //
+    // CommonMark §2.1 counts a lone CR as a line ending and so does markdown-it, which is what
+    // renders these pages -- see the long note at normaliseEol in lib.js. Folding here is NOT the
+    // same as folding `raw` wholesale: every other reader of `raw` in this file and in validate.js
+    // still sees the bytes on disk, so nothing that was measured against those bytes moves.
+    // Measured over all 238 skills: identical frontmatter either way (no page contains a CR).
+    //
+    // Pre-existing on main, and fixed here rather than filed, because the shape it produces --
+    // zero jobs, exit 0 -- is the class this registry cares most about.
     let fm = {};
     let unparseable = false;
-    try { fm = yaml.load(raw.match(/^---\s*\n([\s\S]*?)\n---/)?.[1] ?? '') ?? {}; }
+    try { fm = yaml.load(normaliseEol(raw).match(/^---\s*\n([\s\S]*?)\n---/)?.[1] ?? '') ?? {}; }
     catch { unparseable = true; }
 
     const present = Object.prototype.hasOwnProperty.call(fm, 'datasets');
@@ -715,7 +759,7 @@ const notDeclared = ONLY_URLS ? [...ONLY_URLS].filter((u) => !allJobs.some((j) =
 // second time; a dataset that is actually gone answers the same way twice. The pass can only
 // exonerate — see applySettle() — so nothing here can turn a healthy URL into a finding, and a
 // second pass that fails wholesale leaves the first pass's findings exactly as they were.
-const { merged: probed, recovered } = await settlePass({
+const { merged: probedWithProbe, recovered } = await settlePass({
   firstPassFn: () => pool(jobs, CONCURRENCY, async (j) => ({ ...j, ...(await probe(j.url, j.declaredProbe)) })),
   // A finding that is OURS rather than a host's is final on the first pass, so it is announced
   // on the first pass. Without this, a run holding both a malformed declaration and a real death
@@ -763,6 +807,21 @@ const { merged: probed, recovered } = await settlePass({
   onWait: (cands, ms) => console.error(`${cands.length} dataset${cands.length === 1 ? '' : 's'} answered as dead; `
     + `re-asking in ${Math.round(ms / 1000)}s before reporting`),
 });
+
+// THE DECLARATION IS NOT PART OF THE REPORT. `firstPassFn` above spreads the whole job into its
+// result so that `settleCandidates` can hand the declared probe to the second ask -- which it must,
+// or a declared-probe URL could never recover from a flap. The cost was that every `dead` and
+// `inconclusive` row carried `declaredProbe`, and for the one page that declares one it carried the
+// whole tuple INCLUDING THE BODY (#720 round 2, finding 5). A report row is read by a human and
+// pasted into an issue; the body is an egress detail and belongs in lib.js, where the decision to
+// send it was made, not in a row about whether a dataset answered.
+//
+// STRIPPED IN ONE PLACE, after the merge and before anything reads it. A `.map` on each of `dead`
+// and `inconclusive` would be two places to remember, and `recovered`-state rows reach `okUrls`
+// from here too. The existing leakage case inspected the SETTLE callback's return, where the field
+// never was: these rows come from the first pass, which is the pass the new cases drive.
+const stripDeclaredProbe = ({ declaredProbe, ...row }) => row;
+const probed = probedWithProbe.map(stripDeclaredProbe);
 
 const dead = probed.filter((r) => r.state === 'dead');
 // Every URL that answered. Without this a corroborator cannot distinguish "the other vantage

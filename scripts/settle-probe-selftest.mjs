@@ -14,7 +14,7 @@
 // Run: node scripts/settle-probe-selftest.mjs   (no network)
 import fs from 'node:fs';
 import yaml from 'js-yaml';
-import { parseDatasetProbes, ALLOWED_PROBES, DATASET_URL_RE } from './lib.js';
+import { parseDatasetProbes, ALLOWED_PROBES, DATASET_URL_RE, describeEndpoint, normaliseEol, hasSection } from './lib.js';
 
 const source = fs.readFileSync(new URL('./check-datasets.js', import.meta.url), 'utf8');
 const at = (needle) => {
@@ -38,11 +38,18 @@ const makeProbeOnce = (guard = async () => null) => new Function('rejectIfIntern
 const probeOnce = makeProbeOnce();
 
 let bad = 0;
+let ran = 0;
 const check = (name, cond, extra) => {
+  ran++;
   if (cond) return;
   bad++;
   console.log(`FAIL ${name}${extra === undefined ? '' : ` — ${JSON.stringify(extra)}`}`);
 };
+// A FLOOR ON THE NUMBER OF CASES, asserted at the bottom of the file. It is the same defect as
+// `[].every(p)` one level up: a deleted block, or a `for` whose list came out empty, runs no cases,
+// leaves `bad` at zero, and prints "all cases pass". Nothing here could see that. Raise the floor
+// when cases are added; the point is that REMOVING them has to fail rather than go quiet.
+const MIN_CASES = 285;
 const U = 'https://data.test/file.csv';
 let seen = [];
 // `runFrom` exists for the authentication cases below, which have to start on api.github.com --
@@ -50,11 +57,16 @@ let seen = [];
 // so `run` keeps its old one-argument shape and nothing above had to change. The responder gains
 // the request headers as a fourth argument, which lets a case answer differently to a
 // credential-bearing request; responders that ignore it are unaffected.
+// `redirect` IS RECORDED, and that is not cosmetic. `redirect: 'manual'` is what makes every hop a
+// fresh decision -- the address guard, the userinfo refusal and the declared-probe scope all run per
+// hop, and `fetch`'s default `follow` would do the whole chain inside one call where none of them
+// run. A stub cannot follow a redirect, so no case could SEE the difference: deleting that option
+// survived a 30-mutation sweep. It is observable in the init object, so it is asserted there.
 const runFrom = async (start, responder) => {
   seen = [];
   globalThis.fetch = async (u, o) => {
     const h = new Headers(o.headers);
-    seen.push({ u, method: o.method, range: h.get('range'), auth: h.get('authorization') });
+    seen.push({ u, method: o.method, range: h.get('range'), auth: h.get('authorization'), redirect: o.redirect });
     return responder(o.method, h.get('range'), u, h);
   };
   return probeOnce(start);
@@ -66,7 +78,7 @@ const runDeclared = async (start, declaredProbe, responder) => {
   seen = [];
   globalThis.fetch = async (u, o) => {
     const h = new Headers(o.headers);
-    seen.push({ u, method: o.method, range: h.get('range'), ct: h.get('content-type'), body: o.body ?? null, auth: h.get('authorization') });
+    seen.push({ u, method: o.method, range: h.get('range'), ct: h.get('content-type'), body: o.body ?? null, auth: h.get('authorization'), redirect: o.redirect });
     return responder(o.method, h.get('range'), u, h);
   };
   return probeOnce(start, declaredProbe);
@@ -79,6 +91,12 @@ const body = (s, init) => new Response(s, init);
 let r = await run((m) => (m === 'HEAD' ? body(null, { status: 200 }) : body('x', { status: 200 })));
 check('starts with HEAD', seen[0].method === 'HEAD', seen);
 check('a HEAD 200 needs nothing more', seen.length === 1 && r.state === 'ok', [seen, r]);
+// EVERY REQUEST IS `redirect: 'manual'`. See the note at runFrom: with `fetch`'s default the whole
+// chain happens inside one call, and the per-hop address guard, the per-hop userinfo refusal and
+// the "is this still the declared URL" comparison all stop running. Asserted on every request this
+// file makes rather than once, because it is set in `once()` for all verbs at a time.
+check('every request leaves redirect handling to this file, not to fetch',
+  seen.length > 0 && seen.every((s) => s.redirect === 'manual'), seen);
 
 r = await run((m) => (m === 'HEAD' ? body(null, { status: 404 }) : body('x', { status: 200 })));
 check('a HEAD in the fallback list retries as a RANGED GET',
@@ -95,7 +113,10 @@ for (const st of [400, 403, 404, 405, 406, 501]) {
 }
 for (const st of [402, 410, 418, 451]) {
   r = await run((m) => (m === 'HEAD' ? body(null, { status: st }) : body('x', { status: 200 })));
-  check(`HEAD ${st} does NOT fall back`, !seen.some((s) => s.method === 'GET'), seen);
+  // THE POPULATION, then the absence. `![].some(p)` is `true`, so this held for any mutation that
+  // sent no request at all -- including one that returned before `once()` was ever reached.
+  check(`HEAD ${st} asked something, or the next case is vacuous`, seen.length === 1, seen);
+  check(`HEAD ${st} does NOT fall back`, seen.length > 0 && !seen.some((s) => s.method === 'GET'), seen);
 }
 
 // A 5xx or 429 is transient, not dead — probe() retries those, and the settle pass is for the
@@ -279,7 +300,10 @@ const GH = 'https://api.github.com/repos/a/b/tags';
   // reset with `authenticated = false` on every hop passes the three cases above.
   r = await runFrom(GH, () => body('[]', { status: 200, headers: { 'content-type': 'application/json' } }));
   check('#694 control: a plain anonymous 200 is ok and unmarked',
-    r.state === 'ok' && r.authenticated === undefined && seen.every((s) => s.auth === null), [r, seen]);
+    r.state === 'ok' && r.authenticated === undefined
+      // Non-empty first: `[].every(p)` is `true`, so "no request carried a credential" was also
+      // satisfied by having sent no request.
+      && seen.length > 0 && seen.every((s) => s.auth === null), [r, seen]);
 }
 {
   // THE DISCRIMINATING CONTROL. No redirect at all: the declared URL rate-limits the anonymous
@@ -356,11 +380,27 @@ const parse = (raw, declared = DECLARED) => parseDatasetProbes(raw, declared);
 // keep passing after the list changed underneath it.
 const [ALLOWED] = ALLOWED_PROBES;
 check('#688 the allow-list is not empty, or every case below is vacuous',
-  ALLOWED_PROBES.length >= 1 && typeof ALLOWED.host === 'string' && typeof ALLOWED.method === 'string'
+  ALLOWED_PROBES.length >= 1 && typeof ALLOWED.endpoint === 'string' && typeof ALLOWED.method === 'string'
     && typeof ALLOWED.contentType === 'string' && typeof ALLOWED.body === 'string',
   ALLOWED_PROBES);
-check('#688 the one approved probe is the gnomad POST, and GNOMAD below is on its host',
-  ALLOWED.host === new URL(GNOMAD).host && ALLOWED.method === 'POST', ALLOWED);
+check('#688 the one approved probe is the gnomad POST, at exactly the URL the page declares',
+  ALLOWED.endpoint === GNOMAD && ALLOWED.method === 'POST', ALLOWED);
+// A TUPLE WRITTEN IN A FORM NO DECLARATION CAN MATCH is a guard that cannot fire, and those cost
+// the most to find. `describeEndpoint` is the function the comparison runs on the declaration side,
+// so running it on the tuple's own endpoint is the same question asked of the other side: an
+// uppercase host, an explicit `:443`, a trailing slash or a stray query in a tuple fails HERE
+// rather than silently matching nothing for a year.
+for (const a of ALLOWED_PROBES) {
+  const { endpoint, fault } = describeEndpoint(a.endpoint);
+  check(`#720 the approved endpoint is itself canonical: ${a.endpoint}`,
+    endpoint === a.endpoint, { endpoint, fault });
+}
+// The endpoints are distinct, or `nearest` below would be reporting fields against an arbitrary one
+// of two identical tuples. Vacuously true at length 1 and that is fine -- it becomes load-bearing
+// the moment a second tuple is added, which is exactly when nobody will think to add this case.
+check('#720 no two tuples name the same endpoint, method and content type',
+  new Set(ALLOWED_PROBES.map((a) => `${a.endpoint}\u0000${a.method}\u0000${a.contentType}`)).size === ALLOWED_PROBES.length,
+  ALLOWED_PROBES.map((a) => a.endpoint));
 
 // THE ACCEPT DIRECTION FIRST, and the first case is the whole existing registry: 237 of 238
 // skills declare no dataset_probes at all and must be completely unaffected.
@@ -480,10 +520,13 @@ refuses('an allowed body under the WRONG content type',
 refuses('an allowed content type carrying parameters, which is not the listed pair',
   [{ url: GNOMAD, method: 'POST', content_type: 'application/json; charset=utf-8', body: ALLOWED.body }], /not in ALLOWED_PROBES/);
 refuses('an off-list body carrying a canary', [{ url: GNOMAD, method: 'POST', content_type: 'application/json', body: '{"query":"CANARY"}' }], /not in ALLOWED_PROBES/);
-check('#688 refuse: ...and it really does not echo the rejected payload',
-  !parse([{ url: GNOMAD, method: 'POST', content_type: 'application/json', body: '{"query":"CANARY"}' }])
-    .errors.join(' ').includes('CANARY'),
-  parse([{ url: GNOMAD, method: 'POST', content_type: 'application/json', body: '{"query":"CANARY"}' }]).errors);
+{
+  // Non-empty first. An absence asserted over a list that may be empty is not an assertion: a
+  // parser that refused nothing at all would pass "the payload is not echoed" trivially.
+  const canary = parse([{ url: GNOMAD, method: 'POST', content_type: 'application/json', body: '{"query":"CANARY"}' }]).errors;
+  check('#688 refuse: ...and it really does not echo the rejected payload',
+    canary.length > 0 && !canary.join(' ').includes('CANARY'), canary);
+}
 // A page that declares a probe but no datasets at all: the url cannot be in an empty list.
 refuses('a probe on a page declaring no datasets', [{ url: GNOMAD, method: 'POST' }], /not in this skill's datasets/, []);
 // One bad entry must not let a good one through beside it. A parser that returned the entries it
@@ -620,17 +663,230 @@ refuses('the approved payload sent to a DIFFERENT host',
 refuses('a POST at api.github.com, the one host that receives a credential',
   [{ url: 'https://api.github.com/repos/a/b/tags', method: ALLOWED.method, content_type: ALLOWED.contentType, body: ALLOWED.body }],
   /not in ALLOWED_PROBES/, ['https://api.github.com/repos/a/b/tags']);
-refuses('the approved payload at the right host but a different scheme-port',
-  [{ url: `https://${ALLOWED.host}:8443/api`, method: ALLOWED.method, content_type: ALLOWED.contentType, body: ALLOWED.body }],
-  /not in ALLOWED_PROBES/, [`https://${ALLOWED.host}:8443/api`]);
-// And the accept direction for the host rule: the same tuple at a DIFFERENT PATH on the approved
-// host is fine. The host is what is authorised, not one URL -- otherwise the rule would refuse the
-// page the moment gnomAD moved its API root.
+
+// ---- #720 round 2, finding 1: a HOST is not a destination either ----
+//
+// The tuple used to carry `host` and the comparison used to be `new URL(url).host === a.host`,
+// while check-datasets.js sent the FULL contributor-supplied URL. So the one tuple authorised the
+// approved POST, body and all, to every path and every query string on gnomad.broadinstitute.org,
+// and the suite's own accept case -- the block these cases replace -- recorded that as intended.
+// It is not: a reviewer adding a tuple is approving the URL they wrote down.
+//
+// The match is now the NORMALISED ENDPOINT: lowercase scheme and host, default port removed, path
+// compared exactly, and no query, fragment or userinfo present at all. The spelling of that rule
+// lives in `describeEndpoint` (lib.js) and is read from there by both sides.
+//
+// The replacement case, and the one the audit asked for: a different path on the approved host is
+// REFUSED, and the refusal names the path rather than the host.
 {
-  const other = `https://${ALLOWED.host}/api/v2`;
+  const other = `https://gnomad.broadinstitute.org/api/v2`;
   const { probes, errors } = parse([{ url: other, method: ALLOWED.method, content_type: ALLOWED.contentType, body: ALLOWED.body }], [other]);
-  check('#709 accept: the approved probe at another path on the approved host',
-    errors.length === 0 && probes.get(other)?.method === ALLOWED.method, [errors, [...probes]]);
+  const joined = errors.join(' | ');
+  check('#720 refuse: the approved probe at another PATH on the approved host',
+    errors.length > 0 && probes.size === 0, [errors, [...probes]]);
+  check('#720 ...and the refusal names the endpoint it read, path included',
+    /its endpoint "https:\/\/gnomad\.broadinstitute\.org\/api\/v2" is not one this registry approves/.test(joined), joined);
+  // The endpoint's PATH is what distinguishes this from the approved probe, so the message must
+  // not read as a host refusal -- a reader who sees "host" goes and checks the host, which is fine.
+  check('#720 ...and does not blame the host, which is approved',
+    !/host/.test(joined), joined);
+}
+// Every other way a URL can sit on the approved origin and not be the approved endpoint. Each is
+// refused for the reason it names; a shared "not in ALLOWED_PROBES" plus its own clause.
+for (const [what, url, clause] of [
+  ['a deeper path', 'https://gnomad.broadinstitute.org/api/v2', /endpoint ".*\/api\/v2" is not one this registry approves/],
+  ['a trailing slash, which is a different path', 'https://gnomad.broadinstitute.org/api/', /endpoint ".*\/api\/" is not one this registry approves/],
+  ['a different case in the PATH, which servers may distinguish', 'https://gnomad.broadinstitute.org/API', /endpoint ".*\/API" is not one this registry approves/],
+  ['the origin root', 'https://gnomad.broadinstitute.org/', /endpoint ".*\.org\/" is not one this registry approves/],
+  ['a query string on the approved path', 'https://gnomad.broadinstitute.org/api?query=%7B__typename%7D', /carries a query string/],
+  // The bare delimiters, and they are the reason the verdict is an exact href comparison rather
+  // than a list of parts to refuse: `u.search` and `u.hash` are BOTH the empty string for these,
+  // so a parts-list rule accepted them while the href still carried the character.
+  ['a bare `?` on the approved path', 'https://gnomad.broadinstitute.org/api?', /carries a query string/],
+  ['a bare `#` on the approved path', 'https://gnomad.broadinstitute.org/api#', /carries a fragment/],
+  ['a fragment on the approved path', 'https://gnomad.broadinstitute.org/api#frag', /carries a fragment/],
+  ['userinfo before the approved host', 'https://evil@gnomad.broadinstitute.org/api', /carries credentials in its userinfo/],
+  ['userinfo with a password', 'https://u:secret@gnomad.broadinstitute.org/api', /carries credentials in its userinfo/],
+  ['an alternate port', 'https://gnomad.broadinstitute.org:8443/api', /endpoint ".*:8443\/api" is not one this registry approves/],
+  ['a trailing dot, which does not normalise away', 'https://gnomad.broadinstitute.org./api', /endpoint ".*\.org\.\/api" is not one this registry approves/],
+  ['a host the approved one is a substring of', 'https://gnomad.broadinstitute.org.evil.test/api', /is not one this registry approves/],
+  ['a genuine homograph (Greek omicron for the o of org)', 'https://gnomad.broadinstitute.οrg/api', /is not one this registry approves/],
+  ['the same homograph written as punycode', 'https://xn--gnomad-5va.broadinstitute.org/api', /is not one this registry approves/],
+  ['an IP literal', 'https://1.2.3.4/api', /is not one this registry approves/],
+  ['a different host entirely', 'https://elsewhere.test/api', /is not one this registry approves/],
+  ['api.github.com, the one host that receives a credential', 'https://api.github.com/repos/a/b/tags', /is not one this registry approves/],
+]) {
+  refuses(`#720 ${what}`, [{ url, method: ALLOWED.method, content_type: ALLOWED.contentType, body: ALLOWED.body }],
+    clause, [url]);
+}
+// THE ACCEPT DIRECTION FOR THE SAME RULE, and it is the half that can silently take the one real
+// declaration with it. `new URL` is what normalises here, not hand-written lowercasing, so these
+// are the shapes the audit confirmed the host-only rule accepted and which must still be accepted:
+// a URL that canonicalises to the approved endpoint IS the approved endpoint.
+//
+// `secret-leak` is checked alongside, because a refusal that quotes the URL back would put a
+// password in a public issue -- the message prints the endpoint, and an endpoint has no userinfo.
+for (const [what, url] of [
+  ['an uppercase host', 'https://GNOMAD.BROADINSTITUTE.ORG/api'],
+  ['a mixed-case host', 'https://GnoMAD.Broadinstitute.ORG/api'],
+  ['an explicit default port', 'https://gnomad.broadinstitute.org:443/api'],
+  ['an uppercase host AND an explicit default port', 'https://GNOMAD.BROADINSTITUTE.ORG:443/api'],
+  ['a fullwidth character that IDNA folds to the same ascii hostname', 'https://ｇnomad.broadinstitute.org/api'],
+]) {
+  const { probes, errors } = parse([{ url, method: ALLOWED.method, content_type: ALLOWED.contentType, body: ALLOWED.body }], [url]);
+  check(`#720 accept: ${what} canonicalises to the approved endpoint`,
+    errors.length === 0 && probes.size === 1, [url, errors]);
+  // And it is the approved request that comes back, not merely "no error".
+  check(`#720 accept: ...and ${what} yields the approved POST`,
+    probes.get(url.trim())?.method === ALLOWED.method
+      && probes.get(url.trim())?.contentType === ALLOWED.contentType
+      && probes.get(url.trim())?.body === ALLOWED.body, [...probes]);
+}
+{
+  const pw = parse([{ url: 'https://u:secret@gnomad.broadinstitute.org/api', method: ALLOWED.method,
+    content_type: ALLOWED.contentType, body: ALLOWED.body }], ['https://u:secret@gnomad.broadinstitute.org/api']).errors;
+  check('#720 the userinfo refusal does not echo the password',
+    pw.length > 0 && !pw.join(' ').includes('secret'), pw.length);
+}
+
+// `describeEndpoint` directly, both directions, because the cases above reach it through the
+// parser and a parser rule could mask a wrong answer here.
+for (const [url, want] of [
+  ['https://gnomad.broadinstitute.org/api', 'https://gnomad.broadinstitute.org/api'],
+  ['https://GNOMAD.BROADINSTITUTE.ORG:443/api', 'https://gnomad.broadinstitute.org/api'],
+  ['https://gnomad.broadinstitute.org:8443/api', 'https://gnomad.broadinstitute.org:8443/api'],
+  ['https://gnomad.broadinstitute.org/api?x=1', null],
+  ['https://gnomad.broadinstitute.org/api#f', null],
+  ['https://a@gnomad.broadinstitute.org/api', null],
+  ['https://a:b@gnomad.broadinstitute.org/api', null],
+  ['not a url at all', null],
+]) {
+  const { endpoint, fault } = describeEndpoint(url);
+  check(`#720 describeEndpoint(${url}) -> ${want === null ? 'a fault' : want}`,
+    endpoint === want && (want === null ? typeof fault === 'string' && fault.length > 0 : fault === null),
+    { endpoint, fault });
+}
+
+
+// ---- #720 round 2, finding 3: a tuple refusal names WHICH element disagreed ----
+//
+// A wrong content_type and a wrong body produced the IDENTICAL generic message, and the two cases
+// covering them each matched that same message -- so each passed for the other's reason and
+// neither pinned anything. A wrong host was printed only in the same generic sentence. Each
+// element now has its own clause and each case asserts its own clause's text, and asserts that the
+// OTHER elements' clauses are absent, which is what makes them distinguishable rather than merely
+// present.
+for (const [what, over, present, absent] of [
+  ['a wrong content_type', { content_type: 'text/plain' }, /its content_type does not match/, /\bbody does not match|\bmethod does not match/],
+  ['a wrong body', { body: '{"query":"{viewer{login}}"}' }, /its body does not match/, /content_type does not match|\bmethod does not match/],
+  ['a wrong content_type AND a wrong body', { content_type: 'text/plain', body: '{"query":"{x}"}' },
+    /its content_type and body do not match/, /does not match/],
+]) {
+  const { probes, errors } = parse([{ url: GNOMAD, method: ALLOWED.method,
+    content_type: ALLOWED.contentType, body: ALLOWED.body, ...over }]);
+  const joined = errors.join(' | ');
+  check(`#720 refuse: ${what} is refused`, errors.length > 0 && probes.size === 0, [errors, [...probes]]);
+  check(`#720 ...and the message names it: ${what}`, present.test(joined), joined);
+  check(`#720 ...and names ONLY it: ${what}`, !absent.test(joined), joined);
+  // The endpoint is approved in all three, and the message says so rather than implying the
+  // destination was the problem. This is the clause that was missing entirely before.
+  check(`#720 ...and still says the endpoint itself is approved: ${what}`,
+    /is approved, but its/.test(joined), joined);
+}
+{
+  // "NEAREST" MEANS FEWEST MISMATCHES, and with one tuple in the list that is unobservable: the
+  // loop runs once and `wrong` is whatever the only tuple gave, so flipping `<` to `>` changes
+  // nothing. A mutation sweep scored it equivalent, correctly. It stops being equivalent the
+  // moment a second tuple exists -- which is precisely when nobody will think to write this case.
+  //
+  // So the case supplies one. A second tuple is appended to the production list, exercised, and
+  // removed, with the removal asserted: a leaked entry would quietly widen what CI may send for
+  // every case after this one. The method is POST, the same as the only real tuple, because
+  // DATASET_PROBE_METHODS is derived at module load and would not see a new one.
+  const second = { endpoint: 'https://second.test/graphql', method: 'POST',
+    contentType: 'application/graphql', body: '{__typename}' };
+  ALLOWED_PROBES.push(second);
+  try {
+    // A declaration at the SECOND endpoint, with the FIRST tuple's content type and body. Against
+    // the second tuple that is two mismatches; against the first it is three (endpoint as well).
+    // Nearest therefore names content_type and body and says the endpoint is approved. Worst would
+    // name all three and say the endpoint is not approved -- the opposite claim about the same URL.
+    const { errors } = parse([{ url: second.endpoint, method: 'POST',
+      content_type: ALLOWED.contentType, body: ALLOWED.body }], [second.endpoint]);
+    const joined = errors.join(' | ');
+    check('#720 with two tuples, the refusal is measured against the NEAREST one',
+      /its endpoint "https:\/\/second\.test\/graphql" is approved, but its content_type and body do not match/.test(joined), joined);
+    check('#720 ...and does not claim the endpoint is unapproved, which the worst match would',
+      !/is not one this registry approves/.test(joined), joined);
+    // And the accept direction with two tuples: each one still admits its own declaration, so
+    // adding a tuple cannot take an existing probe with it.
+    const a = parse([{ url: GNOMAD, method: ALLOWED.method, content_type: ALLOWED.contentType, body: ALLOWED.body }]);
+    const b = parse([{ url: second.endpoint, method: second.method,
+      content_type: second.contentType, body: second.body }], [second.endpoint]);
+    check('#720 ...and both tuples still admit their own declaration',
+      a.errors.length === 0 && a.probes.size === 1 && b.errors.length === 0 && b.probes.size === 1,
+      [a.errors, b.errors]);
+  } finally {
+    ALLOWED_PROBES.pop();
+  }
+  check('#720 ...and the synthetic tuple was removed again',
+    ALLOWED_PROBES.length === 1 && ALLOWED_PROBES[0].endpoint === GNOMAD, ALLOWED_PROBES);
+}
+{
+  // TWO TUPLES AT ONE ENDPOINT, which is the only arrangement in which "fewest mismatches" is
+  // observable at all. The case above put its second tuple at a second endpoint, so the partition
+  // reduced the list to one and the ranking never ran -- flipping `<` to `>` still changed nothing,
+  // and the sweep said so. Measured rather than assumed, which is the point of running the sweep.
+  //
+  // The two differ in content type, so a declaration can name one of them unambiguously.
+  const alt = { endpoint: GNOMAD, method: 'POST', contentType: 'application/graphql', body: '{__typename}' };
+  ALLOWED_PROBES.push(alt);
+  try {
+    // content_type is `alt`'s; the body matches neither. Against `alt` that is ONE mismatch
+    // (body); against the real tuple it is TWO (content_type and body). Nearest names `body` alone.
+    // Worst would name both -- sending the author to change a content type that is already one of
+    // the two approved ones.
+    const { errors } = parse([{ url: GNOMAD, method: 'POST',
+      content_type: alt.contentType, body: '{"query":"{nope}"}' }]);
+    const joined = errors.join(' | ');
+    check('#720 two tuples at one endpoint: the nearest names only the element that disagrees',
+      /but its body does not match the probe approved there/.test(joined), joined);
+    check('#720 ...and not the content_type, which is one of the two approved there',
+      !/content_type/.test(joined), joined);
+    // Both payloads are admitted at that endpoint, so adding a tuple widens rather than replaces.
+    const a = parse([{ url: GNOMAD, method: 'POST', content_type: ALLOWED.contentType, body: ALLOWED.body }]);
+    const b = parse([{ url: GNOMAD, method: 'POST', content_type: alt.contentType, body: alt.body }]);
+    check('#720 ...and either approved payload at that endpoint is accepted',
+      a.errors.length === 0 && b.errors.length === 0, [a.errors, b.errors]);
+  } finally {
+    ALLOWED_PROBES.pop();
+  }
+  check('#720 ...and that tuple was removed again too',
+    ALLOWED_PROBES.length === 1 && ALLOWED_PROBES[0].contentType === 'application/json', ALLOWED_PROBES);
+}
+// The method's own clause. A wrong method is refused twice over -- by the derived allow-list and
+// by the tuple -- so the tuple's clause is asserted here rather than inferred from the verdict.
+{
+  const { errors } = parse([{ url: GNOMAD, method: 'GET', content_type: ALLOWED.contentType, body: ALLOWED.body }]);
+  const joined = errors.join(' | ');
+  check('#720 refuse: a wrong method gets its own clause from the tuple check too',
+    /its method does not match the probe approved there/.test(joined), joined);
+  check('#720 ...as well as the derived allow-list\'s own message',
+    /is not allowed — only POST appears in ALLOWED_PROBES/.test(joined), joined);
+}
+// Every diagnostic this rule can emit stays inside the bound the rest of the suite asserts. The
+// userinfo clause was 403 characters on its first draft, which is over it.
+{
+  const long = `https://gnomad.broadinstitute.org/${'a'.repeat(5000)}`;
+  const worst = [
+    [{ url: 'https://u:secret@gnomad.broadinstitute.org/api' }, ['https://u:secret@gnomad.broadinstitute.org/api']],
+    [{ url: long }, [long]],
+    [{ url: GNOMAD, content_type: 'text/plain', body: '{"query":"{x}"}' }, undefined],
+  ].flatMap(([over, declared]) => parse([{ url: GNOMAD, method: ALLOWED.method,
+    content_type: ALLOWED.contentType, body: ALLOWED.body, ...over }], declared).errors);
+  check('#720 every endpoint diagnostic is non-empty and under the 400-character bound',
+    worst.length > 0 && worst.every((e) => e.length < 400 && !/[\r\n]/.test(e)),
+    worst.map((e) => e.length));
 }
 
 
@@ -668,11 +924,16 @@ for (const [what, raw] of [
   check('#709 a multiline method does not become multiple log lines',
     errors.length > 0 && !/[\r\n]/.test(joined), joined);
   check('#709 ...and every diagnostic stays bounded',
-    errors.every((e) => e.length < 400), errors.map((e) => e.length));
+    errors.length > 0 && errors.every((e) => e.length < 400), errors.map((e) => e.length));
 }
 {
   // A very long URL and a very long unknown key are both bounded too.
-  const longUrl = `https://${ALLOWED.host}/${'a'.repeat(5000)}`;
+  //
+  // THE HOST COMES FROM THE APPROVED ENDPOINT, not from a field called `host`. When the tuple
+  // carried `host` this read `ALLOWED.host`; renaming the field left it interpolating `undefined`,
+  // and the case went on passing because `https://undefined/aaa…` is refused too -- for the wrong
+  // reason. Derived from the endpoint, so a rename cannot leave it measuring something else.
+  const longUrl = `https://${new URL(ALLOWED.endpoint).host}/${'a'.repeat(5000)}`;
   const { errors } = parse([{ url: longUrl, method: 'POST', ['k'.repeat(900)]: 1 }], [longUrl]);
   check('#709 a long url and a long unknown key are both truncated in the message',
     errors.length > 0 && errors.every((e) => e.length < 400 && !/[\r\n]/.test(e)), errors.map((e) => e.length));
@@ -691,12 +952,24 @@ process.env.GITHUB_TOKEN = 'tok709';
   const r2 = await runDeclared(GHU, spec, (m, range, u, h) => (h.get('authorization')
     ? body('[]', { status: 200, headers: { 'content-type': 'application/json' } })
     : body('{}', { status: 403, headers: { 'content-type': 'application/json', 'x-ratelimit-remaining': '0' } })));
+  // THE POPULATION FIRST, then the predicate over it. `[].every(p)` is `true`, so every assertion
+  // below used to hold when the thing it checks NEVER HAPPENED: the round-2 audit removed the
+  // credentialed retry entirely and these three cases stayed green, because the filtered list was
+  // empty. An assertion about "the authenticated requests" is only an assertion if there was one.
+  const authed = seen.filter((x) => x.auth);
+  check('#709 an authenticated retry was actually SENT, or the three cases below are vacuous',
+    authed.length === 1, seen);
   check('#709 the credentialed retry is a GET, never the declared POST',
-    seen.filter((x) => x.auth).every((x) => x.method === 'GET'), seen);
+    authed.length > 0 && authed.every((x) => x.method === 'GET'), seen);
+  // An absence over the WHOLE list, so its population guard is that the list is non-empty and
+  // that a POST was in fact attempted -- otherwise "no POST carries the token" is satisfied by
+  // having sent no POST, which is not what this pins.
+  check('#709 ...and the declared POST was attempted at all, or the next case is vacuous',
+    seen.some((x) => x.method === 'POST'), seen);
   check('#709 ...and no POST ever carries the token',
-    seen.every((x) => x.method !== 'POST' || x.auth === null), seen);
+    seen.length > 0 && seen.every((x) => x.method !== 'POST' || x.auth === null), seen);
   check('#709 ...and the retry sends no body',
-    seen.filter((x) => x.auth).every((x) => x.body === null), seen);
+    authed.length > 0 && authed.every((x) => x.body === null), seen);
   check('#709 ...and the verdict is still marked authenticated', r2.authenticated === true, r2);
 }
 delete process.env.GITHUB_TOKEN;
@@ -761,6 +1034,85 @@ const asUrl = (u) => new URL(u);
   const v = await guard(asUrl('https://gone.test/f.csv'));
   check('#688 control: a failed DNS lookup is still DEAD, and says which it was',
     v && v.state === 'dead' && /DNS lookup failed/.test(v.reason), v);
+}
+
+
+// ---- the address guard runs on EVERY hop, not only the declared URL ----
+//
+// "Re-checked on every hop, not just the first — otherwise a public URL redirects inward" is what
+// the code says, and nothing tested it: restricting the guard to hop 0 survived a 30-mutation
+// sweep, because every guard case above calls it directly rather than through a redirect.
+{
+  // A public declared URL that redirects to a name our resolver maps privately. The guard has to
+  // fire at hop 1, and its verdict -- transient, because this is our resolver and not the dataset
+  // -- has to be the one that comes back.
+  const guard = makeGuard(async (host) => [{ address: host === 'inward.test' ? '127.0.0.2' : '93.184.216.34' }]);
+  const asked = [];
+  globalThis.fetch = async (u, o) => {
+    asked.push(String(u));
+    return asked.length === 1
+      ? body(null, { status: 302, headers: { location: 'https://inward.test/f.csv' } })
+      : body('x', { status: 200, headers: { 'content-type': 'text/csv' } });
+  };
+  const v = await makeProbeOnce(guard)('https://data.test/f.csv');
+  check('#720 the address guard runs at the REDIRECT TARGET, not only at hop 0',
+    v.state === 'transient' && /resolves to the private address/.test(String(v.reason)), v);
+  check('#720 ...and the inward hop was never fetched',
+    asked.length === 1 && asked[0] === 'https://data.test/f.csv', asked);
+  // THE ACCEPT CONTROL, or the case above also passes for a guard that refuses everything.
+  const okGuard = makeGuard(async () => [{ address: '93.184.216.34' }]);
+  const asked2 = [];
+  globalThis.fetch = async (u, o) => {
+    asked2.push(String(u));
+    return asked2.length === 1
+      ? body(null, { status: 302, headers: { location: 'https://outward.test/f.csv' } })
+      : body('x', { status: 200, headers: { 'content-type': 'text/csv' } });
+  };
+  const ok = await makeProbeOnce(okGuard)('https://data.test/f.csv');
+  check('#720 control: a redirect to a PUBLIC host is followed and answers normally',
+    ok.state === 'ok' && asked2.length === 2 && ok.via === 'outward.test', [ok, asked2]);
+}
+
+
+// ---- #720 round 2, finding 2: userinfo in the DECLARED url, refused before it is sent ----
+//
+// `parseDatasetProbes` refuses userinfo in a `dataset_probes` url, and that is the check an author
+// sees. It cannot be the only one: a `datasets:` entry reaches the prober with no probe declared at
+// all, and DATASET_URL_RE accepts userinfo. What used to happen then was not a missing check but a
+// silent green -- Node's `Request` constructor throws, the catch turned it into `transient`,
+// `probe()` retried and reported `inconclusive`, and the run exited 0. The TypeError's own message
+// also quotes the whole URL, and `redactToken` only knows about GITHUB_TOKEN.
+//
+// The redirect-target half of this is covered above; this is hop 0.
+for (const [what, url] of [
+  ['a username', 'https://USERINFO_CANARY@data.test/f/PATH_CANARY'],
+  ['a password', 'https://u:PASSWORD_CANARY@data.test/f/PATH_CANARY'],
+  ['a password with no username', 'https://:PASSWORD_CANARY@data.test/f/PATH_CANARY'],
+]) {
+  const asked = [];
+  globalThis.fetch = async (u, o) => { asked.push(String(u)); return body(null, { status: 200 }); };
+  const v = await probeOnce(url);
+  check(`#720 a declared URL carrying ${what} is DEAD, not inconclusive`,
+    v.state === 'dead' && /credentials in its userinfo/.test(String(v.reason)), v);
+  check(`#720 ...and nothing was sent at all: ${what}`, asked.length === 0, asked);
+  check(`#720 ...and no part of the URL reaches the report: ${what}`,
+    !JSON.stringify(v).includes('USERINFO_CANARY') && !JSON.stringify(v).includes('PASSWORD_CANARY')
+      && !JSON.stringify(v).includes('PATH_CANARY'), v);
+  // `dead` with NO numeric status, which is how this script marks a fault that is ours rather than
+  // a host's: it is announced on the first pass and never deferred to the settle pass, because
+  // asking again cannot change it.
+  check(`#720 ...and it is final, not a settle candidate: ${what}`, typeof v.status !== 'number', v);
+}
+{
+  // THE ACCEPT CONTROL. The guard must not refuse an ordinary URL -- an `@` is legal in a path and
+  // in a query string, and neither is userinfo.
+  for (const url of ['https://data.test/f.csv', 'https://data.test/a@b.csv', 'https://data.test/f?to=a@b.com']) {
+    const asked = [];
+    globalThis.fetch = async (u, o) => { asked.push(String(u)); return body(null, { status: 200 }); };
+    const v = await probeOnce(url);
+    check(`#720 accept: no userinfo, so it is probed normally: ${url}`,
+      v.state === 'ok' && asked.length === 1, [v, asked]);
+  }
 }
 
 
@@ -897,7 +1249,7 @@ delete process.env.GITHUB_TOKEN;
   check('#709 a fragment-only redirect keeps the declared probe applying',
     seen.length === 2 && seen.every((x) => x.method === 'POST'), seen);
   check('#709 ...and does not silently become a HEAD whose 200 is accepted',
-    !seen.some((x) => x.method === 'HEAD') && r3.state === 'ok', [seen, r3]);
+    seen.length > 0 && !seen.some((x) => x.method === 'HEAD') && r3.state === 'ok', [seen, r3]);
 }
 
 // ---- the settle pass's hand-off, the SHIPPED line rather than a stand-in for it ----
@@ -964,6 +1316,22 @@ const settleProbeFnSrc = source.slice(at('probeFn: (cands) =>'), at('onWait: (ca
 // the predicate today (955 checked). So it is sliced and run against one synthetic page, with
 // everything it reads injected.
 const collectImpl = source.slice(at('function collect()'), at('async function pool('));
+// One builder, so the cases below differ only in the page they are given and in what they stub.
+// `onParse` sees what the parser was handed; passing it `null` wires the REAL parser instead, which
+// is what the line-ending cases need -- they are about whether a declaration reaches the rule at
+// all, and a stub that returns an empty map cannot tell.
+const makeCollect = (page, onParse) => new Function('fs', 'path', 'yaml', 'listSkillDirs', 'hasSection',
+  'SKILLS_DIR', 'DATASET_URL_RE', 'parseDatasetProbes', 'normaliseEol', `${collectImpl}return collect;`)(
+  { readFileSync: () => page },
+  { join: (...a) => a.join('/') },
+  yaml,
+  () => ['one'],
+  hasSection,
+  '/skills',
+  DATASET_URL_RE,
+  onParse ? (raw, declared) => { onParse(raw, declared); return { probes: new Map(), errors: [] }; } : parseDatasetProbes,
+  normaliseEol,
+);
 {
   const page = [
     '---',
@@ -977,22 +1345,286 @@ const collectImpl = source.slice(at('function collect()'), at('async function po
     '',
   ].join('\n');
   let handed = null;
-  const collect = new Function('fs', 'path', 'yaml', 'listSkillDirs', 'hasSection', 'SKILLS_DIR',
-    'DATASET_URL_RE', 'parseDatasetProbes', `${collectImpl}return collect;`)(
-    { readFileSync: () => page },
-    { join: (...a) => a.join('/') },
-    yaml,
-    () => ['one'],
-    () => true,
-    '/skills',
-    DATASET_URL_RE,
-    (raw, declared) => { handed = declared; return { probes: new Map(), errors: [] }; },
-  );
-  const rows = collect();
+  const rows = makeCollect(page, (raw, declared) => { handed = declared; })();
   check('collect() filters the URLs it probes, as it always did',
     rows.length === 1 && rows[0].urls.length === 1 && rows[0].unusable.length === 1, rows);
   check('collect() hands the parser BOTH declared strings, not the one that survived the filter',
     Array.isArray(handed) && handed.length === 2 && handed.includes('https://one.test/a b.csv'), handed);
+}
+
+
+// ---- #720 round 2, finding 4: a bare CR must not make the frontmatter disappear ----
+//
+// The frontmatter regex needs an `\n`. A page written with bare CR line endings has none, so the
+// match failed, `fm` came back `{}`, and `datasets:` and `dataset_probes:` both vanished -- while
+// `hasSection` still found `## Try it`, because its scanner reads headings a different way. The
+// result was ZERO JOBS and EXIT 0 for that page: the checker reported nothing, found nothing, and
+// said everything was fine. Pre-existing on main; fixed here because that shape is the one thing
+// this script must never produce.
+//
+// Driven through the REAL hasSection and the REAL parser, because the point is the join: a stub
+// for either would answer the question the case is asking.
+//
+// THREE LINE ENDINGS, one expectation. CommonMark §2.1 counts all three, and markdown-it -- the
+// parser that actually renders these pages -- agrees (see the note at normaliseEol in lib.js).
+{
+  const lines = [
+    '---',
+    'datasets: [https://gnomad.broadinstitute.org/api]',
+    'dataset_probes:',
+    '  - url: https://gnomad.broadinstitute.org/api',
+    '    method: POST',
+    '    content_type: application/json',
+    '    body: \'{"query":"{__typename}"}\'',
+    '---',
+    '',
+    '## Try it',
+    '',
+    'text',
+    '',
+  ];
+  for (const [what, eol] of [['LF', '\n'], ['CRLF', '\r\n'], ['bare CR', '\r']]) {
+    const rows = makeCollect(lines.join(eol), null)();
+    const s = rows[0];
+    const jobs = s.urls.map((url) => ({ url, declaredProbe: s.probes.get(url) ?? null }));
+    check(`#720 ${what}: the frontmatter is read at all`,
+      s.unparseable === false && s.present === true, [what, s.present, s.unparseable]);
+    check(`#720 ${what}: ...so the page yields ONE job, not zero`,
+      jobs.length === 1 && jobs[0].url === GNOMAD, [what, jobs]);
+    check(`#720 ${what}: ...and that job carries the declared POST`,
+      jobs[0] && jobs[0].declaredProbe?.method === 'POST'
+        && jobs[0].declaredProbe?.body === ALLOWED.body, [what, jobs[0]]);
+    check(`#720 ${what}: ...with no probe errors`, s.probeErrors.length === 0, [what, s.probeErrors]);
+    // The silent-green shape itself, named: `## Try it` present and zero URLs is the state that
+    // used to exit 0. Asserting its ABSENCE is the assertion, because the counts above would also
+    // be satisfied by a page that had no `## Try it` at all.
+    check(`#720 ${what}: ...and the page is never "Try it with no datasets", the silent-green shape`,
+      s.hasTryIt === true && !(s.hasTryIt && !s.present), [what, s.hasTryIt, s.present]);
+  }
+}
+{
+  // THE CHARACTERISATION HALF, and it is deliberately not the same claim. Folding line endings is
+  // applied ONLY to the string the frontmatter regex reads; `raw` is untouched. So a bare-CR page
+  // is now READABLE here, but it is still refused by validate.js rule 1, whose naive parser models
+  // the CLIENT's loader -- and that loader really does split on `\n` alone, so such a page really
+  // would load as nothing in the client. That refusal is correct and is pinned here as a fact
+  // about the two readers rather than quietly relied on.
+  const crPage = ['---', 'name: one', 'description: d', '---', '', '## Try it', ''].join('\r');
+  check('#720 a bare-CR page is readable to the folded regex',
+    (yaml.load(normaliseEol(crPage).match(/^---\s*\n([\s\S]*?)\n---/)?.[1] ?? '') ?? {}).name === 'one', crPage);
+  check('#720 ...and unreadable to an UNFOLDED one, which is the defect being fixed',
+    crPage.match(/^---\s*\n([\s\S]*?)\n---/) === null, crPage);
+  check('#720 ...and normaliseEol is the identity on an LF page, so nothing else moves',
+    normaliseEol('a\nb\n') === 'a\nb\n' && normaliseEol('a\r\nb\r\n') === 'a\nb\n'
+      && normaliseEol('a\rb\r') === 'a\nb\n', 'normaliseEol');
+}
+
+
+// ---- the two wiring lines between collect() and the report, which nothing could see ----
+//
+// Both are single top-level expressions that sit below the region this harness evaluates, so both
+// were reasoned about rather than tested: dropping the declaration from job creation, and dropping
+// the probe errors from the report, each survived a 30-mutation sweep. They are expressions, so
+// they can be sliced and evaluated with what they read injected -- the same technique the probeFn
+// case below already uses, and for the same reason.
+{
+  // `allJobs` is where a parsed probe becomes a job's declaration. With it broken, every other
+  // case in this file still passes: the parser is right, the prober is right, and nothing sends
+  // the POST.
+  const allJobsSrc = source.slice(at('const allJobs = skills.flatMap'), at('const jobs = ONLY_URLS'));
+  const skills = [
+    { slug: 'gnomad', urls: [GNOMAD, 'https://example.org/a.csv'],
+      probes: new Map([[GNOMAD, { method: 'POST', contentType: ALLOWED.contentType, body: ALLOWED.body }]]) },
+    { slug: 'plain', urls: [U], probes: new Map() },
+  ];
+  const { allJobs } = new Function('skills', `${allJobsSrc}return { allJobs };`)(skills);
+  check('#720 job creation carries the parsed declaration onto the job it belongs to',
+    allJobs.length === 3 && allJobs[0].url === GNOMAD
+      && allJobs[0].declaredProbe?.method === 'POST'
+      && allJobs[0].declaredProbe?.body === ALLOWED.body, allJobs);
+  // THE DISCRIMINATING HALF: only that URL gets it. A sibling URL on the same page, and a page
+  // with no probes at all, both get null -- otherwise "carries the declaration" would be satisfied
+  // by attaching it to everything, which is the X2 mutation one layer up.
+  check('#720 ...and only that URL: a sibling on the same page gets null',
+    allJobs[1].url === 'https://example.org/a.csv' && allJobs[1].declaredProbe === null, allJobs);
+  check('#720 ...and a page that declares no probes gets null, never undefined',
+    allJobs[2].slug === 'plain' && allJobs[2].declaredProbe === null
+      && 'declaredProbe' in allJobs[2], allJobs);
+}
+{
+  // `unprobed` is how a malformed declaration becomes a REPORTED row rather than a silent skip.
+  // The parser returning an error means nothing if nobody prints it: `failed` counts `unprobed`,
+  // and that count is the exit code.
+  const unprobedSrc = source.slice(at('const unprobed = skills.flatMap'), at('const missing = skills.filter'));
+  const skills = [
+    { slug: 'gnomad', unusable: [], unparseable: false, shapeError: false,
+      probeErrors: ['dataset_probes[0] is not in ALLOWED_PROBES (scripts/lib.js): synthetic'] },
+    { slug: 'clean', unusable: [], unparseable: false, shapeError: false, probeErrors: [] },
+  ];
+  const { unprobed } = new Function('skills', `${unprobedSrc}return { unprobed };`)(skills);
+  check('#720 a probe error becomes a reported unprobed row, which is what fails the run',
+    unprobed.length === 1 && unprobed[0].slug === 'gnomad'
+      && unprobed[0].value === '(dataset_probes)'
+      && /not in ALLOWED_PROBES/.test(unprobed[0].reason), unprobed);
+  // The control: a clean page contributes nothing, or "the error is reported" would also be true
+  // of a line that reported every page.
+  check('#720 ...and a page with no probe errors contributes no row',
+    !unprobed.some((x) => x.slug === 'clean'), unprobed);
+}
+
+
+// ---- #720 round 2, finding 5: the declaration is not part of a report row ----
+//
+// `firstPassFn` spreads the whole job into its result so the settle pass can carry the declared
+// probe into the second ask. The cost was that every `dead` and `inconclusive` row carried
+// `declaredProbe`, and for the page that declares one it carried the whole tuple INCLUDING THE
+// BODY. The existing leakage case inspected the SETTLE callback's return, where the field never
+// was; these rows come from the FIRST pass, which is the pass these cases drive.
+const firstPassFnSrc = source.slice(at('firstPassFn: () =>'), at('// A finding that is OURS'));
+// BOTH LINES, the helper AND the `.map` that applies it. Slicing the helper alone would pin a
+// function nothing had to call: deleting the `.map` is the mutation that matters, and it is only
+// visible if `probed` is what the case reads.
+const stripSrc = source.slice(at('const stripDeclaredProbe ='), at('const dead = probed.filter'));
+{
+  const poolStub = async (items, n, fn) => Promise.all(items.map(fn));
+  // THE SECOND ARGUMENT IS RECORDED. The first version of this stub ignored it and asserted only
+  // that the row came back carrying `declaredProbe` -- which the spread of `j` supplies whether or
+  // not `probe` was given it, so replacing `j.declaredProbe` with `null` in the dispatch survived.
+  // What the dispatch has to do is ASK with the declaration, so that is what is asserted.
+  const dispatched = [];
+  const probeStub = async (u, declaredProbe) => {
+    dispatched.push({ u, declaredProbe });
+    return { state: 'dead', status: 404, reason: 'HTTP 404' };
+  };
+  const { firstPassFn } = new Function('pool', 'CONCURRENCY', 'probe', 'jobs',
+    `return { ${firstPassFnSrc.replace(/,\s*$/, '')} };`)(poolStub, 1, probeStub, [
+      { slug: 'gnomad', url: GNOMAD, declaredProbe: { method: 'POST', contentType: ALLOWED.contentType, body: ALLOWED.body } },
+      { slug: 'plain', url: U, declaredProbe: null },
+    ]);
+  const first = await firstPassFn();
+  // THE CONTROL FIRST: the field really is on the first-pass row. Without this the strip case
+  // below passes on a row that never carried anything, which is the shape of a guard that cannot
+  // fire -- and it is how the old leakage case came to be looking at the wrong pass.
+  check('#720 the FIRST dispatch asks with the declaration, not with null',
+    dispatched.length === 2 && dispatched[0].u === GNOMAD
+      && dispatched[0].declaredProbe?.method === 'POST'
+      && dispatched[0].declaredProbe?.body === ALLOWED.body, dispatched);
+  check('#720 ...and a job with no declaration asks with null, not undefined or the row',
+    dispatched[1] && dispatched[1].declaredProbe === null, dispatched);
+  check('#720 control: the first pass DOES carry the declaration, which is why it must be stripped',
+    first.length === 2 && first[0].declaredProbe?.body === ALLOWED.body, first);
+  check('#720 control: ...and the first-pass row really is a reportable `dead`',
+    first.length > 0 && first.every((r) => r.state === 'dead' && r.status === 404), first);
+
+  const { probed } = new Function('probedWithProbe', `${stripSrc}return { probed };`)(first);
+  check('#720 no reported row carries declaredProbe, declared or not',
+    probed.length === 2 && probed.every((r) => !('declaredProbe' in r)), probed);
+  check('#720 ...and the tuple body appears nowhere in the serialised report rows',
+    probed.length === 2 && !JSON.stringify(probed).includes('__typename')
+      && !JSON.stringify(probed).includes('query'), probed);
+  check('#720 ...while the identity and the verdict survive the strip',
+    probed[0].slug === 'gnomad' && probed[0].url === GNOMAD
+      && probed[0].state === 'dead' && probed[0].status === 404 && probed[0].reason === 'HTTP 404', probed);
+  // The strip must not be a `delete` on the shared object, which would take the field off the job
+  // the settle pass still needs. Two objects, one of them untouched.
+  check('#720 ...and the strip copies rather than mutating the row the settle pass reads',
+    first[0].declaredProbe?.body === ALLOWED.body, first[0]);
+}
+
+
+// ---- validate.js's own wiring, sliced the way check-datasets.js is ----
+//
+// Everything above reads check-datasets.js. The VALIDATOR is the other half of "one parser, two
+// readers", and nothing here could see it: skipping its probe wiring entirely, widening its URL
+// predicate, and unfolding its frontmatter read each survived a 30-mutation sweep, because no case
+// in this suite or any other opened the file. The parser being right is not the claim -- the claim
+// is that the validator applies it.
+//
+// Sliced by text and evaluated with what it reads injected, exactly as the check-datasets.js
+// regions above are. It is a per-skill block with no `continue` in it, so it runs standalone.
+const vSource = fs.readFileSync(new URL('./validate.js', import.meta.url), 'utf8');
+const vAt = (needle) => {
+  const i = vSource.indexOf(needle);
+  if (i < 0) {
+    console.log(`FAIL anchor missing from validate.js: ${needle}`);
+    console.log('This harness slices the file by text. Update the anchor, do not widen the slice.');
+    process.exit(1);
+  }
+  return i;
+};
+// The datasets + dataset_probes rules, 4c and 4c-i together: the probe rule reads `fm.datasets`
+// too, so splitting them would be two slices of one decision.
+const vDatasetRules = vSource.slice(vAt("  const hasTryIt = hasSection(raw, 'Try it');"), vAt('  // 4d. Every skill must be testable'));
+const runValidateRules = (raw, fm) => {
+  const errs = [];
+  new Function('raw', 'fm', 'slug', 'err', 'hasSection', 'DATASET_URL_RE', 'parseDatasetProbes', vDatasetRules)(
+    raw, fm, 'one', (slug, m) => errs.push(m), hasSection, DATASET_URL_RE, parseDatasetProbes);
+  return errs;
+};
+const TRY_IT = '\n\n## Try it\n\ntext\n';
+{
+  // THE ACCEPT CASE FIRST: the real declaration, validated clean. A rule that refused this would
+  // refuse the one page in the registry that declares a probe.
+  const errs = runValidateRules(`---\n---${TRY_IT}`, {
+    datasets: [GNOMAD],
+    dataset_probes: [{ url: GNOMAD, method: ALLOWED.method, content_type: ALLOWED.contentType, body: ALLOWED.body }],
+  });
+  check('#720 validate.js accepts the real gnomad declaration', errs.length === 0, errs);
+}
+{
+  // THE WIRING. A declaration the parser refuses has to become a validation error, or CI passes a
+  // page whose probe the checker will refuse to send.
+  const errs = runValidateRules(`---\n---${TRY_IT}`, {
+    datasets: ['https://gnomad.broadinstitute.org/api/v2'],
+    dataset_probes: [{ url: 'https://gnomad.broadinstitute.org/api/v2', method: ALLOWED.method,
+      content_type: ALLOWED.contentType, body: ALLOWED.body }],
+  });
+  check('#720 validate.js reports a probe the parser refuses', errs.length > 0, errs);
+  check('#720 ...with the parser\'s own text, not a paraphrase',
+    errs.some((e) => /not in ALLOWED_PROBES \(scripts\/lib\.js\)/.test(e))
+      && errs.some((e) => /is not one this registry approves/.test(e)), errs);
+}
+{
+  // ...and a userinfo url, the finding-2 shape, on the validator side too.
+  const u = 'https://evil@gnomad.broadinstitute.org/api';
+  const errs = runValidateRules(`---\n---${TRY_IT}`, {
+    datasets: [u],
+    dataset_probes: [{ url: u, method: ALLOWED.method, content_type: ALLOWED.contentType, body: ALLOWED.body }],
+  });
+  check('#720 validate.js reports a probe url carrying userinfo',
+    errs.some((e) => /carries credentials in its userinfo/.test(e)), errs);
+}
+// THE SHARED URL PREDICATE, at the validator's own use site. Pinning DATASET_URL_RE's source and
+// flags says nothing about whether this file reads it: replacing the use site with an inline
+// `/^https:\/\//i` survived the sweep. These are the cases that distinguish the two.
+for (const [what, url, wantRefused] of [
+  ['an ordinary https URL', 'https://data.test/a.csv', false],
+  ['an uppercase scheme, which the nightshift routine rejects', 'HTTPS://data.test/a.csv', true],
+  ['a mixed-case scheme', 'HtTpS://data.test/a.csv', true],
+  ['an interior space, which fetch percent-encodes', 'https://data.test/a b.csv', true],
+  ['an interior tab', 'https://data.test/a\tb.csv', true],
+  ['http', 'http://data.test/a.csv', true],
+]) {
+  const errs = runValidateRules(`---\n---${TRY_IT}`, { datasets: [url] });
+  const named = errs.filter((e) => /must be an https:\/\/ URL/.test(e));
+  check(`#720 validate.js ${wantRefused ? 'refuses' : 'accepts'} a declared dataset: ${what}`,
+    wantRefused ? named.length === 1 : errs.length === 0, [url, errs]);
+}
+{
+  // THE VALIDATOR'S FRONTMATTER READ, folded before the regex cuts. Sliced as its own statement
+  // because it sits above the block above, and because unfolding it survived the sweep: every
+  // frontmatter rule in the file silently has nothing to judge when the match fails.
+  // The slice is the `try` alone, so the harness supplies the `catch` -- rethrowing, so a parse
+  // failure arrives as a failure here rather than as an empty object that looks like a clean read.
+  const vFm = vSource.slice(vAt('  try { fm = yaml.load('), vAt('  catch (e) { err(slug, `frontmatter is not valid YAML'));
+  const readFm = (raw) => new Function('raw', 'yaml', 'normaliseEol',
+    `let fm;${vFm}catch (e) { throw e; }\nreturn fm;`)(raw, yaml, normaliseEol);
+  const lines = ['---', 'name: one', 'datasets: [https://one.test/a.csv]', '---', '', '## Try it', ''];
+  for (const [what, eol] of [['LF', '\n'], ['CRLF', '\r\n'], ['bare CR', '\r']]) {
+    const fm = readFm(lines.join(eol));
+    check(`#720 validate.js reads the frontmatter under ${what} line endings`,
+      fm && fm.name === 'one' && Array.isArray(fm.datasets) && fm.datasets.length === 1, [what, fm]);
+  }
 }
 
 
@@ -1030,5 +1662,10 @@ for (const [what, u, want] of [
 
 
 
-console.log(bad ? `${bad} FAILED` : `settle probe self-test: all cases pass`);
+if (ran < MIN_CASES) {
+  bad++;
+  console.log(`FAIL only ${ran} cases ran, fewer than the ${MIN_CASES} this file is supposed to hold — `
+    + 'a block was removed, or a loop ran over an empty list, and the rest would have read as a pass');
+}
+console.log(bad ? `${bad} FAILED (of ${ran} cases)` : `settle probe self-test: all ${ran} cases pass`);
 process.exit(bad ? 1 : 0);

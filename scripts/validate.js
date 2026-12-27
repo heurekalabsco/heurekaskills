@@ -10,7 +10,7 @@ import {
   pythonRegions, bareAssertLines,
   CATEGORIES, SLUG_RE, VERSION_RE, ALLOWED_EXTENSIONS,
   MAX_COVERS, MAX_PAPERS, ACCESS_LEVELS, PAPER_ID_RE, CLIENT_READ_KEYS,
-  hasSection, sectionBody, rawSection, DATASET_URL_RE, parseDatasetProbes,
+  hasSection, sectionBody, rawSection, DATASET_URL_RE, parseDatasetProbes, normaliseEol,
 } from './lib.js';
 // The licence rules, in their own module so scripts/licence-selftest.js can put inputs through
 // them without running a whole validation. See the header of scripts/licence.js.
@@ -186,8 +186,21 @@ for (const slug of slugs) {
   const raw = fs.readFileSync(skillMd, 'utf8');
 
   // Full YAML parse (what the site consumes).
+  //
+  // LINE ENDINGS FOLDED FIRST, the same one line check-datasets.js applies for the same reason:
+  // this regex needs an `\n`, and a page written with bare CR line endings has none, so `fm` came
+  // back `{}` and every frontmatter rule below silently had nothing to judge. CommonMark §2.1
+  // counts a lone CR as a line ending and markdown-it, which renders these pages, agrees -- the
+  // long note at normaliseEol in lib.js has the measurements.
+  //
+  // ONLY the string this regex reads. `raw` itself is untouched, so `parseFrontmatterNaive` below
+  // still sees the bytes on disk -- which is the point of that check: it models the CLIENT's line
+  // parser, which really does split on `\n` alone, so a bare-CR page really would load as nothing
+  // there and rule 1 really should refuse it. Folding `raw` wholesale would hide that, and would
+  // also move `hasSection` on input nobody has measured. Checked over all 238 skills: the parsed
+  // frontmatter is identical either way, because no page in the registry contains a CR.
   let fm;
-  try { fm = yaml.load(raw.match(/^---\s*\n([\s\S]*?)\n---/)?.[1] ?? '') ?? {}; }
+  try { fm = yaml.load(normaliseEol(raw).match(/^---\s*\n([\s\S]*?)\n---/)?.[1] ?? '') ?? {}; }
   catch (e) { err(slug, `frontmatter is not valid YAML: ${e.message}`); unreadable.add(slug); continue; }
 
   // 1. Loader compatibility: the client's naive line parser must read the SAME

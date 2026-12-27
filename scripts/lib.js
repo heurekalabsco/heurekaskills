@@ -159,7 +159,10 @@ export function runnableBlocks(md) {
 // still splits on \n only. A deliberate bound, not an oversight: those feed the section gates
 // rather than the python rule, and folding there would move `## Try it` detection on input
 // nobody has measured.
-const normaliseEol = (md) => md.replace(/\r\n?/g, '\n');
+// Exported because both entry points now fold line endings BEFORE they cut the frontmatter out of
+// a page, and a second copy of this one-liner in each of them is two rules again. See the note at
+// the frontmatter regex in check-datasets.js for why that matters.
+export const normaliseEol = (md) => md.replace(/\r\n?/g, '\n');
 
 // See the note inside codeFences: the same regex as the original, with `[^]*` in place of
 // `\s*(.*)$` so it cannot backtrack. Shared with runnableBlocks, which had its own copy of the
@@ -1001,31 +1004,124 @@ export const DATASET_URL_RE = /^https:\/\/\S+$/;
 // drift, so this is the rule, and both call it.
 
 
+// ---- what "the approved endpoint" means, as one function both sides read
+//
+// A tuple authorises an ENDPOINT, not a host. The round-2 audit of #720 found the host-only match
+// authorised a POST carrying the approved body to ANY path or query on gnomad.broadinstitute.org:
+// a declaration naming a different path with a query string reached the transport as that POST.
+// The host is not the trust boundary a reviewer thinks they are approving when they add a tuple;
+// the URL they wrote down is.
+//
+// NORMALISED means, exactly: lowercase scheme and host, the default port removed, the path
+// compared whole and exactly, and NOTHING ELSE PRESENT. A query string, a fragment and userinfo
+// are each refused by name rather than ignored, because each is a different mistake:
+//
+//   query     — `/api?x=1` is a different request to the server, and for a GraphQL endpoint the
+//               query string is the thing a bare GET is missing. It is not part of the endpoint
+//               and no tuple may be selected with one.
+//   fragment  — never sent to a server, so it names no endpoint at all. Refused rather than
+//               stripped: a declaration should name the endpoint, and silently ignoring a
+//               fragment means two declarations that differ on the page select one probe.
+//   userinfo  — `https://evil@host/api` matched on host, and then Node's `Request` constructor
+//               refused the URL before sending; check-datasets.js turned that TypeError into
+//               `inconclusive` and exited 0, so a malformed declaration was indistinguishable
+//               from a healthy run (#720 round 2, finding 2). Worse, the TypeError's own message
+//               quotes the whole URL, and `redactToken` only knows about GITHUB_TOKEN — so
+//               `https://u:secret@host/api` would have copied `secret` into a public issue.
+//
+// Scheme and host case, and the default port, normalise through `new URL` rather than by hand:
+// `HTTPS://GNOMAD.BROADINSTITUTE.ORG:443/api` canonicalises to the approved endpoint and is
+// accepted, which is what the audit confirmed of the host-only rule and what must not change.
+// A trailing dot does NOT normalise away (`gnomad.broadinstitute.org.` stays distinct) and is
+// therefore refused, also unchanged. The PATH is compared byte-for-byte after `new URL`'s own
+// percent-encoding, so `/API` and `/api/` are both different endpoints and both refused.
+//
+// Returns { endpoint, fault }. Exactly one is non-null. `fault` is a clause naming WHICH part of
+// the URL put it outside any endpoint, for a message a contributor has to act on.
+// ONE COMPARISON IS THE VERDICT: the canonical URL this script would send must BE the endpoint,
+// character for character. The clauses below only explain a failure; they do not decide one. That
+// ordering matters. Written the other way -- a list of things to refuse, then accept -- the rule is
+// only as complete as the list, and the list was already wrong once: `u.search` is the empty string
+// for a bare `https://host/api?`, so a query-delimiter test alone accepted a URL whose href still
+// carries the `?`. The generous branch is the untested one, so the generous branch is the one that
+// has to be a single exact equality.
+export function describeEndpoint(url) {
+  let u;
+  try { u = new URL(url); } catch { return { endpoint: null, fault: 'is not a parseable URL' }; }
+  const endpoint = `${u.protocol}//${u.host}${u.pathname}`;
+  if (u.href === endpoint) return { endpoint, fault: null };
+  // Not an endpoint. Name which part made it something else, most actionable first. A literal `?`
+  // or `#` in a canonical href is always the delimiter -- `new URL` percent-encodes either one
+  // appearing in a path -- so these tests catch the bare-delimiter forms that `u.search` and
+  // `u.hash` report as empty.
+  if (u.username || u.password) {
+    // Short on purpose: every clause here has to leave the whole message under the 400-character
+    // bound the self-test asserts, and this one was the longest. The reasoning is in the note
+    // above, which is where a maintainer reads it; the author needs the field and the fault.
+    return { endpoint: null, fault: 'carries credentials in its userinfo, before the @ — Node '
+      + 'refuses to send such a URL, so this would be reported inconclusive rather than checked' };
+  }
+  if (u.href.includes('?')) {
+    return { endpoint: null, fault: 'carries a query string, which is a different request to the '
+      + 'server and is not part of any approved endpoint' };
+  }
+  if (u.href.includes('#')) {
+    return { endpoint: null, fault: 'carries a fragment, which is never sent to a server and so '
+      + 'names no endpoint' };
+  }
+  // No shape reaches this today and that is the point of it being here rather than being the
+  // verdict: it is the fail-closed tail of an exact comparison, not a fourth rule. A URL form that
+  // `new URL` canonicalises some other way is refused and says so, instead of being accepted
+  // because nobody had thought to name it.
+  return { endpoint: null, fault: 'has a part beyond its scheme, host and path' };
+}
+
+
 // Every request this registry's CI will send that is not a plain HEAD or ranged GET: a complete
-// (host, method, content_type, body) tuple, with exactly one entry.
+// (endpoint, method, content_type, body) tuple, with exactly one entry.
 //
-// THE TRUST BOUNDARY IS HERE, in code a maintainer edits. It got here in two steps and both are
-// worth recording. First this took a free-text body and policed its shape; a fixed payload list
-// replaced that. The audit of #709 then found that a payload list does not authorise a
-// DESTINATION: a contributor could select a bodyless POST — which never consulted the list at all
-// — or send the one allowed payload to any URL that passed the destination checks, and a
+// THE TRUST BOUNDARY IS HERE, in code a maintainer edits. It got here in three steps and all
+// three are worth recording. First this took a free-text body and policed its shape; a fixed
+// payload list replaced that. The audit of #709 then found that a payload list does not authorise
+// a DESTINATION: a contributor could select a bodyless POST — which never consulted the list at
+// all — or send the one allowed payload to any URL that passed the destination checks, and a
 // rate-limited api.github.com reply made the retry re-send as POST carrying the runner's token.
+// The round-2 audit of #720 found that a HOST is not a destination either: with `host` as the
+// match, the tuple authorised the approved POST to every path and query on that origin.
 //
-// A whole tuple closes all three. There is no bodyless POST, because no tuple has a null body.
-// There is no POST to another host, because the host is part of the match. And the credentialed
-// retry is held to GET regardless of what any tuple says (see probeOnce), so no tuple can ever
-// put a token on a request a contributor chose.
+// A whole tuple closes all four. There is no bodyless POST, because no tuple has a null body.
+// There is no POST to another endpoint, because the normalised endpoint — scheme, host, port and
+// path, with no query, fragment or userinfo — is part of the match. And the credentialed retry is
+// held to GET regardless of what any tuple says (see probeOnce), so no tuple can ever put a token
+// on a request a contributor chose.
 //
 // Adding a probe is therefore a one-line code change reviewed as an egress decision, not a
 // frontmatter line reviewed as part of a skill page. That is the point, and it is cheap to impose
 // with one consumer.
+//
+// THE ENDPOINT IS WRITTEN IN ITS OWN CANONICAL FORM, and settle-probe-selftest.mjs asserts that
+// for every tuple by running `describeEndpoint` over it. A tuple written any other way — an
+// uppercase host, an explicit `:443`, a trailing slash — would match no declaration at all, which
+// is a guard that cannot fire rather than a guard that is wrong, and those are the expensive kind
+// to find.
 export const ALLOWED_PROBES = [
   {
     // GraphQL introspection of the query root: the smallest request that proves a GraphQL endpoint
     // is answering. A bare GET here answers `400 Must provide query string` by design — the 200 it
     // sometimes returns is nginx replaying a cached POST (`x-cached: HIT`), which made the probe's
     // verdict depend on an unrelated cache rather than on the endpoint (#688).
-    host: 'gnomad.broadinstitute.org',
+    //
+    // WHAT THIS PROBE DOES NOT PROVE, measured 2026-12-27 rather than assumed. The POST is answered
+    // from the same nginx cache: it came back `x-cached: HIT`. The cache is keyed on the REQUEST
+    // BODY -- `{"query":"{__typename}"}` and `{"query":"{ __typename }"}` were both HIT while
+    // `{"query":"{__typename }"}` was MISS -- so unlike the bare GET, a HIT here can only be a
+    // reply to this exact query, never another client's. That is the whole defect #688 was about
+    // and it is closed. What remains is narrower and is stated rather than guarded, as the HEAD/GET
+    // bound above is: if gnomAD's GraphQL backend stopped answering while nginx kept serving this
+    // key, the probe would report 200. Cache-busting is not available -- the only way to change the
+    // key is to change the body, and a different body is a different tuple, which is a maintainer
+    // decision and not something this probe may do to get a fresher answer.
+    endpoint: 'https://gnomad.broadinstitute.org/api',
     method: 'POST',
     contentType: 'application/json',
     body: '{"query":"{__typename}"}',
@@ -1134,23 +1230,62 @@ export function parseDatasetProbes(raw, declaredUrls) {
         contentType = entry.content_type.trim();
       }
     }
-    // THE DESTINATION CHECK. Host, method, content type and body must together be one tuple. A
-    // declaration that matches no tuple is refused whole: this is the only place that authorises a
-    // request this script would not otherwise make.
+    // THE DESTINATION CHECK. Endpoint, method, content type and body must together be one tuple.
+    // A declaration that matches no tuple is refused whole: this is the only place that authorises
+    // a request this script would not otherwise make.
     //
-    // The payload is named, never quoted back — the declaration is contributor-written and this
-    // message is printed by CI. What the author needs is where the list is.
+    // EACH ELEMENT GETS ITS OWN NAMED CLAUSE, which it did not before. A wrong content_type and a
+    // wrong body produced the identical generic message, so the two cases that cover them each
+    // passed for the other's reason and neither pinned anything (#720 round 2, finding 3). This
+    // repo has lost two PRs to guards that refuse without saying why. The clause names the FIELD;
+    // it still never quotes the body or the content type back, because the declaration is
+    // contributor-written and this message is printed by CI and copied into a public issue.
+    //
+    // THE ENDPOINT IS ANSWERED FIRST and separately, because "no probe is approved here" and "a
+    // probe is approved here but not this one" are exclusive and a reader acts on them in different
+    // places. See the note at the partition below for the message this got wrong before.
     if (url && method && declared.has(url)) {
-      let host = null;
-      try { host = new URL(url).host; } catch { host = null; }
-      const match = host !== null && ALLOWED_PROBES.some((a) => a.host === host
-        && a.method === method && a.contentType === contentType && a.body === body);
-      if (!match) {
-        errors.push(`${at} is not in ALLOWED_PROBES (scripts/lib.js): host "${oneLine(host ?? '(unparseable)', 60)}" `
-          + `with method ${oneLine(method, 20)} and `
-          + `${body === null ? 'no body' : 'that payload'} is not an approved probe. What CI may send, and `
-          + `where, is a maintainer decision, so adding one is a code change rather than a frontmatter `
-          + `line. Currently approved: ${ALLOWED_PROBES.length} probe(s).`);
+      const { endpoint, fault } = describeEndpoint(url);
+      const where = `What CI may send, and where, is a maintainer decision, so adding one is a code `
+        + `change rather than a frontmatter line. Currently approved: ${ALLOWED_PROBES.length} probe(s).`;
+      if (endpoint === null) {
+        errors.push(`${at} is not in ALLOWED_PROBES (scripts/lib.js): its url ${fault}. ${where}`);
+      } else {
+        // THE ENDPOINT IS THE PRIMARY KEY, and the two cases below it are exclusive: either this
+        // registry approves some probe at this endpoint or it approves none. Partitioning on it
+        // first is not a nicety, it is the difference between a true message and a false one. The
+        // first version of this ranked tuples by FEWEST mismatching elements across all four, and a
+        // case with a second tuple in the list caught it saying `its endpoint "…" is not one this
+        // registry approves` about an endpoint that WAS approved -- because the far tuple, wrong
+        // only in its endpoint, scored one mismatch while the right tuple, wrong in its payload,
+        // scored two. A reader sent to check the endpoint would have found nothing wrong with it.
+        const atEndpoint = ALLOWED_PROBES.filter((a) => a.endpoint === endpoint);
+        if (!atEndpoint.length) {
+          errors.push(`${at} is not in ALLOWED_PROBES (scripts/lib.js): its endpoint `
+            + `"${oneLine(endpoint, 80)}" is not one this registry approves. ${where}`);
+        } else {
+          // Among the probes approved AT this endpoint, the nearest is the one with the fewest
+          // mismatching elements, first on a tie. With one it is the only one; with several it is
+          // what keeps the clause meaningful, since naming the fields that disagree with the worst
+          // match would name all of them every time.
+          const mismatches = (a) => [
+            ...(a.method === method ? [] : ['method']),
+            ...(a.contentType === contentType ? [] : ['content_type']),
+            ...(a.body === body ? [] : ['body']),
+          ];
+          let wrong = mismatches(atEndpoint[0]);
+          for (const a of atEndpoint.slice(1)) {
+            const m = mismatches(a);
+            if (m.length < wrong.length) wrong = m;
+            if (!wrong.length) break;
+          }
+          if (wrong.length) {
+            const named = `${wrong.join(' and ')} ${wrong.length > 1 ? 'do' : 'does'} not match`;
+            errors.push(`${at} is not in ALLOWED_PROBES (scripts/lib.js): its endpoint `
+              + `"${oneLine(endpoint, 80)}" is approved, but its ${named} the probe approved `
+              + `there. ${where}`);
+          }
+        }
       }
     }
     if (!errors.length && url && method) {
