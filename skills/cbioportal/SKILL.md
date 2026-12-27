@@ -1001,7 +1001,8 @@ library only. Save the *Helpers* block as `cbio.py` beside it and run it from an
 directory; it takes one to three minutes, because the API's own latency varies by more than a
 factor of three between runs.
 
-**It needs `cbio.py` because it tests the functions this page ships, and that is the point.** An
+**It needs `cbio.py` beside it because it tests the functions this page ships, and that is the
+point.** An
 earlier revision was self-contained and paid for it: the profile-selection rule, the licence
 detectors and the frequency rule were each written out a second time inside this block, so the
 block measured its own copies. An independent audit changed the shipped `pick_profile` to take the
@@ -1013,9 +1014,10 @@ and every check here still passed, because the only selection rule under test wa
 needs fixed input, `cbio.api` — the HTTP layer and nothing else — is replaced by a fixture, and
 everything the function then does with what it read is the code under *Helpers*.
 
-Run it as `python3 cbio_check.py`, without `-I`: isolated mode drops the script's own directory
-from `sys.path`, so `import cbio` fails there with `ModuleNotFoundError` before any check runs.
-That is a loud failure rather than a silent pass, but it is a failure, so do not use `-I`.
+Run it as `python3 cbio_check.py`, from the directory the two files are in or from anywhere else.
+Isolated mode (`-I`) drops the script's own directory from `sys.path`, which would break
+`import cbio` — so the block puts it back explicitly, in one line at the top, and runs the same
+under `python3`, `-O`, `PYTHONOPTIMIZE=1`, `-I` and `-I -O`. All five were run.
 
 **Data** — the cBioPortal public instance's REST API, and nothing else. Gene and alias lookups,
 study metadata, gene panels, and the mutation, copy-number and gene-panel endpoints for
@@ -1030,10 +1032,17 @@ reads `www.cbioportal.org/api` and nothing else, and its licence conflict is an 
 rather than a route this page sends anyone down.
 
 ```python
-import datetime, re
-import cbio
-from cbio import (DEEP_DEL, RESTRICTION_RE, alteration_frequency, api, frequency,
-                  pick_profile, profiled_samples, resolve_genes, study_terms)
+import datetime, os, re, sys
+
+# Isolated mode (-I) drops the script's own directory from sys.path. It does not block an
+# explicit insert, so this one line is what lets the block import cbio under python3, -O,
+# PYTHONOPTIMIZE=1, -I and -I -O alike -- all five were run.
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+import cbio                                                          # noqa: E402
+from cbio import (DEEP_DEL, RESTRICTION_RE, alteration_frequency,    # noqa: E402
+                  api, frequency, pick_profile, profiled_samples,
+                  resolve_genes, study_terms)
 
 S, CRC, GBM = "msk_impact_2017", "crc_msk_2026", "gbm_tcga_pub"
 CXCR4, TP53, KRAS = 7852, 7157, 3845
@@ -1294,8 +1303,9 @@ done(f"panel denominators   : of {n_all} samples, CXCR4 {hits[CXCR4][0]}/{len(hi
 #    and off-panel status is read from the CNA profile's OWN panel assignments, since the
 #    mutation profile's are a different profile's answer to a question about this one. That
 #    there IS at least one such row is printed, not asserted: a curator who puts CXCR4 on
-#    every panel makes the count 0 without making this page wrong. Coverage is asserted
-#    separately from the portal's summary, because the summary can legitimately be silent.
+#    every panel makes the count 0 without making this page wrong. How much of the measured
+#    set the matrix covers is printed for the same reason, and so is how many summary rows
+#    the cross-check below actually ran against, since the summary can legitimately be silent.
 (cna_prof, _, _), seen4 = recorded(profiled_samples, f"{S}_cna", [CXCR4])
 cna_gpd = panel_rows(seen4, f"{S}_cna", S)
 cna_on = cna_prof[CXCR4]
@@ -1311,13 +1321,12 @@ stray = cna_samples - {r["sampleId"] for r in cna_gpd if r["profiled"]}
 if stray:
     raise AssertionError(f"{len(stray)} copy-number rows name samples the CNA profile does not "
                          f"mark profiled, e.g. {sorted(stray)[:3]}")
-# Every sample this profile measured for CXCR4 must carry a row, checked without reference
-# to the portal's CNA summary: the 0-for-unmeasured claim under *Alteration frequency* is a
-# claim about rows that exist, so a matrix missing them falsifies a sentence of this page.
-uncovered = cna_on - cna_samples
-if uncovered:
-    raise AssertionError(f"{len(uncovered)} of {len(cna_on)} samples this profile measured for "
-                         f"CXCR4 carry no copy-number row, e.g. {sorted(uncovered)[:3]}")
+# How much of the measured set the matrix covers is PRINTED, not asserted. A dense matrix
+# here would be an example pinned rather than a fact: /molecular-data/fetch is sparse in
+# crc_msk_2026, which returns 2,889 rows for 7,237 profiled samples (check 9 reads that very
+# response), so "every measured sample carries a row" is contradicted by another profile in
+# this same page. The count and its denominator go in the line below instead.
+covered = len(cna_on & cna_samples)
 off = [c["value"] for c in cna if c["sampleId"] not in cna_on]
 if set(off) - {0}:
     raise AssertionError(f"off-panel copy-number values other than 0: {sorted(set(off) - {0})}")
@@ -1333,8 +1342,8 @@ for g in cna_srv:
     same(len({c["sampleId"] for c in cna if c["sampleId"] in cna_on and c["value"] in want}),
          g["numberOfAlteredCasesOnPanel"],
          f"CXCR4 on-panel samples at copy number {g['alteration']}")
-done(f"CNA off-panel rows   : {len(cna)} CXCR4 rows covering all {len(cna_on)} on panel; "
-     f"{len(off)} for samples their panel never covered, every one 0; "
+done(f"CNA off-panel rows   : {len(cna)} CXCR4 rows, {covered} of {len(cna_on)} measured samples "
+     f"carrying one; {len(off)} for samples their panel never covered, every one 0; "
      f"{len(cna_srv)} /cna-genes rows cross-checked")
 
 # 5. INVARIANT. The denominator belongs to the study, not the tumour type -- and each study's
@@ -1462,6 +1471,16 @@ for text, nc_want, restr_want in [
     same(t7["restrictions"], restr_want, f"study_terms restrictions on {text[:44]!r}")
     same(t7["description"], " ".join(text.split()),
          f"study_terms returns the description whole, {text[:28]!r}")
+# The description is flattened before it is read -- markup out, runs of whitespace to one
+# space -- and live descriptions carry markup: msk_met_2021's notice reads "license ." for
+# exactly that reason. The cases above carry none, so the expectation above degenerates into
+# "the text came back unchanged" and says nothing about the flattening. This one carries a
+# tag, a newline and a tab, and states the expected result outright rather than recomputing it.
+tagged = terms_of("<p>This  data is available under the\n Creative Commons BY-NC-ND 4.0\tlicense.</p>")
+same(tagged["verdict"], "NON-COMMERCIAL", "a notice inside markup still reads as non-commercial")
+same(tagged["description"],
+     "This data is available under the Creative Commons BY-NC-ND 4.0 license.",
+     "markup and whitespace flattened out of the description")
 for bad, why in [({"error": "Internal error", "status": 500}, "an error object"),
                  ({"studyId": "other", "description": "x"}, "another study's record"),
                  ({"studyId": "fixture", "importDate": "x"}, "a record with no description"),
@@ -1590,6 +1609,22 @@ rows a shipped function computed from can be checked for identity without fetchi
 one parse that has no shipped counterpart is `importDate` — nothing under *Helpers* parses it,
 `study_terms` returns it as served — so check 8 parses it here and says so.
 
+**Every assertion was then read once more for a narrower fault: being satisfied by something other
+than its subject.** One was. A check that an unknown study's `404` "names the study asked for" was
+reading the whole of `api()`'s message — and `api()` prefixes the path it asked for, so the test
+passed on its own echo while the server's body said `wrong endpoint`. `raised()` now splits the
+message and reads only the server's half, and the direct sample-list lookup gets the same
+treatment. The sweep covered the rest and found one further gap, which is fixed rather than
+argued: the fixed-text terms cases carried no markup, so `same(t7["description"], " ".join(…))`
+degenerated into "the text came back unchanged" and said nothing about the flattening that live
+descriptions need. A case with a tag, a newline and a tab now states its expected result outright.
+Three assertions remain **self-consistency** checks by design rather than independent ones —
+`profiled_samples`' reported row count against the rows it read, distinct ids within one
+catalogue, distinct samples within one response — and are scoped to catch a miscount in the thing
+itself, not to corroborate it. In the fixture refusals, `refused()`'s requirement that the message
+*name* what it refused is necessarily partly an echo of the fixture; the load-bearing half there
+is that the function raised at all.
+
 Invariants first — a failure in any of these means the skill is wrong, not that upstream moved:
 
 - `/genes/fetch` returns the single pair `(7157, 'TP53')` for `TP53`, `MLL2`, `FAM123B`; the alias
@@ -1627,18 +1662,19 @@ Invariants first — a failure in any of these means the skill is wrong, not tha
   that sample's panel did not cover the gene. Off-panel status comes from the CNA profile's own
   panel assignments, never the mutation profile's: they are two profiles and nothing obliges them
   to agree. How many such rows exist is printed, not required — a curator who puts CXCR4 on every
-  panel takes the count to zero without making this page wrong. **Coverage is asserted
-  separately, without reference to the portal's CNA summary**: every sample this profile measured
-  for CXCR4 must carry a copy-number row. That is the guard a truncated matrix fails, and it has
-  to stand on its own because `/cna-genes/fetch` lists *altered* genes — a gene with no qualifying
-  event is legitimately absent from it while the response still carries others, so a comparison
-  keyed on finding CXCR4 there can silently not run. How many summary rows the comparison actually
-  ran against is counted and printed for that reason; `0 /cna-genes rows cross-checked` is a
-  truthful line and a reader can see it. When the summary does carry CXCR4, the recomputed
+  panel takes the count to zero without making this page wrong. **How much of the measured set
+  the matrix covers is printed too, not asserted** — `8136 of 8136 measured samples carrying one`
+  on 2026-12-27 — because a dense matrix is an example and not a property of the endpoint:
+  `crc_msk_2026` returns 2,889 rows for 7,237 profiled samples, which check 9 reads in the same
+  run. And **how many summary rows the cross-check ran against is counted and printed**, because
+  `/cna-genes/fetch` lists *altered* genes: a gene with no qualifying event is legitimately
+  absent from it while the response still carries others, so a comparison keyed on finding CXCR4
+  there can silently not run. `0 /cna-genes rows cross-checked` is a truthful line and a reader
+  can see it. When the summary does carry CXCR4 — it did, one row, on 2026-12-27 — the recomputed
   profiled set must equal its `numberOfProfiledCases` and the on-panel samples at each
   copy-number value it reports must equal its `numberOfAlteredCasesOnPanel`, with the
   deep-deletion bucket read as `DEEP_DEL`. Neither is a fixed number — both are whatever the
-  portal itself says.
+  portal itself says. **What this leaves open is stated below**, under what is not measured.
 - For `luad_tcga` and `luad_tcga_pub`, **both** KRAS counts are recomputed from that study's own
   data — the profiled count from its gene-panel rows, the altered count from its mutation rows
   intersected with that profiled set — and each equals the portal's `numberOfProfiledCases` and
@@ -1661,9 +1697,10 @@ Invariants first — a failure in any of these means the skill is wrong, not tha
 - `study_terms` reads an ODbL notice, an ordinary description, an empty description **and a
   use-restriction clause** as commercially usable, and both a spelt-out `Creative Commons BY-NC-ND`
   notice and a bare `CC BY-NC-ND 4.0` as not; the restriction reading finds the two restriction
-  clauses and not the BY-NC notice; and the description comes back whole in every case. Seven cases
-  on fixed text, through the shipped function, so it is the detector being checked and not a
-  curator's wording. The cross cases are the point — the readings must not collapse into each
+  clauses and not the BY-NC notice; the description comes back whole in every case; and a notice
+  wrapped in markup, with a newline and a tab in it, both reads as non-commercial and comes back
+  flattened to the exact expected string. Eight cases on fixed text, through the shipped
+  function, so it is the detector being checked and not a curator's wording. The cross cases are the point — the readings must not collapse into each
   other — and the bare `CC BY-NC-ND 4.0` case is the regression test for a verdict that was wrong
   in the permissive direction. `study_terms` must also **refuse** an HTTP 200 error object, another
   study's record, a record with no description and a null description, rather than judge them.
@@ -1691,13 +1728,21 @@ Invariants first — a failure in any of these means the skill is wrong, not tha
   the comparison that still runs. An earlier revision demanded exactly one row and would have
   refused that valid state.
 
-**Five assertions have been deleted rather than loosened**, each because it required something
-cBioPortal's curators may legitimately change and would have reported a correct page as broken on
-the day they changed it: that at least one off-panel CNA zero exists, that `gbm_tcga_pub` carries
-more than one discrete CNA profile, that counting `-2` alone undercounts, that `/cna-genes/fetch`
-carries a deep-deletion row for TP53 in `crc_msk_2026`, and that the per-gene mutation fetch
-returns at least one row. All five values are still printed as dated observations. Loosening a
-bound that should not be there at all is what produces a second and a third round of this.
+**Six assertions have been deleted rather than loosened**, each because it required something
+that may legitimately change and would have reported a correct page as broken on the day it did:
+that at least one off-panel CNA zero exists, that `gbm_tcga_pub` carries more than one discrete
+CNA profile, that counting `-2` alone undercounts, that `/cna-genes/fetch` carries a
+deep-deletion row for TP53 in `crc_msk_2026`, that the per-gene mutation fetch returns at least
+one row, and that every sample `msk_impact_2017_cna` measured for CXCR4 carries a copy-number row.
+All six values are still printed as dated observations. Loosening a bound that should not be there
+at all is what produces a second and a third round of this.
+
+**The last of those six was in this revision, briefly, and taking it out is the lesson.** It read
+well — every measured sample must carry a row — and it refused three substitutions on its own. But
+`/molecular-data/fetch` is sparse in `crc_msk_2026`, which *this very block* reads in check 9, so
+the assertion was contradicted by another profile on the same page. An assertion a sibling case
+falsifies is pinning an example, not stating a fact, however useful it is at refusing things. What
+it was catching is recorded below instead, as a gap, with the output a reader would see.
 
 **One bound here is a declared floor rather than a measurement.** The catalogue must hold at least
 500 studies for the terms census to be reported as a census. 500 is below both observed values —
@@ -1717,14 +1762,6 @@ this page false. **Read the two halves differently when one fails**: "exactly on
 symbols resolves directly" is gene-table-version drift, so check `geneTableVersion` first and
 expect to be rewriting the *Genes* section; "the alias route pairs `FAM123B` with `139285`" is
 HGNC history and should not move at all.
-
-**One guard here is a claim about this study, by the same test.** Check 4 requires that every
-`msk_impact_2017` sample profiled for CXCR4 carries a copy-number row — a dense matrix. That is
-not universally true of `/molecular-data/fetch`: `crc_msk_2026` returns 2,889 rows for 7,237
-profiled samples, which *Studies, profiles and sample lists* records. It is asserted here because
-the bullet under *Alteration frequency* says this profile returns a row for all 10,945 samples
-and the off-panel ones carry `0`. If a re-import makes this matrix sparse, that sentence becomes
-false and wants rewriting, which is what the assertion is for.
 
 **Nothing here asserts that the datahub stays gone**, and nothing asserts that
 `/gene-panel-data/fetch` keeps ignoring `entrezGeneIds`. A documented outage is not an invariant,
@@ -1749,7 +1786,7 @@ serving              : v7.2.8, genes hgnc_v7_2025.10.7
 symbol lookup        : 3 asked, 1 returned as (7157, TP53); resolve_genes recovered 2 by alias, FAM123B -> (139285, AMER1)
 bad sample list      : same endpoint and gene -- 4954 rows with 'msk_impact_2017_all', 200 [] with 'msk_impact_all', 404 naming it on direct lookup
 panel denominators   : of 10945 samples, CXCR4 38/8136 profiled and TP53 4538/10945; panels ['IMPACT341', 'IMPACT410']
-CNA off-panel rows   : 10945 CXCR4 rows covering all 8136 on panel; 2809 for samples their panel never covered, every one 0; 1 /cna-genes rows cross-checked
+CNA off-panel rows   : 10945 CXCR4 rows, 8136 of 8136 measured samples carrying one; 2809 for samples their panel never covered, every one 0; 1 /cna-genes rows cross-checked
 luad_tcga KRAS       : 75/230 profiled = 32.6%; ÷ 586 would say 12.8%; luad_tcga_pub 75/230 of 230
 gbm_tcga_pub         : 2 DISCRETE CNA profiles ['gbm_tcga_pub_cna_consensus', 'gbm_tcga_pub_cna_rae']; pick_profile takes 1, refuses 0, 2 and a repeat, and narrows two z-score references by name
 licence signal       : 27 fields on a study object and none names a licence; 9 of 556 descriptions say non-commercial, 10 carry a known use restriction with no licence word
@@ -1761,28 +1798,32 @@ all 9 checks passed, 9 expected
 ```
 
 Cold runs on 2026-12-27 from an empty directory holding only `cbio.py` and the block, all exit
-statuses read from `$?` directly and never through a pipe: the published block exited `0` in
-**65 s**, and earlier runs of the same revision took 126 s and 170 s, so the API's own latency
-varies by more than a factor of two and one to three minutes is the budget. `python3 -O` and
-`PYTHONOPTIMIZE=1` both exited `0` as well: every guard is an explicit `raise AssertionError`,
-never a bare `assert`, so optimisation cannot delete one and leave the run green. `python3 -I`
-exits `1` at `import cbio` before any check, because isolated mode drops the script's own
-directory from `sys.path` — a loud failure, and the reason this page tells you not to use it.
+statuses read from `$?` directly and never through a pipe. **Five interpreter modes, all exit
+`0`**: plain `python3`, `-O`, `PYTHONOPTIMIZE=1`, `-I`, and `-I -O`. Timings across runs of this
+revision ranged from 59 s to 170 s, so the API's own latency varies by nearly a factor of three
+and one to three minutes is the budget. The optimisation modes matter because every guard is an
+explicit `raise AssertionError` and never a bare `assert`, so `-O` cannot delete one and leave the
+run green. Isolated mode matters because it drops the script's own directory from `sys.path`,
+which would break `import cbio` — it does **not** block an explicit insert, so the one
+`sys.path.insert` at the top of the block is all it takes, verified against a plain import in the
+same directory, which does exit `1` under `-I`.
 
-**Three live cross-checks of things the previous audit could not reach**, all 2026-12-27. The
-`/cna-genes/fetch` summary for `msk_impact_2017` does carry CXCR4 — one row, `alteration -2`,
-`numberOfAlteredCasesOnPanel 54` over `numberOfProfiledCases 8136` — so the CNA comparison
-genuinely ran rather than skipping. `/molecular-data/fetch` returned 10,945 CXCR4 rows covering
-every one of the 8,136 on-panel samples, with no sample missing a row. And all 556 public studies
-carry a non-null string `description`, which is what makes `study_terms`' new refusal of a record
-without one cost nothing.
+**Three live cross-checks of things no earlier audit of this page could reach**, all 2026-12-27,
+because each needs a working network and the earlier runs failed in DNS before the first guard.
+**The `/cna-genes/fetch` summary for `msk_impact_2017` does carry CXCR4** — one row,
+`alteration -2`, `numberOfAlteredCasesOnPanel 54` over `numberOfProfiledCases 8136` — so check 4's
+cross-check genuinely executes rather than skipping over an absent gene, which until now was
+unknown either way. `/molecular-data/fetch` returned 10,945 CXCR4 rows covering every one of the
+8,136 measured samples, with no sample missing a row; that is the dated observation check 4 now
+prints rather than asserts. And all 556 public studies carry a non-null string `description`,
+which is what makes `study_terms`' new refusal of a record without one cost nothing.
 
 **34 substituted responses.** The block was run once against the live API with every response
 recorded, the recording replayed unmodified to a **byte-identical** transcript and exit `0`, and
 then replayed 34 times with exactly one response changed. The control is what makes each run a
 one-variable experiment; it is also the limit of this evidence, since only the control touched the
-network. 29 exit `1` at the guard that names what it checks; the other 5 are valid data changes
-that **must** exit 0 and are listed after.
+network. 27 exit `1` at the guard that names what it checks; 5 are valid data changes that
+**must** exit 0 and are listed after; 2 exit 0 and should not, and are the stated gap at the end.
 
 | response substituted | what refuses it |
 |---|---|
@@ -1793,9 +1834,7 @@ that **must** exit 0 and are listed after.
 | CXCR4's Entrez ids in the mutation rows replaced with TP53's, sample ids kept | every row's `entrezGeneId` |
 | one copy-number row relabelled TP53 and `other_cna` | every row's gene, study and profile |
 | the CNA profile's panel rows put every sample on IMPACT410 | the recomputation against `numberOfProfiledCases` |
-| the copy-number response truncated to one off-panel zero | matrix coverage of the on-panel samples |
-| the copy-number response with every neutral row dropped | the same |
-| CXCR4 dropped from `/cna-genes/fetch` **and** the matrix truncated | the same, which is why it no longer depends on the summary |
+| the copy-number response truncated to one off-panel zero | the on-panel numerator against `/cna-genes/fetch` |
 | PanCancer's `168/566` swapped into the Firehose slot | the recomputation from `luad_tcga`'s own gene-panel data |
 | `231/230`, which would print `100.4%` | `altered ≤ profiled` |
 | KRAS's numerator replaced with `-9` | `0 ≤ altered` |
@@ -1828,8 +1867,8 @@ them made an earlier revision of this block fail, and one made it crash.
 | TP53's deep deletions gone from the `crc_msk_2026` matrix **and** from the summary | `deep deletion 0 with -1.5 and the portal lists no deep-deletion row` — an earlier revision required exactly one summary row |
 | one description replaced with the bare `Data are available under CC BY-NC-ND 4.0.` | the census counts **10** non-commercial and names the study — the verdict this revision fixed |
 
-**26 single-edit mutations, 17 of the code and 9 deleting a guard.** All 17 code mutations exit
-`1`; the nine guard deletions each re-ran the substitution that guard exists to refuse.
+**26 single-edit mutations, 18 of the code and 8 deleting a guard.** All 18 code mutations exit
+`1`; the eight guard deletions each re-ran the substitution that guard exists to refuse.
 
 | mutation | the assertion that caught it |
 |---|---|
@@ -1837,6 +1876,7 @@ them made an earlier revision of this block fail, and one made it crash.
 | `pick_profile`'s `contains` filter dropped | the two-z-score narrowing refuses instead of returning |
 | **`NC_RE` gated on the `NOTICE_RE` window again** | `verdict on 'Data are available under CC BY-NC-ND 4.0.': got False, expected True` |
 | `study_terms`' record validation removed | `judged another study's record instead of refusing it` |
+| the markup strip removed from `study_terms`' flattening | `markup and whitespace flattened out of the description: got '<p>This data…'` |
 | `restrictions` returned empty unconditionally | `restrictions on 'TARGET data can be used…': got []` |
 | `restrictions` returned in full unconditionally | `restrictions on 'The data are available under the ODC Open Da…'` |
 | `NC_RE` widened to match any licence word | `verdict on 'The data are available under the ODC Open Da…': got True, expected False` |
@@ -1856,16 +1896,40 @@ passed both: the selection rule under test was a local `pick()` whose docstring 
 "`pick_profile`'s rule on its own", and the non-commercial reading was a second copy of the
 patterns rather than the shipped function.
 
-**Guard attribution.** Six of the nine new guards are the only thing refusing their substitution:
-deleting `obj()`'s null check, the all-profiles distinct-id check, one-row-per-sample, matrix
-coverage, check 5's numerator recomputation or the `404` body-name check lets that guard's
-substitution through and the run exits `0`. Three have a second guard behind them — deleting the
-catalogue floor still trips the named-studies check and the reverse, and deleting the catalogue
-distinctness check still trips the named-studies check. One note on the numerator: deleting its
-recomputation does **not** let `-9` through, because `0 ≤ altered` catches a negative count. That
-is why it was attacked a second time with a plausible `80`, which only the recomputation sees —
-a guard measured against a value that could not be told from a correct one. No refusal here is
-unattributed.
+**Guard attribution.** Five of the eight new guards are the only thing refusing their
+substitution: deleting `obj()`'s null check, the all-profiles distinct-id check,
+one-row-per-sample, check 5's numerator recomputation or the `404` body-name check lets that
+guard's substitution through and the run exits `0`. Three have a second guard behind them —
+deleting the catalogue floor still trips the named-studies check and the reverse, and deleting the
+catalogue distinctness check still trips the named-studies check. One note on the numerator:
+deleting its recomputation does **not** let `-9` through, because `0 ≤ altered` catches a negative
+count. That is why it was attacked a second time with a plausible `80`, which only the
+recomputation sees — a guard measured against a value that could not be told from a correct one.
+No refusal here is unattributed.
+
+**Two substitutions exit `0` and should not. This is the gap, with the line a reader sees.**
+Both remove rows from check 4's copy-number matrix, and both were refused by the dense-matrix
+assertion this revision deleted — for the reason given above, that an assertion `crc_msk_2026`
+contradicts is pinning an example. They get through for **different** reasons, which is worth
+saying rather than lumping: the first also silences the `/cna-genes` summary, so no numerator
+comparison runs at all; the second leaves the summary alone and drops only the neutral (`0`) rows,
+which the numerator comparison does not read — it counts on-panel samples at `-2`, and those rows
+are still there. What remains in both is the printed line, against the control's:
+
+```
+control        : 10945 CXCR4 rows, 8136 of 8136 measured samples carrying one; 2809 for samples their panel never covered, every one 0; 1 /cna-genes rows cross-checked
+summary silent,
+matrix truncated:     1 CXCR4 rows,    0 of 8136 measured samples carrying one;    1 for samples their panel never covered, every one 0; 0 /cna-genes rows cross-checked
+neutral rows
+dropped        :    54 CXCR4 rows,   54 of 8136 measured samples carrying one;    0 for samples their panel never covered, every one 0; 1 /cna-genes rows cross-checked
+```
+
+So the damage is on the page's own output in both cases — `0 of 8136` and `54 of 8136` against
+`8136 of 8136` — and a reader comparing the line to the one above sees it immediately. An exit-code
+gate does not. That is the trade, taken deliberately: a printed dated observation over an
+assertion whose false-refusal case is another profile in this same file. The third attack of that
+family, the matrix truncated while the summary still lists CXCR4, **is** still refused, by the
+on-panel numerator against `/cna-genes/fetch` (`got 0, expected 54`).
 
 **What is not measured, stated rather than hidden.** The substitution work is a replay of one
 recorded session, so it holds the API fixed and measures the guards; it is not evidence about the
