@@ -13,6 +13,7 @@
 //
 // Run: node scripts/settle-probe-selftest.mjs   (no network)
 import fs from 'node:fs';
+import yaml from 'js-yaml';
 import { parseDatasetProbes, ALLOWED_PROBES, DATASET_URL_RE } from './lib.js';
 
 const source = fs.readFileSync(new URL('./check-datasets.js', import.meta.url), 'utf8');
@@ -491,6 +492,45 @@ refuses('a valid entry alongside an invalid one',
   [{ url: GNOMAD, method: 'POST', content_type: ALLOWED.contentType, body: ALLOWED.body }, { url: 'https://elsewhere.test/x', method: 'GET' }], /not in this skill's datasets/);
 
 
+// ---- "declared" means the same thing to both readers, which is DATASET_URL_RE ----
+//
+// check-datasets.js probes only the entries that satisfy DATASET_URL_RE, so a probe naming a
+// declared-but-unusable URL describes a request nothing sends. The parser applies that predicate
+// itself rather than trusting its caller to have filtered: validate.js hands it the raw
+// `datasets:` strings and check-datasets.js hands it the same raw list, so there is one rule and
+// one message instead of a different refusal depending on who asked.
+{
+  const spacey = 'https://gnomad.broadinstitute.org/a b.csv';
+  const raw = [{ url: spacey, method: ALLOWED.method, content_type: ALLOWED.contentType, body: ALLOWED.body }];
+  const { probes, errors } = parse(raw, [GNOMAD, spacey]);
+  check('a probe naming a declared URL that fails the shared predicate is refused',
+    errors.length > 0 && probes.size === 0, [errors, [...probes]]);
+  check('...and the message names WHICH element was wrong, not "not in datasets:"',
+    errors.some((e) => /not an https:\/\/ URL without whitespace/.test(e))
+      && !errors.some((e) => /not in this skill's datasets/.test(e)), errors);
+  // The two faults are distinguishable, which is why the caller must not pre-filter: a list that
+  // omits the URL altogether is a probe for something nobody declared, and says so. That is the
+  // message check-datasets.js used to emit for the case above, because it passed its filtered
+  // `urls`, while validate.js passed the raw list and emitted the other one.
+  const absent = parse(raw, [GNOMAD]);
+  check('a probe for a URL absent from datasets: is a different fault, and says so',
+    absent.errors.some((e) => /not in this skill's datasets/.test(e))
+      && !absent.errors.some((e) => /without whitespace/.test(e)), absent.errors);
+}
+{
+  // THE ACCEPT CONTROL, and the one that matters most: the predicate must not start refusing the
+  // declaration that exists. A guard that refused this would take the one declared probe with it.
+  const { probes, errors } = parse([{ url: GNOMAD, method: ALLOWED.method, content_type: ALLOWED.contentType, body: ALLOWED.body }]);
+  check('accept: the shared predicate admits the real declaration unchanged',
+    errors.length === 0 && probes.get(GNOMAD)?.method === ALLOWED.method, [errors, [...probes]]);
+  // And a URL whose only oddity is surrounding whitespace is still the same URL: `datasets:` is
+  // read with trim() on both sides, so a probe may be written the same way.
+  const padded = parse([{ url: `  ${GNOMAD}  `, method: ALLOWED.method, content_type: ALLOWED.contentType, body: ALLOWED.body }], [`  ${GNOMAD}  `]);
+  check('accept: a url with surrounding whitespace matches the trimmed declaration',
+    padded.errors.length === 0 && padded.probes.get(GNOMAD)?.method === ALLOWED.method, [padded.errors, [...padded.probes]]);
+}
+
+
 
 
 // ---- #688: what a declared probe actually SENDS ----
@@ -524,6 +564,28 @@ check('#688 a declared POST answered 400 is DEAD, not excused',
   r.state === 'dead' && r.status === 400, r);
 r = await runDeclared(U, GQL, () => body(null, { status: 503 }));
 check('#688 a declared POST answered 503 is transient, as any other 503 is', r.state === 'transient', r);
+
+{
+  // THE RESPONSE BODY IS RELEASED ON THIS PATH TOO. `once()` cancels on its single return, and the
+  // case above that pins the cancel only ever sends a HEAD -- so a release written on the default
+  // branch alone would pass it while leaving every declared POST's body open. That is the defect
+  // the other branch fixed, reappearing on the one verb this key exists for, and this is the case
+  // that refuses it.
+  let cancelled = false;
+  const stream = new ReadableStream({ cancel() { cancelled = true; } });
+  seen = [];
+  globalThis.fetch = async (u, o) => {
+    seen.push({ method: o.method, body: o.body ?? null });
+    return new Response(stream, { status: 200, headers: { 'content-type': 'application/json' } });
+  };
+  const rr = await probeOnce(U, GQL);
+  // Microtask turn: `cancel()` is deliberately not awaited (see check-datasets.js).
+  await new Promise((res) => setTimeout(res, 0));
+  check('#688 a declared POST releases its response body too', cancelled === true, [rr, cancelled]);
+  check('#688 ...and it really was the declared POST that was sent',
+    seen.length === 1 && seen[0].method === 'POST' && seen[0].body === GQL.body, seen);
+  check('#688 ...and the verdict is still read from the status', rr.state === 'ok' && rr.status === 200, rr);
+}
 
 // A declared GET is still a ranged GET, and it skips the HEAD. That is the other reason to
 // declare one: a host whose HEAD misleads.
@@ -888,6 +950,49 @@ const settleProbeFnSrc = source.slice(at('probeFn: (cands) =>'), at('onWait: (ca
     `return { ${settleProbeFnSrc} };`)(poolStub, 1, probeStub);
   await probeFn([{ slug: 's', url: U, row: 0, state: 'dead', status: 404 }]);
   check('settle hand-off: a row with no declared probe asks with null', asked[0] === null, asked);
+}
+
+
+// ---- collect() hands the parser the RAW declaration, not its own filtered copy ----
+//
+// One parser given two different inputs is two rules again. check-datasets.js filters `datasets:`
+// through DATASET_URL_RE to build the URLs it probes; handing that filtered list to the parser made
+// a probe for a declared-but-unusable URL read as "not in datasets:" here and as something else in
+// validate.js, which hands over the raw strings. The parser applies the predicate itself, so both
+// callers pass the raw list -- and nothing else in this suite can see which list was passed,
+// because collect() sits below the slice above and because no declared URL in the registry fails
+// the predicate today (955 checked). So it is sliced and run against one synthetic page, with
+// everything it reads injected.
+const collectImpl = source.slice(at('function collect()'), at('async function pool('));
+{
+  const page = [
+    '---',
+    'datasets: [https://one.test/a.csv, https://one.test/a b.csv]',
+    'dataset_probes:',
+    '  - url: https://one.test/a b.csv',
+    '    method: POST',
+    '---',
+    '',
+    '## Try it',
+    '',
+  ].join('\n');
+  let handed = null;
+  const collect = new Function('fs', 'path', 'yaml', 'listSkillDirs', 'hasSection', 'SKILLS_DIR',
+    'DATASET_URL_RE', 'parseDatasetProbes', `${collectImpl}return collect;`)(
+    { readFileSync: () => page },
+    { join: (...a) => a.join('/') },
+    yaml,
+    () => ['one'],
+    () => true,
+    '/skills',
+    DATASET_URL_RE,
+    (raw, declared) => { handed = declared; return { probes: new Map(), errors: [] }; },
+  );
+  const rows = collect();
+  check('collect() filters the URLs it probes, as it always did',
+    rows.length === 1 && rows[0].urls.length === 1 && rows[0].unusable.length === 1, rows);
+  check('collect() hands the parser BOTH declared strings, not the one that survived the filter',
+    Array.isArray(handed) && handed.length === 2 && handed.includes('https://one.test/a b.csv'), handed);
 }
 
 
