@@ -1,35 +1,43 @@
 ---
 name: cbioportal
-description: Fetch cBioPortal cancer genomics by study — mutations, GISTIC copy number, mRNA z-scores and clinical data keyed on Entrez id, with alteration frequency over profiled samples only and a per-study licence check.
+description: Fetch cBioPortal cancer genomics by study — mutations, GISTIC copy number, mRNA z-scores and clinical data keyed on Entrez id, with alteration frequency over profiled samples only and a per-study terms check.
 category: data
 license: CC-BY-4.0
 author: Heureka Labs
-version: 1.0.1
+version: 1.3.0
 tags: [cbioportal, cancer, multi-omics, entrez, public-data]
 covers: [cbioportal, tcga, pancancer atlas, firehose legacy, msk-impact, targeted panel, gene panel, somatic mutation, maf, copy number, gistic, amplification, deep deletion, mrna expression, z-score, rppa, clinical data, survival, tumour, tumor, oncotree, alteration frequency, lung adenocarcinoma, breast, glioblastoma, cancer cell line, ccle, datahub, odbl, human]
 papers: [PMID:22588877, PMID:23550210, PMID:37668528, PMID:28481359, PMID:29625048]
 access: [open]
-datasets: [https://www.cbioportal.org/api/studies/luad_tcga_pan_can_atlas_2018, https://www.cbioportal.org/api/studies/luad_tcga, https://www.cbioportal.org/api/studies/msk_impact_2017, https://www.cbioportal.org/api/gene-panels/IMPACT410, https://raw.githubusercontent.com/cBioPortal/datahub/582e2862e963f6f13840625dfbdaa09e7dcca560/public/msk_impact_2017/LICENSE, https://raw.githubusercontent.com/cBioPortal/datahub/582e2862e963f6f13840625dfbdaa09e7dcca560/public/msk_impact_2017/data_gene_panel_matrix.txt, https://raw.githubusercontent.com/cBioPortal/datahub/582e2862e963f6f13840625dfbdaa09e7dcca560/public/msk_met_2021/LICENSE, https://www.cbioportal.org/api/studies/gbm_tcga_pub/molecular-profiles, https://www.cbioportal.org/api/studies/msk_met_2021, https://www.cbioportal.org/api/studies/crc_msk_2026]
+datasets: [https://www.cbioportal.org/api/studies/luad_tcga_pan_can_atlas_2018, https://www.cbioportal.org/api/studies/luad_tcga, https://www.cbioportal.org/api/studies/msk_impact_2017, https://www.cbioportal.org/api/gene-panels/IMPACT410, https://www.cbioportal.org/api/studies/gbm_tcga_pub/molecular-profiles, https://www.cbioportal.org/api/studies/msk_met_2021, https://www.cbioportal.org/api/studies/crc_msk_2026]
 allowed-tools: Read, Write, Edit, Bash
 verified:
-  date: 2026-11-15
-  against: cBioPortal public instance portalVersion v7.2.3 / dbVersion 3.1.0 / geneTableVersion hgnc_v7_2025.10.7 / datahub commits 582e2862 (msk_impact_2017) and dda83289 (luad_tcga_pan_can_atlas_2018) / Python 3.12 standard library only / curl 8.7.1
-  executed: 9
+  date: 2026-12-27
+  against: cBioPortal public instance portalVersion v7.2.8 / dbVersion 3.1.0 / geneTableVersion hgnc_v7_2025.10.7 / Python 3.14.6 standard library only / curl 8.7.1
+  executed: 8
   unverified: 0
 ---
 # cBioPortal — cancer genomics by study
 
 cBioPortal, an open-source cancer genomics portal, serves somatic mutations, copy number, expression, protein and clinical data for roughly 550 public
 cancer studies — TCGA in three different processings, MSK-IMPACT clinical sequencing, cell-line
-panels and hundreds of published cohorts. It has a public REST API at
-`https://www.cbioportal.org/api` and a git repository of the study files behind it, the
-*datahub*. No account, no key.
+panels and hundreds of published cohorts. The public REST API at
+`https://www.cbioportal.org/api` needs no account and no key, and everything below reads it. The
+git repository of the study files behind it, the *datahub*, used to be the second route; it is not
+publicly served any more, which is set out under *Get the files*. A weekly Parquet snapshot of the
+whole public database is still published on Hugging Face, with per-file checksums — it is a
+stronger provenance pin than the API carries, and its declared licence disagrees with the
+per-study terms this page documents, so *Pinning* says what it is and why the data instructions
+here do not use it.
 
 This skill is about getting numbers out of it that mean what you think they mean. Four
 things go wrong silently, and each section below is one of them:
 
-1. **The licence is per study.** Most data are ODbL; nine studies are CC BY-NC-ND, and the
-   two places that say so disagree with each other.
+1. **The terms are per study, and they are prose.** Most data are ODbL; nine studies are
+   CC BY-NC-ND, and the only place that still says which is a sentence in the study's own
+   free-text description. Ten further studies restrict use without naming a licence at all —
+   including five TARGET cohorts whose descriptions rule out methods and tool development as an
+   end in itself, which is a restriction on building things like this.
 2. **The API keys on Entrez gene ids.** Gene symbols that HGNC has since renamed are dropped
    from a lookup without an error — 11 of 13 in the example below.
 3. **Not every sample was measured for every gene.** On targeted panels, and in older TCGA
@@ -46,23 +54,84 @@ Data Commons is the upstream source for the `*_tcga_gdc` studies.
 
 ## Terms — read them per study, before you use the data
 
-The portal-wide statement, from the cBioPortal FAQ
-(https://docs.cbioportal.org/user-guide/faq/, read 2026-11-15):
+The portal-wide statement is the cBioPortal FAQ's, and the FAQ is no longer online. It is quoted
+here **from an archived copy, not a live page** — the Internet Archive's snapshot of 2026-11-02,
+which is the most recent capture of that URL to return 200:
 
 > Unless otherwise noted, data in cBioPortal are available under the ODC Open Database License
 > with no restrictions on the use of the data, as long as you properly give attribution to the
 > original studies. There are some studies that restrict the commercial use of the data, but
 > that will be explicitly mentioned in the study information.
 
-The datahub README (https://github.com/cBioPortal/datahub) says the same in licence terms: ODbL,
-which permits commercial use but is **share-alike** — a public derived database must be offered
-under ODbL too. TCGA study folders carry their own `LICENSE` naming the "Broad Institute GDAC
-TCGA Analysis Pipeline License" and warning that the data are preliminary.
+Snapshot: `https://web.archive.org/web/20261102171531/https://docs.cbioportal.org/user-guide/faq/`.
+As of 2026-12-26 the live documentation site is unavailable — `docs.cbioportal.org` answered 404 at
+its root, at this FAQ path and at `/news/`, so no live page is known to carry this statement, and
+the portal itself answers 404 on `/terms`, `/about` and `/faq`. ODbL permits commercial use but is
+**share-alike**: a public derived database must be offered under ODbL too.
 
-"Explicitly mentioned in the study information" turned out to need checking. Across all 552
-public studies on 2026-11-15:
+"Explicitly mentioned in the study information" needs checking, and the study's own `description`
+from `/api/studies/{id}` is where to check it. Re-derived on 2026-12-27 across all 556 public
+studies: **9 descriptions name CC BY-NC-ND.**
 
-| where the notice lives | studies |
+`asclc_msk_2024`, `hcc_msk_2024`, `msk_chord_2024`, `msk_ctdna_vte_2024`, `msk_impact_50k_2026`,
+`msk_met_2021`, `pancreas_msk_2024`, `panet_msk_2018`, `prostate_msk_2024`
+
+The same nine as on 2026-11-15, when the portal held 552 studies. Treat them as non-commercial and
+contact the data owner (the descriptions name `datarequests@mskcc.org`) before any commercial use.
+
+**That is a count of descriptions that say non-commercial, and nothing more.** It is not a count
+of descriptions that state no terms: the detector reads `NonCommercial`, `non-commercial` and
+`BY-NC` and can see nothing else, so the other 547 are 547 studies *that notice did not fire on*.
+Reading the descriptions for use restrictions of any other kind, on 2026-12-27, found ten of them
+carrying one, in two groups — and no group contains the word "licence" or any spelling of
+"non-commercial":
+
+| group | studies, read 2026-12-27 | what the description says |
+|---|---|---|
+| TARGET pediatric | `all_phase2_target_2018_pub`, `aml_target_2018_pub`, `nbl_target_2018_pub`, `rt_target_2018_pub`, `wt_target_2018_pub` | TARGET data "is intended exclusively for biomedical research using pediatric data … but is not intended for the sole purposes of methods and/or tool development", and publication or other research use "must follow the TARGET Publication Guidelines" |
+| research use only | `angs_painter_2020`, `angs_painter_2025`, `brca_mbcproject_wagle_2017`, `brca_mbcproject_2022`, `mpcproject_broad_2021` | the data were generated in a research and not a clinical laboratory, so they "are for research purposes only and cannot be used to inform clinical decision-making" |
+
+The first group restricts tool and methods development as an end in itself, which is what a reader
+following this page may well be doing. **Those five descriptions carry three obligations, not
+one**: the data are for biomedical research *using pediatric data*, they are not for methods or
+tool development as an end in itself, and publication or other research use must follow the TARGET
+Publication Guidelines. `study_terms` detects the middle clause only, and its label says so — the
+label names the clause that matched, not the whole of what those studies require, so read the
+description for the other two. Neither group is a licence, and neither is reported by
+`study_terms`' non-commercial verdict; both are reported in its `restrictions` field.
+
+The archived portal-wide statement above does not cover them, and does not claim to. It promises
+that a study restricting **commercial** use will say so in the study information. It makes no
+promise about any other kind of restriction, and these ten are the other kind — so "no licence
+notice" cannot be read as "no conditions".
+
+**Ten is a floor, not a census.** The two phrases above were copied out of the ten descriptions
+that carry them, so a detector built from them matching exactly those ten measures its own
+fidelity to its source and says nothing about a wording nobody has written yet. Widening costs
+precision immediately: the grep `not intended|research purposes only|limited to|must follow|restrict`
+returns **eleven** of 556 on the same corpus, the extra one being `rbl_mskcc_2020` — "Genomic data
+provided is limited to somatic alterations" — which describes the data's scope and restricts
+nothing. One false hit in eleven. So neither 10 nor 11 is the number of public studies that
+restrict use, and **the only reliable move is to read the description of the study you are about
+to use**, which `study_terms` returns whole in its `description` field. (The example under
+*Helpers* prints only the matched notice and the restriction labels, because printing 556 full
+descriptions is not a worked example; the field is there to be read.)
+
+A study with no notice of any kind falls back to the ODbL default — open to everyone, academic and
+commercial, with attribution and share-alike. **That default is an inference from the archived
+page quoted above, not a reading of the study's record**, and `study_terms` keeps the two apart:
+its verdict for such a study is `no known licence notice matched`, which is a statement about what
+this description says. The inference is also narrow. The archived statement promises only that a
+study restricting *commercial* use will say so, so it supports "no commercial restriction was
+stated" and not "no conditions apply" — the ten studies in the table above are the standing
+counterexample.
+
+**The table below is a record of a measurement, not a check you can repeat.** It was made on
+2026-11-15 against the datahub's per-study `LICENSE` files, which are no longer served at all
+(*Get the files*), so every column that mentions one is unreproducible and nothing in this skill
+re-derives it. It is kept because it is the evidence for the paragraph after it.
+
+| where the notice lived, measured 2026-11-15 | studies, of 552 |
 |---|---|
 | study description says CC BY-NC-ND **and** datahub `LICENSE` says CC BY-NC-ND | 1 (`msk_chord_2024`) |
 | description says CC BY-NC-ND, datahub folder has **no** `LICENSE` | 7 (`asclc_msk_2024`, `hcc_msk_2024`, `msk_ctdna_vte_2024`, `msk_impact_50k_2026`, `pancreas_msk_2024`, `panet_msk_2018`, `prostate_msk_2024`) |
@@ -70,11 +139,13 @@ public studies on 2026-11-15:
 | datahub `LICENSE` ODbL / TCGA GDAC / CC-BY-4.0, no notice in description | 282 / 89 / 1 |
 | neither — the FAQ's ODbL default applies | 171 |
 
-So a check that reads only the `LICENSE` file misses eight of the nine non-commercial studies,
-and on `msk_met_2021` reads the opposite of the description. Read both; when either says
-non-commercial, treat the study as non-commercial and contact the data owner (the descriptions
-name `datarequests@mskcc.org`) before any commercial use. For an ODbL study the reader route is
-open to everyone, academic and commercial; for the nine, it is open for non-commercial use only.
+A check that read only the `LICENSE` file missed eight of the nine non-commercial studies, and on
+`msk_met_2021` read the opposite of the description. The description was already the more reliable
+of the two sources, which is why narrowing to it loses no non-commercial study. What it does lose
+is detail: the 89 TCGA studies whose folders named the "Broad Institute GDAC TCGA Analysis Pipeline
+License", and warned that the data are preliminary, now have nothing study-specific the API can
+show, so `study_terms` reports them on the ODbL default. Their terms did not change; the ability to
+read them from here did.
 
 ## The API in one screen
 
@@ -102,13 +173,13 @@ curl -s -D - -o /dev/null "https://www.cbioportal.org/api/molecular-profiles/lua
 ```
 
 ```
-v7.2.3 3.1.0 hgnc_v7_2025.10.7
+v7.2.8 3.1.0 hgnc_v7_2025.10.7
 172 KRAS mutation rows
 572 TP53+EGFR+KRAS mutation rows
 total-count: 314
 ```
 
-What the responses mean, measured 2026-11-15:
+What the responses mean, measured 2026-11-15 and the last row 2026-12-26:
 
 | request | answer | read it as |
 |---|---|---|
@@ -118,12 +189,14 @@ What the responses mean, measured 2026-11-15:
 | **misspelt `sampleListId`** in a POST body | **`200 []`** | not "no mutations" — check the list exists first (`GET /api/sample-lists/{id}` 404s honestly) |
 | **unknown Entrez id** | **`200 []`** | same — resolve genes before fetching |
 | `/mutations/fetch` with no `molecularProfileIds` | `400 interceptedMutationMultipleStudyFilter must be true` | name the profile |
+| **`entrezGeneIds` on `/gene-panel-data/fetch`** | **`200`, every row of the study** | the key is dropped, not applied — these rows are per sample, not per gene. See *Alteration frequency* |
 
 **Size, not paging, is the limit.** The default `pageSize` is 10,000,000, so one call returns
 everything: all 157,142 mutations of `luad_tcga_pan_can_atlas_2018` came back as 122 MB in 21 s,
 and all 478,790 of `msk_impact_50k_2026` as 359 MB in 53 s. `pageSize`/`pageNumber` work on the
-POST endpoints (ten pages of 1,000 reproduced a 9,192-row single call exactly), but for a whole
-study the datahub file is the better route — see *Get the files*.
+POST endpoints (ten pages of 1,000 reproduced a 9,192-row single call exactly). A whole study in
+one call is the only route the API itself offers; for a bulk copy with checksums, see
+*Pinning*.
 
 The default `projection=SUMMARY` row carries `entrezGeneId` and **no gene symbol**. Ask for
 `projection=DETAILED` if you want the symbol echoed, or join on the id yourself.
@@ -138,7 +211,6 @@ Standard library only.
 import json, re, urllib.error, urllib.parse, urllib.request
 
 API = "https://www.cbioportal.org/api"
-RAW = "https://raw.githubusercontent.com/cBioPortal/datahub"
 HDR = {"Content-Type": "application/json", "Accept": "application/json",
        "User-Agent": "cbioportal-skill"}
 
@@ -207,40 +279,78 @@ def profiled_samples(profile_id, entrez_ids):
             for e in entrez_ids}, len(rows), sorted(panels)
 
 
-def study_terms(study_id, commit=None):
-    """What governs this study's data. Two sources, because neither is complete
-    on its own: the portal's study description carries most non-commercial
-    notices, and the datahub folder may carry a LICENSE file. They can disagree;
-    when either says non-commercial, that is the verdict."""
+NOTICE_RE = re.compile(r".{0,160}(licen[cs]e|non-?commercial).{0,120}", re.I | re.S)
+NC_RE = re.compile(r"NonCommercial|non-?commercial|BY-NC", re.I)
+# Use restrictions that carry no licence word at all, so NOTICE_RE cannot see them.
+# These two patterns were copied out of the ten descriptions that carry them (see
+# 'Terms'), which is exactly why a match is informative and a miss is not: they find
+# those wordings and no others. Each label names the clause that MATCHED, which for the
+# TARGET studies is one of three obligations their descriptions carry.
+RESTRICTION_RE = {
+    "not for methods or tool development alone (one of three TARGET clauses -- see Terms)":
+        re.compile(r"not intended for the sole purposes? of methods? and/?or tool development", re.I | re.S),
+    "research use only, not for clinical decisions":
+        re.compile(r"cannot be used to inform clinical decision[- ]?making", re.I | re.S),
+}
+
+
+def study_terms(study_id):
+    """What governs this study's data. The description is the only terms signal the
+    API carries -- /studies/{id} serves no licence field of any kind -- so this reads
+    the description and nothing else. The datahub LICENSE files this used to read as a
+    second source are no longer served; see 'Get the files'.
+
+    The record is validated before it is judged. An HTTP 200 carrying an error object
+    has keys too, and an object with no description would otherwise be read as a study
+    that states no terms -- the permissive answer, about a response that is not a study.
+
+    Three readings come back and none substitutes for another. 'verdict' is the
+    non-commercial reading only, and NC_RE is run over the WHOLE description rather
+    than inside the NOTICE_RE window: 'Data are available under CC BY-NC-ND 4.0.'
+    carries no licence word for that window to find, so gating on it would report a
+    BY-NC study as stating nothing. 'restrictions' is a FLOOR: an empty list means no
+    known clause matched, never that the study restricts nothing. 'description' is
+    returned whole -- it is the only complete source, and the reason the first two
+    are hedged.
+
+    'no known licence notice matched' is a statement about this record, not about the
+    study's terms: what applies then is the ODbL default, which is an inference from
+    the archived portal-wide FAQ and not a reading of this study. 'licence named, not
+    non-commercial' matches no study today (all nine licence notices are
+    non-commercial) and is kept so a future ODbL-in-description study is reported as
+    having study-specific text rather than falling to that inference."""
     st = api(f"/studies/{study_id}")
-    desc = re.sub(r"<[^>]+>", "", st.get("description", ""))
-    m = re.search(r".{0,160}(licen[cs]e|non-?commercial).{0,120}", desc, re.I | re.S)
+    if (not isinstance(st, dict) or st.get("studyId") != study_id
+            or not isinstance(st.get("description"), str)):
+        raise LookupError(f"/studies/{study_id} served no study record to judge: "
+                          f"{type(st).__name__}, keys "
+                          f"{sorted(st) if isinstance(st, dict) else '-'}")
+    desc = " ".join(re.sub(r"<[^>]+>", " ", st["description"]).split())
+    m = NOTICE_RE.search(desc)
     notice = m.group(0).strip() if m else None
-    try:
-        url = f"{RAW}/{commit or 'master'}/public/{study_id}/LICENSE"
-        with urllib.request.urlopen(url, timeout=60) as fh:
-            lic = fh.read().decode("utf-8", "replace").strip()
-    except urllib.error.HTTPError as e:
-        if e.code != 404:
-            raise
-        lic = None
-    nc = re.compile(r"NonCommercial|non-?commercial|BY-NC", re.I)
-    desc_nc, file_nc = bool(notice and nc.search(notice)), bool(lic and nc.search(lic))
-    if desc_nc or file_nc:
+    nc = NC_RE.search(desc)
+    if nc:
         verdict = "NON-COMMERCIAL"
-        if lic and desc_nc != file_nc:
-            verdict += " (description and LICENSE file disagree)"
-    elif notice or lic:
-        verdict = "stated"
+        notice = notice or desc[max(0, nc.start() - 160):nc.end() + 120].strip()
+    elif notice:
+        verdict = "licence named, not non-commercial"
     else:
-        verdict = "nothing study-specific: ODbL default per the cBioPortal FAQ"
+        verdict = "no known licence notice matched"
     return {"studyId": study_id, "importDate": st.get("importDate"),
-            "description_notice": notice,
-            "license_file": lic.splitlines()[0][:120] if lic else None,
-            "verdict": verdict}
+            "description_notice": notice, "verdict": verdict,
+            "restrictions": [k for k, rx in RESTRICTION_RE.items() if rx.search(desc)],
+            "description": desc}
 
 
 DEEP_DEL = (-2, -1.5)   # both are deep deletion in the portal's own counts
+
+
+def frequency(altered, profiled):
+    """altered / profiled, and None rather than 0.0 when nothing was profiled: a gene
+    no sample was measured for has no frequency, and 0 of 0 printed as 0.0% is a wrong
+    answer rather than a missing one. One definition of the rule, used by
+    alteration_frequency below and by anything that reports its numbers."""
+    return round(altered / profiled, 4) if profiled else None
 
 
 def alteration_frequency(entrez_ids, mut_profile, cna_profile=None):
@@ -258,7 +368,6 @@ def alteration_frequency(entrez_ids, mut_profile, cna_profile=None):
         cprof, _, _ = profiled_samples(cna_profile, ids)
         cna = api("/molecular-data/fetch", {"molecularProfileIds": [cna_profile],
                                             "entrezGeneIds": ids})
-    frac = lambda a, b: round(len(a) / len(b), 4) if b else None
     out = []
     for e in ids:
         mut = {m["sampleId"] for m in muts if m["entrezGeneId"] == e} & mprof[e]
@@ -267,12 +376,12 @@ def alteration_frequency(entrez_ids, mut_profile, cna_profile=None):
         both = mprof[e] & cprof[e]
         out.append({"entrezGeneId": e,
                     "mutated": len(mut), "mut_profiled": len(mprof[e]),
-                    "mut_freq": frac(mut, mprof[e]),
+                    "mut_freq": frequency(len(mut), len(mprof[e])),
                     "amp": len(amp), "homdel": len(dele), "cna_profiled": len(cprof[e]),
-                    "cna_freq": frac(amp | dele, cprof[e]) if cna_profile else None,
+                    "cna_freq": frequency(len(amp | dele), len(cprof[e])) if cna_profile else None,
                     "any_altered": len((mut | amp | dele) & both) if cna_profile else None,
                     "any_profiled": len(both) if cna_profile else None,
-                    "any_freq": frac((mut | amp | dele) & both, both) if cna_profile else None})
+                    "any_freq": frequency(len((mut | amp | dele) & both), len(both)) if cna_profile else None})
     return out
 ```
 
@@ -282,24 +391,62 @@ Check the licence of every study you are about to use:
 from cbio import study_terms
 
 for s in ["luad_tcga_pan_can_atlas_2018", "msk_impact_2017", "msk_chord_2024",
-          "msk_met_2021", "luad_tcga_gdc"]:
+          "msk_met_2021", "luad_tcga_gdc", "aml_target_2018_pub", "angs_painter_2020"]:
     t = study_terms(s)
+    notice = t["description_notice"]
     print(f"{s:30} {t['verdict']}")
-    print(f"{'':30} file: {t['license_file'] and t['license_file'][:70]}")
+    print(f"{'':30} notice:       {notice and '...' + notice[-68:]}")
+    print(f"{'':30} restrictions: {t['restrictions'] or '[] -- means no KNOWN clause matched'}")
 ```
 
 ```
-luad_tcga_pan_can_atlas_2018   stated
-                               file: TCGA data are available under Broad Institute GDAC TCGA Analysis Pipel
-msk_impact_2017                stated
-                               file: The data are available under the ODC Open Database License (ODbL)(http
+luad_tcga_pan_can_atlas_2018   no known licence notice matched
+                               notice:       None
+                               restrictions: [] -- means no KNOWN clause matched
+msk_impact_2017                no known licence notice matched
+                               notice:       None
+                               restrictions: [] -- means no KNOWN clause matched
 msk_chord_2024                 NON-COMMERCIAL
-                               file: Attribution-NonCommercial-NoDerivatives 4.0 International
-msk_met_2021                   NON-COMMERCIAL (description and LICENSE file disagree)
-                               file: The data are available under the ODC Open Database License (ODbL)(http
-luad_tcga_gdc                  nothing study-specific: ODbL default per the cBioPortal FAQ
-                               file: None
+                               notice:       ... license . For commercial use, please contact datarequests@mskcc.org
+                               restrictions: [] -- means no KNOWN clause matched
+msk_met_2021                   NON-COMMERCIAL
+                               notice:       ... data is available under the Creative Commons BY-NC-ND 4.0 license .
+                               restrictions: [] -- means no KNOWN clause matched
+luad_tcga_gdc                  no known licence notice matched
+                               notice:       None
+                               restrictions: [] -- means no KNOWN clause matched
+aml_target_2018_pub            no known licence notice matched
+                               notice:       None
+                               restrictions: ['not for methods or tool development alone (one of three TARGET clauses -- see Terms)']
+angs_painter_2020              no known licence notice matched
+                               notice:       None
+                               restrictions: ['research use only, not for clinical decisions']
 ```
+
+The last two rows are the reason `verdict` and `restrictions` are two fields rather than one.
+`aml_target_2018_pub` and `angs_painter_2020` carry **no licence notice at all** — the verdict says
+exactly that and nothing more — and both restrict what you may do with the data. A reader who
+checks only the verdict gets a true answer to the wrong question.
+
+**The verdict is deliberately not "ODbL".** `no known licence notice matched` is what this record
+supports; ODbL is what *Terms* infers from the archived portal-wide statement, and the two are
+separate so a reader can see which is which. `msk_impact_2017` and `luad_tcga_pan_can_atlas_2018`
+both used to read as `stated`, on the strength of a datahub `LICENSE` that said ODbL and a TCGA
+GDAC notice; neither source is served any more, so both now read as no notice matched, which is
+the honest report of what the API can show.
+
+**The non-commercial test runs over the whole description, not inside the notice window.** An
+earlier revision searched for `NonCommercial`, `non-commercial` or `BY-NC` only within the text
+`NOTICE_RE` had already matched on a licence word — and the literal
+`Data are available under CC BY-NC-ND 4.0.` contains no licence word, so a study whose description
+said only that was reported as stating nothing. That is the one error on this page that is
+dangerous in the permissive direction, because the threshold this check exists to serve is that
+non-commercial data are not used commercially. Moving the test to the whole description changed
+**no verdict at all** on the 556 live descriptions, read 2026-12-27: nine non-commercial before,
+the same nine after, the same study ids. `study_terms` also refuses a response that is not a study
+record — no `studyId`, the wrong `studyId`, or no string `description` — rather than reading an
+HTTP 200 error object as a study that states no terms. All 556 public studies carry a non-empty
+string description on that date, so that refusal rejects none of them.
 
 ## Genes: key on Entrez, and never trust a symbol lookup that did not complain
 
@@ -347,11 +494,11 @@ in the literature, and in mouse it is worse: NCBI Gene lists `Mll2` as an alias 
 followed the other numbering, resolves cleanly to the wrong gene. When `resolve_genes` reports a
 rename, read what the source meant; `ncbi-gene` is the place to inspect a symbol's history.
 
-The datahub files carry both `Hugo_Symbol` and `Entrez_Gene_Id` in every MAF. Join on the
-second. In `msk_impact_2017`'s MAF (datahub commit `582e2862`, 78,220 rows) each Entrez id maps
-to exactly one symbol, all already the current ones — so a 2017 symbol list matched against that
-file by text finds **zero** `MLL2`, `FAM123B` or `H3F3A` rows, where an Entrez join finds 1,210,
-233 and 29.
+Mutation rows carry the id, and `projection=DETAILED` adds the symbol — always the *current*
+symbol, never the one the study was published under. Join on the id. `/mutations/fetch` on
+`msk_impact_2017_mutations` for Entrez `8085`, `139285` and `3020` returned 1,210, 233 and 29 rows
+on 2026-12-26, every one echoing `KMT2D`, `AMER1` and `H3-3A`; a text match for the 2017 spellings
+`MLL2`, `FAM123B` and `H3F3A` over those same rows finds **zero**.
 
 ## Studies, profiles and sample lists
 
@@ -483,7 +630,12 @@ fewer than the samples in the study:
   IMPACT341 sample. The portal counts it in `numberOfAlteredCases` (212) and excludes it from
   `numberOfAlteredCasesOnPanel` (211). `alteration_frequency` uses the on-panel count, so numerator
   and denominator describe the same samples.
-- **"any" is mutations plus ±2 copy number, nothing else.** `alteration_frequency` does not read
+- **"any" is mutations plus amplification plus deep deletion, nothing else — and deep deletion is
+  `-2` *or* `-1.5`.** `DEEP_DEL = (-2, -1.5)` in `alteration_frequency` is the authoritative
+  statement of that rule, and this sentence restates it; if the two ever disagree, the code is
+  right and the prose is a defect. An earlier wording of this bullet said "±2", which omits
+  `-1.5` — in the colorectal example below, following it would drop **7 of TP53's 33 deep
+  deletions** in `crc_msk_2026`. `alteration_frequency` does not read
   the `…_structural_variants` profile, so fusions are not in `any_freq`, and a fusion-driven gene
   reads lower than the portal's "altered", which counts structural variants. In `msk_impact_2017`
   on 2026-11-15, 48 ALK, 40 ROS1 and 31 RET samples carried a structural variant and no mutation
@@ -491,9 +643,48 @@ fewer than the samples in the study:
   For those genes, fetch the structural variants and add them yourself, with the same
   profiled-sample denominator rule.
 
+**"Often fewer" is not "always fewer", and the rule does not depend on it.** The profiled count
+frequently equals the study size: TP53 is on every IMPACT panel, so its denominator in
+`msk_impact_2017` is all 10,945 samples; PanCancer Atlas has mutation calls for all 566 of its
+samples, and `luad_tcga_pub` for all 230 of its own. Of the four TCGA LUAD studies, KRAS is
+profiled in strictly fewer samples than the study holds in only two. The rule is about *which*
+samples the denominator names, not about the number being smaller — so never write a check, or a
+sanity test on your own output, that requires the profiled count to be below the study size. It
+will refuse the majority of correctly counted genes.
+
+**Zero is a valid profiled count too, and the rule has to admit it.** A gene no sample in the
+study was profiled for has a denominator of 0 and therefore no frequency: `alteration_frequency`
+returns `None`, and the ANKRD11 example below does exactly that in `gbm_tcga_pub`, which is a
+600-gene panel ANKRD11 is not on. So the bound to assert is
+`0 <= profiled <= allSampleCount`, and the gap is something to print, not to require. An earlier
+wording of this paragraph said `0 < profiled`, which refuses that example — the page's own —
+as an error.
+
 `/gene-panel-data/fetch` says which panel each sample was run on (`genePanelId`, or none for
-whole-exome) and whether it was profiled at all; `/gene-panels/{id}` lists the panel's genes. The
-portal's study summary endpoints compute the same thing server-side, which makes them the check:
+whole-exome) and whether it was profiled at all; `/gene-panels/{id}` lists the panel's genes.
+
+**It accepts `entrezGeneIds` and ignores it.** *The API in one screen* above says a `/fetch` path
+takes a list of genes, and `/genes/fetch`, `/mutations/fetch` and `/molecular-data/fetch` all do —
+this page sends one to each of them — so sending one here is the natural next move. This endpoint
+takes the key and drops it, with no error and no warning. On 2026-12-26 a
+POST of `{"molecularProfileIds": ["msk_impact_2017_mutations"], "entrezGeneIds": [7852]}` returned
+`200` and **10,945 rows — the study's entire sample count** — every one carrying
+`"entrezGeneId": null` and `"profiled": true`. The response was byte-for-byte identical to the same
+call with no `entrezGeneIds` at all, and identical again asking for the nonexistent id `999999999`:
+the parameter is not filtered loosely, it is not read. These are per-sample rows, not per-gene, and
+`profiled` means *this sample was profiled in this molecular profile* — never *profiled for the
+gene you asked about*. Read it as the latter and CXCR4's denominator becomes 10,945 instead of
+8,136, turning 0.47% into 0.35%: the same wrong figure as dividing by the whole study, reached by a
+route that looks like it asked about the gene. The fix is what `profiled_samples` above already
+does — send `molecularProfileIds` alone, then read `genePanelId` per sample and intersect with the
+panel's gene list from `/gene-panels/{id}`.
+
+Measured the same day, from the panels themselves: `msk_impact_2017` runs IMPACT341 (341 genes,
+2,809 samples) and IMPACT410 (410 genes, 8,136 samples), no sample is profiled without a panel, and
+2,809 + 8,136 = 10,945 = `allSampleCount`. TP53 is on both panels, so its denominator is every
+sample; CXCR4 is on IMPACT410 only, so its denominator is 8,136.
+
+The portal's study summary endpoints compute the same thing server-side, which makes them the check:
 
 ```python
 from cbio import api, alteration_frequency
@@ -536,30 +727,85 @@ The same comparison — panel-aware profiled count and on-panel altered count ag
 `/cna-genes/fetch` — agreed exactly for seven genes in
 seven studies on 2026-11-15: both TCGA LUAD processings above plus `luad_tcga_gdc`,
 `msk_impact_2017`, `msk_impact_50k_2026` (four IMPACT panels, 54,331 samples), `ccle_broad_2019`
-(cell lines, 1,570 of 1,739 sequenced) and `gbm_tcga_pub` (Nature 2008, a 600-gene targeted panel, 91 of
+(cell lines, 1,570 of 1,739 sequenced) and `gbm_tcga_pub` (Nature 2008, a targeted panel, 91 of
 206 sequenced). The one disagreement was the two-caller CNA case above, which `pick_profile`
 refuses.
+
+**The GBM panel is 600 genes as imported and 601 in the paper, and the difference is not a typo
+in this page.** `/api/gene-panels/gbm_tcga_pub_cancer_panel` returned 600 gene entries on
+2026-12-27, and the panel's own `description` field reads "Targeted panel of 600 genes." The
+Nature 2008 paper says the 91 tumour-normal pairs were selected "for detection of somatic
+mutations in 601 selected genes" and reports no smaller analysed subset. Use 600 when you mean
+the denominator the API will give you, 601 when you are describing the published design, and say
+which you mean; this page has not established where the missing gene went, and the per-gene list
+that would settle it is the paper's Table S5, not read here.
 
 ## Pinning: the portal serves only its latest import
 
 The API has no version parameter. What it serves for a study is whatever was last imported, and
-`importDate` on `/api/studies/{id}` is the only stamp — `luad_tcga_pan_can_atlas_2018` was
-re-imported on 2026-06-04. Record it, with `portalVersion` and `geneTableVersion` from
-`/api/info`, beside every number.
+`importDate` on `/api/studies/{id}` is the only stamp the API carries. It moves: `luad_tcga_pan_can_atlas_2018`
+read `2026-12-07` on 2026-12-26 and `2026-06-04` on 2026-11-15, with identical sample counts and
+KRAS counts either side of that re-import. Record it, with `portalVersion`, `dbVersion` and
+`geneTableVersion` from `/api/info`, beside every number.
 
-The datahub is the version-controlled copy. A **commit SHA** pins every file of a study, and the
-data files are git-LFS objects whose pointer records a sha256 and a size — so a download can be
-verified byte for byte. The two are not guaranteed to agree: the latest datahub commit touching
-`luad_tcga_pan_can_atlas_2018` (2026-10-23, resource-table metadata) post-dates the portal's
-import. And 57 portal studies have **no datahub folder** at all — 49 `*_tcga_gdc` studies plus 8
-recent ones (`brca_msk_2025`, `paad_msk_2025`, `pancan_hcmi_2025`, …); for those the API and
-`importDate` are the only pin.
+**The datahub pin is gone; a different one exists, off GitHub.** The datahub was the
+version-controlled copy — a commit SHA there pinned every file of a study, and the git-LFS
+pointers made a download verifiable byte for byte. It is no longer publicly served (*Get the
+files*). Within the API, `importDate` plus the three `/api/info` versions is the minimum a result
+must carry; record all four or the number cannot be matched to anything later. `/api/info` serves
+more than those three — `gitCommitId`, `goRewriteVersion`, `genesetVersion`, `gitBranch` and the
+commit's own message and author were all present on 2026-12-27, fifteen keys in all — and
+`gitCommitId` pins the running build more tightly than `portalVersion` does, so record it too if
+you have somewhere to put it. This page checks the three it names and does not check the rest.
+
+**A checksummed snapshot of the whole public database is published weekly on Hugging Face**, at
+`https://huggingface.co/datasets/cBioPortal/publicDatabase`. Read on 2026-12-27: public and
+ungated (`private: false`, `gated: false`), 63 files, last modified 2026-11-18. It is a genuine
+pin, not a mirror with a date on it:
+
+- `publication.json` names `schema_version 3.1.0`, `clickhouse_version 26.6.1.2455`, `dump_dir
+  dump_2026_11_15_v3_1_0` and `published_at 2026-11-18T00:47:55Z`, and carries a `path`, `sha256`,
+  `size` and `source_key` for each of the 58 Parquet tables — `cancer_study`, `clinical_sample`,
+  `mutation`, `gene_panel`, `sample_to_gene_panel_derived` and the rest.
+- The checksums are real. Downloading `data/cancer_study_tags.parquet` (155 bytes) and hashing it
+  gave `e9c9613e516638ff88d6968b27577665c7c2fa9f5deffb0ebc1581de2539a06e`, the manifest's value
+  for that path exactly. One file of 58 was checked, by hand, on 2026-12-27.
+- Hugging Face keeps the repository's git history, so a **commit id pins a snapshot**. Three
+  earlier commits read on 2026-12-27 each carry their own `publication.json`, naming
+  `dump_2026_11_08_v3_1_0`, `dump_2026_10_25_v3_1_0` and `dump_2026_09_13_v3_0_0`. Only the latest
+  is on `main`.
+- It is a snapshot, not the live catalogue: its `manifest.json` reports `cancer_study` at **552
+  rows** for the 2026-11-15 dump, against 556 studies live on 2026-12-27.
+- The deposit's README names `https://public-db-dump.assets.cbioportal.org/` for source files and
+  past snapshots. **That host does not resolve** — it is a CNAME to `ddzcuiqyahzc1.cloudfront.net`,
+  which returned no A record on the local resolver or on `8.8.8.8` on 2026-12-27, the same failure
+  as `datahub.assets.cbioportal.org`. The Hugging Face git history is the route that works.
+
+**Its declared licence does not agree with the per-study terms above, which is why this page does
+not send you there for data.** The dataset card declares `license: agpl-3.0` — a code copyleft —
+over a deposit holding the nine CC BY-NC-ND studies, the ten restricted-use studies and everything
+else on the portal's ODbL default. Which terms govern a table pulled out of it is not a question
+this page can answer, and
+getting it wrong is a licence breach rather than a wrong number. **Use it for provenance, not as a
+substitute source — and be exact about what each pin fixes.** The Hugging Face commit and its
+per-file `sha256` fix the bytes of the **2026-11-15 dump**, published 2026-11-18. `importDate` and
+the `/api/info` versions fix **what the live API served you**, which on 2026-12-27 was a database
+that snapshot does not describe: its `manifest.json` reports 552 studies against 556 live, and
+`luad_tcga_pan_can_atlas_2018` carried `importDate` 2026-12-07, three weeks after the dump.
+**No mapping from that dump to an API result has been established here**, and nothing in this page
+derives one. So recording both is recording two independent pins, not one pin with a checksum
+behind it; do not write the snapshot's checksums beside an API number as though they verified it.
 
 ## Get the files
 
-Two routes, both ending in files on disk with a manifest that says what they are.
+One route documented end to end: a gene-set slice from the API, landing as files on disk with a
+manifest that says what they are. A second bulk route exists and is deliberately not documented
+as a data source — the weekly Parquet snapshot on Hugging Face, live and checksummed, whose
+declared licence contradicts the per-study terms (*Pinning*). The route this section used to
+document — whole study files from the datahub, pinned to a commit — is gone, and what happened to
+it is recorded below so nobody rediscovers it the slow way.
 
-**Route 1 — a gene-set slice from the API.** Mutations, discrete copy number, one named z-score
+**A gene-set slice from the API.** Mutations, discrete copy number, one named z-score
 profile, clinical data and the frequency table for a handful of genes in one study. Under a
 minute:
 
@@ -647,6 +893,10 @@ mutations.tsv     785 rows  luad_tcga_pan_can_atlas_2018_mutations
   KEAP1   mut 102/566  cna   4/511  any 19.4% of 511
 ```
 
+**Read 2026-12-27, in 30 s, against `importDate` 2026-12-07** — every count above is a measurement
+of that import and moves with the next one, which is why the block writes `manifest.json` beside
+the files.
+
 `cna.tsv` and `mrna_z.tsv` hold only the samples the API returned for each profile — here 511 and
 510 of 566, and on a panel study the CNA file also holds `0` for genes off a sample's panel; the
 frequency table already accounts for both, a downstream reader of the TSV has to.
@@ -657,258 +907,1045 @@ The "any" denominator is 511 — samples profiled by both profiles according to
 `TCGA-86-A4D0-01`) are missing from it. Sample lists are files someone wrote; gene-panel data is
 what the portal's own counts use, and what they matched above.
 
-**Route 2 — whole study files from the datahub, pinned to a commit.** For a whole study, or for
-files the API does not expose, fetch the staging files at a commit SHA. The repository stores
-`data*.txt` as git-LFS pointers; the object store's address is in the repository's own
-`.lfsconfig`, which this reads rather than hard-coding, then verifies sha256 and size:
+**The datahub is no longer publicly served.** The route that used to sit here — whole study
+files fetched at a commit SHA, with the git-LFS objects verified against their pointers — is dead
+by both of the addresses it used.
 
-```python
-import hashlib, json, os, urllib.request
+**Start here if you came from the portal's own download path.** `www.cbioportal.org/datasets`
+still answers `200`, and its configuration still names the download host — the page ships
+`"study_download_url":"https://datahub.assets.cbioportal.org/"` in its own HTML. That name has no
+A record, so a request to it fails in DNS before reaching a server: `curl` reports `Could not
+resolve host` and no HTTP status at all. There is no error page and no status code to look up,
+which is why this reads as a fault at your end rather than at the portal's. It is not one.
 
-STUDY, COMMIT = "msk_impact_2017", "582e2862e963f6f13840625dfbdaa09e7dcca560"
-FILES = ["meta_study.txt", "LICENSE", "data_gene_panel_matrix.txt", "data_clinical_sample.txt"]
-RAW = f"https://raw.githubusercontent.com/cBioPortal/datahub/{COMMIT}"
-OUT = f"Data/cbioportal/datahub/{STUDY}"
-os.makedirs(OUT, exist_ok=True)
+Every hop, and what it returned on 2026-12-26, except the two rows that name 2026-12-27 — those
+were added in a later revision and only they were re-measured on that date:
 
+| hop | result |
+|---|---|
+| `raw.githubusercontent.com/cBioPortal/datahub/<sha>/public/<study>/LICENSE`, at the commit this page pinned | `404` |
+| the same path on `master` | `404` |
+| `api.github.com/repos/cBioPortal/datahub`, and `/repos/cBioPortal/cbioportal` | `404` |
+| `api.github.com/repos/cBioPortal/datahub/commits?path=public/<study>` — the documented way to find a study's commit | `404` |
+| `api.github.com/orgs/cBioPortal` | `200`, with `public_repos: 0` |
+| `github.com/cBioPortal` | `200`, reading "This organization has no public repositories." |
+| `media.githubusercontent.com/media/cBioPortal/datahub/...` | `404` |
+| `datahub.assets.cbioportal.org/<study>.tar.gz` — the per-study tarball | does not resolve: the name is a CNAME to `d3hik02gort01b.cloudfront.net`, which has no A record |
+| `cbioportal-datahub.s3.amazonaws.com/<study>.tar.gz` — the older bucket address | `403` |
+| `public-db-dump.assets.cbioportal.org` — named by the Hugging Face deposit's README for source files and past snapshots | does not resolve: a CNAME to `ddzcuiqyahzc1.cloudfront.net`, which has no A record on the local resolver or on `8.8.8.8` (read 2026-12-27) |
+| `docs.cbioportal.org` at its root, `/user-guide/faq/` and `/news/`, and `cbioportal.github.io` | `404` |
+| `www.cbioportal.org`, `/datasets` and `/api/*` | `200`, healthy and unaffected |
+| `huggingface.co/datasets/cBioPortal/publicDatabase` and its API record | `200`, public and ungated, 63 files, last modified 2026-11-18 (read 2026-12-27) |
 
-def fetch(url, data=None, headers=None):
-    req = urllib.request.Request(url, data=data, headers=headers or {}, method="POST" if data else "GET")
-    with urllib.request.urlopen(req, timeout=600) as fh:
-        return fh.read()
+That is one cause, not a list of separate outages: every repository in the `cBioPortal` GitHub
+organisation is non-public — the organisation itself still answers, reporting `public_repos: 0` —
+which takes with it the repository, the raw-file and LFS routes, the commit listing, and the
+documentation site, because that was GitHub Pages served from one of those repositories. Neither
+the organisation page nor the portal's datasets page says why, or whether it is temporary; both
+read 2026-12-26.
 
+**Do not re-pin to another datahub commit, and do not substitute an unverified mirror.** There is
+no public datahub commit left to pin to, and an unverified third-party copy of a cancer genomics
+study is worse than no route, since nothing would say which import it came from. The Hugging Face
+deposit is the one bulk copy that is *not* in that category — it is the project's own, it names
+its source dump, and it checksums every file — and the reason this page still routes you through
+the API instead is its declared `agpl-3.0`, which is a licence question and not a provenance one.
+Read *Pinning* before using it for anything but provenance.
 
-lfs_url = next(line.split("=", 1)[1].strip() for line in
-               fetch(f"{RAW}/.lfsconfig").decode().splitlines()
-               if line.strip().startswith("url")).rstrip("/")
-manifest = {"study": STUDY, "commit": COMMIT, "files": {}}
-for name in FILES:
-    body = fetch(f"{RAW}/public/{STUDY}/{name}")
-    if body.startswith(b"version https://git-lfs.github.com/spec/v1"):
-        ptr = dict(line.split(" ", 1) for line in body.decode().strip().splitlines())
-        oid, size = ptr["oid"].split(":", 1)[1], int(ptr["size"])
-        batch = json.loads(fetch(f"{lfs_url}/objects/batch",
-            json.dumps({"operation": "download", "transfers": ["basic"],
-                        "objects": [{"oid": oid, "size": size}]}).encode(),
-            {"Accept": "application/vnd.git-lfs+json", "Content-Type": "application/vnd.git-lfs+json"}))
-        body = fetch(batch["objects"][0]["actions"]["download"]["href"])
-        if len(body) != size or hashlib.sha256(body).hexdigest() != oid:
-            raise RuntimeError(f"{name}: download does not match its LFS pointer")
-    open(f"{OUT}/{name}", "wb").write(body)
-    manifest["files"][name] = {"bytes": len(body), "sha256": hashlib.sha256(body).hexdigest()}
-    print(f"  {len(body):>9,} B  {name}")
-json.dump(manifest, open(f"{OUT}/manifest.json", "w"), indent=2)
+Two things about the files are still worth knowing, for anyone holding a checkout from before.
+`data*.txt` in the datahub are git-LFS pointers of about 130 bytes rather than the data, so check
+the first line for `version https://git-lfs.github.com/spec/v1` before parsing. And every MAF
+carries both `Hugo_Symbol` and `Entrez_Gene_Id`; the id is the one to join on, for the reason
+under *Genes* above.
 
-# Cross-check the pinned files against what the portal serves today.
-rows = [r for r in open(f"{OUT}/data_gene_panel_matrix.txt").read().splitlines()[1:] if r]
-served = json.loads(fetch(f"https://www.cbioportal.org/api/studies/{STUDY}"))["allSampleCount"]
-print(f"gene panel matrix: {len(rows)} samples at {COMMIT[:8]}; portal serves {served}")
-```
-
-```
-        300 B  meta_study.txt
-        455 B  LICENSE
-    525,403 B  data_gene_panel_matrix.txt
-  1,915,057 B  data_clinical_sample.txt
-gene panel matrix: 10945 samples at 582e2862; portal serves 10945
-```
-
-To find the commit for a study: `https://api.github.com/repos/cBioPortal/datahub/commits?path=public/<study>&per_page=1`
-(unauthenticated GitHub API, 60 requests an hour). Whole-study mutation files are large —
-232 MB for `luad_tcga_pan_can_atlas_2018`, 20 MB for `msk_impact_2017` — and the same loop fetches
-them. The datasets page's per-study `.tar.gz` (`https://datahub.assets.cbioportal.org/<study>.tar.gz`,
-934 MB for LUAD PanCan) is convenient but unpinned: its name carries no version.
+For a whole study, the API returns everything in one call — 122 MB and 21 s for all 157,142
+mutations of `luad_tcga_pan_can_atlas_2018`, 359 MB and 53 s for the 478,790 of
+`msk_impact_50k_2026`, measured 2026-11-15. Larger and slower than the tarball was, and it is
+what the API offers.
 
 ## What does not work
 
-Checked 2026-11-15; each cost time the first time.
+Re-checked 2026-12-26, except the one bullet dated 2026-12-27; each cost time the first time.
 
 - **`https://www.cbioportal.org/webservice.do`** — the old pre-REST web service that early R and
   MATLAB clients called: `404`.
 - **`/api/timestamps`** — listed in the API spec, answers `500`. Use `importDate` per study.
-- **`media.githubusercontent.com/media/cBioPortal/datahub/...`** — GitHub's LFS media URL
-  served `luad_tcga_pan_can_atlas_2018/data_clinical_patient.txt` but `404`s with an empty body for
-  `msk_impact_2017/data_mutations.txt`. The datahub's LFS objects live in its own store, so use
-  the batch call in Route 2.
+- **The portal's own per-study download button, on `www.cbioportal.org/datasets`.** The page
+  loads and the links are there; the host they point at is gone. `/datasets` still ships
+  `"study_download_url":"https://datahub.assets.cbioportal.org/"`, a name with no A record, so the
+  download fails in DNS with nothing to read and no message from the portal. Checked by reading
+  that string out of the live page, then resolving the name. Covered under *Get the files*.
+- **Everything under the `cBioPortal` GitHub organisation**, which is the whole datahub route and
+  the documentation site. Set out hop by hop under *Get the files*; the short version is that
+  `raw.githubusercontent.com`, `media.githubusercontent.com`, `api.github.com/repos/...` and
+  `docs.cbioportal.org` all answer `404`, and `datahub.assets.cbioportal.org` does not resolve.
+  On 2026-11-15 the first two answered `200` for some paths and the tarball host resolved, so a
+  tutorial or a cached page written before then will send you at URLs that used to work.
 - **The older `cbioportal-datahub` S3 bucket address** that some tutorials use for study
-  tarballs: `403`. `datahub.assets.cbioportal.org` serves the same tarballs.
-- **`raw.githubusercontent.com` on a `data*.txt` file** returns the ~130-byte LFS pointer, not the
-  data — with HTTP 200. Check the first line before parsing.
+  tarballs: `403`, unchanged. It was never the live address, and the host that replaced it is the
+  one that no longer resolves, so neither bucket is a route now.
+- **`public-db-dump.assets.cbioportal.org`**, which the live Hugging Face deposit's own README
+  names for source files and past snapshots: does not resolve, read 2026-12-27 — a CNAME to
+  `ddzcuiqyahzc1.cloudfront.net` with no A record behind it, the same shape as
+  `datahub.assets.cbioportal.org`. Past snapshots are reachable through the deposit's git
+  history instead; see *Pinning*.
 - **`/api/swagger-ui.html`** — `404`; the interactive docs are at `/api/swagger-ui/index.html`,
-  the machine spec at `/api/v3/api-docs` (OpenAPI 3) or `/api/v2/api-docs` (Swagger 2).
+  the machine spec at `/api/v3/api-docs` (OpenAPI 3) or `/api/v2/api-docs` (Swagger 2). All three
+  of those answered `200` on 2026-12-26, so the API's own documentation survived the loss of the
+  documentation site.
 
 ## Try it
 
 A cold check that this skill still holds. Public data, no account, no key, Python standard
-library only. Runs in an empty directory in about a minute and does not need `cbio.py`.
+library only. Save the *Helpers* block as `cbio.py` beside it and run it from an otherwise empty
+directory; it takes one to three minutes, because the API's own latency varies by more than a
+factor of three between runs.
 
-**Data** — the cBioPortal public instance's REST API (study metadata, gene panels, mutation,
-copy-number and gene-panel endpoints for `msk_impact_2017` under ODbL, `luad_tcga` under the TCGA
-GDAC licence, `gbm_tcga_pub`, `msk_met_2021`, and TP53 copy number in `crc_msk_2026`, which has no
-study notice and no datahub `LICENSE`, so the FAQ's ODbL default applies), plus the `msk_impact_2017`
-and `msk_met_2021` `LICENSE` files and the `msk_impact_2017` gene panel matrix from the datahub at
-commit `582e2862e963f6f13840625dfbdaa09e7dcca560`. No CC BY-NC-ND data is downloaded; `msk_met_2021`
-is read for its description and licence only. Last confirmed reachable 2026-11-15.
+**It needs `cbio.py` beside it because it tests the functions this page ships, and that is the
+point.** An
+earlier revision was self-contained and paid for it: the profile-selection rule, the licence
+detectors and the frequency rule were each written out a second time inside this block, so the
+block measured its own copies. An independent audit changed the shipped `pick_profile` to take the
+first of two candidates — exactly the accident *Studies, profiles and sample lists* warns about —
+and every check here still passed, because the only selection rule under test was a local
+`pick()`. Nothing here defines a rule the page ships any more: `api`, `resolve_genes`,
+`pick_profile`, `profiled_samples`, `study_terms`, `alteration_frequency`, `frequency`,
+`DEEP_DEL`, `NOTICE_RE`, `NC_RE` and `RESTRICTION_RE` are imported and exercised. Where a case
+needs fixed input, `cbio.api` — the HTTP layer and nothing else — is replaced by a fixture, and
+everything the function then does with what it read is the code under *Helpers*.
+
+Run it as `python3 cbio_check.py`, from the directory the two files are in or from anywhere else.
+Isolated mode (`-I`) drops the script's own directory from `sys.path`, which would break
+`import cbio` — so the block puts it back explicitly, in one line at the top, and runs the same
+under `python3`, `-O`, `PYTHONOPTIMIZE=1`, `-I` and `-I -O`. All five were run.
+
+**Data** — the cBioPortal public instance's REST API, and nothing else. Gene and alias lookups,
+study metadata, gene panels, and the mutation, copy-number and gene-panel endpoints for
+`msk_impact_2017`, `luad_tcga`, `gbm_tcga_pub`, `crc_msk_2026` and the four TCGA LUAD processings,
+plus every public study's `description` from `/api/studies` for the terms census. Every case that
+runs on fixed input — the selection rule, the terms detectors, the zero-denominator frequency —
+fetches nothing at all. No CC BY-NC-ND data is downloaded: the
+nine non-commercial studies are read for their descriptions only, which is what the licence check
+is about, and so are the ten restricted-use studies. All seven declared URLs answered `200` on
+2026-12-27. The Hugging Face deposit described under *Pinning* is **not** fetched here: the block
+reads `www.cbioportal.org/api` and nothing else, and its licence conflict is an open question
+rather than a route this page sends anyone down.
 
 ```python
-import hashlib, json, re, urllib.error, urllib.parse, urllib.request
+import datetime, os, re, sys
 
-API = "https://www.cbioportal.org/api"
-COMMIT = "582e2862e963f6f13840625dfbdaa09e7dcca560"
-RAW = f"https://raw.githubusercontent.com/cBioPortal/datahub/{COMMIT}"
-H = {"Content-Type": "application/json", "User-Agent": "cbioportal-skill"}
+# Isolated mode (-I) drops the script's own directory from sys.path. It does not block an
+# explicit insert, so this one line is what lets the block import cbio under python3, -O,
+# PYTHONOPTIMIZE=1, -I and -I -O alike -- all five were run.
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+import cbio                                                          # noqa: E402
+from cbio import (DEEP_DEL, RESTRICTION_RE, alteration_frequency,    # noqa: E402
+                  api, frequency, pick_profile, profiled_samples,
+                  resolve_genes, study_terms)
+
+S, CRC, GBM = "msk_impact_2017", "crc_msk_2026", "gbm_tcga_pub"
+CXCR4, TP53, KRAS = 7852, 7157, 3845
+PINS = ["luad_tcga_pan_can_atlas_2018", "luad_tcga", "luad_tcga_pub", "luad_tcga_gdc", S]
+NAMED = PINS + [CRC, GBM]
+CATALOGUE_FLOOR = 500     # a declared floor, not a measurement: see the notes below
+EXPECTED = 9
+checks = 0
+sizes = {}
 
 
-def call(path, body=None, **q):
-    url = API + path + ("?" + urllib.parse.urlencode(q) if q else "")
-    req = urllib.request.Request(url, data=None if body is None else json.dumps(body).encode(),
-                                 headers=H, method="GET" if body is None else "POST")
+def rows(path, body=None, least=1, **q):
+    """The rows of a list endpoint, fetched through api() -- the shipped client, which
+    raises on any non-2xx carrying the server's own message. A 200 is not evidence on
+    its own: this API answers some failures with 200 and a JSON object, and an empty
+    list reads exactly like a measurement of nothing, so the type and a floor on the
+    length are both tested. least=0 marks the places where zero rows is a real answer."""
+    b = api(path, body, **q)
+    if not isinstance(b, list):
+        raise AssertionError(f"{path}: HTTP 200 carrying {type(b).__name__}, not a list: {str(b)[:160]}")
+    if len(b) < least:
+        raise AssertionError(f"{path}: {len(b)} rows, at least {least} required")
+    return b
+
+
+def obj(path, *required, **q):
+    """One record, named by the fields this page reads off it. An error document served
+    with HTTP 200 has keys too; which keys is what tells it from a record -- and a key
+    present but null or blank was not served either."""
+    b = api(path, **q)
+    if not isinstance(b, dict):
+        raise AssertionError(f"{path}: HTTP 200 carrying {type(b).__name__} {str(b)[:160]}")
+    absent = [k for k in required if k not in b]
+    if absent:
+        raise AssertionError(f"{path}: served no {absent}; keys present {sorted(b)}")
+    empty = [k for k in required
+             if b[k] is None or (isinstance(b[k], str) and not b[k].strip())]
+    if empty:
+        raise AssertionError(f"{path}: {empty} served null or blank: "
+                             + str({k: b[k] for k in empty}))
+    return b
+
+
+def same(got, want, what):
+    if got != want:
+        raise AssertionError(f"{what}: got {got!r}, expected {want!r}")
+
+
+def pct(f):
+    """A frequency as a percentage, or the absence of one said out loud."""
+    return "no frequency" if f is None else f"{f:.1%}"
+
+
+def stubbed(payloads, fn, *args):
+    """Run one of the functions this page SHIPS with cbio's HTTP layer, and only that,
+    replaced by a lookup in payloads. Everything the function does with what it reads is
+    the code under *Helpers*, so an edit to that code is what these cases measure --
+    a reimplementation of the rule here would measure only itself."""
+    real = cbio.api
+
+    def stub(path, body=None, **q):
+        if path not in payloads:
+            raise RuntimeError(f"fixture holds no response for {path}")
+        return payloads[path]
+
+    cbio.api = stub
     try:
-        with urllib.request.urlopen(req, timeout=300) as fh:
-            return fh.status, json.loads(fh.read() or b"null")
-    except urllib.error.HTTPError as e:
-        return e.code, e.read()[:200].decode()
+        return fn(*args)
+    finally:
+        cbio.api = real
 
 
-def raw(url):
-    with urllib.request.urlopen(url, timeout=120) as fh:
-        return fh.read()
+def refused(payloads, fn, args, naming, what):
+    """The shipped function must refuse this input, and its message must name what it
+    refused: a refusal that says nothing is not evidence about what was checked."""
+    try:
+        stubbed(payloads, fn, *args)
+    except LookupError as e:
+        if naming not in str(e):
+            raise AssertionError(f"{what}: refused, but the message does not name "
+                                 f"{naming!r}: {e}") from None
+        return
+    raise AssertionError(f"{what}: accepted")
 
 
-info = call("/info")[1]
+def raised(path, naming):
+    """api() must refuse this path with a 4xx, and the SERVER's half of the message must
+    name what was asked for. api() prefixes the path it asked for, so matching the whole
+    message would pass on that echo alone -- and a dead endpoint's 404 also names the path.
+    The body is what has to carry the name, so the body is what is read."""
+    try:
+        api(path)
+    except RuntimeError as e:
+        head, sep, body = str(e).partition(f" {path}: ")
+        if not sep or head != "HTTP 404":
+            raise AssertionError(f"{path}: expected HTTP 404, got {e}") from None
+        if naming not in body:
+            raise AssertionError(f"{path}: the server's message does not name {naming!r}: "
+                                 f"{body[:160]}") from None
+        return body
+    raise AssertionError(f"{path}: did not raise")
+
+
+def recorded(fn, *args):
+    """Run a shipped function against the live API, keeping every response it read, so
+    the rows it computed from can be checked for identity without fetching them twice."""
+    seen, real = {}, cbio.api
+
+    def spy(path, body=None, **q):
+        out = real(path, body, **q)
+        seen.setdefault(path, []).append(out)
+        return out
+
+    cbio.api = spy
+    try:
+        return fn(*args), seen
+    finally:
+        cbio.api = real
+
+
+def panel_rows(seen, profile_id, study_id):
+    """The /gene-panel-data/fetch response a shipped call read, checked for identity:
+    every row filed under the profile and study asked for, one row per distinct sample,
+    and every gene panel fetched answering to the id it was asked for."""
+    rs = seen["/gene-panel-data/fetch"][0]
+    if not isinstance(rs, list) or not rs:
+        raise AssertionError(f"{profile_id}: gene-panel data came back as {str(rs)[:160]}")
+    for r in rs:
+        if r["molecularProfileId"] != profile_id or r["studyId"] != study_id:
+            raise AssertionError(f"gene-panel row from {r['studyId']}/{r['molecularProfileId']}, "
+                                 f"asked {study_id}/{profile_id}")
+    ids = [r["sampleId"] for r in rs]
+    if len(set(ids)) != len(ids):
+        raise AssertionError(f"{profile_id}: {len(ids)} rows, {len(set(ids))} distinct samples")
+    for path, got in seen.items():
+        if path.startswith("/gene-panels/"):
+            same(got[0]["genePanelId"], path.rsplit("/", 1)[1], "gene panel identity")
+    return rs
+
+
+def done(line):
+    """Report a check and count it. The count is tested against EXPECTED at the end, so a run
+    that reaches the last line having checked fewer things is visible rather than green."""
+    global checks
+    checks += 1
+    print(line)
+
+
+info = obj("/info", "portalVersion", "dbVersion", "geneTableVersion")
 print(f"serving              : {info['portalVersion']}, genes {info['geneTableVersion']}")
 
-# 1. INVARIANT. Symbol lookup drops renamed genes silently; the alias route recovers them.
-_, got = call("/genes/fetch", ["TP53", "MLL2", "FAM123B"], geneIdType="HUGO_GENE_SYMBOL")
-if not ([g["hugoGeneSymbol"] for g in got] == ["TP53"]): raise AssertionError(got)
-_, alias = call("/genes", alias="FAM123B")
-if not ([(g["entrezGeneId"], g["hugoGeneSymbol"]) for g in alias] == [(139285, "AMER1")]):
-    raise AssertionError(alias)
-print(f"symbol lookup        : 3 asked, {len(got)} returned; FAM123B -> AMER1 by alias")
+# 1. INVARIANT. Symbol lookup drops renamed genes silently; resolve_genes -- the function
+#    under *Helpers* that readers call -- recovers them through the alias route and raises
+#    on anything ambiguous. Asserted as (id, symbol) PAIRS, not as symbols: a response
+#    carrying the right symbol against the wrong Entrez id is the exact failure this whole
+#    page keys on avoiding, and a symbol-only check cannot see it. THAT only one of the
+#    three symbols resolves directly is gene-table-version drift, not structure: it is
+#    kept as an invariant because silent dropping on rename is the claim the *Genes*
+#    section is built on, and HGNC moving would mean rewriting that section.
+got = rows("/genes/fetch", ["TP53", "MLL2", "FAM123B"], geneIdType="HUGO_GENE_SYMBOL")
+same([(g["entrezGeneId"], g["hugoGeneSymbol"]) for g in got], [(TP53, "TP53")],
+     "/genes/fetch on TP53 + MLL2 + FAM123B")
+same([(g["entrezGeneId"], g["hugoGeneSymbol"]) for g in rows("/genes", alias="FAM123B")],
+     [(139285, "AMER1")], "alias lookup of FAM123B")
+ids1, renamed1 = resolve_genes(["TP53", "MLL2", "FAM123B"])
+same(sorted(ids1.items()), [("FAM123B", 139285), ("MLL2", 8085), ("TP53", TP53)],
+     "resolve_genes pairs every symbol with its Entrez id")
+same(sorted(renamed1.items()), [("FAM123B", "AMER1"), ("MLL2", "KMT2D")],
+     "resolve_genes reports which symbols it recovered by alias")
+refused({"/genes/fetch": [], "/genes": [{"entrezGeneId": 1, "hugoGeneSymbol": "A"},
+                                        {"entrezGeneId": 2, "hugoGeneSymbol": "B"}]},
+        resolve_genes, (["MLL2"],), "MLL2",
+        "resolve_genes on an alias matching two genes")
+done(f"symbol lookup        : 3 asked, {len(got)} returned as ({TP53}, TP53); resolve_genes "
+     f"recovered {len(renamed1)} by alias, FAM123B -> (139285, AMER1)")
 
-# 2. INVARIANT. Silent empties versus honest errors.
-if not (call("/studies/luad_tcga_pancan")[0] == 404): raise AssertionError
-s, body = call("/molecular-profiles/msk_impact_2017_mutations/mutations/fetch",
-               {"sampleListId": "msk_impact_all", "entrezGeneIds": [7157]})
-if not ((s, body) == (200, [])): raise AssertionError((s, body))
-if not (call("/sample-lists/msk_impact_all")[0] == 404): raise AssertionError
-print("bad sample list      : 200 [] on fetch, 404 on direct lookup")
+# 2. INVARIANT. Silent empties versus honest errors, read through api() itself, whose error
+#    path is what carries the server's message to a caller. Three things, because a bare
+#    status class is not evidence: the 404 must NAME what was asked for, the 200 [] must
+#    come from an endpoint shown alive by a successful fetch through it in the same breath,
+#    and that control fetch must return rows for the gene and profile asked for.
+BAD = "msk_impact_all"
+raised("/studies/luad_tcga_pancan", "luad_tcga_pancan")
+live = rows(f"/molecular-profiles/{S}_mutations/mutations/fetch",
+            {"sampleListId": f"{S}_all", "entrezGeneIds": [TP53]})
+for m in live:
+    if m["entrezGeneId"] != TP53 or m["molecularProfileId"] != f"{S}_mutations":
+        raise AssertionError(f"control fetch returned gene {m['entrezGeneId']} "
+                             f"in {m['molecularProfileId']}")
+same(api(f"/molecular-profiles/{S}_mutations/mutations/fetch",
+         {"sampleListId": BAD, "entrezGeneIds": [TP53]}), [],
+     "misspelt sample list on a fetch")
+raised(f"/sample-lists/{BAD}", BAD)
+done(f"bad sample list      : same endpoint and gene -- {len(live)} rows with '{S}_all', "
+     f"200 [] with '{BAD}', 404 naming it on direct lookup")
 
-# 3. INVARIANT. Panel-aware denominator equals the portal's own, and is below the study size.
-S, CXCR4 = "msk_impact_2017", 7852
-gpd = call("/gene-panel-data/fetch", {"molecularProfileIds": [f"{S}_mutations"]})[1]
-panels = {p: {g["entrezGeneId"] for g in call(f"/gene-panels/{p}")[1]["genes"]}
-          for p in {r["genePanelId"] for r in gpd if r.get("genePanelId")}}
-prof = {r["sampleId"] for r in gpd if r["profiled"]
-        and (r.get("genePanelId") is None or CXCR4 in panels[r["genePanelId"]])}
-muts = call("/mutations/fetch", {"molecularProfileIds": [f"{S}_mutations"], "entrezGeneIds": [CXCR4]})[1]
-mutated = {m["sampleId"] for m in muts} & prof
-srv = next(g for g in call("/mutated-genes/fetch", {"studyIds": [S]})[1] if g["entrezGeneId"] == CXCR4)
-n_all = call(f"/studies/{S}")[1]["allSampleCount"]
-if not (len(prof) == srv["numberOfProfiledCases"] < n_all): raise AssertionError((len(prof), srv, n_all))
-if not (len(mutated) == srv["numberOfAlteredCasesOnPanel"]): raise AssertionError((len(mutated), srv))
-print(f"CXCR4 in {S}: {len(mutated)} / {len(prof)} profiled (study has {n_all}); "
-      f"panels {sorted(panels)}")
+# 3. INVARIANT. The panel-aware denominator is profiled_samples' own -- again the shipped
+#    function -- and it has to equal the portal's. Run over both populations a panel study
+#    holds, because only the identity and the upper bound are structural: CXCR4 is on one of
+#    the two panels and TP53 is on both, and on 2026-12-27 TP53's profiled count equalled the
+#    study size exactly. An assertion that the profiled count is strictly below the study
+#    size would therefore refuse TP53 in this very study -- a valid gene, correctly counted --
+#    and a lower bound above zero would refuse a gene on no panel at all, whose honest answer
+#    is no frequency. The gap is printed as an observation instead.
+(prof3, n3, panels3), seen3 = recorded(profiled_samples, f"{S}_mutations", [CXCR4, TP53])
+gpd = panel_rows(seen3, f"{S}_mutations", S)
+same(len(gpd), n3, "rows profiled_samples reports against the rows it read")
+srv = {g["entrezGeneId"]: g for g in rows("/mutated-genes/fetch", {"studyIds": [S]})}
+study = obj(f"/studies/{S}", "studyId", "allSampleCount", "importDate", "description")
+same(study["studyId"], S, "study record identity")
+n_all = sizes[S] = study["allSampleCount"]
+hits = {}
+for gene in (CXCR4, TP53):
+    on_panel = prof3[gene]
+    # least=0: a gene with no mutation in this study is a real answer, and the comparison
+    # against the portal below is what says the endpoint answered about this gene at all.
+    muts = rows("/mutations/fetch", {"molecularProfileIds": [f"{S}_mutations"],
+                                     "entrezGeneIds": [gene]}, least=0)
+    for m in muts:
+        if m["entrezGeneId"] != gene or m["molecularProfileId"] != f"{S}_mutations":
+            raise AssertionError(f"mutation row for gene {m['entrezGeneId']} in "
+                                 f"{m['molecularProfileId']}, asked {gene} in {S}_mutations")
+    mutated = {m["sampleId"] for m in muts} & on_panel
+    g3 = srv[gene]
+    # Structural: the panel-aware recomputation IS the portal's own count, the on-panel
+    # numerator is the portal's own, and neither can exceed the study. Nothing here fixes
+    # how many samples got profiled, or requires that any did.
+    same(len(on_panel), g3["numberOfProfiledCases"], f"gene {gene} profiled recomputation")
+    same(len(mutated), g3["numberOfAlteredCasesOnPanel"], f"gene {gene} on-panel altered")
+    if not (0 <= g3["numberOfAlteredCasesOnPanel"] <= g3["numberOfProfiledCases"] <= n_all):
+        raise AssertionError((gene, g3["numberOfAlteredCasesOnPanel"],
+                              g3["numberOfProfiledCases"], n_all))
+    hits[gene] = (len(mutated), on_panel)
+# The rule admits a zero denominator, exercised through alteration_frequency itself on fixed
+# input because no gene in this study has one: a gene on no panel has no frequency, and 0 of
+# 0 reported as 0.0% is a wrong answer rather than a missing one. gbm_tcga_pub's ANKRD11 is
+# the live case, printed under *Alteration frequency* above.
+FIX = {"/gene-panel-data/fetch": [{"sampleId": "s1", "studyId": "fixture", "profiled": True,
+                                   "genePanelId": "P",
+                                   "molecularProfileId": "fixture_mutations"}],
+       "/gene-panels/P": {"genePanelId": "P", "genes": [{"entrezGeneId": TP53}]},
+       "/mutations/fetch": []}
+zero = stubbed(FIX, alteration_frequency, [CXCR4], "fixture_mutations")[0]
+same((zero["mut_profiled"], zero["mutated"], zero["mut_freq"]), (0, 0, None),
+     "a gene on no panel of the only profiled sample has no frequency")
+one = stubbed(dict(FIX, **{"/gene-panels/P": {"genePanelId": "P",
+                                              "genes": [{"entrezGeneId": CXCR4}]},
+                           "/mutations/fetch": [{"sampleId": "s1",
+                                                 "entrezGeneId": CXCR4}]}),
+              alteration_frequency, [CXCR4], "fixture_mutations")[0]
+same((one["mut_profiled"], one["mutated"], one["mut_freq"]), (1, 1, 1.0),
+     "one sample, profiled and altered")
+same(frequency(38, 8136), 0.0047, "a frequency over a panel subset")
+done(f"panel denominators   : of {n_all} samples, CXCR4 {hits[CXCR4][0]}/{len(hits[CXCR4][1])} "
+     f"profiled and TP53 {hits[TP53][0]}/{len(hits[TP53][1])}; panels {panels3}")
 
-# 4. INVARIANT. The CNA matrix carries 0 for samples whose panel never covered the gene.
-cna = call("/molecular-data/fetch", {"molecularProfileIds": [f"{S}_cna"], "entrezGeneIds": [CXCR4]})[1]
-off = [c["value"] for c in cna if c["sampleId"] not in prof]
-if not (off and set(off) == {0}): raise AssertionError(set(off))
-print(f"CNA off-panel rows   : {len(off)} samples report 0 for a gene they were not tested for")
+# 4. INVARIANT. The CNA matrix carries 0 for samples whose panel never covered the gene --
+#    and off-panel status is read from the CNA profile's OWN panel assignments, since the
+#    mutation profile's are a different profile's answer to a question about this one. That
+#    there IS at least one such row is printed, not asserted: a curator who puts CXCR4 on
+#    every panel makes the count 0 without making this page wrong. How much of the measured
+#    set the matrix covers is printed for the same reason, and so is how many summary rows
+#    the cross-check below actually ran against, since the summary can legitimately be silent.
+(cna_prof, _, _), seen4 = recorded(profiled_samples, f"{S}_cna", [CXCR4])
+cna_gpd = panel_rows(seen4, f"{S}_cna", S)
+cna_on = cna_prof[CXCR4]
+cna = rows("/molecular-data/fetch", {"molecularProfileIds": [f"{S}_cna"],
+                                     "entrezGeneIds": [CXCR4]})
+for c in cna:
+    if c["entrezGeneId"] != CXCR4 or c["molecularProfileId"] != f"{S}_cna" or c["studyId"] != S:
+        raise AssertionError(f"copy-number row: gene {c['entrezGeneId']} in "
+                             f"{c['studyId']}/{c['molecularProfileId']}")
+cna_samples = {c["sampleId"] for c in cna}
+same(len(cna_samples), len(cna), "distinct samples in the CXCR4 copy-number rows")
+stray = cna_samples - {r["sampleId"] for r in cna_gpd if r["profiled"]}
+if stray:
+    raise AssertionError(f"{len(stray)} copy-number rows name samples the CNA profile does not "
+                         f"mark profiled, e.g. {sorted(stray)[:3]}")
+# How much of the measured set the matrix covers is PRINTED, not asserted. A dense matrix
+# here would be an example pinned rather than a fact: /molecular-data/fetch is sparse in
+# crc_msk_2026, which returns 2,889 rows for 7,237 profiled samples (check 9 reads that very
+# response), so "every measured sample carries a row" is contradicted by another profile in
+# this same page. The count and its denominator go in the line below instead.
+covered = len(cna_on & cna_samples)
+off = [c["value"] for c in cna if c["sampleId"] not in cna_on]
+if set(off) - {0}:
+    raise AssertionError(f"off-panel copy-number values other than 0: {sorted(set(off) - {0})}")
+# /cna-genes/fetch lists ALTERED genes, so a gene with no qualifying event is legitimately
+# absent while the response still carries others. Whether this comparison ran is therefore
+# counted and printed, never assumed: a guard that silently does not run lets the block
+# claim a check it did not make. The deep-deletion bucket is DEEP_DEL, the shipped constant.
+cna_srv = [g for g in rows("/cna-genes/fetch", {"studyIds": [S]}) if g["entrezGeneId"] == CXCR4]
+for g in cna_srv:
+    same(g["hugoGeneSymbol"], "CXCR4", "cna-genes row symbol against its Entrez id")
+    same(len(cna_on), g["numberOfProfiledCases"], "CXCR4 CNA profiled recomputation")
+    want = DEEP_DEL if g["alteration"] == -2 else (g["alteration"],)
+    same(len({c["sampleId"] for c in cna if c["sampleId"] in cna_on and c["value"] in want}),
+         g["numberOfAlteredCasesOnPanel"],
+         f"CXCR4 on-panel samples at copy number {g['alteration']}")
+done(f"CNA off-panel rows   : {len(cna)} CXCR4 rows, {covered} of {len(cna_on)} measured samples "
+     f"carrying one; {len(off)} for samples their panel never covered, every one 0; "
+     f"{len(cna_srv)} /cna-genes rows cross-checked")
 
-# 5. INVARIANT. Firehose Legacy LUAD: fewer samples sequenced than in the study.
-st = call("/studies/luad_tcga")[1]
-kras = next(g for g in call("/mutated-genes/fetch", {"studyIds": ["luad_tcga"]})[1] if g["entrezGeneId"] == 3845)
-if not (kras["numberOfProfiledCases"] < st["allSampleCount"]):
-    raise AssertionError((kras, st["allSampleCount"]))
-print(f"luad_tcga KRAS       : {kras['numberOfAlteredCases']}/{kras['numberOfProfiledCases']} profiled "
-      f"= {kras['numberOfAlteredCases'] / kras['numberOfProfiledCases']:.1%}; "
-      f"÷ {st['allSampleCount']} would say {kras['numberOfAlteredCases'] / st['allSampleCount']:.1%}")
+# 5. INVARIANT. The denominator belongs to the study, not the tumour type -- and each study's
+#    counts are recomputed from that study's own gene-panel data, numerator as well as
+#    denominator, so a number lifted from a sibling study cannot sit in either slot
+#    unnoticed. Both populations again: Firehose Legacy holds 586 LUAD samples with mutation
+#    calls for a subset, and the 2014 paper's study holds exactly the called ones, so its
+#    profiled count EQUALS its size. Only the ordering is asserted; requiring strictly fewer
+#    profiled than held would refuse luad_tcga_pub, and the contrast the section teaches is
+#    in the printed percentages.
+luad = {}
+for sid in ("luad_tcga", "luad_tcga_pub"):
+    st5 = obj(f"/studies/{sid}", "studyId", "allSampleCount")
+    same(st5["studyId"], sid, f"{sid} record identity")
+    sizes[sid] = st5["allSampleCount"]
+    (prof5, _, _), seen5 = recorded(profiled_samples, f"{sid}_mutations", [KRAS])
+    panel_rows(seen5, f"{sid}_mutations", sid)
+    on5 = prof5[KRAS]
+    muts5 = rows("/mutations/fetch", {"molecularProfileIds": [f"{sid}_mutations"],
+                                      "entrezGeneIds": [KRAS]}, least=0)
+    for m in muts5:
+        if m["entrezGeneId"] != KRAS or m["molecularProfileId"] != f"{sid}_mutations":
+            raise AssertionError(f"mutation row for gene {m['entrezGeneId']} in "
+                                 f"{m['molecularProfileId']}, asked {KRAS} in {sid}_mutations")
+    altered5 = {m["sampleId"] for m in muts5} & on5
+    k5 = next((g for g in rows("/mutated-genes/fetch", {"studyIds": [sid]})
+               if g["entrezGeneId"] == KRAS), None)
+    if k5 is None:
+        raise AssertionError(f"{sid}: /mutated-genes/fetch lists no KRAS row")
+    same(len(on5), k5["numberOfProfiledCases"], f"{sid} KRAS profiled recomputation")
+    same(len(altered5), k5["numberOfAlteredCasesOnPanel"], f"{sid} KRAS on-panel altered")
+    if not (0 <= k5["numberOfAlteredCasesOnPanel"] <= k5["numberOfProfiledCases"]
+            <= st5["allSampleCount"]):
+        raise AssertionError((sid, k5["numberOfAlteredCasesOnPanel"],
+                              k5["numberOfProfiledCases"], st5["allSampleCount"]))
+    luad[sid] = (k5["numberOfAlteredCasesOnPanel"], k5["numberOfProfiledCases"],
+                 st5["allSampleCount"])
+a5, p5, n5 = luad["luad_tcga"]
+pa, pp, pn = luad["luad_tcga_pub"]
+done(f"luad_tcga KRAS       : {a5}/{p5} profiled = {pct(frequency(a5, p5))}; ÷ {n5} would say "
+     f"{pct(frequency(a5, n5))}; luad_tcga_pub {pa}/{pp} of {pn}")
 
-# 6. INVARIANT. More than one discrete CNA profile exists; "first match" is a choice.
-cn = [p["molecularProfileId"] for p in call("/studies/gbm_tcga_pub/molecular-profiles")[1]
+# 6. INVARIANT. Taking the first match of a profile query is a choice, not a lookup. The rule
+#    asserted here is pick_profile's own -- the shipped function, called with only cbio's HTTP
+#    layer replaced -- so an edit that made it take the first of two candidates fails here.
+#    Live, every profile returned is checked to be filed under the study asked for and no id
+#    to be served twice, over ALL profiles rather than the discrete CNA ones alone. HOW MANY
+#    discrete CNA callers gbm_tcga_pub carries is a curator's business, so the live list is
+#    printed as a dated observation rather than required to stay above one.
+profs = rows(f"/studies/{GBM}/molecular-profiles")
+pids = [p["molecularProfileId"] for p in profs]
+same(len(set(pids)), len(pids), f"distinct ids among all {len(pids)} profiles of {GBM}")
+for p in profs:
+    if p["studyId"] != GBM or not p["molecularProfileId"].startswith(GBM + "_"):
+        raise AssertionError(f"profile {p['molecularProfileId']} is filed under {p['studyId']}")
+cn = [p["molecularProfileId"] for p in profs
       if p["molecularAlterationType"] == "COPY_NUMBER_ALTERATION" and p["datatype"] == "DISCRETE"]
-if not (len(cn) > 1): raise AssertionError(cn)
-print(f"gbm_tcga_pub         : {len(cn)} DISCRETE CNA profiles {cn}")
 
-# 7. INVARIANT. Licence: the description and the datahub LICENSE can disagree.
-desc = call("/studies/msk_met_2021")[1]["description"]
-if not (re.search(r"BY-NC", desc)): raise AssertionError(desc[-200:])
-lic = raw(f"{RAW}/public/msk_met_2021/LICENSE").decode()
-if not ("ODbL" in lic and "NonCommercial" not in lic): raise AssertionError(lic[:120])
-lic17 = raw(f"{RAW}/public/{S}/LICENSE").decode()
-if not (lic17.startswith("The data are available under the ODC Open Database License")):
-    raise AssertionError(lic17[:80])
-print("msk_met_2021 terms   : description CC BY-NC-ND, datahub LICENSE ODbL -- read both")
 
-# 8. INVARIANT. A pinned datahub file is an LFS pointer; the object verifies against it,
-#    and its sample count matches what the API serves.
-ptr = raw(f"{RAW}/public/{S}/data_gene_panel_matrix.txt").decode()
-if not (ptr.startswith("version https://git-lfs.github.com/spec/v1")): raise AssertionError(ptr[:60])
-p = dict(line.split(" ", 1) for line in ptr.strip().splitlines())
-oid, size = p["oid"].split(":")[1], int(p["size"])
-lfs = next(l.split("=", 1)[1].strip() for l in raw(f"{RAW}/.lfsconfig").decode().splitlines()
-           if l.strip().startswith("url")).rstrip("/")
-req = urllib.request.Request(f"{lfs}/objects/batch", method="POST",
-    data=json.dumps({"operation": "download", "transfers": ["basic"],
-                     "objects": [{"oid": oid, "size": size}]}).encode(),
-    headers={"Accept": "application/vnd.git-lfs+json", "Content-Type": "application/vnd.git-lfs+json"})
-href = json.loads(urllib.request.urlopen(req, timeout=60).read())["objects"][0]["actions"]["download"]["href"]
-data = raw(href)
-if not (len(data) == size and hashlib.sha256(data).hexdigest() == oid): raise AssertionError
-n_rows = len([r for r in data.decode().splitlines()[1:] if r])
-if not (n_rows == len(gpd)): raise AssertionError((n_rows, len(gpd)))
-print(f"datahub {COMMIT[:8]}    : gene panel matrix {size:,} B, sha256 ok, {n_rows} samples = API")
+def served(*profiles):
+    """A /studies/fixture/molecular-profiles response holding exactly these profiles."""
+    return {"/studies/fixture/molecular-profiles":
+            [{"molecularProfileId": i, "molecularAlterationType": a, "datatype": d,
+              "studyId": "fixture"} for i, a, d in profiles]}
 
-# 9. INVARIANT. Deep deletion is -2 OR -1.5 in /molecular-data/fetch; counting -2 alone
-#    undercounts, counting both equals the portal's own deep-deletion count.
-cv = call("/molecular-data/fetch", {"molecularProfileIds": ["crc_msk_2026_cna"], "entrezGeneIds": [7157]})[1]
+
+CNA = ("COPY_NUMBER_ALTERATION", "DISCRETE")
+Z = ("MRNA_EXPRESSION", "Z-SCORE")
+same(stubbed(served(("fixture_cna",) + CNA), pick_profile, "fixture", *CNA), "fixture_cna",
+     "pick_profile returns the one match")
+refused(served(), pick_profile, ("fixture",) + CNA,
+        "0 COPY_NUMBER_ALTERATION/DISCRETE", "pick_profile on no candidate")
+refused(served(("fixture_cna_consensus",) + CNA, ("fixture_cna_rae",) + CNA),
+        pick_profile, ("fixture",) + CNA, "fixture_cna_rae",
+        "pick_profile on two candidates")
+refused(served(("fixture_cna",) + CNA, ("fixture_cna",) + CNA), pick_profile,
+        ("fixture",) + CNA, "2 COPY_NUMBER_ALTERATION/DISCRETE",
+        "pick_profile on the same candidate twice")
+ZS = served(("fixture_mrna_median_Zscores",) + Z,
+            ("fixture_mrna_median_all_sample_Zscores",) + Z)
+refused(ZS, pick_profile, ("fixture",) + Z, "fixture_mrna_median_all_sample_Zscores",
+        "pick_profile on two z-score references")
+same(stubbed(ZS, pick_profile, "fixture", *Z, "_mrna_median_all_sample_Zscores"),
+     "fixture_mrna_median_all_sample_Zscores", "pick_profile narrowed by name")
+done(f"gbm_tcga_pub         : {len(cn)} DISCRETE CNA profiles {cn}; pick_profile takes 1, "
+     f"refuses 0, 2 and a repeat, and narrows two z-score references by name")
+
+# 7. INVARIANT. The description is the only terms signal the API carries, and two different
+#    readings have to stay apart: a non-commercial LICENCE notice, and a use RESTRICTION that
+#    contains no licence word at all. Both are study_terms' own readings, run here over fixed
+#    description text with only the HTTP layer replaced -- so no curator's edit decides
+#    whether a detector works, and an edit to the detector fails here. The cross cases are the
+#    point: a restriction clause must not read as non-commercial, a BY-NC notice must not read
+#    as a restriction clause, and a bare 'CC BY-NC-ND 4.0' -- which carries no licence word at
+#    all -- must still read as non-commercial. A record that is not a study record is refused
+#    rather than judged, because the permissive verdict is the one a malformed response gets.
+#    The live pass is a census, so it refuses a zero-length population and a population of
+#    repeats: "9 of 0" and "9 of 556 copies of one study" are both the absence of the data
+#    reported as a measurement of it.
+TARGET_CLAUSE, RUO_CLAUSE = RESTRICTION_RE
+same(len(RESTRICTION_RE), 2, "restriction clauses this page documents")
+
+
+def terms_of(text):
+    """study_terms over a fixed description -- the shipped reading, not a copy of it."""
+    return stubbed({"/studies/fixture": {"studyId": "fixture", "description": text,
+                                         "importDate": "2026-12-27 00:00:00"}},
+                   study_terms, "fixture")
+
+
+for text, nc_want, restr_want in [
+        ("The data are available under the ODC Open Database License (ODbL) 1.0.", False, []),
+        ("Whole exome sequencing of 230 lung adenocarcinoma tumour/normal pairs.", False, []),
+        ("", False, []),
+        ("This data is available under the Creative Commons BY-NC-ND 4.0 license.", True, []),
+        ("Data are available under CC BY-NC-ND 4.0.", True, []),
+        ("TARGET data can be used for research relevant to the biology of pediatric cancers, "
+         "but is not intended for the sole purposes of methods and/or tool development.",
+         False, [TARGET_CLAUSE]),
+        ("As these data were generated in a research laboratory, not a clinical laboratory, "
+         "they are for research purposes only and cannot be used to inform clinical "
+         "decision-making.", False, [RUO_CLAUSE])]:
+    t7 = terms_of(text)
+    same(t7["verdict"] == "NON-COMMERCIAL", nc_want, f"study_terms verdict on {text[:44]!r}")
+    same(t7["restrictions"], restr_want, f"study_terms restrictions on {text[:44]!r}")
+    same(t7["description"], " ".join(text.split()),
+         f"study_terms returns the description whole, {text[:28]!r}")
+# The description is flattened before it is read -- markup out, runs of whitespace to one
+# space -- and live descriptions carry markup: msk_met_2021's notice reads "license ." for
+# exactly that reason. The cases above carry none, so the expectation above degenerates into
+# "the text came back unchanged" and says nothing about the flattening. This one carries a
+# tag, a newline and a tab, and states the expected result outright rather than recomputing it.
+tagged = terms_of("<p>This  data is available under the\n Creative Commons BY-NC-ND 4.0\tlicense.</p>")
+same(tagged["verdict"], "NON-COMMERCIAL", "a notice inside markup still reads as non-commercial")
+same(tagged["description"],
+     "This data is available under the Creative Commons BY-NC-ND 4.0 license.",
+     "markup and whitespace flattened out of the description")
+for bad, why in [({"error": "Internal error", "status": 500}, "an error object"),
+                 ({"studyId": "other", "description": "x"}, "another study's record"),
+                 ({"studyId": "fixture", "importDate": "x"}, "a record with no description"),
+                 ({"studyId": "fixture", "description": None}, "a null description")]:
+    try:
+        stubbed({"/studies/fixture": bad}, study_terms, "fixture")
+    except LookupError:
+        continue
+    raise AssertionError(f"study_terms judged {why} instead of refusing it: {bad}")
+all_studies = rows("/studies", projection="DETAILED", pageSize=10000000)
+for s7 in all_studies:
+    if (not isinstance(s7, dict) or not s7.get("studyId")
+            or not isinstance(s7.get("description"), str)):
+        raise AssertionError(f"catalogue row is not a study record: {str(s7)[:160]}")
+catalogued = {s7["studyId"]: s7 for s7 in all_studies}
+same(len(catalogued), len(all_studies), "distinct study ids in the catalogue")
+if len(all_studies) < CATALOGUE_FLOOR:
+    raise AssertionError(f"/studies returned {len(all_studies)} rows, under the declared floor "
+                         f"of {CATALOGUE_FLOOR} below which the census is not a census")
+absent7 = [sid for sid in NAMED if sid not in catalogued]
+if absent7:
+    raise AssertionError(f"the catalogue is missing studies this page documents: {absent7}")
+for sid, n in sizes.items():
+    same(catalogued[sid]["allSampleCount"], n, f"{sid} sample count, catalogue against record")
+lic_fields = sorted({k for s7 in (*all_studies, study) for k in s7
+                     if re.search(r"licen[cs]e|terms|copyright|rights", k, re.I)})
+same(lic_fields, [], "keys naming a licence, over the union of every study object served")
+judged = {sid: stubbed({f"/studies/{sid}": row}, study_terms, sid)
+          for sid, row in catalogued.items()}
+nc_ids = sorted(sid for sid, t in judged.items() if t["verdict"] == "NON-COMMERCIAL")
+restricted = sorted(sid for sid, t in judged.items() if t["restrictions"])
+done(f"licence signal       : {len(study)} fields on a study object and none names a licence; "
+     f"{len(nc_ids)} of {len(all_studies)} descriptions say non-commercial, "
+     f"{len(restricted)} carry a known use restriction with no licence word")
+print(f"                       non-commercial: {' '.join(nc_ids)}")
+print(f"                       restricted:     {' '.join(restricted)}")
+
+# 8. INVARIANT. Every field a manifest records has to be served: importDate on each study, and
+#    the three versions from /info, none of them null or blank. The import date is parsed
+#    WHOLE -- slicing it to ten characters before parsing accepts any rubbish after the date,
+#    and nothing this page ships parses it, so the parse lives here. The gene-panel data is
+#    one row per sample of the study, and coverage within it is bounded from both sides
+#    rather than fixed, because which samples got profiled is an importer's business: a
+#    profiled subset no smaller than the largest per-gene profiled count the portal itself
+#    reports, which is what a truncated or padded response fails.
+stamps = {}
+for sid in PINS:
+    st8 = obj(f"/studies/{sid}", "studyId", "importDate", "allSampleCount")
+    same(st8["studyId"], sid, f"{sid} record identity")
+    same(catalogued[sid]["allSampleCount"], st8["allSampleCount"],
+         f"{sid} sample count, catalogue against record")
+    raw = st8["importDate"]
+    try:
+        stamps[sid] = datetime.datetime.fromisoformat(raw).date()
+    except (TypeError, ValueError):
+        raise AssertionError(f"{sid}: importDate {raw!r} is not a timestamp end to end") from None
+    (_, n_rows8, _), seen8 = recorded(profiled_samples, f"{sid}_mutations", [TP53])
+    gpd8 = panel_rows(seen8, f"{sid}_mutations", sid)
+    same(len(gpd8), st8["allSampleCount"],
+         f"{sid}: one gene-panel row per sample the study holds")
+    n_prof = sum(1 for r in gpd8 if r["profiled"])
+    floor8 = max(g["numberOfProfiledCases"]
+                 for g in rows("/mutated-genes/fetch", {"studyIds": [sid]}))
+    if not (floor8 <= n_prof <= n_rows8):
+        raise AssertionError((sid, floor8, n_prof, n_rows8))
+done(f"pin fields           : importDate on all {len(stamps)} studies, PanCan Atlas "
+     f"{stamps['luad_tcga_pan_can_atlas_2018']}; /info {info['portalVersion']} "
+     f"{info['dbVersion']} {info['geneTableVersion']}")
+
+# 9. INVARIANT. Deep deletion is DEEP_DEL -- -2 OR -1.5 -- in /molecular-data/fetch, and
+#    counting both equals the portal's own deep-deletion count. That -2 alone gives FEWER is
+#    printed, not asserted: it holds only while some sample carries -1.5, and an importer that
+#    recodes those as -2 leaves the total right and this page still correct. /cna-genes/fetch
+#    lists altered genes, so the absence of a deep-deletion row is a valid answer -- and then
+#    the matrix must hold no deep deletion either, which is the comparison that still runs.
+cv = rows("/molecular-data/fetch", {"molecularProfileIds": [f"{CRC}_cna"],
+                                    "entrezGeneIds": [TP53]})
+for c in cv:
+    if c["entrezGeneId"] != TP53 or c["molecularProfileId"] != f"{CRC}_cna" or c["studyId"] != CRC:
+        raise AssertionError(f"copy-number row: gene {c['entrezGeneId']} in "
+                             f"{c['studyId']}/{c['molecularProfileId']}")
+same(len({c["sampleId"] for c in cv}), len(cv), "distinct samples in the TP53 copy-number rows")
 only2 = {c["sampleId"] for c in cv if c["value"] == -2}
-deep = {c["sampleId"] for c in cv if c["value"] in (-2, -1.5)}
-portal = next(g for g in call("/cna-genes/fetch", {"studyIds": ["crc_msk_2026"]})[1]
-              if g["entrezGeneId"] == 7157 and g["alteration"] == -2)
-if not (len(only2) < len(deep) == portal["numberOfAlteredCasesOnPanel"]):
-    raise AssertionError((len(only2), len(deep), portal))
-print(f"crc_msk_2026 TP53    : deep deletion {len(deep)} with -1.5 = portal; -2 alone says {len(only2)}")
+deep = {c["sampleId"] for c in cv if c["value"] in DEEP_DEL}
+portal = [g for g in rows("/cna-genes/fetch", {"studyIds": [CRC]})
+          if g["entrezGeneId"] == TP53 and g["alteration"] == -2]
+if len(portal) > 1:
+    raise AssertionError(f"{len(portal)} deep-deletion rows for TP53 in {CRC} "
+                         f"from /cna-genes/fetch")
+if portal:
+    same(portal[0]["hugoGeneSymbol"], "TP53", "cna-genes row symbol against its Entrez id")
+    same(len(deep), portal[0]["numberOfAlteredCasesOnPanel"], f"{CRC} TP53 deep deletions")
+    against = "= portal"
+else:
+    same(len(deep), 0, f"{CRC}: no deep-deletion row for TP53, so the matrix must hold none")
+    against = "and the portal lists no deep-deletion row"
+done(f"crc_msk_2026 TP53    : deep deletion {len(deep)} with -1.5 {against}; "
+     f"-2 alone says {len(only2)}")
+
+if not (checks == EXPECTED): raise AssertionError(f"{checks} checks reported, {EXPECTED} expected")
+print(f"all {checks} checks passed, {EXPECTED} expected")
 ```
 
-**Expect.** Invariants first — a failure in any of these means the skill is wrong, not that
-upstream moved:
+**Expect.** The last line is the one to read: `all 9 checks passed, 9 expected`, with exit status
+0. A run that reaches the end having reported fewer raises instead of printing it, so a check that
+quietly stopped running is visible.
 
-- `/genes/fetch` returns **only `TP53`** for `TP53`, `MLL2`, `FAM123B`, and the alias route maps
-  `FAM123B` to Entrez `139285` / `AMER1`.
-- An unknown study is `404`; a misspelt sample list is `200 []` on a fetch and `404` on direct
-  lookup.
-- For CXCR4 in `msk_impact_2017`, the panel-aware profiled count equals the portal's
-  `numberOfProfiledCases` and is **smaller than the study**; the on-panel mutated count equals
-  `numberOfAlteredCasesOnPanel`.
-- Every CNA row for a sample not profiled for CXCR4 has the value `0`, and there is at least one.
-- `luad_tcga` KRAS profiled count is smaller than its sample count.
-- `gbm_tcga_pub` has more than one discrete CNA profile.
-- `msk_met_2021`'s description says BY-NC while its `LICENSE` at the pinned commit says ODbL; the
-  pinned `msk_impact_2017` `LICENSE` is ODbL.
-- The pinned gene panel matrix is an LFS pointer, the object matches its sha256 and size, and its
-  sample count equals the API's gene-panel-data row count.
-- TP53 deep deletions in `crc_msk_2026` counted as `-2` or `-1.5` equal the portal's
-  `/cna-genes/fetch` count, and counting `-2` alone gives fewer.
+**Every check reads the record, not the shape of the response.** Each one that fetches rows
+compares the identifier, study, profile or gene those rows are supposed to be about, because a
+count, a list length or an HTTP status class is equally satisfied by truncated, duplicated or
+relabelled data. `rows()` refuses an HTTP 200 whose body is a JSON object rather than a list —
+which is how this API reports some failures — and refuses an empty list where the population *is*
+the measurement, because `0 of 0` is the absence of the data reported as a measurement of it.
+`obj()` refuses a record that does not carry the fields this page reads off it — and refuses one
+that carries a required field as `null` or blank, which is what separates a record from an error
+document served with a 200, and what refuses an `/info` response whose three version strings are
+all null.
 
-Observed values, read 2026-11-15 — a mismatch here is drift to investigate, not a bug:
+**Nothing in this block is a second copy of a rule the page ships.** `rows()`, `obj()`, `same()`,
+`pct()` and `done()` are validators and reporters with no counterpart under *Helpers*; everything
+that decides something — which profile, which samples, which terms, which frequency — is the
+imported function. Three helpers make that possible: `stubbed()` replaces `cbio.api` with a
+fixture and nothing else, `refused()` requires a shipped function to raise *and* to name what it
+refused, and `recorded()` passes a live call through while keeping the responses it read, so the
+rows a shipped function computed from can be checked for identity without fetching them twice. The
+one parse that has no shipped counterpart is `importDate` — nothing under *Helpers* parses it,
+`study_terms` returns it as served — so check 8 parses it here and says so.
+
+**Every assertion was then read once more for a narrower fault: being satisfied by something other
+than its subject.** One was. A check that an unknown study's `404` "names the study asked for" was
+reading the whole of `api()`'s message — and `api()` prefixes the path it asked for, so the test
+passed on its own echo while the server's body said `wrong endpoint`. `raised()` now splits the
+message and reads only the server's half, and the direct sample-list lookup gets the same
+treatment. The sweep covered the rest and found one further gap, which is fixed rather than
+argued: the fixed-text terms cases carried no markup, so `same(t7["description"], " ".join(…))`
+degenerated into "the text came back unchanged" and said nothing about the flattening that live
+descriptions need. A case with a tag, a newline and a tab now states its expected result outright.
+Three assertions remain **self-consistency** checks by design rather than independent ones —
+`profiled_samples`' reported row count against the rows it read, distinct ids within one
+catalogue, distinct samples within one response — and are scoped to catch a miscount in the thing
+itself, not to corroborate it. In the fixture refusals, `refused()`'s requirement that the message
+*name* what it refused is necessarily partly an echo of the fixture; the load-bearing half there
+is that the function raised at all.
+
+Invariants first — a failure in any of these means the skill is wrong, not that upstream moved:
+
+- `/genes/fetch` returns the single pair `(7157, 'TP53')` for `TP53`, `MLL2`, `FAM123B`; the alias
+  route returns `(139285, 'AMER1')` for `FAM123B`; and `resolve_genes` recovers both renamed
+  symbols, pairing `MLL2` with `8085` and `FAM123B` with `139285`, while refusing an alias that
+  matches two genes rather than taking the first. Asserted as id-and-symbol **pairs**: this whole
+  page keys on Entrez ids, so the right symbol against a wrong id is the failure that matters, and
+  a symbol-only check cannot see it. **That exactly one of the three symbols resolves directly is
+  gene-table-version drift, not structure** — it moves with HGNC and is stamped in
+  `geneTableVersion`. It is kept as an invariant anyway, for the reason given below the table of
+  deleted assertions: silent dropping on rename is the claim *Genes* is built on.
+- An unknown study raises from `api()` with `HTTP 404` **and a message naming the study asked
+  for**; a misspelt sample list is `200 []` on a fetch and a `404` naming the list on direct
+  lookup; and the same endpoint, asked the same gene with a valid list, returns rows carrying that
+  gene and that profile. The control is there because "any 404" is also what a dead endpoint
+  returns. All of it goes through `api()` itself, whose error path is what carries a server
+  message to a caller, so the block tests the fetch readers use.
+- For **both** CXCR4 and TP53 in `msk_impact_2017`: the profiled count `profiled_samples` computes
+  equals the portal's `numberOfProfiledCases`, the on-panel mutated count equals
+  `numberOfAlteredCasesOnPanel`, every mutation row carries the gene and profile asked for, every
+  gene-panel row `profiled_samples` read is filed under the profile and study asked for and names
+  a distinct sample, and `0 ≤ altered ≤ profiled ≤ allSampleCount`. Two genes, because CXCR4 sits
+  on one of the two panels and TP53 on both: TP53's profiled count **equals** the study size, so a
+  check demanding it be smaller would refuse a correctly counted gene in the study the check is
+  about. There is no lower bound above zero either — a gene on no panel has no frequency, and that
+  is an answer rather than a fault. The per-gene mutation fetch therefore takes `least=0`: a gene
+  with no mutation in this study is a real answer, and the portal comparison is what says the
+  endpoint answered about that gene at all. The zero rule is exercised through
+  `alteration_frequency` on fixed input — a single profiled sample on a panel the gene is not on
+  gives `(0, 0, None)`, and the same fixture with the gene on the panel gives `(1, 1, 1.0)` —
+  because no gene in this study has a zero denominator; the live case is ANKRD11 in
+  `gbm_tcga_pub`, printed under *Alteration frequency*.
+- Every copy-number row returned for CXCR4 carries CXCR4's id and `msk_impact_2017_cna`, names a
+  distinct sample that the **CNA profile itself** marks profiled, and holds the value `0` wherever
+  that sample's panel did not cover the gene. Off-panel status comes from the CNA profile's own
+  panel assignments, never the mutation profile's: they are two profiles and nothing obliges them
+  to agree. How many such rows exist is printed, not required — a curator who puts CXCR4 on every
+  panel takes the count to zero without making this page wrong. **How much of the measured set
+  the matrix covers is printed too, not asserted** — `8136 of 8136 measured samples carrying one`
+  on 2026-12-27 — because a dense matrix is an example and not a property of the endpoint:
+  `crc_msk_2026` returns 2,889 rows for 7,237 profiled samples, which check 9 reads in the same
+  run. And **how many summary rows the cross-check ran against is counted and printed**, because
+  `/cna-genes/fetch` lists *altered* genes: a gene with no qualifying event is legitimately
+  absent from it while the response still carries others, so a comparison keyed on finding CXCR4
+  there can silently not run. `0 /cna-genes rows cross-checked` is a truthful line and a reader
+  can see it. When the summary does carry CXCR4 — it did, one row, on 2026-12-27 — the recomputed
+  profiled set must equal its `numberOfProfiledCases` and the on-panel samples at each
+  copy-number value it reports must equal its `numberOfAlteredCasesOnPanel`, with the
+  deep-deletion bucket read as `DEEP_DEL`. Neither is a fixed number — both are whatever the
+  portal itself says. **What this leaves open is stated below**, under what is not measured.
+- For `luad_tcga` and `luad_tcga_pub`, **both** KRAS counts are recomputed from that study's own
+  data — the profiled count from its gene-panel rows, the altered count from its mutation rows
+  intersected with that profiled set — and each equals the portal's `numberOfProfiledCases` and
+  `numberOfAlteredCasesOnPanel`, with `0 ≤ altered ≤ profiled ≤ allSampleCount`. The recomputation
+  is what ties each count to its study: `/mutated-genes/fetch` rows carry no study id, so without
+  it a count lifted from a sibling study sits in the slot unnoticed — and without the *numerator*
+  half, any value inside the bounds does, including a plausible one. Two studies because Firehose
+  Legacy has calls for a subset and the 2014 study for all of its own samples. The contrast that
+  matters — 32.6% over the profiled set against 12.8% over the whole study — is printed, not
+  asserted, and printed through `frequency`, so a zero denominator reads `no frequency` instead of
+  dividing by zero.
+- Every molecular profile `gbm_tcga_pub` returns is filed under `gbm_tcga_pub` and **no profile id
+  of any type is served twice** — over all profiles, not the discrete CNA ones alone, which is what
+  a duplicated mutation profile needed. The selection rule is `pick_profile` itself, on fixed
+  input: it returns the one match, refuses none, refuses two, refuses the same id twice, and
+  narrows two z-score references to one by name. **How many** discrete CNA callers the study
+  carries is printed as an observation: that was an assertion on a curator's decision, and the
+  hazard the section teaches is taking the first match, which is a property of the rule rather
+  than of the count.
+- `study_terms` reads an ODbL notice, an ordinary description, an empty description **and a
+  use-restriction clause** as commercially usable, and both a spelt-out `Creative Commons BY-NC-ND`
+  notice and a bare `CC BY-NC-ND 4.0` as not; the restriction reading finds the two restriction
+  clauses and not the BY-NC notice; the description comes back whole in every case; and a notice
+  wrapped in markup, with a newline and a tab in it, both reads as non-commercial and comes back
+  flattened to the exact expected string. Eight cases on fixed text, through the shipped
+  function, so it is the detector being checked and not a curator's wording. The cross cases are the point — the readings must not collapse into each
+  other — and the bare `CC BY-NC-ND 4.0` case is the regression test for a verdict that was wrong
+  in the permissive direction. `study_terms` must also **refuse** an HTTP 200 error object, another
+  study's record, a record with no description and a null description, rather than judge them.
+  On the live corpus the catalogue must hold at least 500 rows, every row a study record, **no two
+  rows with the same id**, and every study this page documents by name; the sample counts must
+  agree between the catalogue and each study's own record; and **no key over the union of every
+  study object served may name a licence** — which is why the description is the only source there
+  is. The census itself is 556 judgements by `study_terms`, each over its catalogue row.
+- `importDate` parses **end to end** as a timestamp for all five pinned studies — not sliced to ten
+  characters first, which accepts any rubbish after the date — `/api/info` carries `portalVersion`,
+  `dbVersion` and `geneTableVersion` and none of them is null or blank, and for each study the
+  gene-panel rows are **one per sample the study holds**, each naming a distinct sample, with
+  `largest per-gene profiled count ≤ profiled ≤ rows`. The row count equalling `allSampleCount`
+  held for all five studies on 2026-12-27 and is asserted, because a list short by one unprofiled
+  row is otherwise invisible; how many of those rows are *profiled* is an importer's business and
+  is bounded, not fixed.
+- Every TP53 copy-number row in `crc_msk_2026` carries TP53's id, the study and the profile asked
+  for, and names a distinct sample; counting `DEEP_DEL` — `-2` **or** `-1.5` — equals the portal's
+  own `/cna-genes/fetch` deep-deletion count, and that row's `hugoGeneSymbol` agrees with its
+  Entrez id. **That `-2` alone gives fewer is printed, not asserted**: it holds only while some
+  sample carries `-1.5`, and an importer recoding those as `-2` leaves the total right and this
+  page still correct. The summary's deep-deletion row is required to be **at most one**, not
+  exactly one: `/cna-genes/fetch` lists altered genes, so a study where TP53 carries no deep
+  deletion legitimately has no row — and in that case the matrix must hold none either, which is
+  the comparison that still runs. An earlier revision demanded exactly one row and would have
+  refused that valid state.
+
+**Six assertions have been deleted rather than loosened**, each because it required something
+that may legitimately change and would have reported a correct page as broken on the day it did:
+that at least one off-panel CNA zero exists, that `gbm_tcga_pub` carries more than one discrete
+CNA profile, that counting `-2` alone undercounts, that `/cna-genes/fetch` carries a
+deep-deletion row for TP53 in `crc_msk_2026`, that the per-gene mutation fetch returns at least
+one row, and that every sample `msk_impact_2017_cna` measured for CXCR4 carries a copy-number row.
+All six values are still printed as dated observations. Loosening a bound that should not be there
+at all is what produces a second and a third round of this.
+
+**The last of those six was in this revision, briefly, and taking it out is the lesson.** It read
+well — every measured sample must carry a row — and it refused three substitutions on its own. But
+`/molecular-data/fetch` is sparse in `crc_msk_2026`, which *this very block* reads in check 9, so
+the assertion was contradicted by another profile on the same page. An assertion a sibling case
+falsifies is pinning an example, not stating a fact, however useful it is at refusing things. What
+it was catching is recorded below instead, as a gap, with the output a reader would see.
+
+**One bound here is a declared floor rather than a measurement.** The catalogue must hold at least
+500 studies for the terms census to be reported as a census. 500 is below both observed values —
+552 on 2026-11-15 and 556 on 2026-12-27 — and is a round number chosen under them, not a
+measurement of anything. The check that is *not* a guess sits beside it: every study this page
+documents by name must be in the catalogue, which is a claim about this page rather than about the
+portal's size. If the floor ever fires, read the catalogue before changing the number.
+
+**Check 1's gene-table assertions were kept, and that is a judgement rather than a rule.** Both
+halves of it — that `/genes/fetch` returns only `TP53` for those three symbols, and that the alias
+route returns `(139285, 'AMER1')` — depend on cBioPortal's gene table, which moves with HGNC and
+is stamped in `geneTableVersion`. They were kept, and tightened from symbols to pairs, because
+silent dropping on rename is the claim the *Genes* section is built on: if it stopped being true,
+this page would be wrong and would need rewriting, which is what an invariant failure is supposed
+to mean. The five deleted above are not like that — none of them would make a single sentence of
+this page false. **Read the two halves differently when one fails**: "exactly one of these three
+symbols resolves directly" is gene-table-version drift, so check `geneTableVersion` first and
+expect to be rewriting the *Genes* section; "the alias route pairs `FAM123B` with `139285`" is
+HGNC history and should not move at all.
+
+**Nothing here asserts that the datahub stays gone**, and nothing asserts that
+`/gene-panel-data/fetch` keeps ignoring `entrezGeneIds`. A documented outage is not an invariant,
+and neither is a documented bug: a check demanding a `404`, or demanding that a parameter stay
+broken, starts failing on the good news. Both are recorded as dated observations instead. What
+check 3 does assert is the half that must hold either way — that reading `genePanelId` per sample
+and intersecting with the panel's gene list reproduces the portal's own `numberOfProfiledCases`.
+That stays true whether or not the endpoint ever learns to filter. If the `cBioPortal` organisation
+becomes public again, or that parameter starts working, these checks keep passing and it is the
+prose that needs revisiting.
+
+Nothing here reaches the Hugging Face deposit either, so nothing asserts that it stays public, that
+its manifest keeps its shape, or that its licence stays `agpl-3.0` — the last of which is the
+change this page would most like to see. All three are dated observations in *Pinning*.
+
+Observed values, read 2026-12-27 — a mismatch here is drift to investigate, not a bug. The study
+ids on the two census lines, the counts, the import date and the portal version all move when
+curators or the portal move:
 
 ```
-serving              : v7.2.3, genes hgnc_v7_2025.10.7
-symbol lookup        : 3 asked, 1 returned; FAM123B -> AMER1 by alias
-bad sample list      : 200 [] on fetch, 404 on direct lookup
-CXCR4 in msk_impact_2017: 38 / 8136 profiled (study has 10945); panels ['IMPACT341', 'IMPACT410']
-CNA off-panel rows   : 2809 samples report 0 for a gene they were not tested for
-luad_tcga KRAS       : 75/230 profiled = 32.6%; ÷ 586 would say 12.8%
-gbm_tcga_pub         : 2 DISCRETE CNA profiles ['gbm_tcga_pub_cna_consensus', 'gbm_tcga_pub_cna_rae']
-msk_met_2021 terms   : description CC BY-NC-ND, datahub LICENSE ODbL -- read both
-datahub 582e2862    : gene panel matrix 525,403 B, sha256 ok, 10945 samples = API
+serving              : v7.2.8, genes hgnc_v7_2025.10.7
+symbol lookup        : 3 asked, 1 returned as (7157, TP53); resolve_genes recovered 2 by alias, FAM123B -> (139285, AMER1)
+bad sample list      : same endpoint and gene -- 4954 rows with 'msk_impact_2017_all', 200 [] with 'msk_impact_all', 404 naming it on direct lookup
+panel denominators   : of 10945 samples, CXCR4 38/8136 profiled and TP53 4538/10945; panels ['IMPACT341', 'IMPACT410']
+CNA off-panel rows   : 10945 CXCR4 rows, 8136 of 8136 measured samples carrying one; 2809 for samples their panel never covered, every one 0; 1 /cna-genes rows cross-checked
+luad_tcga KRAS       : 75/230 profiled = 32.6%; ÷ 586 would say 12.8%; luad_tcga_pub 75/230 of 230
+gbm_tcga_pub         : 2 DISCRETE CNA profiles ['gbm_tcga_pub_cna_consensus', 'gbm_tcga_pub_cna_rae']; pick_profile takes 1, refuses 0, 2 and a repeat, and narrows two z-score references by name
+licence signal       : 27 fields on a study object and none names a licence; 9 of 556 descriptions say non-commercial, 10 carry a known use restriction with no licence word
+                       non-commercial: asclc_msk_2024 hcc_msk_2024 msk_chord_2024 msk_ctdna_vte_2024 msk_impact_50k_2026 msk_met_2021 pancreas_msk_2024 panet_msk_2018 prostate_msk_2024
+                       restricted:     all_phase2_target_2018_pub aml_target_2018_pub angs_painter_2020 angs_painter_2025 brca_mbcproject_2022 brca_mbcproject_wagle_2017 mpcproject_broad_2021 nbl_target_2018_pub rt_target_2018_pub wt_target_2018_pub
+pin fields           : importDate on all 5 studies, PanCan Atlas 2026-12-07; /info v7.2.8 3.1.0 hgnc_v7_2025.10.7
 crc_msk_2026 TP53    : deep deletion 33 with -1.5 = portal; -2 alone says 26
+all 9 checks passed, 9 expected
 ```
 
-If invariant 7 fails because the two now agree, the conflict was fixed upstream — rewrite the
-licence table, do not loosen `study_terms`.
+Cold runs on 2026-12-27 from an empty directory holding only `cbio.py` and the block, all exit
+statuses read from `$?` directly and never through a pipe. **Five interpreter modes, all exit
+`0`**: plain `python3`, `-O`, `PYTHONOPTIMIZE=1`, `-I`, and `-I -O`. Timings across runs of this
+revision ranged from 59 s to 170 s, so the API's own latency varies by nearly a factor of three
+and one to three minutes is the budget. The optimisation modes matter because every guard is an
+explicit `raise AssertionError` and never a bare `assert`, so `-O` cannot delete one and leave the
+run green. Isolated mode matters because it drops the script's own directory from `sys.path`,
+which would break `import cbio` — it does **not** block an explicit insert, so the one
+`sys.path.insert` at the top of the block is all it takes, verified against a plain import in the
+same directory, which does exit `1` under `-I`.
+
+**Three live cross-checks of things no earlier audit of this page could reach**, all 2026-12-27,
+because each needs a working network and the earlier runs failed in DNS before the first guard.
+**The `/cna-genes/fetch` summary for `msk_impact_2017` does carry CXCR4** — one row,
+`alteration -2`, `numberOfAlteredCasesOnPanel 54` over `numberOfProfiledCases 8136` — so check 4's
+cross-check genuinely executes rather than skipping over an absent gene, which until now was
+unknown either way. `/molecular-data/fetch` returned 10,945 CXCR4 rows covering every one of the
+8,136 measured samples, with no sample missing a row; that is the dated observation check 4 now
+prints rather than asserts. And all 556 public studies carry a non-null string `description`,
+which is what makes `study_terms`' new refusal of a record without one cost nothing.
+
+**34 substituted responses.** The block was run once against the live API with every response
+recorded, the recording replayed unmodified to a **byte-identical** transcript and exit `0`, and
+then replayed 34 times with exactly one response changed. The control is what makes each run a
+one-variable experiment; it is also the limit of this evidence, since only the control touched the
+network. 27 exit `1` at the guard that names what it checks; 5 are valid data changes that
+**must** exit 0 and are listed after; 2 exit 0 and should not, and are the stated gap at the end.
+
+| response substituted | what refuses it |
+|---|---|
+| the right symbol returned against KRAS's Entrez id `3845` | the `(id, symbol)` pair assertion |
+| the study `404` body replaced with `{"message":"wrong endpoint"}` | the server's half of the message has to name the study |
+| the sample-list `404` body replaced with `{"message":"not found"}` | the same, on direct lookup |
+| the endpoint answering `200 []` for the **valid** sample list too | the control fetch, which has to return rows |
+| CXCR4's Entrez ids in the mutation rows replaced with TP53's, sample ids kept | every row's `entrezGeneId` |
+| one copy-number row relabelled TP53 and `other_cna` | every row's gene, study and profile |
+| the CNA profile's panel rows put every sample on IMPACT410 | the recomputation against `numberOfProfiledCases` |
+| the copy-number response truncated to one off-panel zero | the on-panel numerator against `/cna-genes/fetch` |
+| PanCancer's `168/566` swapped into the Firehose slot | the recomputation from `luad_tcga`'s own gene-panel data |
+| `231/230`, which would print `100.4%` | `altered ≤ profiled` |
+| KRAS's numerator replaced with `-9` | `0 ≤ altered` |
+| KRAS's numerator replaced with `80` — inside every bound, and wrong | the numerator recomputed from `luad_tcga`'s own mutation rows |
+| `gbm_tcga_pub_cna_consensus` returned twice with RAE removed | the distinct-id assertion, over all profiles |
+| the mutation profile returned twice, CNA profiles untouched | the same — which the old CNA-only version missed |
+| the CNA profiles relabelled as another study's | every profile's `studyId` |
+| HTTP 200 with `[]` from `/studies`, which printed `0 of 0` | `rows()`' empty-population floor |
+| HTTP 200 with `{}` from `/studies` | `rows()`' type check |
+| the catalogue holding **only** `msk_impact_2017` | the declared floor of 500 (and the named-studies check) |
+| the catalogue at full length, filled with **copies** of one study | distinct study ids in the catalogue |
+| HTTP 200 carrying `{"error": …, "description": …}` from `/studies/{id}` | `obj()`'s required fields |
+| `/info` with all three version values `null` | `obj()`'s null-or-blank check |
+| PanCancer's 566 panel rows truncated to one | one gene-panel row per sample the study holds |
+| `luad_tcga`'s panel list short by one **unprofiled** row | the same — count-preserving against the old bound |
+| two copies of a row labelled `luad_tcga_cna` | the per-row profile label (and the distinct-sample assertion) |
+| `2026-12-07garbage` as an import date | parsing the stamp end to end instead of slicing it |
+| one panel row duplicated, label left correct | the distinct-sample assertion |
+| one panel row relabelled, no duplication | the per-row profile label |
+| copy-number rows relabelled as KRAS in another CNA profile, values kept | every row's gene, study and profile |
+
+**Five substitutions are valid data changes and exit `0`, which is the point of each.** Two of
+them made an earlier revision of this block fail, and one made it crash.
+
+| valid change | what the block now prints |
+|---|---|
+| CXCR4 dropped from `/cna-genes/fetch`, matrix whole | `0 /cna-genes rows cross-checked` — the comparison could not run, and the line says so |
+| CXCR4 on no panel at all, consistently across panels, matrix and portal counts | `CXCR4 0/0 profiled` — an earlier revision raised at the mutation list's non-empty floor |
+| `luad_tcga` with no sample profiled for anything | `0/0 profiled = no frequency` — an earlier revision divided by zero |
+| TP53's deep deletions gone from the `crc_msk_2026` matrix **and** from the summary | `deep deletion 0 with -1.5 and the portal lists no deep-deletion row` — an earlier revision required exactly one summary row |
+| one description replaced with the bare `Data are available under CC BY-NC-ND 4.0.` | the census counts **10** non-commercial and names the study — the verdict this revision fixed |
+
+**26 single-edit mutations, 18 of the code and 8 deleting a guard.** All 18 code mutations exit
+`1`; the eight guard deletions each re-ran the substitution that guard exists to refuse.
+
+| mutation | the assertion that caught it |
+|---|---|
+| **`pick_profile`'s `len(hits) != 1` weakened to `== 0`** | `pick_profile on two candidates: accepted` |
+| `pick_profile`'s `contains` filter dropped | the two-z-score narrowing refuses instead of returning |
+| **`NC_RE` gated on the `NOTICE_RE` window again** | `verdict on 'Data are available under CC BY-NC-ND 4.0.': got False, expected True` |
+| `study_terms`' record validation removed | `judged another study's record instead of refusing it` |
+| the markup strip removed from `study_terms`' flattening | `markup and whitespace flattened out of the description: got '<p>This data…'` |
+| `restrictions` returned empty unconditionally | `restrictions on 'TARGET data can be used…': got []` |
+| `restrictions` returned in full unconditionally | `restrictions on 'The data are available under the ODC Open Da…'` |
+| `NC_RE` widened to match any licence word | `verdict on 'The data are available under the ODC Open Da…': got True, expected False` |
+| `frequency` returning `0.0` instead of `None` | `got (0, 0, 0.0), expected (0, 0, None)` |
+| the panel-membership test dropped from `profiled_samples` | `gene 7852 profiled recomputation: got 10945, expected 8136` |
+| `DEEP_DEL` reduced to `(-2,)` | `crc_msk_2026 TP53 deep deletions: got 26, expected 33` |
+| `resolve_genes` taking the first of several aliases | `resolve_genes on an alias matching two genes: accepted` |
+| check 3's bound re-tightened to `profiled < allSampleCount` | `(7157, 4538, 10945, 10945)` |
+| check 5's bound re-tightened to `profiled < allSampleCount` | `('luad_tcga_pub', 75, 230, 230)` |
+| check 8's row count re-tightened to `rows < allSampleCount` | `('luad_tcga_pan_can_atlas_2018', 566, 566)` |
+| one `done` turned back into a `print` | `8 checks reported, 9 expected` |
+| the no-licence-field scan pointed at `description` | `keys naming a licence…: got ['description'], expected []` |
+| check 1 asked for a pair with the wrong Entrez id | `deliberately wrong id: got [(7157, 'TP53')], expected [(3845, 'TP53')]` |
+
+The first and the third are the two findings this revision exists for. The previous revision
+passed both: the selection rule under test was a local `pick()` whose docstring said it was
+"`pick_profile`'s rule on its own", and the non-commercial reading was a second copy of the
+patterns rather than the shipped function.
+
+**Guard attribution.** Five of the eight new guards are the only thing refusing their
+substitution: deleting `obj()`'s null check, the all-profiles distinct-id check,
+one-row-per-sample, check 5's numerator recomputation or the `404` body-name check lets that
+guard's substitution through and the run exits `0`. Three have a second guard behind them —
+deleting the catalogue floor still trips the named-studies check and the reverse, and deleting the
+catalogue distinctness check still trips the named-studies check. One note on the numerator:
+deleting its recomputation does **not** let `-9` through, because `0 ≤ altered` catches a negative
+count. That is why it was attacked a second time with a plausible `80`, which only the
+recomputation sees — a guard measured against a value that could not be told from a correct one.
+No refusal here is unattributed.
+
+**Two substitutions exit `0` and should not. This is the gap, with the line a reader sees.**
+Both remove rows from check 4's copy-number matrix, and both were refused by the dense-matrix
+assertion this revision deleted — for the reason given above, that an assertion `crc_msk_2026`
+contradicts is pinning an example. They get through for **different** reasons, which is worth
+saying rather than lumping: the first also silences the `/cna-genes` summary, so no numerator
+comparison runs at all; the second leaves the summary alone and drops only the neutral (`0`) rows,
+which the numerator comparison does not read — it counts on-panel samples at `-2`, and those rows
+are still there. What remains in both is the printed line, against the control's:
+
+```
+control        : 10945 CXCR4 rows, 8136 of 8136 measured samples carrying one; 2809 for samples their panel never covered, every one 0; 1 /cna-genes rows cross-checked
+summary silent,
+matrix truncated:     1 CXCR4 rows,    0 of 8136 measured samples carrying one;    1 for samples their panel never covered, every one 0; 0 /cna-genes rows cross-checked
+neutral rows
+dropped        :    54 CXCR4 rows,   54 of 8136 measured samples carrying one;    0 for samples their panel never covered, every one 0; 1 /cna-genes rows cross-checked
+```
+
+So the damage is on the page's own output in both cases — `0 of 8136` and `54 of 8136` against
+`8136 of 8136` — and a reader comparing the line to the one above sees it immediately. An exit-code
+gate does not. That is the trade, taken deliberately: a printed dated observation over an
+assertion whose false-refusal case is another profile in this same file. The third attack of that
+family, the matrix truncated while the summary still lists CXCR4, **is** still refused, by the
+on-panel numerator against `/cna-genes/fetch` (`got 0, expected 54`).
+
+**What is not measured, stated rather than hidden.** The substitution work is a replay of one
+recorded session, so it holds the API fixed and measures the guards; it is not evidence about the
+live API on any other day. Only the control run and the three cross-checks above touched the
+network. Three further gaps: a guard on a response the block never fetches cannot exist, so
+nothing here tests the Hugging Face deposit, the datahub hosts or the documentation site; the
+catalogue floor of 500 is a declared number and not a measurement, as set out above; and the
+`refused()` helper's own "the message does not name what it refused" branch is exercised by no
+substitution, because every shipped refusal names its subject.
+
+If the licence count on line 8 changes, read the descriptions before changing anything: a tenth
+non-commercial study is a new study to avoid, and eight is a study whose terms were relaxed. Either
+way the detector is reporting correctly and `study_terms` should not be loosened. The restriction
+count on the same line is different in one respect — its phrases were copied out of the studies
+that carry them, so a **drop** is informative while a **rise** can only happen if a curator reuses
+one of those exact wordings. It will not find a new way of saying the same thing.
 
 ## Citing it
 
@@ -916,7 +1953,17 @@ Cite the portal — Cerami et al., *Cancer Discovery* 2012 (PMID 22588877); Gao 
 Signaling* 2013 (PMID 23550210); de Bruijn et al., *Cancer Research* 2023 (PMID 37668528) — **and**
 the study's own paper, which `/api/studies/{id}` gives as `citation` and `pmid` (`msk_impact_2017`:
 Zehir et al., *Nat Med* 2017, PMID 28481359; TCGA PanCancer Atlas: PMID 29625048 and the companion
-papers its `pmid` field lists). Beside each number: the study id, its `importDate` or datahub
-commit, the molecular profile id, and the denominator rule. ODbL asks for attribution on any
-public use and share-alike on a public derived database; CC BY-NC-ND studies forbid commercial use
-and redistribution of adapted data.
+papers its `pmid` field lists). Beside each number: the study id, its `importDate`, the
+`portalVersion`, `dbVersion` and `geneTableVersion` that served it, the molecular profile id, and
+the denominator rule. There is no datahub commit to cite any more. Those four are what this page
+records and what it checks, not the whole of what the API exposes: `/api/info` also served
+`gitCommitId`, `goRewriteVersion` and `genesetVersion` on 2026-12-27, and `gitCommitId` pins the
+running build more tightly than `portalVersion` does. A stronger pin again is the Hugging Face
+snapshot's commit id with its `publication.json` per-file `sha256` (*Pinning*) — but that fixes
+the November dump's bytes, not the API result you would print beside it, and this page has
+established no mapping between the two. It is provenance, not permission: the deposit's declared
+licence is a separate question. ODbL asks for
+attribution on any public use and share-alike on a public derived database; CC BY-NC-ND studies
+forbid commercial use and redistribution of adapted data; and the ten studies in *Terms* that
+restrict use without naming a licence need their own sentence in your methods, because no licence
+name conveys them.
