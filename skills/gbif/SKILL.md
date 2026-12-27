@@ -399,11 +399,68 @@ Four match types, four different things, and they must be handled separately.
 So: accept `EXACT`, refuse the other three by name, verify the rank is the rank
 you intended, and then **verify the key itself** — the key is what the
 occurrence index is filtered on, so read it back from `/v1/species/{key}` and
-check its `canonicalName` against the name *you* asked for, not against the
-match response that proposed it. That endpoint also returns `datasetKey`, which
-must be the Backbone's `d7dddbf4-…`; see *The Backbone is one checklist among
-several* below for why that matters. `resolve()` under *Get the files* does all
-of this.
+compare it against the match that proposed it. That endpoint also returns
+`datasetKey`, which must be the Backbone's `d7dddbf4-…`; see *The Backbone is
+one checklist among several* below for why that matters. `resolve()` under
+*Get the files* does all of this.
+
+**Do not compare GBIF's answer against the string you sent it.** That is the
+obvious way to write the check and it is wrong, because **the name you type is
+usually not the name GBIF returns**. Eighteen name forms through
+`?strict=true`, measured 2026-12-27:
+
+| name sent | `canonicalName` returned | matchType | rank |
+|---|---|---|---|
+| `Puma concolor` | `Puma concolor` | EXACT | SPECIES |
+| `Escherichia coli` | `Escherichia coli` | EXACT | SPECIES |
+| `Bellis perennis` | `Bellis perennis` | EXACT | SPECIES |
+| `Rosa canina L.` | `Rosa canina` | EXACT | SPECIES |
+| `Abies alba Mill.` | `Abies alba` | EXACT | SPECIES |
+| `Quercus × rosacea` | `Quercus rosacea` | EXACT | SPECIES |
+| `Mentha x piperita` | `Mentha piperita` | EXACT | SPECIES |
+| `Platanus × acerifolia` | `Platanus acerifolia` | EXACT | SPECIES |
+| `Drosophila (Sophophora) melanogaster` | `Drosophila melanogaster` | EXACT | SPECIES |
+| `Homo sapiens subsp. sapiens` | `Homo sapiens sapiens` | EXACT | SUBSPECIES |
+| `Salix alba x fragilis` | `Salix alba x fragilis` | EXACT | SPECIES |
+| `Chrysanthemum leucanthemum` | `Chrysanthemum leucanthemum` | EXACT | SPECIES |
+| `Felis concolor` | `Felis concolor` | EXACT | SPECIES |
+| `Panthera tigris tigris` | `Panthera tigris tigris` | EXACT | SUBSPECIES |
+| `Taraxacum officinale agg.` | — | NONE | — |
+| `Prunella` | — | NONE | — |
+| `Abies albaa` | — | NONE | — |
+| `Puma concolorr` | `Puma concolor` | FUZZY | SPECIES |
+
+**Eight of the first twelve differ from what was sent, and seven of those eight
+are good `EXACT` matches at the rank asked for.** The author citation —
+`Rosa canina L.`, `Abies alba Mill.` — is how a botanist writes a name and the
+normal form in a herbarium dataset, which is exactly the data this skill is for.
+A check that demanded equality with the input would refuse all seven.
+
+So `resolve()` compares **response against response**: the `canonicalName` the
+match reported against the `canonicalName` of the record its key points at.
+Across the eighteen forms above, those two agree in every case where both carry
+the field. The one case where they cannot be compared is a hybrid:
+`Salix alba x fragilis` resolves to key 10132381, whose record has
+`"nameType": "HYBRID"` and `"canonicalName": null`, with the name only in
+`scientificName` — so that is the fallback, and only there. `scientificName` is
+**not** safe as the primary comparison: it disagrees between the two endpoints
+in four of the eighteen, on hybrid-sign spacing (`Quercus × rosacea Bechst.`
+against `Quercus ×rosacea Bechst.`) and on authorship
+(`Panthera tigris tigris (Linnaeus, 1758)` against `Panthera tigris tigris`).
+
+`resolve()` as written was then run against **nineteen cases**: the fourteen
+forms above that should resolve, each at the rank it actually sits at, and five
+that must be refused — the three `NONE`s, the `FUZZY`, and
+`Homo sapiens subsp. sapiens` asked for at `rank="SPECIES"` when it is a
+subspecies. It accepted fourteen and refused five.
+
+Nineteen cases and eighteen name forms are a **sample**, not a survey of the name
+space, and these are **observed values** on one day. What the comparison
+establishes is narrow and worth stating: the key points at the name the match
+reported. It does not establish that GBIF matched the string you sent — so report
+the resolved name to the reader rather than asserting it equals their input.
+*"`Rosa canina L.` resolved to `Rosa canina`, key 3002461"* is more use than a
+refusal.
 
 **And a synonym hands you a key that under-reports by 99%.** The match returns
 `usageKey` pointing at the *synonym* record:
@@ -442,8 +499,38 @@ Read the ranks in that table before reading the counts. `acceptedUsageKey` is
 `speciesKey` is the parent species, *Leucanthemum vulgare*. The three counts
 are therefore three different questions, and the "99%" headline is measured
 against the **species**: 9,387 of 945,296, or 1.0%. Against the subspecies the
-synonym key returns 69% as many records, not 1%. When `status` is `SYNONYM`,
+synonym key returns 69% as many records, not 1%. When the usage is a synonym,
 query `speciesKey` — and know which denominator you are quoting.
+
+**Read "is this usage a pointer?" off `acceptedKey`, not off the status name.**
+`/v1/enumeration/basic/TaxonomicStatus` lists nine values, and two tests that
+look equivalent are both wrong. `taxonomicStatus == "ACCEPTED"` refuses
+**DOUBTFUL** names, which are ordinary usable keys: *Escherichia coli* is
+`DOUBTFUL` in the Backbone and holds **204,980 occurrences**. `speciesKey == key`
+refuses accepted **subspecies**, which carry their parent species in that field.
+What separates them is `acceptedKey`: a usage that points at another one has it,
+and a usage that is the taxon does not. Measured over 480 Backbone usages, 40 per
+status per rank at both SPECIES and SUBSPECIES:
+
+| status | Backbone species | `acceptedKey` | `speciesKey == key` |
+|---|---:|---|---|
+| `ACCEPTED` | 2,614,593 | never | species yes, subspecies no |
+| `DOUBTFUL` | 105,132 | never | species yes, subspecies no |
+| `SYNONYM` | 1,952,350 | always | no |
+| `HETEROTYPIC_SYNONYM` | 141,639 | always | no |
+| `HOMOTYPIC_SYNONYM` | 166,396 | always | no |
+| `PROPARTE_SYNONYM` | 14,212 | always | no |
+| `MISAPPLIED` | 0 | — | — |
+| `AMBIGUOUS_SYNONYM` | — | — | — |
+| `PROVISIONALLY_ACCEPTED` | — | — | — |
+
+Bound that honestly: 40 usages per cell is a sample, not a census, and three of
+the nine statuses had nothing to measure. `MISAPPLIED` returned **count 0** at
+rank SPECIES, and `AMBIGUOUS_SYNONYM` and `PROVISIONALLY_ACCEPTED` are **HTTP
+400** as a `status` filter on `/v1/species/search` — the enumeration lists two
+values that endpoint will not accept. Testing the structural field rather than
+the status name is what lets the wrapper handle all three without having seen
+one.
 
 ### The Backbone is one checklist among several
 
@@ -736,8 +823,14 @@ def check_licence_vocabulary():
                             ("legalcode URLs", want_u, urls)):
         if got != want:
             raise SystemExit("GBIF's licence %s have changed — re-read the vocabulary before "
-                             "trusting any licence filter.\n  want %r\n  got  %r"
-                             % (what, want, got))
+                             "trusting any licence filter.\n  added:   %r\n  removed: %r\n"
+                             "  moved:   %r\n  want %r\n  got  %r"
+                             % (what,
+                                [v for v in got if v not in want],
+                                [v for v in want if v not in got],
+                                [v for v in want
+                                 if v in got and want.index(v) != got.index(v)],
+                                want, got))
     return len(PERMISSIVE_URLS)
 
 def usable(**criteria):
@@ -768,9 +861,15 @@ def usable(**criteria):
 def resolve(name, rank="SPECIES"):
     """Resolve a scientific name to the Backbone key the occurrence index is filtered on.
     `strict=true` suppresses the higher-rank fallback and the low-confidence match; it does
-    NOT suppress fuzzy matching, so every match type is handled by name. The key is then read
-    back from /species/{key} and checked against the name the CALLER asked for, so the
-    identity check does not rest on the match response that proposed the key."""
+    NOT suppress fuzzy matching, so every match type is handled by name.
+
+    The key is then read back from /species/{key} and compared against the match that
+    proposed it. The comparison is deliberately NOT against `name`: GBIF answers with its own
+    canonical form, so an author citation, a hybrid sign or `subsp.` in the string you send
+    makes the two differ on a perfectly good match. What this establishes is that the key
+    points at the name the match reported -- which is the thing the occurrence filter will
+    use -- not that GBIF matched the string you sent. The resolved name is returned so the
+    caller can report it."""
     m = api("/species/match", {"name": name, "strict": "true"})
     mt = m.get("matchType")
     if mt not in ("EXACT", "FUZZY", "HIGHERRANK", "NONE"):
@@ -789,14 +888,40 @@ def resolve(name, rank="SPECIES"):
     if not isinstance(m.get("usageKey"), int):
         raise SystemExit("match for %r carries no integer usageKey: %r" % (name, m))
     usage = api("/species/%d" % m["usageKey"])
-    if usage.get("canonicalName") != name:
-        raise SystemExit("key %d is %r, not the %r that was asked for"
-                         % (m["usageKey"], usage.get("canonicalName"), name))
+    mc, uc = m.get("canonicalName"), usage.get("canonicalName")
+    if isinstance(mc, str) and isinstance(uc, str):
+        if mc != uc:
+            raise SystemExit("the match for %r reported %r, but key %d is %r"
+                             % (name, mc, m["usageKey"], uc))
+    elif isinstance(m.get("scientificName"), str) and isinstance(usage.get("scientificName"), str):
+        # A hybrid usage carries no canonicalName at all: GBIF returns nameType HYBRID with
+        # the name only in scientificName. Measured over the sample in the prose above,
+        # canonicalName agrees between the two endpoints in every case where both carry it,
+        # while scientificName disagrees on hybrid-sign spacing and on authorship -- which is
+        # why scientificName is the fallback here and never the primary comparison.
+        if m["scientificName"] != usage["scientificName"]:
+            raise SystemExit("the match for %r reported %r, but key %d is %r"
+                             % (name, m["scientificName"], m["usageKey"],
+                                usage["scientificName"]))
+    else:
+        raise SystemExit("the match for %r and the record for key %d carry no name field in "
+                         "common, so the key cannot be confirmed to be this name's"
+                         % (name, m["usageKey"]))
     if usage.get("datasetKey") != BACKBONE:
         raise SystemExit("key %d sits in checklist %s, not the Backbone (%s) that the "
                          "occurrence index is matched to"
                          % (m["usageKey"], usage.get("datasetKey"), BACKBONE))
-    if usage.get("taxonomicStatus") == "ACCEPTED":
+    # Whether a usage IS the taxon or POINTS at another one is read off the record's own
+    # structure, not off its status name: a pointer carries `acceptedKey`. Measured over 480
+    # Backbone usages, 40 per status per rank — ACCEPTED and DOUBTFUL never carry one, and
+    # SYNONYM, HETEROTYPIC_SYNONYM, HOMOTYPIC_SYNONYM and PROPARTE_SYNONYM always do.
+    # `speciesKey == key` is NOT a usable test: an accepted SUBSPECIES carries its parent
+    # species there. Testing `taxonomicStatus == "ACCEPTED"` is not usable either, because
+    # DOUBTFUL names are ordinary, usable keys — Escherichia coli is DOUBTFUL in the Backbone
+    # and holds 204,980 occurrences. Reading the structure is also what lets this handle
+    # MISAPPLIED, AMBIGUOUS_SYNONYM and PROVISIONALLY_ACCEPTED, which the status enumeration
+    # lists and which no Backbone species carried when this was measured.
+    if usage.get("acceptedKey") is None:
         key, target = m["usageKey"], usage
     else:                    # a synonym's own key counts only rows filed under the synonym
         key = usage.get("speciesKey")
@@ -804,8 +929,8 @@ def resolve(name, rank="SPECIES"):
             raise SystemExit("%r is a %s with no speciesKey to fall back to"
                              % (name, usage.get("taxonomicStatus")))
         target = api("/species/%d" % key)
-    if target.get("rank") != rank or target.get("taxonomicStatus") != "ACCEPTED":
-        raise SystemExit("%r resolves to %r — rank %s, status %s — not an accepted %s"
+    if target.get("rank") != rank or target.get("acceptedKey") is not None:
+        raise SystemExit("%r resolves to %r — rank %s, status %s — not a terminal %s usage"
                          % (name, target.get("canonicalName"), target.get("rank"),
                             target.get("taxonomicStatus"), rank))
     return key, usage, target
@@ -1014,13 +1139,14 @@ rows in no shard: 81965 — 81465 with no parsable year, 500 with a year outside
 ```
 
 *Leucanthemum vulgare* splits into ten pageable shards, so `harvest` can be
-called once per shard — and **81,965 of its 648,641 rows, 12.6%, sit in no shard
-at all**: 81,465 carry no year GBIF could parse and 500 fall outside 1700–2026,
-all of them before it. They have to be fetched on another axis or declared
+called once per shard — and **about 82,000 of its 648,641 rows, 12.6%, sit in no
+shard at all**, almost all of them records with no year GBIF could parse and a
+few hundred before 1700. They have to be fetched on another axis or declared
 missing, which is why the function hands back the residue instead of leaving the
 caller to assume the plan was a partition, and why it prints the split rather
-than one number — the three figures come from separate requests against a corpus
-that grows, so expect the last digit to move. A shard still over
+than one number. Read the figures off your own run, not off the fence above: the
+three come from separate requests against a corpus that grows, and two runs
+twenty minutes apart here gave 81,964 and 81,965. A shard still over
 the bound at a single year has to be split on a second axis — `country`, or
 `datasetKey` — by the same recursion, which is why the function flags those
 rather than returning them as pageable, and why `largest pageable shard` is
@@ -1102,8 +1228,14 @@ def check_licence_vocabulary():
                             ("legalcode URLs", want_u, urls)):
         if got != want:
             raise SystemExit("GBIF's licence %s have changed — re-read the vocabulary before "
-                             "trusting any licence filter.\n  want %r\n  got  %r"
-                             % (what, want, got))
+                             "trusting any licence filter.\n  added:   %r\n  removed: %r\n"
+                             "  moved:   %r\n  want %r\n  got  %r"
+                             % (what,
+                                [v for v in got if v not in want],
+                                [v for v in want if v not in got],
+                                [v for v in want
+                                 if v in got and want.index(v) != got.index(v)],
+                                want, got))
     return len(PERMISSIVE_URLS)
 
 def usable(**criteria):
@@ -1134,9 +1266,15 @@ def usable(**criteria):
 def resolve(name, rank="SPECIES"):
     """Resolve a scientific name to the Backbone key the occurrence index is filtered on.
     `strict=true` suppresses the higher-rank fallback and the low-confidence match; it does
-    NOT suppress fuzzy matching, so every match type is handled by name. The key is then read
-    back from /species/{key} and checked against the name the CALLER asked for, so the
-    identity check does not rest on the match response that proposed the key."""
+    NOT suppress fuzzy matching, so every match type is handled by name.
+
+    The key is then read back from /species/{key} and compared against the match that
+    proposed it. The comparison is deliberately NOT against `name`: GBIF answers with its own
+    canonical form, so an author citation, a hybrid sign or `subsp.` in the string you send
+    makes the two differ on a perfectly good match. What this establishes is that the key
+    points at the name the match reported -- which is the thing the occurrence filter will
+    use -- not that GBIF matched the string you sent. The resolved name is returned so the
+    caller can report it."""
     m = api("/species/match", {"name": name, "strict": "true"})
     mt = m.get("matchType")
     if mt not in ("EXACT", "FUZZY", "HIGHERRANK", "NONE"):
@@ -1155,14 +1293,40 @@ def resolve(name, rank="SPECIES"):
     if not isinstance(m.get("usageKey"), int):
         raise SystemExit("match for %r carries no integer usageKey: %r" % (name, m))
     usage = api("/species/%d" % m["usageKey"])
-    if usage.get("canonicalName") != name:
-        raise SystemExit("key %d is %r, not the %r that was asked for"
-                         % (m["usageKey"], usage.get("canonicalName"), name))
+    mc, uc = m.get("canonicalName"), usage.get("canonicalName")
+    if isinstance(mc, str) and isinstance(uc, str):
+        if mc != uc:
+            raise SystemExit("the match for %r reported %r, but key %d is %r"
+                             % (name, mc, m["usageKey"], uc))
+    elif isinstance(m.get("scientificName"), str) and isinstance(usage.get("scientificName"), str):
+        # A hybrid usage carries no canonicalName at all: GBIF returns nameType HYBRID with
+        # the name only in scientificName. Measured over the sample in the prose above,
+        # canonicalName agrees between the two endpoints in every case where both carry it,
+        # while scientificName disagrees on hybrid-sign spacing and on authorship -- which is
+        # why scientificName is the fallback here and never the primary comparison.
+        if m["scientificName"] != usage["scientificName"]:
+            raise SystemExit("the match for %r reported %r, but key %d is %r"
+                             % (name, m["scientificName"], m["usageKey"],
+                                usage["scientificName"]))
+    else:
+        raise SystemExit("the match for %r and the record for key %d carry no name field in "
+                         "common, so the key cannot be confirmed to be this name's"
+                         % (name, m["usageKey"]))
     if usage.get("datasetKey") != BACKBONE:
         raise SystemExit("key %d sits in checklist %s, not the Backbone (%s) that the "
                          "occurrence index is matched to"
                          % (m["usageKey"], usage.get("datasetKey"), BACKBONE))
-    if usage.get("taxonomicStatus") == "ACCEPTED":
+    # Whether a usage IS the taxon or POINTS at another one is read off the record's own
+    # structure, not off its status name: a pointer carries `acceptedKey`. Measured over 480
+    # Backbone usages, 40 per status per rank — ACCEPTED and DOUBTFUL never carry one, and
+    # SYNONYM, HETEROTYPIC_SYNONYM, HOMOTYPIC_SYNONYM and PROPARTE_SYNONYM always do.
+    # `speciesKey == key` is NOT a usable test: an accepted SUBSPECIES carries its parent
+    # species there. Testing `taxonomicStatus == "ACCEPTED"` is not usable either, because
+    # DOUBTFUL names are ordinary, usable keys — Escherichia coli is DOUBTFUL in the Backbone
+    # and holds 204,980 occurrences. Reading the structure is also what lets this handle
+    # MISAPPLIED, AMBIGUOUS_SYNONYM and PROVISIONALLY_ACCEPTED, which the status enumeration
+    # lists and which no Backbone species carried when this was measured.
+    if usage.get("acceptedKey") is None:
         key, target = m["usageKey"], usage
     else:                    # a synonym's own key counts only rows filed under the synonym
         key = usage.get("speciesKey")
@@ -1170,8 +1334,8 @@ def resolve(name, rank="SPECIES"):
             raise SystemExit("%r is a %s with no speciesKey to fall back to"
                              % (name, usage.get("taxonomicStatus")))
         target = api("/species/%d" % key)
-    if target.get("rank") != rank or target.get("taxonomicStatus") != "ACCEPTED":
-        raise SystemExit("%r resolves to %r — rank %s, status %s — not an accepted %s"
+    if target.get("rank") != rank or target.get("acceptedKey") is not None:
+        raise SystemExit("%r resolves to %r — rank %s, status %s — not a terminal %s usage"
                          % (name, target.get("canonicalName"), target.get("rank"),
                             target.get("taxonomicStatus"), rank))
     return key, usage, target
@@ -1193,11 +1357,14 @@ def status(params):
 ok("licence vocabulary matches the allowlist — %d permissive legalcode URLs"
    % check_licence_vocabulary())
 
-# 2. The name resolves, and the key that will be queried is read back and checked.
+# 2. The name resolves, and the key that will be queried is read back and checked. The
+#    resolved name is reported, not asserted equal to the string sent: GBIF answers in its
+#    own canonical form, and for most ordinary name forms the two differ.
 NAME = "Puma concolor"
 key, usage, target = resolve(NAME)
-ok("%s -> Backbone key %d (%s, %s, checklist %s)"
-   % (NAME, key, target["rank"], target["taxonomicStatus"], usage["datasetKey"][:8]))
+ok("%s resolved to %s, Backbone key %d (%s, %s, checklist %s)"
+   % (NAME, target.get("canonicalName") or target.get("scientificName"), key,
+      target["rank"], target["taxonomicStatus"], usage["datasetKey"][:8]))
 
 # 3. One scope, faceted by licence in the very request that counts it, so the partition is
 #    checked inside one snapshot rather than across two counts that drift.
@@ -1289,7 +1456,7 @@ ok("offset+limit <= %d is served and %d is HTTP 400 — the final request must b
 
 ```text
 1. licence vocabulary matches the allowlist — 2 permissive legalcode URLs
-2. Puma concolor -> Backbone key 2435099 (SPECIES, ACCEPTED, checklist d7dddbf4)
+2. Puma concolor resolved to Puma concolor, Backbone key 2435099 (SPECIES, ACCEPTED, checklist d7dddbf4)
 3. one scope faceted by licence: {'CC_BY_NC_4_0': 15184, 'CC_BY_4_0': 8746, 'CC0_1_0': 1881} sums to its own count 25811
 4. `license` added to that scope: 25811 -> 10627 permissive (unfiltered facet said 10627, drift +0), 15184 non-commercial
 5. misspelled `licence=` is still ignored — its own facet still carries 15184 non-commercial rows against a count of 25811
@@ -1311,7 +1478,9 @@ presence-filtered page returns only `DETECTED`. The echoed `limit` is 300, and
 `offset + limit` of 100,001 is served while 100,002 is a 400.
 
 **Observed values**, measured 2026-12-27 and expected to drift upward: every
-count in lines 3, 4 and 5, and **the Backbone key 2435099 itself**. The key is
+count in lines 3, 4 and 5, the resolved name in line 2 — GBIF answers in its own
+canonical form, which for this taxon happens to equal the input and for most
+ordinary name forms does not — and **the Backbone key 2435099 itself**. The key is
 not an invariant — the Backbone is rebuilt, and a rebuild can retire or merge a
 usage — so a changed key is drift to investigate against `/v1/species/{key}`,
 not proof the page is wrong. If line 5 ever fails, GBIF has started honouring or
