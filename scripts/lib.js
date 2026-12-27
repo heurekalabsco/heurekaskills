@@ -69,24 +69,25 @@ export function runnableBlocks(md) {
   let buf = [];
   // A blockquoted fence is a real fence to CommonMark; `>` is not whitespace, so without
   // this the scanner is blind from the opening fence to the closing one.
-  const unquote = (line) => line.replace(/^(\s*>)+\s?/, '');
+  //
+  // ONE SPACE after the marker, not one whitespace character. `\s?` also ate a TAB, so
+  // `>\tassert x == 1` yielded the body `assert x == 1` here while codeFences yielded
+  // `\tassert x == 1` -- two scanners disagreeing about one document, which is what the audit of
+  // #709 found (finding 3). markdown-it 14.3.0 settles it: `> \x60\x60\x60python` then
+  // `>\tassert x == 1` renders as `<code>\tassert x == 1</code>`, tab intact. The space is the
+  // quote's separator; a tab is content. codeFences was already right, so this side changed.
+  const unquote = (line) => line.replace(/^(\s*>)+ ?/, '');
   // Line endings are normalised first (see normaliseEol), so splitting on \n is splitting on
   // every line ending CommonMark recognises -- a CRLF file no longer leaves a trailing \r on
   // every line, and a CR in the middle of one ends a line here as it does in pandoc.
-  // Start of document counts as "after a blank line": a fence on line 1 opens a container.
-  let prevBlank = true;
   for (const raw of normaliseEol(md).split('\n')) {
     const line = unquote(raw);
-    const afterBlank = prevBlank;
-    prevBlank = line.trim() === '';
     if (open === null) {
       const o = FENCE.exec(line);
       // Groups are (leading whitespace, marker, info). A backtick fence may hold no backtick in
-      // its info string -- CommonMark, so that inline code is not read as an opener. And an
-      // opener indented deeper than three spaces needs a blank line before it: see opensHere.
+      // its info string -- CommonMark, so that inline code is not read as an opener.
       const oInfo = o ? fenceInfo(o[3]) : null;
-      if (!o || oInfo === null || (o[2][0] === '`' && oInfo.includes('`'))
-          || !opensHere(o[1], afterBlank)) continue;
+      if (!o || oInfo === null || (o[2][0] === '`' && oInfo.includes('`'))) continue;
       open = { char: o[2][0], len: o[2].length, keep: fenceLang(oInfo) !== null };
       buf = [];
     } else {
@@ -186,30 +187,40 @@ const FENCE = /^(\s*)(`{3,}|~{3,})([^]*)$/;
 // has measured, and #695 asked only about CR. Whether the renderer agrees is answerable the same
 // way the CR question was -- run the two shapes through the site's installed markdown-it and read
 // the HTML -- and is worth doing before anyone changes this line, not here.
-// How deep an OPENING fence may be indented. CommonMark says up to three spaces; four or more is
-// an indented code block. This scanner cannot apply that rule as written, because it has no idea
-// what container a line sits in: inside a list item the content column is itself indented, so
-// `    ```python` after `1. a step` is a real fenced block to markdown-it 14.3.0 (checked), and
-// accepting any indentation is what makes every list-item fence in this registry count. AGENTS.md
-// says so, and the five four-space markers in skills/polars-bio are exactly that shape.
+// WHY THERE IS NO INDENTATION RULE HERE, and what that costs. CommonMark allows an OPENING fence
+// up to three spaces of indentation; four or more is an indented code block. This scanner accepts
+// any indentation, and that is a deliberate, documented bound (AGENTS.md says so): it does not
+// know what container a line sits in, and inside a list item the content column is itself
+// indented, so `    ```python` after `1. a step` is a real fenced block that any depth rule would
+// have to let through.
 //
-// #695's CR fix exposed the one place that latitude is wrong (audit of #709, finding 6): prose, a
-// bare CR, then a four-space-indented marker. Folding the CR makes the marker its own line, and
-// any-indentation then opened a fence where markdown-it renders inline code inside the paragraph
-// -- so the bare-assert rule was handed an ordinary sentence and validate.js refused a page that
-// is valid. Base found zero assertions there; the first version of this fix found one.
+// Two attempts at a line-local rule were measured and both refused valid pages, which is why the
+// third attempt is not to write one. Bounding the opener to three spaces breaks a four-space fence
+// inside a list item -- skills/polars-bio has five such markers, and markdown-it 14.3.0 renders
+// them as code blocks. Gating a deeper opener on a preceding blank line instead breaks tight
+// lists: the audit of #709 appended
 //
-// The distinguishing fact is not the indentation, it is what precedes it. A deeply indented fence
-// that really opens a block sits at the start of a container, after a BLANK line; a marker that is
-// paragraph continuation text does not. So 0-3 spaces opens exactly as before, and anything deeper
-// opens only at the start of the document or after a blank line. CLOSERS are untouched: a closer
-// follows content by definition, and gating one would reopen the swallowed-prose bug #695 fixed.
+//     - Step
+//         ````text
+//       ```python
+//       assert example prose.
+//       ```
+//         ````
 //
-// Shared by codeFences and runnableBlocks rather than written twice. The audit's finding 9 was two
-// scanners disagreeing because a rule was applied to one of them; this is the same rule, once.
-const shallowIndent = (indent) => /^ {0,3}$/.test(indent);
-const opensHere = (indent, afterBlank) => shallowIndent(indent) || afterBlank;
-
+// to a real reference page and `validate.js` went from exit 0 to exit 1, flagging an English
+// sentence, because the gate dropped the outer `text` fence and read the example inside it as
+// python. A plain four-space python fence after `1. Step` fell from one runnable block to zero,
+// which the #388 floor would have refused. A line containing only U+00A0 counted as blank through
+// `.trim()` and reopened the same false refusal.
+//
+// The shapes differ; the cause does not. A line-local predicate cannot reproduce container-block
+// semantics, and each rule that looked right closed one shape by opening another. So the
+// over-count stays: a four-space block at TOP level, which the renderer reads as literal text, is
+// counted here as a fence. It has never affected a page in this registry, it is stated in
+// AGENTS.md, and the honest fix is not a third heuristic -- it is to parse with markdown-it, which
+// the site repo already depends on, rather than to keep a hand-written scanner in step with a
+// container grammar.
+//
 const fenceInfo = (raw) => {
   const info = raw.replace(/^\s+/, '');
   return /[\n\r\u2028\u2029]/.test(info) ? null : info;
@@ -231,20 +242,25 @@ export function codeFences(md) {
   const depthOf = (line) => (line.match(/^(?:[ \t]*>)+/) || [''])[0].split('>').length - 1;
   const unquote = (line, depth = Infinity) => {
     let out = line;
-    let unquoted = false;
     for (let i = 0; i < depth; i++) {
       const m = /^[ \t]*>/.exec(out);
       if (!m) break;
       out = out.slice(m[0].length);
-      unquoted = true;
     }
-    // The single space belongs to the `>` marker: in `> text` it is the quote's separator, not
-    // indentation. Stripping it from an UNQUOTED line as well shortened every indent by one, so
-    // `    ```python` arrived at the opener test looking three deep and slipped under opensHere.
-    // Nothing else read this value -- FENCE's `\s*` absorbs any indent, fence BODIES are taken
-    // from the raw line, and `quoted`/`depthOf` test the raw line -- so the strip only ever
-    // mattered once the indentation itself became a rule.
-    return unquoted ? out.replace(/^ /, '') : out;
+    // ONE SPACE, never a tab. The space is the `>` marker's separator; a tab after it is content,
+    // which markdown-it 14.3.0 confirms -- `>\tassert x == 1` inside a quoted fence renders as
+    // `<code>\tassert x == 1</code>`. runnableBlocks' `\s?` ate the tab and so read a different
+    // body from this scanner for the same document (audit of #709, finding 3); that side changed to
+    // match this one.
+    //
+    // Applied to an unquoted line too, which is a space this scanner has always eaten and which
+    // nothing observes: FENCE's `\s*` absorbs any indent, fence BODIES come from the raw line, and
+    // `quoted`/`depthOf` test the raw line. An earlier round scoped the strip to lines that really
+    // carried a `>`, because the indentation gate then being tried read this value; the gate was
+    // withdrawn and the scoping went with it, measured as making no difference to any output over
+    // the whole corpus and 1,536 generated fence documents. Keeping an unobservable refinement is
+    // how a scanner accumulates machinery no test can pin.
+    return out.replace(/^ /, '');
   };
   const quoted = (line) => /^[ \t]*>/.test(line);
   // The opener and closer regex, made linear rather than rewritten by hand.
@@ -270,12 +286,10 @@ export function codeFences(md) {
     const info = fenceInfo(m[3]);
     if (info === null) return null;
     if (m[2][0] === '`' && info.includes('`')) return null;
-    return { char: m[2][0], len: m[2].length, info, indent: m[1] };
+    return { char: m[2][0], len: m[2].length, info };
   };
   // Line endings folded first, so a CR ends a line here as it does in pandoc (#695). See
   // normaliseEol.
-  // See runnableBlocks: start of document counts as after a blank line.
-  let prevBlank = true;
   for (const rawLine of normaliseEol(md).split('\n')) {
     // A blockquote prefix is stripped only where there IS one: inside a quoted fence, or on a
     // line being tested as an opener. Stripping it from every line removed a literal `>` from
@@ -292,12 +306,9 @@ export function codeFences(md) {
       out.push({ lang: open.lang, body: buf.join('\n') });
       open = null;
     }
-    const afterBlank = prevBlank;
-    prevBlank = line.trim() === '';
     if (open === null) {
       const o = fenceAt(line);
-      // opensHere: 0-3 spaces as always; deeper only after a blank line (#709 finding 6).
-      if (!o || !opensHere(o.indent, afterBlank)) continue;
+      if (!o) continue;
       open = { char: o.char, len: o.len, lang: fenceLang(o.info.trim()), quoted: quoted(rawLine), depth: depthOf(rawLine) };
       buf = [];
     } else {
@@ -480,10 +491,17 @@ export function parseFrontmatterNaive(content) {
 //     that is not a heading at all. Hence `[ \t]+` below.
 //
 // This is what `## Try it` — the registry's claim that skills are runnable — was resting on.
+// Line endings folded here too, for the same reason as the fence scanners above and with a
+// consequence the audit of #709 reproduced (finding 5). JavaScript's `m` flag treats a lone CR as
+// a line terminator, so `^##[ \t]+Try it` MATCHED across a bare CR and `hasSection` returned true,
+// while everything that splits on \n -- this scanner, and `rawSection`'s own line indexing -- did
+// not see a line break there and returned an empty section. The page then declared `## Try it`,
+// satisfied the gate that the section exists, and had none of the section's own runnable-block
+// checks applied to it, silently. One line model for the regexes and the splitters closes that.
 function scanFences(md, blank) {
   const out = [];
   let fence = null;                       // the opening run, e.g. ``` or ~~~~
-  for (const line of md.split('\n')) {
+  for (const line of normaliseEol(md).split('\n')) {
     const m = /^[ \t]{0,3}(`{3,}|~{3,})/.exec(line);
     if (fence) {
       // A closing fence is the same character, at least as long, and carries no info string.
@@ -538,7 +556,10 @@ export const hasSection = (md, name) => sectionBody(md, name) !== null;
 export function rawSection(md, name) {
   // Frontmatter first, as proseOf does: a `~~~` or ``` line inside a YAML block scalar would
   // otherwise open a fence that swallows the real heading, and the gate would scan nothing.
-  const body = md.replace(/^---\s*\n[\s\S]*?\n---\s*\n/, '');
+  // Normalised BEFORE both splits, not inside one of them: `lines` and `blank` are indexed against
+  // each other, so they have to be built from the same line model or the start/end indices refer
+  // to different lines. See scanFences.
+  const body = normaliseEol(md).replace(/^---\s*\n[\s\S]*?\n---\s*\n/, '');
   const lines = body.split('\n');
   const blank = blankFences(body).split('\n');
   const esc = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -943,5 +964,13 @@ export function applySettle(probed, settled) {
 // the nightshift routine all ask that question and disagreed about the answer: the first two
 // accepted `https://a b/c`, which fetch quietly percent-encodes and the routine's own
 // /^https:\/\/\S+$/ rejects, so a URL could pass review here and be refused there (#709 finding 7).
-// All 954 declared URLs satisfy this today, so it refuses nothing that exists.
-export const DATASET_URL_RE = /^https:\/\/\S+$/i;
+//
+// THE CONSUMER'S REGEX, COPIED NOT PARAPHRASED -- including its flags. The first version of this
+// added `/i`, which looks like harmless leniency and is not: `HTTPS://data.test/f` then passed the
+// validator and produced a checker job while the routine still rejected it, which is the same
+// disagreement one layer along. Pinned by source AND flags in the self-test against the routine's
+// literal, so a future edit to either has to fail there rather than diverge quietly.
+//
+// All 954 declared URLs satisfy this today -- every one a lowercase scheme -- so it refuses
+// nothing that exists.
+export const DATASET_URL_RE = /^https:\/\/\S+$/;

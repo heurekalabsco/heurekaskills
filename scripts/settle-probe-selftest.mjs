@@ -115,8 +115,39 @@ const redirectThenEndCt = (loc, finalStatus, finalBody, ct) => {
     : body(finalBody, { status: finalStatus, headers: { 'content-type': ct } }));
 };
 r = await run(() => body(null, { status: 302, headers: { location: 'https://[' } }));
+// The REASON, not just the verdict and the status. Changing this message to the
+// no-Location-header one left this case green (audit of #709, finding 6): both are dead 302s, and
+// the three unrelated statuses a probe can report do not distinguish them. The two are different
+// host faults and a reader of the report acts on them differently, so the message is the assertion.
 check('an unparseable Location reports the status, not the header',
-  r.state === 'dead' && r.status === 302 && !String(r.reason).includes('['), r);
+  r.state === 'dead' && r.status === 302 && /unparseable Location/.test(String(r.reason))
+    && !String(r.reason).includes('['), r);
+
+
+// A 3xx with no Location at all is a DIFFERENT host fault from an unparseable one, and each must
+// say which it was -- swapping the two messages is the mutation that found these cases wanting.
+r = await run(() => body(null, { status: 302 }));
+check('a 3xx with no Location header says so',
+  r.state === 'dead' && r.status === 302 && /with no Location header/.test(String(r.reason)), r);
+
+
+// ---- the response body is released, and the bound on how ----
+//
+// Removing `res.body?.cancel()` passed this suite until this case existed (finding 6). The stub
+// records whether the stream was cancelled; the probe never reads a body, so leaving it open lets
+// it outlive the timeout that was already cleared when the headers arrived.
+{
+  let cancelled = false;
+  const stream = new ReadableStream({ cancel() { cancelled = true; } });
+  seen = [];
+  globalThis.fetch = async () => new Response(stream, { status: 200, headers: { 'content-type': 'text/csv' } });
+  const rr = await probeOnce(U);
+  // Microtask turn: `cancel()` is deliberately not awaited (see check-datasets.js), so the flag is
+  // set on the next tick rather than before probeOnce returns.
+  await new Promise((res) => setTimeout(res, 0));
+  check('the response body is cancelled rather than left open', cancelled === true, [rr, cancelled]);
+  check('...and the verdict is still read from the status', rr.state === 'ok' && rr.status === 200, rr);
+}
 
 
 // ---- the known bound, now MEASURED rather than only stated ----
@@ -268,7 +299,8 @@ delete process.env.GITHUB_TOKEN;
 // constructor refuses it, and that throw used to escape as a transient: three retries later the
 // run exited 0 having reported nothing, with the credential in the artifact and the log.
 r = await run(() => body(null, { status: 302, headers: { location: 'https://u:USERINFO_CANARY@cdn.test/f/PATH_CANARY?ticket=QUERY_CANARY' } }));
-check('a userinfo redirect is DEAD, not transient', r.state === 'dead' && r.status === 302, r);
+check('a userinfo redirect is DEAD, not transient, and names the credential as the reason',
+  r.state === 'dead' && r.status === 302 && /credentials in its userinfo/.test(String(r.reason)), r);
 check('and carries no part of the URL but the host',
   !JSON.stringify(r).includes('USERINFO_CANARY') && !JSON.stringify(r).includes('PATH_CANARY') && !JSON.stringify(r).includes('QUERY_CANARY'), r);
 check('and only one request was made, not three retries', seen.length === 1, seen);
@@ -276,10 +308,12 @@ check('and only one request was made, not three retries', seen.length === 1, see
 // Password with no username, and username with no password. Checking only one of the two let a
 // mutation through: the case above carries both, so it cannot tell them apart.
 r = await run(() => body(null, { status: 302, headers: { location: 'https://:PASSWORD_CANARY@cdn.test/f' } }));
-check('a password-only userinfo redirect is dead too', r.state === 'dead' && r.status === 302, r);
+check('a password-only userinfo redirect is dead too, for the same reason',
+  r.state === 'dead' && r.status === 302 && /credentials in its userinfo/.test(String(r.reason)), r);
 check('and leaks no password', !JSON.stringify(r).includes('PASSWORD_CANARY'), r);
 r = await run(() => body(null, { status: 302, headers: { location: 'https://USERNAME_CANARY@cdn.test/f' } }));
-check('a username-only userinfo redirect is dead too', r.state === 'dead' && r.status === 302, r);
+check('a username-only userinfo redirect is dead too, for the same reason',
+  r.state === 'dead' && r.status === 302 && /credentials in its userinfo/.test(String(r.reason)), r);
 check('and leaks no username', !JSON.stringify(r).includes('USERNAME_CANARY'), r);
 
 // A content-type PARAMETER is host-supplied text and the reason is published.
@@ -415,8 +449,18 @@ delete process.env.GITHUB_TOKEN;
 // the routine's own /^https:\/\/\S+$/ rejects. So a URL could pass review here and be refused
 // there. All three now read DATASET_URL_RE. No declared URL fails it today (954 checked), so these
 // cases are the only place the rule is exercised.
+// THE CONSUMER'S REGEX, COPIED NOT PARAPHRASED -- source and flags both. `/i` looked like
+// harmless leniency and let `HTTPS://data.test/f` pass the validator and produce a checker job
+// while the routine still rejected it (#709 finding 4). Pinned against the literal the nightshift
+// applies, the way liveness-basis.js pins HTTPS_URL on main, so a future edit to either has to
+// fail here rather than diverge quietly.
+check('#709 the shared predicate IS the routine\'s regex', DATASET_URL_RE.source === /^https:\/\/\S+$/.source, DATASET_URL_RE.source);
+check('#709 ...and carries its flags, which is to say none', DATASET_URL_RE.flags === '', JSON.stringify(DATASET_URL_RE.flags));
+
 for (const [what, u, want] of [
   ['an ordinary https URL', 'https://data.test/a.csv', true],
+  ['an uppercase scheme, which the routine rejects', 'HTTPS://data.test/a.csv', false],
+  ['a mixed-case scheme', 'HtTpS://data.test/a.csv', false],
   ['a query string', 'https://data.test/a?b=c&d=e', true],
   ['an already percent-encoded path', 'https://data.test/a%20b.csv', true],
   ['an interior space', 'https://data.test/a b.csv', false],

@@ -350,10 +350,14 @@ async function once(url, method, { auth = false } = {}) {
     const res = await fetch(url, { method, redirect: 'manual', signal: ctl.signal, headers });
     // The timeout is cleared as soon as headers arrive, so a response body left open outlives it:
     // a stubbed streaming response was neither cancelled nor aborted (#709 finding 8). This probe
-    // reads status and headers and never a body -- grep says nothing in this file touches one --
-    // so release the stream here, for every verb at once. Not awaited: cancelling is housekeeping
-    // and must not serialise the pool. Pre-existing for the HEAD-to-GET fallbacks; the POST path
-    // made it reachable with an unrestricted body.
+    // reads status and headers and never a body -- nothing in this file touches one -- so release
+    // the stream here, for both verbs at once.
+    //
+    // NOT AWAITED, deliberately. Cancelling is housekeeping: the verdict is already decided from
+    // the status and headers, and awaiting it would put a round trip to the host on the critical
+    // path of every one of ~954 probes. A reviewer confirmed it is fire-and-forget; that is the
+    // intent, and `.catch` is there so a rejection from an already-errored stream cannot surface
+    // as an unhandled rejection and take the run down.
     res.body?.cancel().catch(() => {});
     return res;
   } finally {
@@ -383,10 +387,9 @@ async function probeOnce(startUrl) {
   // follow, and the safe direction for a guard like this is to keep the mark, not drop it.
   let authenticated = false;
   // WITHOUT THE FRAGMENT. A fragment is never sent to a server and never names a different
-  // resource, but `href` carries it, so a fragment-only 307 made `u.href !== startHref` and both
-  // decisions below changed: the declared probe stopped applying, silently becoming a HEAD whose
-  // 200 was accepted, and the authentication reset stopped firing, so an anonymous success still
-  // read as authenticated and `applySettle` kept the original failure (#709 finding 5). Host case
+  // resource, but `href` carries it, so a fragment-only 307 made `u.href !== startHref` and the
+  // authentication reset stopped firing: an anonymous success still read as authenticated and
+  // `applySettle` kept the original failure (#709 finding 5). Host case
   // and the default port already normalise through `new URL`; a changed path, trailing slash,
   // query, percent-encoding or host all still count as a move, which is what the audit confirmed.
   // In a normalised href the first `#` is always the fragment delimiter -- a literal one in a path
