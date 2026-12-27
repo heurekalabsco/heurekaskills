@@ -45,11 +45,23 @@ const check = (name, cond, extra) => {
   bad++;
   console.log(`FAIL ${name}${extra === undefined ? '' : ` — ${JSON.stringify(extra)}`}`);
 };
-// A FLOOR ON THE NUMBER OF CASES, asserted at the bottom of the file. It is the same defect as
+// THE NUMBER OF CASES THIS FILE HOLDS, asserted at the bottom of it. It is the same defect as
 // `[].every(p)` one level up: a deleted block, or a `for` whose list came out empty, runs no cases,
-// leaves `bad` at zero, and prints "all cases pass". Nothing here could see that. Raise the floor
-// when cases are added; the point is that REMOVING them has to fail rather than go quiet.
-const MIN_CASES = 285;
+// leaves `bad` at zero, and prints "all cases pass". Nothing here could see that.
+//
+// EXACT, AND IN BOTH DIRECTIONS. This was first written as a floor eight below the real count, on
+// the reasoning that a margin avoids friction when cases are added. Two things were wrong with
+// that. The margin is eight cases that can be deleted without a word -- the very failure the count
+// exists to catch, in smaller print. And a FLOOR makes adding free: only deletion fails, so the
+// count never records that the population grew.
+//
+// So it is an equality. Adding a case fails here until the number is bumped, and that bump is the
+// author stating the new population on the record, in the diff, where a reviewer sees it. The
+// friction is the feature.
+//
+// If this fires after you ADDED cases, put the new count here. If it fires after you did not, read
+// what went quiet.
+const EXPECTED_CASES = 293;
 const U = 'https://data.test/file.csv';
 let seen = [];
 // `runFrom` exists for the authentication cases below, which have to start on api.github.com --
@@ -1662,10 +1674,13 @@ for (const [what, u, want] of [
 
 
 
-if (ran < MIN_CASES) {
+if (ran !== EXPECTED_CASES) {
   bad++;
-  console.log(`FAIL only ${ran} cases ran, fewer than the ${MIN_CASES} this file is supposed to hold — `
-    + 'a block was removed, or a loop ran over an empty list, and the rest would have read as a pass');
+  console.log(ran < EXPECTED_CASES
+    ? `FAIL only ${ran} cases ran, fewer than the ${EXPECTED_CASES} this file holds — a block was `
+      + 'removed, or a loop ran over an empty list, and the rest would have read as a pass'
+    : `FAIL ${ran} cases ran, more than the ${EXPECTED_CASES} recorded — cases were added without `
+      + 'bumping EXPECTED_CASES, so the recorded population no longer says what this file covers');
 }
 console.log(bad ? `${bad} FAILED (of ${ran} cases)` : `settle probe self-test: all ${ran} cases pass`);
 process.exit(bad ? 1 : 0);
