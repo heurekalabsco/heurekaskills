@@ -416,6 +416,16 @@ rather than a host's — a malformed URL, a redirect loop, a checker crash — a
 first pass, because asking again cannot change them. Set `DATASET_CHECK_SETTLE_MS=0` to skip
 the wait when you want an answer about one URL right now.
 
+**The comparison basis is the run's artifact, not the issue body.** The scheduled check uploads
+its whole report as the `ci-liveness-report` artifact and publishes a *bounded summary* of it to
+the `ci-liveness-report` issue: counts, a pointer to the artifact, and a capped `deadSample` that
+is for a human reading the issue and is never read for a verdict. Do not put rows back in the
+body, and do not add "embed them when they fit" — GitHub refuses an issue body over 65,536
+characters, and against the real registry the dead list alone is 66,122 and the inconclusive list
+152,660. A cap loop keeps the front of a list built in skills-directory order, so the same entries
+are dropped on every run; that is silencing, not a delay. `scripts/liveness-basis.js` builds the
+body and bounds it by construction, and `npm run basis-selftest` holds the bound.
+
 **Declare the dataset in frontmatter, not just in prose:**
 
 ```yaml

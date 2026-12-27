@@ -35,6 +35,7 @@ on:
       - 'scripts/check-datasets.js'
       - 'scripts/check-published.js'
       - 'scripts/lib.js'
+      - 'scripts/liveness-basis.js'
       - '.github/workflows/dataset-liveness.yml'
 
 # This job fetches URLs supplied by contributors, so give it the least it can run on.
@@ -250,11 +251,69 @@ jobs:
       contents: read
       issues: write
     steps:
+      # A checkout, which this job did not need while it built the body inline. No `npm ci`:
+      # scripts/liveness-basis.js imports nothing outside `node:*`, deliberately — a step that
+      # can fail on a dependency install is a basis that does not update.
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
       - uses: actions/download-artifact@v4
         continue-on-error: true
         with:
           name: ci-liveness-report
           path: /tmp/report
+      # THE ROWS ARE THE ARTIFACT. THIS BODY IS A BOUNDED SUMMARY OF THEM, ALWAYS.
+      #
+      # It used to embed `dead[]` and `inconclusive[]` here, and that cannot work. GitHub refuses
+      # an issue body over 65,536 characters, and measured against the real registry of 972
+      # declared URLs those lists are 66,122 and 152,660 characters — the dead list alone is over
+      # the cap with nothing else in the body. Today's registry is quiet (#282 is 9,679 characters
+      # with 4 dead and 52 inconclusive, of which those 52 rows are 6,708), so the overflow is
+      # LATENT: it arrives on the one night a great many datasets fail at once, which is the night
+      # the basis matters most. Then the update is REJECTED and the previous run's body stays up
+      # reading as current.
+      #
+      # DO NOT re-add "embed the rows when they fit, degrade when they don't". That was the bug,
+      # not the fix. A cap loop keeps the FRONT of the list, which is built in skills-directory
+      # order, so the SAME entries are dropped on every run — over five runs with 300 dead URLs the
+      # same ~240 were kept and the other ~60 never appeared once. That is permanent silencing, not
+      # a one-run delay. And a per-field cap corrupts row identity: a url cut to N characters can
+      # never be matched against the live finding it came from (#686).
+      #
+      # The note that used to sit on `recoveredCount` here recorded the same lesson arriving
+      # through a NEW field in #691: 104 recovered URLs took the body from 759 to 73,555
+      # characters, the update was rejected, and a persistent death was left out of the
+      # corroboration snapshot entirely — the same failure that closed #686. Nothing read those
+      # rows for a verdict then either (#693). That field is now `counts.recovered`, and the
+      # lesson generalises: every field added to this body re-opens the problem, so the summary
+      # is counts by default and a row is the exception that needs an argument.
+      # The one thing the move BUYS, beyond not overflowing: `okUrls` (~900 URLs, every URL this
+      # vantage fetched fine) has never fitted in the body at any useful size, so corroborate.js's
+      # `theirCoverageKnown = Array.isArray(theirs.okUrls)` has always been false against the
+      # published basis. It changes no verdict — `confirmed` turns on `theirDead.get(url)` alone —
+      # but it is why the corroborator can never say "they reached this URL" when a human asks
+      # which of the two networks to distrust. The artifact carries okUrls in full.
+      #
+      # A plain step rather than an inline `await import()`: this repo has no precedent for loading
+      # an ESM module from CommonJS `github-script`, and a shell step can be run from a terminal
+      # and has a self-test (`npm run basis-selftest`) where an inline import has neither.
+      #
+      # `needs: check`, so `github.run_id` IS the run that uploaded the artifact — the summary and
+      # the rows it points at come from one run by construction, not by a lookup that could drift.
+      # The artifact name and retention repeat the upload step in `check` above; change them there
+      # and change them here, because the body states the retention to its reader as a fact.
+      - name: Build the comparison basis
+        run: |
+          node scripts/liveness-basis.js \
+            --report /tmp/report/ci-liveness.json \
+            --out /tmp/basis.md \
+            --repo "${{ github.repository }}" \
+            --run-id "${{ github.run_id }}" \
+            --run-url "${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}" \
+            --artifact-name ci-liveness-report \
+            --artifact-path ci-liveness.json \
+            --retention-days 7
       - uses: actions/github-script@v7
         with:
           script: |
@@ -264,35 +323,12 @@ jobs:
               core.warning('no report artifact — the probe step did not produce one; publishing nothing rather than an empty report that would read as "this vantage reached everything"');
               return;
             }
-            const r = JSON.parse(fs.readFileSync(path, 'utf8'));
-            // Only what corroboration needs. The full report is the artifact; this is a
-            // durable, readable summary that does not expire in seven days.
-            const slim = {
-              vantage: 'github-actions/ubuntu-latest',
-              checkedAt: r.checkedAt,
-              skills: r.skills,
-              datasets: r.datasets,
-              dead: (r.dead || []).map(({ slug, url, status, reason, via }) => ({ slug, url, status, reason, via })),
-              inconclusive: (r.inconclusive || []).map(({ slug, url, status }) => ({ slug, url, status })),
-              // A COUNT, not the rows. The full rows live in the run's artifact; this body is a
-              // GitHub issue and GitHub refuses one over 65,536 characters. 104 recovered URLs
-              // with long paths took it from 759 to 73,555 characters, the update was rejected,
-              // and a persistent death was left out of the corroboration snapshot entirely --
-              // the same failure that closed #686, arriving through a new field. Nothing reads
-              // these rows for a verdict (see #693); a number is what the issue needs.
-              recoveredCount: (r.recovered || []).length,
-            };
-            const body = [
-              '<!-- ci-liveness v1 — replaced on every scheduled run; do not edit by hand -->',
-              'The GitHub Actions vantage, published so the nightshift can corroborate against it.',
-              '**A dataset is dead only when this report and the sweep agree** — neither vantage is entitled to a verdict alone.',
-              '',
-              `Checked **${slim.checkedAt}** — ${slim.datasets} datasets across ${slim.skills} skills · ${slim.dead.length} dead here · ${slim.inconclusive.length} inconclusive here.`,
-              '',
-              '```json',
-              JSON.stringify(slim, null, 2),
-              '```',
-            ].join('\n');
+            // Read, never rebuild. The body is bounded and versioned by one testable function;
+            // a second construction here would be a second definition of the basis, and the two
+            // would drift. If the report existed and the step above still wrote nothing, this
+            // read throws and the run goes red — which is the right outcome, because a missing
+            // body is not evidence that this vantage reached everything.
+            const body = fs.readFileSync('/tmp/basis.md', 'utf8');
             const title = 'CI dataset-liveness report (machine-readable, replaced each run)';
             const existing = await github.rest.issues.listForRepo({
               owner: context.repo.owner, repo: context.repo.repo,
