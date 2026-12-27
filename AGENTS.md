@@ -433,8 +433,10 @@ skills-directory order, so the same entries are withheld on every run, which is 
 than delay.
 
 **A report that cannot be summarised is refused, not summarised as zero.** A malformed or missing
-`dead`, or `ok: false` with nothing that failed, makes the builder exit non-zero and publish
-nothing. Reading those as "0 dead" published the healthy-run body for a broken report, which is a
+`dead`, an `ok` that is not a boolean, or `ok: false` with nothing that failed, makes the builder
+exit 2 and publish nothing. `checkedAt` is parsed and stored as canonical ISO or `null`, never as a
+truncated prefix — a shortened date is a different date, and the publishing step's ordering guard
+believes what it is given. Reading those as "0 dead" published the healthy-run body for a broken report, which is a
 worse failure than the overflow this machinery exists to fix: the overflow published something
 wrong, that published something reassuring.
 

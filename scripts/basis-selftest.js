@@ -212,7 +212,9 @@ const refuses = (what, report, expect) => {
 { // `dead` absent while the report does not say it is fine. The exact reproducer from the audit.
   refuses('dead removed, ok: false', { checkedAt: '2026-12-26T12:00:00.000Z', skills: 1, datasets: 1, ok: false }, 'no dead[] and does not say ok: true');
   refuses('dead removed, ok absent', { checkedAt: '2026-12-26T12:00:00.000Z', skills: 1, datasets: 1 }, 'no dead[] and does not say ok: true');
-  refuses('dead removed, ok a string', { checkedAt: '2026-12-26T12:00:00.000Z', skills: 1, datasets: 1, ok: 'true' }, 'no dead[] and does not say ok: true');
+  // The `ok` TYPE check fires first and is the better diagnosis: the problem is not the missing
+  // list, it is that `ok` cannot be read at all.
+  refuses('dead removed, ok a string', { checkedAt: '2026-12-26T12:00:00.000Z', skills: 1, datasets: 1, ok: 'true' }, 'ok that is not a boolean');
   refuses('dead as an object, ok: false', { checkedAt: '2026-12-26T12:00:00.000Z', skills: 1, datasets: 1, ok: false, dead: { slug: 'a', url: 'https://h/x' } }, 'dead that is not an array');
 }
 
@@ -308,6 +310,14 @@ const refuses = (what, report, expect) => {
   const at = build(synth({ dead: URLS, inconclusive: 951, okUrls: 900 }));
   eq('400 dead: all 400 listed', at.summary.deadUrls.length, 400);
   eq('400 dead: not omitted', at.summary.deadUrlsOmitted, false);
+  // THE CONTENTS, not just the count. A duplicate in the 400th output slot leaves the length
+  // unchanged, so a length assertion cannot see it -- that mutation passed the whole suite. The
+  // list must be the input's distinct URLs, in first-seen order, with no repeats.
+  const atInput = synth({ dead: URLS, inconclusive: 951, okUrls: 900 }).dead.map((d) => d.url);
+  eq('400 dead: the list is exactly the input, in order', at.summary.deadUrls, atInput);
+  eq('400 dead: every listed URL is distinct', new Set(at.summary.deadUrls).size, at.summary.deadUrls.length);
+  eq('400 dead: and the last slot is the last distinct input URL', at.summary.deadUrls[399], atInput[399]);
+  eq('400 dead: nothing was counted as a duplicate', at.summary.deadUrlsDuplicate, 0);
   eq('400 dead: counted', at.summary.counts.dead, 400);
   ok(`400 dead: body ${at.body.length} is under the bound`, at.body.length <= BOUND);
   ok('400 dead: the human line says the list is complete', at.body.includes('carries all 400 dead URL(s)'));
@@ -409,13 +419,33 @@ const refuses = (what, report, expect) => {
   // repeated in liveness-basis.js and checked against the file here. The limits matter because
   // `--only-urls` applies them to the WHOLE FILE and exits 2 before probing anything: one
   // over-long line discards every other URL in the list.
-  const src = fs.readFileSync(path.join(HERE, 'check-datasets.js'), 'utf8');
-  const guard = src.match(/lines\.length > (\d+) \|\| lines\.some\(\(l\) => l\.length > (\d+)\)/);
-  ok('the re-probe input guard is still where this suite reads it', guard !== null);
-  if (guard) {
-    eq('MAX_URL_CHARS matches the re-probe CLI\'s per-line limit', MAX_URL_CHARS, Number(guard[2]));
-    eq('MAX_URL_LINES matches the re-probe CLI\'s line-count limit', MAX_URL_LINES, Number(guard[1]));
+  // FIRST, the literals, pinned independently of the source. A reader that only compares this file
+  // against that one passes when BOTH are changed together -- the reviewer moved both line limits
+  // to 5,001 and the suite stayed green. These two assertions are what make the comparison below a
+  // comparison and not a tautology, and they are the same fix as pinning BOUND/SAMPLE/FIELD above:
+  // a bar read out of the thing it measures is no bar. Third instance of that shape in this file.
+  eq('MAX_URL_CHARS is 2048', MAX_URL_CHARS, 2048);
+  eq('MAX_URL_LINES is 5000', MAX_URL_LINES, 5000);
+
+  // THEN the operative code, with comments removed and exactly one match required. The reader used
+  // to accept any occurrence anywhere: the reviewer left the old condition in a comment, lowered
+  // the real limit to 2,047, and the suite stayed green because the stale copy still matched. A
+  // commented-out copy is not what runs.
+  const rawSrc = fs.readFileSync(path.join(HERE, 'check-datasets.js'), 'utf8');
+  const operative = rawSrc.split('\n').filter((l) => !l.trimStart().startsWith('//')).join('\n');
+  const RE = /lines\.length > (\d+) \|\| lines\.some\(\(l\) => l\.length > (\d+)\)/g;
+  const hits = [...operative.matchAll(RE)];
+  eq('the re-probe input guard appears exactly once in the code that runs', hits.length, 1);
+  if (hits.length === 1) {
+    eq('MAX_URL_CHARS matches the re-probe CLI\'s per-line limit', MAX_URL_CHARS, Number(hits[0][2]));
+    eq('MAX_URL_LINES matches the re-probe CLI\'s line-count limit', MAX_URL_LINES, Number(hits[0][1]));
   }
+  // The comment-stripped reading is itself asserted, so the stripping cannot quietly stop working:
+  // a copy of the condition inside a comment must NOT be counted.
+  const planted = `// ${hits.length === 1 ? hits[0][0] : ''}\n${operative}`;
+  eq('a copy of the guard in a comment is not counted',
+     [...planted.split('\n').filter((l) => !l.trimStart().startsWith('//')).join('\n').matchAll(RE)].length, 1);
+
   // And the bound this body publishes under has to stay inside that line count, or a list we call
   // complete is one the consumer refuses whole.
   ok('the published list can never exceed the re-probe line limit', MAX_DEAD_URLS <= MAX_URL_LINES);
@@ -532,12 +562,116 @@ const refuses = (what, report, expect) => {
 }
 
 { // A `checkedAt` LONG ENOUGH TO SURVIVE EVERY REDUCTION. 60,000 characters used to reach the
-  // template throw and exit 1 with a message blaming the template. It is capped where it is stored
-  // now, so it cannot.
+  // throw and blame the template. It is parsed now, and unparseable text stores as null.
   const { summary, body } = build({ ...synth({ dead: 1 }), checkedAt: 'x'.repeat(60000) });
-  eq('a 60,000-character checkedAt is capped', summary.checkedAt.length, FIELD);
+  eq('a 60,000-character checkedAt stores as null, not as a prefix', summary.checkedAt, null);
   ok(`and the body (${body.length}) is under the bound`, body.length <= BOUND);
   ok('and the json block still parses', jsonBlock(body) !== null);
+  ok('and the human line says unknown', body.includes('Checked **unknown**'));
+}
+
+// ---------- A TRUNCATED DATE IS A DIFFERENT DATE ----------
+//
+// `checkedAt` was capped like a display field. A 305-character value whose invalid suffix fell
+// beyond the 300-character cap then BECAME a date: Date.parse rejected the original, accepted the
+// stored prefix as a day in 2030, and the publishing step's ordering guard believed it and skipped
+// a valid 2026 update. The fix that bounded the field manufactured the wrong answer.
+{
+  // The reproducer, built to the same shape: a parseable prefix, then an invalid suffix that the
+  // cap would have removed.
+  // V8's legacy date parser ignores most trailing junk, so the suffix has to be something it
+  // actually chokes on. A bare 'T12' after the padding does it: the whole string is NaN, the first
+  // 300 characters are a day in 2030.
+  const forged = 'Jan 1 2030' + ' '.repeat(FIELD - 10) + 'T12';
+  ok('the fixture is longer than the old cap', forged.length > FIELD);
+  ok('and Date.parse rejects the whole thing', !Number.isFinite(Date.parse(forged)));
+  ok('while it accepts the first 300 characters', Number.isFinite(Date.parse(forged.slice(0, FIELD))));
+  const { summary, body } = build({ ...synth({ dead: 1 }), checkedAt: forged });
+  eq('an unparseable timestamp stores as null, never as a parseable prefix', summary.checkedAt, null);
+  ok('and the prose says unknown rather than a date nobody reported', body.includes('Checked **unknown**'));
+  ok('and 2030 appears nowhere in the body', !body.includes('2030'));
+}
+
+{ // THE ACCEPT DIRECTION, which is the only input that actually occurs: the probe writes
+  // `new Date().toISOString()`, and that must round-trip byte for byte.
+  const stamp = new Date().toISOString();
+  eq('a real probe timestamp is byte-identical', build({ ...synth({ dead: 1 }), checkedAt: stamp }).summary.checkedAt, stamp);
+  eq('and so is the fixture used throughout this suite', build(synth({ dead: 1 })).summary.checkedAt, '2026-12-26T12:37:04.112Z');
+  // A valid timestamp in another form is canonicalised rather than refused -- still the same
+  // instant, and now in the one form the ordering guard parses.
+  eq('an offset timestamp is canonicalised to the same instant',
+     build({ ...synth({ dead: 1 }), checkedAt: '2026-12-26T13:37:04.112+01:00' }).summary.checkedAt, '2026-12-26T12:37:04.112Z');
+  // And every unparseable shape stores null rather than something a guard could trust.
+  for (const bad of ['soon', '', 'not a date', '2026-13-45T99:99:99Z', 42, null, undefined, {}, []]) {
+    eq(`checkedAt ${JSON.stringify(bad) ?? 'undefined'} stores as null`,
+       build({ ...synth({ dead: 1 }), checkedAt: bad }).summary.checkedAt, null);
+  }
+}
+
+// ---------- `ok` MUST BE A BOOLEAN OR ABSENT ----------
+//
+// Everything the body says about a healthy run rests on `ok`, and the two consistency checks
+// compare against the boolean, so any other type slips past both. The string "false" read as
+// neither true nor false and published the healthy prose with `ok: null` -- finding 2 again through
+// a new door, in the reassuring direction.
+{
+  refuses('ok: the string "false"', { ...synth({}), dead: [], ok: 'false' }, 'ok that is not a boolean');
+  refuses('ok: the string "true"', { ...synth({}), dead: [], ok: 'true' }, 'ok that is not a boolean');
+  for (const bad of [0, 1, null, {}, [], 'yes']) {
+    refuses(`ok: ${JSON.stringify(bad)}`, { ...synth({ dead: 1 }), ok: bad }, 'ok that is not a boolean');
+  }
+  // And the accept side: both booleans, and absent, all publish.
+  eq('ok: true publishes', build({ ...synth({}), dead: [], ok: true }).summary.ok, true);
+  eq('ok: false publishes when something failed', build({ ...synth({ dead: 1 }), ok: false }).summary.ok, false);
+  eq('ok absent publishes, reading null', build({ ...synth({ dead: 1 }), ok: undefined }).summary.ok, null);
+}
+
+{ // A REFUSAL DIAGNOSTIC MUST NOT DEPEND ON THE REPORT BEING WELL FORMED. A deeply nested array in
+  // `ok` blew the stack while the message was being formatted, and the RangeError escaped as exit
+  // 1 -- the code that means "a dataset is dead" here, which is the confusion exit 2 exists to
+  // avoid. The message names the TYPE now, never the value.
+  let nested = [];
+  for (let i = 0; i < 200000; i++) nested = [nested];
+  let caught = null;
+  try { build({ checkedAt: '2026-12-26T12:00:00.000Z', skills: 1, datasets: 1, ok: nested }); } catch (e) { caught = e; }
+  ok('a deeply nested ok refuses rather than blowing the stack', caught instanceof MalformedReport);
+  ok('and the message names the type and length, not the value',
+     caught instanceof MalformedReport && caught.message.includes('an array of 1'));
+}
+
+{ // A LONE SURROGATE CANNOT BE RE-PROBED. It passes the declaration check and the shared regex, but
+  // the consumer reads this list as UTF-8 text and an unpaired surrogate becomes U+FFFD there, so
+  // `--only-urls` matches the declaration by exact string against a URL that is no longer the same
+  // string and selects nothing. Listing it balanced the accounting while handing over an address
+  // that cannot be probed.
+  const lone = 'https://h/\uD800broken';
+  ok('the fixture passes the shared regex', HTTPS_URL.test(lone));
+  ok('and UTF-8 does not survive it', Buffer.from(lone, 'utf8').toString('utf8') !== lone);
+  const { summary, body } = build(withDead([
+    { slug: 'good', url: 'https://h/live', status: 404, reason: 'HTTP 404' },
+    { slug: 'lone', url: lone, status: 404, reason: 'HTTP 404' },
+  ]));
+  eq('the unpaired surrogate is not listed', summary.deadUrls, ['https://h/live']);
+  eq('it is counted as filtered', summary.deadUrlsFiltered, 1);
+  eq('identity still holds', summary.deadUrls.length + summary.deadUrlsFiltered + summary.deadUrlsDuplicate, summary.counts.dead);
+  ok('and the prose names the transport, not a missing URL',
+     body.includes('unpaired surrogate') && body.includes('UTF-8'));
+  // THE ACCEPT DIRECTION: a valid surrogate PAIR is transportable and is listed. Rejecting every
+  // URL containing a high or low code unit would refuse ordinary emoji and astral characters.
+  const paired = 'https://h/\u{1F9EC}fine';
+  ok('a valid pair survives UTF-8', Buffer.from(paired, 'utf8').toString('utf8') === paired);
+  const okCase = build(withDead([{ slug: 'pair', url: paired, status: 404, reason: 'HTTP 404' }]));
+  eq('a valid surrogate pair is listed', okCase.summary.deadUrls, [paired]);
+  eq('and nothing is filtered', okCase.summary.deadUrlsFiltered, 0);
+  // Both ends of the pair, and a trailing lone low surrogate, each way round.
+  for (const [what, url] of [
+    ['a lone high surrogate at the end', 'https://h/x\uD800'],
+    ['a lone low surrogate at the start of the path', 'https://h/\uDC00x'],
+    ['a lone low surrogate at the end', 'https://h/x\uDC00'],
+    ['two highs in a row', 'https://h/\uD800\uD801x'],
+  ]) {
+    eq(`${what} is filtered`, build(withDead([{ slug: 'a', url, status: 404 }])).summary.deadUrlsFiltered, 1);
+  }
 }
 
 // ---------- (B) v2, and no top-level `dead` ----------
@@ -573,6 +707,9 @@ const refuses = (what, report, expect) => {
   // The front-of-list entries are the ones an embedded list kept on every run; they are still
   // here, but now they are labelled as an excerpt rather than passing for the set.
   eq('real shape: the excerpt starts at the front of the list', summary.deadSample[0]?.slug, 'skill-0000');
+  eq('real shape: the published list is distinct', new Set(summary.deadUrls).size, summary.deadUrls.length);
+  eq('real shape: and is the input in first-seen order',
+     summary.deadUrls, [...new Set(synth({ dead: 322, inconclusive: 951, okUrls: 900, recovered: 104 }).dead.map((d) => d.url))]);
 }
 
 { // AN ABSURD REPORT: 5,000 dead rows, each url 2,000 characters. No crash, no overflow, and the
@@ -632,12 +769,14 @@ const refuses = (what, report, expect) => {
   ok('hostile checkedAt: the json block still parses', jsonBlock(body) !== null);
   // And it is the REAL summary that comes back, not a block the report planted above it.
   eq('hostile checkedAt: the first json block is this run\'s summary', jsonBlock(body)?.counts?.dead, 1);
-  // The stored field is cleaned the same way the prose is — ONE value, not two renderings of it.
-  // An earlier version kept it raw in the JSON and cleaned it only in the prose, and a
-  // 60,000-character `checkedAt` then survived every reduction and died in the template throw.
-  eq('hostile checkedAt: stored cleaned, not raw and not dropped', summary.checkedAt,
-     "2026-12-26T00:00:00.000Z 'json {\"counts\": {\"dead\": 0}, \"deadSample\": []} '");
-  // And the accept control that matters: a real timestamp is 24 characters and passes untouched.
+  // The stored field is a canonical ISO string or null, so a fence planted in it cannot reach the
+  // body at all: it does not parse as a date, so it stores as null and the prose says "unknown".
+  // An earlier version stored it raw and cleaned it only in the prose; the version after that
+  // cleaned it where it was stored, which bounded the length and manufactured a date. Parsing is
+  // what settles both.
+  eq('hostile checkedAt: stores as null, so nothing of it reaches the body', summary.checkedAt, null);
+  ok('hostile checkedAt: and none of its text appears in the body', !body.includes('deadSample\": []'));
+  // And the accept control that matters: a real timestamp passes untouched.
   eq('a valid ISO timestamp is byte-identical', build(synth({ dead: 1 })).summary.checkedAt, '2026-12-26T12:37:04.112Z');
 }
 
@@ -775,6 +914,48 @@ const atLength = (target) => {
      body.includes(`did not fit a ${BOUND}-character body`));
 }
 
+{ // THE THIRD COMPARISON'S OWN BOUNDARY: a counts-only body of exactly BOUND. `<=` publishes it;
+  // `<` throws it away and publishes nothing at all, which is the worst outcome available here --
+  // no basis, for one character. That mutation passed the whole suite, because every boundary
+  // fixture so far lands on one of the first two comparisons.
+  //
+  // Reached the only way it can be: a list too long to fit at the rung above, so the list is
+  // dropped, plus a caller-supplied run URL padded until the remaining body is exactly the bound.
+  // (The report's own fields cannot do it -- the counts are five numbers and `checkedAt` is a
+  // 24-character ISO string or null -- which is why the throw's message blames the caller.)
+  const rows = Array.from({ length: 300 }, (_, i) => ({ slug: `s${i}`, url: `https://h/${String(i).padStart(4, '0')}${'u'.repeat(1800)}`, status: 404, reason: 'HTTP 404' }));
+  const report = withDead(rows);
+  const withRunUrl = (pad) => build(report, { runUrl: `https://run/${'r'.repeat(pad)}` });
+  const C0 = withRunUrl(1).body.length;
+  eq('the counts-only baseline drops the list', withRunUrl(1).summary.deadUrlsOmitted, true);
+  eq('one run-URL character is one body character', withRunUrl(2).body.length - C0, 1);
+  const exact = withRunUrl(1 + (BOUND - C0));
+  eq('third comparison: a counts-only body of exactly BOUND is PUBLISHED', exact.body.length, BOUND);
+  eq('third comparison: with the list omitted', exact.summary.deadUrlsOmitted, true);
+  eq('third comparison: and nothing listed', exact.summary.deadUrls, []);
+  // One character more and there is nothing left to drop, so it throws rather than publishing a
+  // body GitHub would refuse. The message blames the caller-supplied options, which is where the
+  // excess actually is.
+  let threw = null;
+  try { withRunUrl(2 + (BOUND - C0)); } catch (e) { threw = e; }
+  ok('third comparison: one character past BOUND throws', threw instanceof MalformedReport);
+  ok('third comparison: and blames the caller-supplied options',
+     threw instanceof MalformedReport && threw.message.includes('caller-supplied options'));
+}
+
+{ // AND WHEN THE LIST WAS ALREADY EMPTY, THERE IS NO THIRD RUNG. With `overCount` true the list is
+  // empty at every rung, so the second rung IS the counts-only body; rebuilding it a third time
+  // produced a byte-identical body and compared it against the bound again, which cannot return
+  // anything the line above did not. That branch is gone, and this records what happens instead:
+  // the function throws, correctly, because the excess is entirely caller-supplied.
+  const over = withDead(Array.from({ length: URLS + 1 }, (_, i) => ({ slug: `s${i}`, url: `https://h/${i}`, status: 404 })));
+  eq('over the count bound, an ordinary run URL publishes', build(over).summary.deadUrlsOmitted, true);
+  let threw = null;
+  try { build(over, { artifactName: 'n'.repeat(70000) }); } catch (e) { threw = e; }
+  ok('over the count bound, an over-long caller option throws rather than looping a rung',
+     threw instanceof MalformedReport);
+}
+
 { // THE UNREACHABLE BRANCH, MADE REACHABLE. A counts-only body is a few hundred characters and
   // nothing in it scales with the report, so no report can reach the throw -- which would leave
   // it unexercised and unknown to work. Inflating a caller-supplied field proves it fires rather
@@ -888,6 +1069,17 @@ const atLength = (target) => {
   const steps = wf.jobs['publish-report'].steps.filter((s) => (s.uses || '').startsWith('actions/github-script'));
   eq('publish-report has exactly one github-script step', steps.length, 1);
   const script = steps[0].with.script;
+
+  // THE GUARD BELOW IS CHECK-THEN-ACT and cannot close the race on its own: two overlapping runs
+  // both read the same older body and the last writer wins. Measured with two stubbed copies of
+  // this step — both read 00:00, 12:00 wrote first, 06:00 wrote second, final body 06:00. The
+  // concurrency group is the other half, and it is asserted here because a missing one is
+  // invisible: every test below still passes without it.
+  const conc = wf.jobs['publish-report'].concurrency;
+  ok('publish-report serialises its writes with a concurrency group', conc && typeof conc.group === 'string' && conc.group.length > 0);
+  // Not cancelling: a cancelled run publishes no basis at all, and the point is to queue the
+  // second write behind the first rather than drop it.
+  eq('and does not cancel the run it queues behind', conc && conc['cancel-in-progress'], false);
 
   const JSON_BLOCK = (stamp) => '```json\n' + JSON.stringify({ checkedAt: stamp, counts: { dead: 0 } }, null, 2) + '\n```';
   const runStep = async ({ reportExists = true, newStamp = '2026-12-26T12:00:00.000Z', issues = [] }) => {

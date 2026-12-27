@@ -247,6 +247,23 @@ jobs:
     needs: check
     if: always() && github.event_name == 'schedule'
     runs-on: ubuntu-latest
+    # The timestamp guard below is check-then-act across two API calls: it reads the published body,
+    # then writes. Two overlapping runs both read the same older body, and whichever writes LAST
+    # wins — so an older report can still land on top of a newer one with the guard in place and
+    # passing. Measured with two stubbed copies of the step: both read the 00:00 body, 12:00 wrote
+    # first, 06:00 wrote second, final body 06:00.
+    #
+    # Overlap is not hypothetical here. The schedule fires four times a day and this workflow has
+    # measurably run five to seven hours late, so a delayed run and the next one can be in flight
+    # together. Serialising is the platform's own answer to check-then-act on a resource it owns.
+    #
+    # `cancel-in-progress: false` because a cancelled run publishes no basis at all: the point is to
+    # queue the second write behind the first, not to drop it. The two together are what close the
+    # ordering hole — concurrency stops the interleave, and the guard still refuses a write that is
+    # out of order for any other reason (a re-run of an old report, a manual dispatch).
+    concurrency:
+      group: ${{ github.workflow }}-publish-report
+      cancel-in-progress: false
     permissions:
       contents: read
       issues: write

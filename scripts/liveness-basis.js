@@ -99,6 +99,15 @@ export const MAX_DEAD_URLS = 400;
 // to the list it reads, copied rather than paraphrased: if the two differed, a URL this body
 // offered would be silently dropped at the far end, or one it rejected would be probed anyway.
 export const HTTPS_URL = /^https:\/\/\S+$/;
+// A lone surrogate is not transportable. It passes the declaration check and the shared regex, but
+// the consumer reaches this list as UTF-8 text, and UTF-8 serialisation replaces an unpaired
+// surrogate with U+FFFD -- so `--only-urls` then matches the declaration by exact string against a
+// URL that is no longer the same string, and selects nothing. Publishing it would balance the
+// accounting while handing over an address that cannot be probed, which is the one thing
+// `deadUrlsFiltered` exists to make visible. A valid surrogate PAIR is fine and is listed: the
+// first alternative matches a high surrogate with no low after it, the second a low with no high
+// before it. No declaration in the registry contains one today (0 of 954).
+export const LONE_SURROGATE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?:[^\uD800-\uDBFF]|^)[\uDC00-\uDFFF]/;
 // How many dead rows a human gets in the body. Ten, because this is an excerpt and not a list:
 // a reader who needs the list needs the artifact, and a bigger number here would only make the
 // excerpt look like one.
@@ -147,21 +156,40 @@ export class MalformedReport extends Error {}
 // it is worse than the overflow this file exists to fix: the overflow published something wrong,
 // this published something reassuring. A basis that cannot be built is not a basis that says
 // everything is fine.
+// Name a value's TYPE, never its content. A refusal diagnostic that serialises what it was given
+// is a diagnostic that can fail on what it was given: `JSON.stringify` on a deeply nested array
+// threw a RangeError here, which escaped as exit 1 — the code that means "a dataset is dead" in
+// these workflows, and the precise confusion exit 2 exists to avoid. A message about a malformed
+// report must not itself depend on the report being well formed.
+const describe = (v) => (Array.isArray(v) ? `an array of ${v.length}` : v === null ? 'null' : `a ${typeof v}`);
+
 function refuseMalformed(r) {
   for (const field of TYPED_ARRAYS) {
     if (r[field] !== undefined && !Array.isArray(r[field])) {
       throw new MalformedReport(
-        `report has a ${field} that is not an array (got ${Array.isArray(r[field]) ? 'array' : typeof r[field]})`
+        `report has a ${field} that is not an array (got ${describe(r[field])})`
         + ' — refusing rather than guessing at a malformed report',
       );
     }
+  }
+  // `ok` MUST be a boolean or absent. Everything the body says about a healthy run rests on it —
+  // "nothing answered as dead at this vantage" is printed on its word — and the two checks below
+  // compare against the boolean, so any other type slips past both. `ok: "false"`, a string, read
+  // as neither true nor false and published the healthy prose with `ok: null`: finding 2 again
+  // through a new door, in the reassuring direction. A field this load-bearing is not a field to
+  // coerce.
+  if (r.ok !== undefined && typeof r.ok !== 'boolean') {
+    throw new MalformedReport(
+      `report has an ok that is not a boolean (got ${describe(r.ok)})`
+      + ' — refusing rather than reading it as neither true nor false',
+    );
   }
   // `dead` absent. check-datasets.js always emits it, so absence means the report was edited,
   // truncated, or built by something else. It is the genuine healthy case ONLY when the report
   // also says so: `ok: true` is the probe's own statement that nothing failed.
   if (r.dead === undefined && r.ok !== true) {
     throw new MalformedReport(
-      `report has no dead[] and does not say ok: true (ok is ${JSON.stringify(r.ok) ?? 'undefined'})`
+      `report has no dead[] and does not say ok: true (ok is ${r.ok === undefined ? 'absent' : describe(r.ok)})`
       + ' — refusing rather than publishing "nothing answered as dead" for a report that never said so',
     );
   }
@@ -177,6 +205,27 @@ function refuseMalformed(r) {
     );
   }
 }
+
+// A TIMESTAMP IS PARSED, NOT TRUNCATED. This was capped like any other display field, and a
+// 305-character value whose invalid suffix fell beyond the 300-character cap then became a date:
+// `Date.parse` rejected the original and accepted the stored prefix as a day in 2030, and the
+// publishing step's ordering guard believed it and skipped a valid 2026 update. A truncated date is
+// not a shorter date, it is a different one.
+//
+// So: parse first, and store either a canonical ISO string derived from that parse or null. Never a
+// prefix of something unparseable. The probe's own `new Date().toISOString()` round-trips
+// byte-identically, which is the only input that actually occurs.
+const isoOrNull = (v) => {
+  if (typeof v !== 'string') return null;
+  const t = Date.parse(v);
+  if (!Number.isFinite(t)) return null;
+  try {
+    return new Date(t).toISOString();
+  } catch {
+    // Date.parse can yield a finite number outside the range toISOString accepts.
+    return null;
+  }
+};
 
 // Every field below can come from a dataset host: `reason` quotes an upstream Content-Type and a
 // url is contributor-declared. Backtick runs are flattened so no field can close the ```json
@@ -264,12 +313,13 @@ export function basisSummary(report, opts = {}) {
   const listed = [];
   const seen = new Set();
   let filtered = 0, duplicate = 0;
-  const filterReasons = { nourl: 0, notReprobable: 0, tooLong: 0 };
+  const filterReasons = { nourl: 0, notReprobable: 0, tooLong: 0, notTransportable: 0 };
   for (const f of deadRows) {
     const u = f && typeof f.url === 'string' ? f.url : null;
     if (u === null || u === '') { filtered++; filterReasons.nourl++; continue; }
     if (!HTTPS_URL.test(u)) { filtered++; filterReasons.notReprobable++; continue; }
     if (u.length > MAX_URL_CHARS) { filtered++; filterReasons.tooLong++; continue; }
+    if (LONE_SURROGATE.test(u)) { filtered++; filterReasons.notTransportable++; continue; }
     if (seen.has(u)) { duplicate++; continue; }
     seen.add(u);
     listed.push(u);
@@ -286,11 +336,9 @@ export function basisSummary(report, opts = {}) {
   const build = (deadUrls, deadUrlsOmitted, omitWhy, deadSample, deadSampleComplete) => {
     const summary = {
       vantage,
-      // Capped and flattened like every other field rendered as text, and stored in ONE form: the
-      // prose and the JSON used to carry two different renderings of this value, and a
-      // 60,000-character `checkedAt` then survived every reduction and died in the throw below with
-      // a message blaming the template. A valid ISO stamp is 24 characters and passes untouched.
-      checkedAt: r.checkedAt === undefined || r.checkedAt === null ? null : cleanField(r.checkedAt),
+      // Canonical ISO or null — see isoOrNull. Bounded by construction (24 characters), so it can
+      // neither survive a reduction nor become a date it was not.
+      checkedAt: isoOrNull(r.checkedAt),
       skills: numOrNull(r.skills),
       datasets: numOrNull(r.datasets),
       ok: typeof r.ok === 'boolean' ? r.ok : null,
@@ -341,22 +389,32 @@ export function basisSummary(report, opts = {}) {
   const noSample = build(urls, overCount, countWhy, [], false);
   if (noSample.body.length <= BODY_MAX) return noSample;
 
-  // The list did not fit even alone. Reachable two ways: URLs far longer than the registry's
-  // measured 216-character maximum, and hostile input, where JSON escaping expands a control
-  // character to six characters so even capped fields can exceed the bound. Either way the list
-  // goes whole and says why, on the same flag a consumer already reads.
-  const lengthWhy = overCount ? countWhy
-    : `the ${urls.length} dead URL(s) did not fit a ${BODY_MAX}-character body, so no per-URL list is published for this run`;
-  const noList = build([], true, lengthWhy, [], false);
-  if (noList.body.length <= BODY_MAX) return noList;
+  // The list did not fit even alone, so it goes whole and says why, on the same flag a consumer
+  // already reads. Reachable two ways: URLs far longer than the registry's measured 216-character
+  // maximum, and hostile input, where JSON escaping expands a control character to six characters
+  // so even capped fields can exceed the bound.
+  //
+  // ONLY WHEN THERE IS A LIST TO DROP. If `overCount` already emptied it, the rung above IS the
+  // counts-only body — rebuilding it here produced a byte-identical body and compared it against
+  // the bound a second time, which cannot return anything the line above did not already return.
+  // Written as an `if`, the branch is gone: with `overCount` true and the counts-only body still
+  // over the bound, the function throws, which is correct because the excess is then entirely
+  // caller-supplied.
+  let minimal = noSample;
+  if (urls.length > 0) {
+    const lengthWhy = `the ${urls.length} dead URL(s) did not fit a ${BODY_MAX}-character body, so no per-URL list is published for this run`;
+    const noList = build([], true, lengthWhy, [], false);
+    if (noList.body.length <= BODY_MAX) return noList;
+    minimal = noList;
+  }
 
   // Unreachable from the REPORT: nothing left in a counts-only body scales with it -- the counts
-  // are five numbers and `checkedAt` is capped at FIELD_MAX like any other text. What is left is
+  // are five numbers and `checkedAt` is a canonical ISO string or null. What is left is
   // caller-supplied: the artifact name and path, the vantage, the run URL. So the message names
   // those rather than blaming "the template", which is what it used to say when a
   // 60,000-character `checkedAt` reached here and sent a reader hunting the wrong defect.
   throw new MalformedReport(
-    `a counts-only body is ${noList.body.length} characters, over the ${BODY_MAX} bound, with the report's`
+    `a counts-only body is ${minimal.body.length} characters, over the ${BODY_MAX} bound, with the report's`
     + ' own fields already capped. The excess is in the caller-supplied options'
     + ` (artifactName ${artifact.name.length} chars, artifactPath ${artifact.path.length}, vantage ${text(vantage).length},`
     + ` runUrl ${text(runUrl).length}); refusing to publish.`,
@@ -377,10 +435,11 @@ function render(summary, { runUrl, omitWhy, filterReasons }) {
   // ours rejects -- a literal space, or a length only the re-probe CLI refuses. A reader deciding
   // whether to trust the basis needs the real reason, not a plausible one.
   const why = [];
-  const fr = filterReasons || { nourl: 0, notReprobable: 0, tooLong: 0 };
+  const fr = filterReasons;
   if (fr.nourl) why.push(`${fr.nourl} carry no \`url\` at all`);
   if (fr.notReprobable) why.push(`${fr.notReprobable} declare a URL this body cannot offer (not \`https://\`, or containing whitespace, which the re-probe step drops)`);
   if (fr.tooLong) why.push(`${fr.tooLong} declare a URL over ${MAX_URL_CHARS} characters, which makes the re-probe step refuse the WHOLE list`);
+  if (fr.notTransportable) why.push(`${fr.notTransportable} declare a URL holding an unpaired surrogate, which cannot survive the UTF-8 text the re-probe step reads`);
   const dup = summary.deadUrlsDuplicate
     ? ` ${summary.deadUrlsDuplicate} further row(s) repeat a URL already listed; re-probing it once covers every declaration of it.`
     : '';
