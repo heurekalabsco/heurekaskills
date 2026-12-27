@@ -61,6 +61,17 @@ jobs:
       - name: Self-test the settle probe's request and recovery rules
         run: npm run settle-probe-selftest
 
+      # The corroborator itself, for the same reason as the two steps above and with the same hole
+      # behind it: dataset-liveness.yml runs this suite, but its `pull_request` trigger is
+      # path-filtered on `skills/**`, `check-datasets.js`, `check-published.js`, `lib.js`,
+      # `liveness-basis.js` and that workflow file — and `corroborate.js`, its selftest and its
+      # fixtures are on none of those paths. So a PR editing nothing but the corroborator shipped
+      # with the corroborator's suite unrun, and `check` is not a required context, so nothing
+      # blocked. What it guards is which deaths get recorded at all: a hole here is a dataset
+      # adjudicated dead on one network's word, or a real death downgraded and never seen.
+      - name: Selftest the corroborator
+        run: npm run corroborate-selftest
+
       # The cross-vantage basis the nightshift corroborates against. It runs HERE, not only in
       # dataset-liveness.yml, for the reason the auto-merge gate's step above gives: `validate` is
       # the only required context, and dataset-liveness.yml's pull_request trigger is path-filtered,

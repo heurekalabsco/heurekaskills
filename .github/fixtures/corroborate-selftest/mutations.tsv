@@ -1,0 +1,109 @@
+# Mutations for scripts/corroborate.js, applied one at a time by mutate.mjs in this directory.
+#
+# Each line is <label> TAB <find> TAB <replace>, a LITERAL string replacement that must match
+# exactly once in the file — mutate.mjs refuses a line that matches zero times or more than once,
+# because a mutation that did not apply is reported by a green suite as a survivor and reads
+# exactly like a guard nobody tests. An empty <replace> deletes the matched text.
+#
+# `\n` in either column is a line break; `\\n` is a literal backslash-n, which is what the source
+# itself contains in a `join('\n')`.
+#
+# This list is committed so the count in the PR body is reproducible rather than asserted. Every
+# line is a defect: the suite must go RED for each one. A line that survives names a guard with no
+# case behind it, which is the only reason to keep a list like this.
+#
+# EQUIVALENT MUTANTS ARE RECORDED AT THE BOTTOM, commented out, with the reason each one cannot
+# change behaviour. They are not deleted: without the reason written down the next person re-derives
+# them, writes a case that cannot fail, and counts it. "No case covers it" and "no behaviour to
+# cover" are different findings and only the first is work.
+#
+# ---- the two output modes, and the fail-closed exit code -------------------------------------
+crash-after-headline	const payload = JSON_OUT ? JSON.stringify(result.out, null, 2) : result.render().join('\\n');	const payload = JSON_OUT ? JSON.stringify(result.out, null, 2) : (() => { const l = result.render(); process.stdout.write(l[0]); throw new Error('after headline'); })();
+crash-after-json	process.exitCode = result.exitCode;	process.stdout.write(''); if (JSON_OUT) throw new Error('after json'); process.exitCode = result.exitCode;
+json-mode-renders-prose	const payload = JSON_OUT ? JSON.stringify(result.out, null, 2) : result.render().join('\\n');	const prose = result.render(); const payload = JSON_OUT ? JSON.stringify(result.out, null, 2) : prose.join('\\n');
+throw-after-emit	    + ' — refusing. This is a fault in the corroborator, not a verdict about a dataset.');\n}	    + ' — refusing. This is a fault in the corroborator, not a verdict about a dataset.');\n}\nif (process.exitCode !== 2) throw new Error('after emit');
+catch-exits-1	die(`failed while adjudicating: ${e && e.stack	process.exitCode = 1; console.error(`failed while adjudicating: ${e && e.stack
+# ---- dispatch: the declaration anchor and the ambiguity refusals ------------------------------
+dispatch-on-key-again	const their = declared || !Array.isArray(theirs.dead) ? v2View(theirs) : v1View(theirs);	const their = Array.isArray(theirs.dead) ? v1View(theirs) : v2View(theirs);
+declared-ignores-complete	return rows.complete === false && a !== null	return a !== null
+declared-ignores-artifact	return rows.complete === false && a !== null && typeof a === 'object' && !Array.isArray(a);	return rows.complete === false;
+drop-declared-ambiguity	if (Array.isArray(t.dead)) {	if (false) {
+drop-twosource-ambiguity	if (!declared && Array.isArray(theirs.dead) && Array.isArray(theirs.deadUrls)) {	if (false && !declared && Array.isArray(theirs.dead) && Array.isArray(theirs.deadUrls)) {
+declared-takes-v1	const their = declared || !Array.isArray(theirs.dead) ? v2View(theirs) : v1View(theirs);	const their = declared && !Array.isArray(theirs.dead) ? v1View(theirs) : v2View(theirs);
+# ---- the --ours side is always a full report ---------------------------------------------------
+ours-may-be-a-basis	  if (!Array.isArray(ours.dead)) {	  if (false) {
+drop-ours-row-validation	  validateFullReport(ours, 'ours');
+# ---- validateFullReport ------------------------------------------------------------------------
+drop-array-type-check	    if (r[field] !== undefined && !Array.isArray(r[field])) {	    if (false) {
+drop-row-object-check	      if (row === null || typeof row !== 'object' || Array.isArray(row)) {	      if (false) {
+row-check-skips-null	      if (row === null || typeof row !== 'object' || Array.isArray(row)) {	      if (row !== null && (typeof row !== 'object' || Array.isArray(row))) {
+row-check-skips-arrays	      if (row === null || typeof row !== 'object' || Array.isArray(row)) {	      if (row === null || typeof row !== 'object') {
+row-arrays-miss-unprobed	const ROW_ARRAYS = ['dead', 'inconclusive', 'unprobed'];	const ROW_ARRAYS = ['dead', 'inconclusive'];
+row-arrays-miss-inconclusive	const ROW_ARRAYS = ['dead', 'inconclusive', 'unprobed'];	const ROW_ARRAYS = ['dead', 'unprobed'];
+okurls-not-type-checked	  for (const field of [...ROW_ARRAYS, 'okUrls']) {	  for (const field of [...ROW_ARRAYS]) {
+# ---- the member rules on a published list, each imported from the publisher ---------------------
+drop-string-member-check	    if (typeof u !== 'string') {	    if (false) {
+https-url-becomes-prefix	    if (!HTTPS_URL.test(u)) {	    if (!u.startsWith('https://')) {
+drop-https-url-check	    if (!HTTPS_URL.test(u)) {	    if (false) {
+drop-length-bound	    if (u.length > MAX_URL_CHARS) {	    if (false) {
+length-bound-off-by-one	    if (u.length > MAX_URL_CHARS) {	    if (u.length >= MAX_URL_CHARS) {
+drop-surrogate-check	    if (LONE_SURROGATE.test(u)) {	    if (false) {
+drop-duplicate-check	    if (seen.has(u)) {	    if (false) {
+# ---- the publisher's bounds on the LIST ----------------------------------------------------------
+drop-count-bound	  if (list.length > MAX_DEAD_URLS) {	  if (false) {
+count-bound-off-by-one	  if (list.length > MAX_DEAD_URLS) {	  if (list.length >= MAX_DEAD_URLS) {
+drop-body-bound	  if (chars > BODY_MAX) {	  if (false) {
+body-bound-off-by-one	  if (chars > BODY_MAX) {	  if (chars >= BODY_MAX) {
+drop-duplicate-without-list	  if (t.deadUrlsDuplicate > 0 && t.deadUrls.length === 0) {	  if (false) {
+# ---- the v2 view --------------------------------------------------------------------------------
+drop-omitted-type-check	  if (t.deadUrlsOmitted !== undefined && typeof t.deadUrlsOmitted !== 'boolean') {	  if (false) {
+drop-omitted-refusal	  if (t.deadUrlsOmitted === true) {	  if (false) {
+drop-wrongtype-dead	  if (t.dead !== undefined) {	  if (false) {
+drop-wrongtype-deadurls	  if (t.deadUrls !== undefined && !Array.isArray(t.deadUrls)) {	  if (false) {
+absent-list-reads-empty	  if (!Array.isArray(t.deadUrls)) {	  if (false) { t.deadUrls = t.deadUrls || [];
+drop-counts-are-counts	    if (!isCount(value)) {	    if (false) {
+drop-completeness-identity	  if (accounted !== counted) {	  if (false) {
+v2-claims-coverage	    coverageKnown: false,	    coverageKnown: Array.isArray(t.okUrls),
+v2-seen-takes-deadurls	    seen: new Set(),	    seen: new Set([...deadUrls, ...(t.okUrls || [])]),
+v2-counts-the-listed	    deadReported: counted,	    deadReported: t.deadUrls.length,
+v2-drops-filtered	    unlistedDead: t.deadUrlsFiltered,	    unlistedDead: null,
+# ---- the age, gap and clock bounds -----------------------------------------------------------------
+drop-unreadable-checkedat	    if (!Number.isFinite(stamp)) {	    if (false) {
+drop-age-bound	    if (hours > MAX_AGE_HOURS) {	    if (false) {
+drop-future-guard	    if (hours < -0.25) {	    if (false) {
+future-guard-too-wide	    if (hours < -0.25) {	    if (hours < -48) {
+ours-is-not-aged	  const ourAgeHours = ageOf(ours.checkedAt, 'ours');	  const ourAgeHours = 0;
+drop-gap-bound	  if (gapHours > MAX_GAP_HOURS) {	  if (false) {
+gap-bound-back-to-six	const MAX_GAP_HOURS = Number(process.env.CORROBORATE_MAX_GAP_HOURS || 12);	const MAX_GAP_HOURS = Number(process.env.CORROBORATE_MAX_GAP_HOURS || 6);
+# ---- the blanket-failure guard -----------------------------------------------------------------------
+blanket-threshold-raised	    if (hosts.size >= (pathLevel ? PATH_LEVEL_HOSTS : 3)) return { status, hosts: [...hosts] };	    if (hosts.size >= (pathLevel ? PATH_LEVEL_HOSTS : 7)) return { status, hosts: [...hosts] };
+path-level-drops-404	const PATH_LEVEL_STATUSES = new Set([404, 410]);	const PATH_LEVEL_STATUSES = new Set([410]);
+path-level-drops-410	const PATH_LEVEL_STATUSES = new Set([404, 410]);	const PATH_LEVEL_STATUSES = new Set([404]);
+path-level-hosts-unbounded	const PATH_LEVEL_HOSTS = 6;	const PATH_LEVEL_HOSTS = 99;
+blanket-skips-ours	  for (const [rows, label] of [[their.deadRows, "the other vantage's"], [ours.dead, 'the ours']]) {	  for (const [rows, label] of [[their.deadRows, "the other vantage's"]]) {
+blanket-skips-theirs	  for (const [rows, label] of [[their.deadRows, "the other vantage's"], [ours.dead, 'the ours']]) {	  for (const [rows, label] of [[ours.dead, 'the ours']]) {
+blanket-reads-empty-rows	    if (rows === null) continue;	    if (rows === null) rows = [];
+# ---- the join, the verdict and the exit code ------------------------------------------------------------
+join-on-sample	    if (their.deadUrls.has(d.url)) {	    if (their.deadUrls.has(d.url) || (theirs.deadSample || []).some((s) => s && s.url === d.url)) {
+confirmation-invents-a-status	        status: match ? (match.status ?? null) : null,	        status: match ? (match.status ?? null) : ((theirs.deadSample || []).find((s) => s && s.url === d.url)?.status ?? null),
+drop-v2-confirmation-note	          note: match	          note: false
+downgrade-claims-disagreement	      const absence = their.basis === 'v1-report'	      const absence = true
+drop-fourth-possibility	          + (their.unlistedDead	          + (false
+drop-unlistable-clause	          + (unlistable	          + (false
+exitcode-ignores-unprobed	exitCode: (confirmed.length || (out.unprobed || []).length) ? 1 : 0 }	exitCode: confirmed.length ? 1 : 0 }
+exitcode-ignores-confirmed	exitCode: (confirmed.length || (out.unprobed || []).length) ? 1 : 0 }	exitCode: (out.unprobed || []).length ? 1 : 0 }
+ok-ignores-unprobed	  out.ok = confirmed.length === 0 && (out.unprobed || []).length === 0;	  out.ok = confirmed.length === 0;
+# ---- the log, which is the surface a person reads --------------------------------------------------------
+footer-branches-on-listed	    if (their.deadReported > 0) {	    if (their.deadUrls.size > 0) {
+footer-always-all-clear	    if (their.deadReported > 0) {	    if (false) {
+drop-unprobed-lines	    for (const u of ours.unprobed || []) {	    for (const u of []) {
+drop-short-list-clause	  const short = their.unlistedDead	  const short = false
+log-does-not-name-the-basis	  const basisSaid = their.basis === 'v1-report'	  const basisSaid = true
+
+# ---- EQUIVALENT MUTANTS: recorded, not run. Each cannot change behaviour, for the reason given. ----
+# omitted-coerces: the type check three lines above dies on any non-boolean that is not undefined, so at this test the value is boolean|undefined and `if (x)` is `if (x === true)`. It was a real defect before that check existed.
+# omitted-coerces	  if (t.deadUrlsOmitted === true) {	  if (t.deadUrlsOmitted) {
+# identity-counts-the-set: validateDeadUrls runs first and refuses the FIRST repeated URL, so at the identity deadUrls.size === deadUrls.length always. Accepted as genuinely equivalent by the round-2 audit as well.
+# identity-counts-the-set	  const accounted = t.deadUrls.length + t.deadUrlsFiltered + t.deadUrlsDuplicate;	  const accounted = deadUrls.size + t.deadUrlsFiltered + t.deadUrlsDuplicate;
+# v2-rows-are-an-empty-array: deadRows is read in exactly one place, the blanket-failure loop, which skips null and finds no signature in an empty array. The null says 'this side has no rows to test' to a READER; the behaviour is the same.
+# v2-rows-are-an-empty-array	    deadRows: null,	    deadRows: [],
