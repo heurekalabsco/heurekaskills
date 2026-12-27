@@ -1,0 +1,5 @@
+{"vantage":"github-actions/ubuntu-latest","checkedAt":"__MINUS_1H__","skills":2,"datasets":2,"ok":true,
+ "counts":{"dead":0,"inconclusive":0,"recovered":0,"unprobed":0,"okUrls":2},
+ "rows":{"complete":false,
+   "artifact":{"repo":"o/r","runId":"1","name":"ci-liveness-report","path":"ci-liveness.json","retentionDays":7},
+   "note":"a counts-only body: no dead rows and no deadUrls list of any kind"}}

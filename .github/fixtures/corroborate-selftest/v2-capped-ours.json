@@ -1,0 +1,16 @@
+{
+ "checkedAt": "__NOW__",
+ "skills": 12,
+ "datasets": 12,
+ "dead": [
+  {
+   "slug": "s11",
+   "url": "https://h1.test/d11.csv",
+   "status": 404,
+   "reason": "HTTP 404"
+  }
+ ],
+ "inconclusive": [],
+ "unprobed": [],
+ "okUrls": []
+}

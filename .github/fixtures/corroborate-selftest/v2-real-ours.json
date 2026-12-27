@@ -1,0 +1,30 @@
+{
+ "checkedAt": "__NOW__",
+ "skills": 238,
+ "datasets": 955,
+ "dead": [
+  {
+   "slug": "cbioportal",
+   "url": "https://raw.githubusercontent.com/cBioPortal/datahub/582e2862e963f6f13840625dfbdaa09e7dcca560/public/msk_impact_2017/LICENSE",
+   "status": 404,
+   "reason": "HTTP 404"
+  },
+  {
+   "slug": "cbioportal",
+   "url": "https://raw.githubusercontent.com/cBioPortal/datahub/582e2862e963f6f13840625dfbdaa09e7dcca560/public/msk_impact_2017/data_gene_panel_matrix.txt",
+   "status": 404,
+   "reason": "HTTP 404"
+  },
+  {
+   "slug": "cbioportal",
+   "url": "https://raw.githubusercontent.com/cBioPortal/datahub/582e2862e963f6f13840625dfbdaa09e7dcca560/public/msk_met_2021/LICENSE",
+   "status": 404,
+   "reason": "HTTP 404"
+  }
+ ],
+ "inconclusive": [],
+ "unprobed": [],
+ "okUrls": [
+  "https://h2.test/fine.csv"
+ ]
+}

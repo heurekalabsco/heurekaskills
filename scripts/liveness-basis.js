@@ -67,11 +67,15 @@
 //     documented loud fallback ("you have no corroborator ... record no dataset as dead tonight,
 //     and say why in the run log") instead of reading `dead || []` as an empty list and recording
 //     "nothing died tonight";
-//   - corroborate.js `load()` dies with "report has no dead[] array -- that is not a
-//     check-datasets.js --json report" when `dead` is absent. So even a consumer that skipped the
-//     marker check and fed this summary straight in as `--theirs` gets a loud refusal rather than
-//     a silent all-clear. Any rename that satisfied `Array.isArray(report.dead)` would throw that
-//     second safety net away.
+//   - corroborate.js decides which of the two bases it was handed from which key IS an array, and
+//     takes the v1 full-report path whenever `dead` is one. So a rename that satisfied
+//     `Array.isArray(report.dead)` would have it read this summary as a full report carrying no
+//     dead rows: every death downgraded to inconclusive, silently, off a body that never claimed to
+//     carry rows at all. With `dead` absent it finds `deadUrls` instead, refuses outright when
+//     `deadUrlsOmitted` says no list was published for that run, and records null rather than a
+//     status for rows this body does not carry. That is the second safety net now; it used to be a
+//     flat refusal of this whole shape, which was safe and also meant no dataset could be
+//     adjudicated dead at all against the only basis the anonymous consumer can read.
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';

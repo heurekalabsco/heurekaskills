@@ -1,0 +1,115 @@
+{
+ "vantage": "github-actions/ubuntu-latest",
+ "checkedAt": "__MINUS_1H__",
+ "skills": 12,
+ "datasets": 12,
+ "ok": false,
+ "counts": {
+  "dead": 12,
+  "inconclusive": 0,
+  "recovered": 0,
+  "unprobed": 0,
+  "okUrls": 0
+ },
+ "rows": {
+  "complete": false,
+  "artifact": {
+   "repo": "o/r",
+   "runId": "1",
+   "name": "ci-liveness-report",
+   "path": "ci-liveness.json",
+   "retentionDays": 7
+  },
+  "note": "deadSample here is a capped excerpt for human eyes and is never a corroboration basis."
+ },
+ "deadUrls": [
+  "https://h1.test/d01.csv",
+  "https://h1.test/d02.csv",
+  "https://h1.test/d03.csv",
+  "https://h1.test/d04.csv",
+  "https://h1.test/d05.csv",
+  "https://h1.test/d06.csv",
+  "https://h1.test/d07.csv",
+  "https://h1.test/d08.csv",
+  "https://h1.test/d09.csv",
+  "https://h1.test/d10.csv",
+  "https://h1.test/d11.csv",
+  "https://h1.test/d12.csv"
+ ],
+ "deadUrlsOmitted": false,
+ "deadUrlsFiltered": 0,
+ "deadUrlsDuplicate": 0,
+ "deadSample": [
+  {
+   "slug": "s1",
+   "url": "https://h1.test/d01.csv",
+   "status": 404,
+   "reason": "HTTP 404",
+   "via": ""
+  },
+  {
+   "slug": "s2",
+   "url": "https://h1.test/d02.csv",
+   "status": 404,
+   "reason": "HTTP 404",
+   "via": ""
+  },
+  {
+   "slug": "s3",
+   "url": "https://h1.test/d03.csv",
+   "status": 404,
+   "reason": "HTTP 404",
+   "via": ""
+  },
+  {
+   "slug": "s4",
+   "url": "https://h1.test/d04.csv",
+   "status": 404,
+   "reason": "HTTP 404",
+   "via": ""
+  },
+  {
+   "slug": "s5",
+   "url": "https://h1.test/d05.csv",
+   "status": 404,
+   "reason": "HTTP 404",
+   "via": ""
+  },
+  {
+   "slug": "s6",
+   "url": "https://h1.test/d06.csv",
+   "status": 404,
+   "reason": "HTTP 404",
+   "via": ""
+  },
+  {
+   "slug": "s7",
+   "url": "https://h1.test/d07.csv",
+   "status": 404,
+   "reason": "HTTP 404",
+   "via": ""
+  },
+  {
+   "slug": "s8",
+   "url": "https://h1.test/d08.csv",
+   "status": 404,
+   "reason": "HTTP 404",
+   "via": ""
+  },
+  {
+   "slug": "s9",
+   "url": "https://h1.test/d09.csv",
+   "status": 404,
+   "reason": "HTTP 404",
+   "via": ""
+  },
+  {
+   "slug": "s10",
+   "url": "https://h1.test/d10.csv",
+   "status": 404,
+   "reason": "HTTP 404",
+   "via": ""
+  }
+ ],
+ "deadSampleComplete": false
+}

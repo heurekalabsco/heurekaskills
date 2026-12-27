@@ -683,10 +683,11 @@ const refuses = (what, report, expect) => {
   ok('and not with v1', !body.startsWith('<!-- ci-liveness v1'));
 }
 
-{ // NO TOP-LEVEL `dead`. The second safety net: corroborate.js `load()` dies on a report with no
-  // `dead[]`, so a consumer that skipped the marker check and fed this body in as `--theirs` gets
-  // a refusal rather than a silent all-clear. A rename that satisfied `Array.isArray(report.dead)`
-  // would throw that away.
+{ // NO TOP-LEVEL `dead`. It is what makes corroborate.js read this body as the v2 basis it is:
+  // that script picks its basis from which key is an array and takes the v1 full-report path
+  // whenever `dead` is one. So a rename satisfying `Array.isArray(report.dead)` would have it read
+  // this summary as a full report carrying no dead rows, and downgrade every death off a body that
+  // never claimed to carry rows. The absence is the signal, not an omission.
   const { summary, body } = build(synth({ dead: 5 }));
   ok('the summary has no top-level dead', !('dead' in summary));
   ok('and the published json block has none either', jsonBlock(body) !== null && !('dead' in jsonBlock(body)));
