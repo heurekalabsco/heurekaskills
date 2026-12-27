@@ -125,15 +125,28 @@ export function runnableBlocks(md) {
 //                                             no fence existed and the count was one short. The
 //                                             prose was prose either way.
 //
-// WHICH PARSER THIS AGREES WITH, measured rather than assumed. The spec is above. pandoc is the
-// outlier and the issue that asked for this named it wrongly: pandoc 3.1.8's `commonmark` and
-// `gfm` readers DELETE a lone CR instead of ending a line on it -- "# Heading\rtext" parses as a
-// single heading "Headingtext", and "alpha\r\rbeta" as one paragraph "alphabeta". So on
-// CR-bearing input this scanner now follows the spec and diverges from pandoc, where before it
-// followed pandoc. That trade is worth making here because the costly direction is refusing a
-// correct page, which is the first shape above, and because nothing in the registry is affected:
-// zero of the 341 markdown files contain a CR, so the corpus output is byte-identical before and
-// after -- 4,567 fences, 3,318 runnable blocks, 280 assert lines, 0 files differing.
+// WHICH PARSER THIS AGREES WITH, measured rather than assumed, because the issue that asked for
+// this got it wrong.
+//
+// THE RENDERER. The site renders these pages with markdown-it; there is no pandoc anywhere in
+// that repo. Run against the site's own installed copy, markdown-it 14.3.0 treats a lone CR as a
+// line ending in every shape above: the empty fence opens AND closes and the prose after it is a
+// separate paragraph; a closer after a CR closes; an opener after text-plus-CR opens. The
+// sharpest case is not a fence at all -- "# Heading\rtext" renders as <h1>Heading</h1> followed
+// by <p>text</p>. So this scanner and the renderer now agree, which is what AGENTS.md claims
+// when it says the fence count is checked against a real CommonMark parser.
+//
+// PANDOC DISAGREES WITH BOTH, and it is worth recording that it does. pandoc 3.1.8's `commonmark`
+// and `gfm` readers DELETE a lone CR rather than ending a line on it: the same input is one
+// heading, "Headingtext", and "alpha\r\rbeta" is one paragraph, "alphabeta". The old behaviour
+// here happened to match pandoc; it matched neither the spec nor the renderer. Nothing renders
+// this registry with pandoc: in the site repo the string does not occur at all, and here it
+// occurs in these comments and in four SKILL.md pages that document pandoc as a tool a reader
+// runs. It is not what a reader's page goes through.
+//
+// Nothing in the registry is affected either way: zero of the 341 markdown files contain a CR, so
+// the corpus output is byte-identical before and after -- 4,567 fences, 3,318 runnable blocks,
+// 280 assert lines, 0 files differing.
 //
 // NOT applied to scanFences() below, which is a separate scanner behind hasSection/proseOf and
 // still splits on \n only. A deliberate bound, not an oversight: those feed the section gates
@@ -161,10 +174,12 @@ const FENCE = /^(\s*)(`{3,}|~{3,})([^]*)$/;
 // has already turned every CR into a newline, so "```python\rtitle" arrives here as two lines
 // and the first of them opens a fence with the info string "python", which is what the
 // CommonMark spec says (#695). What remains load-bearing is U+2028 and U+2029, which `\s` matches
-// and `.` did not: CommonMark does NOT treat either as a line ending, so a fence whose info
-// string holds one is reproduced as the old regex left it — opening nothing. That is the old
-// behaviour kept deliberately, because changing it moves `runnableBlocks` counts on input
-// nobody has measured, and #695 asked only about CR.
+// and `.` did not: the CommonMark spec does NOT list either as a line ending, so a fence whose
+// info string holds one is reproduced as the old regex left it — opening nothing. That is the old
+// behaviour kept deliberately, because changing it moves `runnableBlocks` counts on input nobody
+// has measured, and #695 asked only about CR. Whether the renderer agrees is answerable the same
+// way the CR question was -- run the two shapes through the site's installed markdown-it and read
+// the HTML -- and is worth doing before anyone changes this line, not here.
 const fenceInfo = (raw) => {
   const info = raw.replace(/^\s+/, '');
   return /[\n\r\u2028\u2029]/.test(info) ? null : info;
@@ -907,10 +922,26 @@ export function applySettle(probed, settled) {
 // a bare type/subtype with no parameters; and an entry naming a URL that is not in the same
 // skill's `datasets:` is an error, so the two lists cannot drift apart.
 export const DATASET_PROBE_METHODS = ['GET', 'POST'];
-export const DATASET_PROBE_BODY_MAX = 2000;
-const CONTENT_TYPE_RE = /^[A-Za-z0-9][A-Za-z0-9!#$&^_.+-]*\/[A-Za-z0-9][A-Za-z0-9!#$&^_.+-]*$/;
 const DATASET_PROBE_KEYS = ['url', 'method', 'content_type', 'body'];
-const CONTROL_RE = /[\u0000-\u001f\u007f]/;
+
+// Every request body this registry's CI will send, and the content type it goes out under.
+//
+// THE TRUST BOUNDARY IS HERE, in code a maintainer edits, not in a skill page a contributor
+// writes. An earlier version of this took a free-text body and policed its shape -- a length
+// cap, no control characters, a bare type/subtype. Those constraints were fine and still left
+// the boundary at "a contributor writes a payload and a reviewer checks it as part of a skill
+// page". A fixed set moves it to "a maintainer adds a payload as an egress decision", which is
+// the review that matters for traffic leaving CI, and it subsumes every one of those checks:
+// nothing in this list is long, holds a control character, or carries a malformed type.
+//
+// Adding a body is therefore a one-line code change, on purpose. That is cheap to impose now,
+// with one consumer; it would not be cheap after twenty skills had written their own.
+export const ALLOWED_PROBE_BODIES = [
+  // GraphQL introspection of the query root: the smallest request that proves a GraphQL endpoint
+  // is answering. `gnomad` declares https://gnomad.broadinstitute.org/api, where a bare GET is
+  // rejected by design.
+  { contentType: 'application/json', body: '{"query":"{__typename}"}' },
+];
 
 // Returns { probes: Map<url, {method, contentType, body}>, errors: string[] }.
 //
@@ -959,42 +990,40 @@ export function parseDatasetProbes(raw, declaredUrls) {
       errors.push(`${at} method "${String(entry.method).slice(0, 20)}" is not allowed — only `
         + `${DATASET_PROBE_METHODS.join(' and ')} may be sent to a contributor-declared URL`);
     }
+    // A body and its content type travel together and must together name a member of
+    // ALLOWED_PROBE_BODIES. One membership test replaces the shape rules this used to apply:
+    // a payload in that list cannot be over-long, cannot hold a control character, and cannot
+    // carry a malformed content type, because a maintainer put it there.
+    //
     // A YAML block scalar (`body: |`) ends in a newline, which is an honest way to write a JSON
-    // body and must not be refused; it is trimmed, and what remains may hold no control
-    // character, because this text becomes a request body sent from CI.
+    // body; it is trimmed before the comparison rather than refused.
+    const hasBody = entry.body !== undefined;
+    const hasType = entry.content_type !== undefined;
     let body = null;
-    if (entry.body !== undefined) {
-      if (typeof entry.body !== 'string') {
-        errors.push(`${at} body must be a string — got ${Array.isArray(entry.body) ? 'a list' : typeof entry.body}`);
+    let contentType = null;
+    if (hasBody !== hasType) {
+      errors.push(`${at} declares ${hasBody ? 'a body with no content_type' : 'a content_type with no body'} — `
+        + 'the two go together, as one allowed payload');
+    } else if (hasBody) {
+      if (typeof entry.body !== 'string' || typeof entry.content_type !== 'string') {
+        errors.push(`${at} body and content_type must both be strings`);
       } else {
         body = entry.body.trim();
-        if (!body) errors.push(`${at} body is empty — omit the key rather than sending nothing under a content type`);
-        else if (body.length > DATASET_PROBE_BODY_MAX) {
-          errors.push(`${at} body is ${body.length} characters; the cap is ${DATASET_PROBE_BODY_MAX}`);
-        } else if (CONTROL_RE.test(body)) {
-          errors.push(`${at} body holds a control character — write it on one line`);
+        contentType = entry.content_type.trim();
+        if (!ALLOWED_PROBE_BODIES.some((a) => a.body === body && a.contentType === contentType)) {
+          // Named, not quoted back: the declaration is contributor-written and this message is
+          // printed by CI. What the author needs is where the list is, not an echo of their text.
+          errors.push(`${at} sends a body that is not in ALLOWED_PROBE_BODIES (scripts/lib.js) — `
+            + 'what CI may send is a maintainer decision, so adding one is a code change, not a '
+            + `frontmatter line. Currently allowed: ${ALLOWED_PROBE_BODIES.length} payload(s).`);
         }
       }
       if (rawMethod && rawMethod !== 'POST') {
         errors.push(`${at} has a body but method: ${rawMethod} — only POST carries one`);
       }
     }
-    if (entry.content_type !== undefined) {
-      if (typeof entry.content_type !== 'string' || !CONTENT_TYPE_RE.test(entry.content_type.trim())) {
-        errors.push(`${at} content_type "${String(entry.content_type).slice(0, 40)}" must be a bare `
-          + 'type/subtype such as application/json, with no parameters');
-      }
-    } else if (entry.body !== undefined) {
-      // A body with no declared type is a request most servers reject, and guessing one here
-      // would make the probe ask something the page never said.
-      errors.push(`${at} has a body but no content_type: — say what is being sent`);
-    }
     if (!errors.length && url && rawMethod) {
-      probes.set(url, {
-        method: rawMethod,
-        contentType: entry.content_type === undefined ? null : entry.content_type.trim(),
-        body,
-      });
+      probes.set(url, { method: rawMethod, contentType, body });
     }
   });
   // Nothing is returned alongside an error. A half-parsed map would have the probe asking a

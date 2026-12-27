@@ -212,13 +212,18 @@ eq(codeFences('``` python\nx = 1\n```\n').map((f) => f.lang), ['python'],
 
 
 // #695. The CommonMark spec, §2.1: a line ending is a line feed, "a carriage return (U+000D)
-// not followed by a line feed", or the pair. The issue credits pandoc with the same reading and
-// that is wrong — measured against pandoc 3.1.8, its `commonmark` and `gfm` readers DELETE a
-// lone CR rather than ending a line on it ("# Heading\rtext" -> one heading "Headingtext"). So
-// these cases pin the SPEC's reading, not pandoc's, and the scanner now diverges from pandoc on
-// CR-bearing input. Nothing in the registry is CR-bearing: all 341 markdown files are CR-free
-// and the corpus output is identical before and after, so these fixtures are the only place any
-// of this is exercised.
+// not followed by a line feed", or the pair. The renderer agrees — run against the site's own
+// installed markdown-it 14.3.0, every shape below behaves as these cases assert, including
+// "# Heading\rtext" rendering as <h1>Heading</h1> plus <p>text</p>.
+//
+// The issue credits pandoc with the same reading and that is wrong: pandoc 3.1.8's `commonmark`
+// and `gfm` readers DELETE a lone CR rather than ending a line on it, so it disagrees with both
+// the spec and the renderer. Recorded because the two really do differ, not because pandoc is
+// the thing to match — a reader's page goes through markdown-it.
+//
+// Nothing in the registry is CR-bearing: all 341 markdown files are CR-free and the corpus
+// output is identical before and after, so these fixtures are the only place any of this is
+// exercised.
 console.log('\nline endings (#695): a lone CR ends a line, as the CommonMark spec says');
 
 // THE ACCEPT DIRECTION FIRST. These are the cases a CR fix must not break, and the first of

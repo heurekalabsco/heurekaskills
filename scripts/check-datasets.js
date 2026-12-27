@@ -342,9 +342,11 @@ const ghAuthHeader = (url) => {
 };
 
 // `declared` is a `dataset_probes` entry for THIS url (#688), already validated by
-// parseDatasetProbes: a method from a two-member allow-list, a capped single-line body, and a
-// bare type/subtype content type. When one applies it supplies the method, and the body and
-// content type if it has them; everything else about the request is unchanged.
+// parseDatasetProbes: a method from a two-member allow-list, and a (content type, body) pair
+// that is a member of ALLOWED_PROBE_BODIES in lib.js. Nothing a contributor writes reaches this
+// function as a body -- a page can only select a payload a maintainer has already put in that
+// list. When one applies it supplies the method, and the pair if it has one; everything else
+// about the request is unchanged.
 async function once(url, method, { auth = false, declared = null } = {}) {
   const ctl = new AbortController();
   const timer = setTimeout(() => ctl.abort(), TIMEOUT_MS);

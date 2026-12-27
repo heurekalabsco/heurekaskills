@@ -13,7 +13,7 @@
 //
 // Run: node scripts/settle-probe-selftest.mjs   (no network)
 import fs from 'node:fs';
-import { parseDatasetProbes, DATASET_PROBE_BODY_MAX } from './lib.js';
+import { parseDatasetProbes, ALLOWED_PROBE_BODIES } from './lib.js';
 
 const source = fs.readFileSync(new URL('./check-datasets.js', import.meta.url), 'utf8');
 const at = (needle) => {
@@ -306,6 +306,12 @@ check('...and still reports the gating', r.state === 'dead' && /text\/html/.test
 const GNOMAD = 'https://gnomad.broadinstitute.org/api';
 const DECLARED = [GNOMAD, 'https://example.org/a.csv'];
 const parse = (raw, declared = DECLARED) => parseDatasetProbes(raw, declared);
+// Read from the production list, never restated. A case carrying its own copy of the payload
+// would keep passing after the list changed underneath it.
+const [ALLOWED] = ALLOWED_PROBE_BODIES;
+check('#688 the allow-list is not empty, or every body case below is vacuous',
+  ALLOWED_PROBE_BODIES.length >= 1 && typeof ALLOWED.body === 'string' && typeof ALLOWED.contentType === 'string',
+  ALLOWED_PROBE_BODIES);
 
 // THE ACCEPT DIRECTION FIRST, and the first case is the whole existing registry: 237 of 238
 // skills declare no dataset_probes at all and must be completely unaffected.
@@ -315,21 +321,21 @@ const parse = (raw, declared = DECLARED) => parseDatasetProbes(raw, declared);
     errors.length === 0 && probes.size === 0, [errors, [...probes]]);
 }
 {
-  const { probes, errors } = parse([{ url: GNOMAD, method: 'POST', content_type: 'application/json', body: '{"query":"{__typename}"}' }]);
+  const { probes, errors } = parse([{ url: GNOMAD, method: 'POST', content_type: ALLOWED.contentType, body: ALLOWED.body }]);
   check('#688 accept: the gnomad declaration parses with no errors', errors.length === 0, errors);
   check('#688 accept: ...and yields exactly the request it describes',
     probes.size === 1 && probes.get(GNOMAD)?.method === 'POST'
-      && probes.get(GNOMAD)?.contentType === 'application/json'
-      && probes.get(GNOMAD)?.body === '{"query":"{__typename}"}',
+      && probes.get(GNOMAD)?.contentType === ALLOWED.contentType
+      && probes.get(GNOMAD)?.body === ALLOWED.body,
     [...probes]);
 }
 {
   // A YAML block scalar is an honest way to write a JSON body and leaves a trailing newline.
   // Refusing it would be a guard refusing valid input, which is the defect class this repo keeps
   // paying for; it is trimmed instead.
-  const { probes, errors } = parse([{ url: GNOMAD, method: 'POST', content_type: 'application/json', body: '{"query":"{__typename}"}\n' }]);
-  check('#688 accept: a block-scalar body (trailing newline) is trimmed, not refused',
-    errors.length === 0 && probes.get(GNOMAD)?.body === '{"query":"{__typename}"}', [errors, [...probes]]);
+  const { probes, errors } = parse([{ url: GNOMAD, method: 'POST', content_type: `${ALLOWED.contentType}\n`, body: `${ALLOWED.body}\n` }]);
+  check('#688 accept: a block-scalar body (trailing newline) is trimmed before the list check',
+    errors.length === 0 && probes.get(GNOMAD)?.body === ALLOWED.body, [errors, [...probes]]);
 }
 {
   const { probes, errors } = parse([{ url: GNOMAD, method: 'post' }]);
@@ -337,7 +343,7 @@ const parse = (raw, declared = DECLARED) => parseDatasetProbes(raw, declared);
     errors.length === 0 && probes.get(GNOMAD)?.method === 'POST', [errors, [...probes]]);
 }
 {
-  const { probes, errors } = parse([{ url: GNOMAD, method: 'GET' }, { url: 'https://example.org/a.csv', method: 'POST', content_type: 'text/plain', body: 'x' }]);
+  const { probes, errors } = parse([{ url: GNOMAD, method: 'GET' }, { url: 'https://example.org/a.csv', method: 'POST', content_type: ALLOWED.contentType, body: ALLOWED.body }]);
   check('#688 accept: two entries for two different declared URLs',
     errors.length === 0 && probes.size === 2, [errors, [...probes]]);
 }
@@ -376,22 +382,41 @@ check('#688 refuse: a missing method says so, rather than quoting "undefined"',
   parse([{ url: GNOMAD }]).errors);
 refuses('a method outside the allowed set', [{ url: GNOMAD, method: 'PUT' }]);
 refuses('DELETE, which changes state on the host', [{ url: GNOMAD, method: 'DELETE' }]);
-refuses('a body on a GET', [{ url: GNOMAD, method: 'GET', content_type: 'application/json', body: '{}' }]);
+// The ALLOWED pair on purpose: with an off-list body this case would be refused by the
+// membership rule and would say nothing about the method rule it names. A refuse case has to be
+// refused for the reason in its own description, or it scores a mutation as equivalent -- which
+// is exactly what happened to this one before the body rules became a list.
+refuses('a body on a GET', [{ url: GNOMAD, method: 'GET', content_type: ALLOWED.contentType, body: ALLOWED.body }]);
 refuses('a body that is not a string', [{ url: GNOMAD, method: 'POST', content_type: 'application/json', body: { query: 1 } }]);
+refuses('a body with no content_type', [{ url: GNOMAD, method: 'POST', body: ALLOWED.body }]);
+refuses('a content_type with no body', [{ url: GNOMAD, method: 'POST', content_type: ALLOWED.contentType }]);
+refuses('a content_type that is not a string', [{ url: GNOMAD, method: 'POST', content_type: 1, body: ALLOWED.body }]);
+// The allow-list is the whole body rule now, so these are the cases that matter. Each was a
+// separate shape check before -- a length cap, a control-character test, a type/subtype pattern --
+// and membership in a maintainer-authored set subsumes all of them with less code. The trust
+// boundary is "a maintainer edits lib.js", not "a contributor writes a payload and a reviewer
+// reads the skill page".
+refuses('an off-list body, however well-formed',
+  [{ url: GNOMAD, method: 'POST', content_type: 'application/json', body: '{"query":"{viewer{login}}"}' }]);
 refuses('an empty body under a content type', [{ url: GNOMAD, method: 'POST', content_type: 'application/json', body: '   ' }]);
-refuses('a body over the cap', [{ url: GNOMAD, method: 'POST', content_type: 'application/json', body: 'x'.repeat(DATASET_PROBE_BODY_MAX + 1) }]);
+refuses('a long body', [{ url: GNOMAD, method: 'POST', content_type: 'application/json', body: 'x'.repeat(5000) }]);
 refuses('a body holding a control character', [{ url: GNOMAD, method: 'POST', content_type: 'application/json', body: '{"q":"a\u0000b"}' }]);
 refuses('a body with an interior newline', [{ url: GNOMAD, method: 'POST', content_type: 'application/json', body: '{"a":1}\n{"b":2}' }]);
-refuses('a body with no content_type', [{ url: GNOMAD, method: 'POST', body: '{}' }]);
-refuses('a content_type carrying parameters', [{ url: GNOMAD, method: 'POST', content_type: 'application/json; charset=utf-8', body: '{}' }]);
-refuses('a content_type holding a control character', [{ url: GNOMAD, method: 'POST', content_type: 'application/json\r\nX: y', body: '{}' }]);
-refuses('a content_type that is not a string', [{ url: GNOMAD, method: 'POST', content_type: 1, body: '{}' }]);
+refuses('an allowed body under the WRONG content type',
+  [{ url: GNOMAD, method: 'POST', content_type: 'text/plain', body: ALLOWED.body }]);
+refuses('an allowed content type carrying parameters, which is not the listed pair',
+  [{ url: GNOMAD, method: 'POST', content_type: 'application/json; charset=utf-8', body: ALLOWED.body }]);
+refuses('an off-list body carrying a canary', [{ url: GNOMAD, method: 'POST', content_type: 'application/json', body: '{"query":"CANARY"}' }]);
+check('#688 refuse: ...and it really does not echo the rejected payload',
+  !parse([{ url: GNOMAD, method: 'POST', content_type: 'application/json', body: '{"query":"CANARY"}' }])
+    .errors.join(' ').includes('CANARY'),
+  parse([{ url: GNOMAD, method: 'POST', content_type: 'application/json', body: '{"query":"CANARY"}' }]).errors);
 // A page that declares a probe but no datasets at all: the url cannot be in an empty list.
 refuses('a probe on a page declaring no datasets', [{ url: GNOMAD, method: 'POST' }], []);
 // One bad entry must not let a good one through beside it. A parser that returned the entries it
 // understood would have the prober asking a partly-declared question while CI refused the page.
 refuses('a valid entry alongside an invalid one',
-  [{ url: GNOMAD, method: 'POST', content_type: 'application/json', body: '{}' }, { url: 'https://elsewhere.test/x', method: 'GET' }]);
+  [{ url: GNOMAD, method: 'POST', content_type: ALLOWED.contentType, body: ALLOWED.body }, { url: 'https://elsewhere.test/x', method: 'GET' }]);
 
 
 
@@ -403,7 +428,7 @@ r = await runDeclared(U, null, (m) => (m === 'HEAD' ? body(null, { status: 200 }
 check('#688 accept: no declared probe -> HEAD first, exactly as before',
   seen.length === 1 && seen[0].method === 'HEAD' && r.state === 'ok', [seen, r]);
 
-const GQL = { method: 'POST', contentType: 'application/json', body: '{"query":"{__typename}"}' };
+const GQL = { method: 'POST', contentType: ALLOWED.contentType, body: ALLOWED.body };
 
 // The gnomad case. Measured 2026-12-27: a bare GET with any cache-busting query string answers
 // `400 Must provide query string`, and this POST answers 200. One request, no HEAD, no Range.
@@ -497,6 +522,60 @@ const asUrl = (u) => new URL(u);
   const guard = makeGuard(async () => { const e = new Error('nope'); e.code = 'ENOTFOUND'; throw e; });
   const v = await guard(asUrl('https://gone.test/f.csv'));
   check('#688 control: a failed DNS lookup is still DEAD', v && v.state === 'dead', v);
+}
+
+
+
+// ---- the settle pass's hand-off, the SHIPPED line rather than a stand-in for it ----
+//
+// `probeFn` lives in top-level code below the region the harness above evaluates, so it was
+// reasoned about and not tested. That is a property of the harness, not of the line: it is a
+// single expression and can be sliced and evaluated with `pool`, `CONCURRENCY` and `probe`
+// injected, which is what this does. Two properties, and both have bitten this file before.
+//
+//   1. The DECLARED PROBE is carried into the second ask. Without it the settle pass would ask a
+//      GraphQL endpoint a bare GET -- exactly #688 -- so a declared-probe URL could never recover
+//      from a flap, and the failure would look like the dataset rather than like the wiring.
+//   2. NOTHING from the first pass's answer is carried. Spreading the whole candidate once put
+//      its first-pass `status` into the second result, so a second pass that threw came back as a
+//      checker error wearing the first pass's 404.
+const settleProbeFnSrc = source.slice(at('probeFn: (cands) =>'), at('onWait: (cands, ms) =>'));
+{
+  const asked = [];
+  const poolStub = async (items, n, fn) => Promise.all(items.map(fn));
+  const probeStub = async (u, declaredProbe) => {
+    asked.push({ u, declaredProbe });
+    return { state: 'ok', status: 206 };
+  };
+  const { probeFn } = new Function('pool', 'CONCURRENCY', 'probe',
+    `return { ${settleProbeFnSrc} };`)(poolStub, 1, probeStub);
+
+  // A candidate as settleCandidates builds one: the whole first-pass row plus `row`. So it
+  // carries the first pass's state, status and reason as well as the declared probe.
+  const spec = { method: 'POST', contentType: ALLOWED.contentType, body: ALLOWED.body };
+  const rows = await probeFn([{
+    slug: 'gnomad', url: GNOMAD, row: 3, declaredProbe: spec,
+    state: 'dead', status: 404, reason: 'HTTP 404',
+  }]);
+
+  check('settle hand-off: the declared probe reaches the second ask',
+    asked.length === 1 && asked[0].declaredProbe === spec && asked[0].u === GNOMAD, asked);
+  check('settle hand-off: the row keeps its identity',
+    rows[0].slug === 'gnomad' && rows[0].url === GNOMAD && rows[0].row === 3, rows);
+  check('settle hand-off: the row carries the SECOND answer, not the first',
+    rows[0].state === 'ok' && rows[0].status === 206 && rows[0].reason === undefined, rows);
+  check('settle hand-off: and no declaredProbe leaks into the reported row',
+    rows[0].declaredProbe === undefined, rows);
+}
+{
+  // A candidate with no declared probe asks with null, not undefined, and not the whole row.
+  const asked = [];
+  const poolStub = async (items, n, fn) => Promise.all(items.map(fn));
+  const probeStub = async (u, declaredProbe) => { asked.push(declaredProbe); return { state: 'dead', status: 404 }; };
+  const { probeFn } = new Function('pool', 'CONCURRENCY', 'probe',
+    `return { ${settleProbeFnSrc} };`)(poolStub, 1, probeStub);
+  await probeFn([{ slug: 's', url: U, row: 0, state: 'dead', status: 404 }]);
+  check('settle hand-off: a row with no declared probe asks with null', asked[0] === null, asked);
 }
 
 
