@@ -20,7 +20,7 @@ import net from 'node:net';
 import dns from 'node:dns/promises';
 import { fileURLToPath } from 'node:url';
 import yaml from 'js-yaml';
-import { listSkillDirs, hasSection, settlePass, DATASET_URL_RE, parseDatasetProbes, normaliseEol } from './lib.js';
+import { listSkillDirs, hasSection, settlePass, DATASET_URL_RE, parseDatasetProbes, normaliseEol, publicUrl } from './lib.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, '..');
@@ -423,7 +423,11 @@ async function probeOnce(startUrl, declaredProbe = null) {
   try { startHref = sameTarget(new URL(startUrl).href); } catch { /* hop 0's own parse reports it below */ }
   for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
     let u;
-    try { u = new URL(url); } catch { return { state: 'dead', reason: `not a valid URL: ${url}` }; }
+    // `publicUrl`, because this branch fires BEFORE the userinfo refusal below -- it is the parse
+    // failing, and the refusal needs a parsed URL to read `username` off. `https://u:SECRET@[`
+    // passes DATASET_URL_RE (https, no whitespace) and `new URL` refuses it, so without this the
+    // credential went into the reason, which is published alongside the row.
+    try { u = new URL(url); } catch { return { state: 'dead', reason: `not a valid URL: ${publicUrl(url)}` }; }
     const here = sameTarget(u.href);
 
     // USERINFO IS REFUSED BEFORE IT IS SENT, at every hop including hop 0. The redirect branch
@@ -752,14 +756,20 @@ async function pool(items, n, fn) {
 const skills = collect();
 const allJobs = skills.flatMap((s) => s.urls.map((url) => ({ slug: s.slug, url, declaredProbe: s.probes.get(url) ?? null })));
 const jobs = ONLY_URLS ? allJobs.filter((j) => ONLY_URLS.has(j.url)) : allJobs;
-const notDeclared = ONLY_URLS ? [...ONLY_URLS].filter((u) => !allJobs.some((j) => j.url === u)) : [];
+// Redacted for the report, and the FILTER still compares the raw value -- the comparison is about
+// which declared job this names, and redacting before it would stop a credentialed entry matching
+// the job it is about. Operator input rather than contributor input, but it lands in the same
+// published report, so it goes through the same function.
+const notDeclared = ONLY_URLS
+  ? [...ONLY_URLS].filter((u) => !allJobs.some((j) => j.url === u)).map(publicUrl)
+  : [];
 
 
 // Ask every host-answered death once more, after a delay. A brief outage answers normally the
 // second time; a dataset that is actually gone answers the same way twice. The pass can only
 // exonerate — see applySettle() — so nothing here can turn a healthy URL into a finding, and a
 // second pass that fails wholesale leaves the first pass's findings exactly as they were.
-const { merged: probedWithProbe, recovered } = await settlePass({
+const { merged: probedWithProbe, recovered: recoveredWithRawUrls } = await settlePass({
   firstPassFn: () => pool(jobs, CONCURRENCY, async (j) => ({ ...j, ...(await probe(j.url, j.declaredProbe)) })),
   // A finding that is OURS rather than a host's is final on the first pass, so it is announced
   // on the first pass. Without this, a run holding both a malformed declaration and a real death
@@ -773,7 +783,10 @@ const { merged: probedWithProbe, recovered } = await settlePass({
   onFirstPass: (rows) => {
     const ours = rows.filter((x) => x.state === 'dead' && typeof x.status !== 'number');
     for (const r of ours) {
-      console.error(`  … ${r.slug}: ${r.url} — ${r.reason}; final, not waiting on a second ask`);
+      // `publicUrl`, because these are the RAW first-pass rows: `reportable` has not run yet and
+      // the credentialed-declaration row is exactly the kind that lands here -- `dead` with no
+      // numeric status is what "ours, not the host's" means, and that is this callback's filter.
+      console.error(`  … ${r.slug}: ${publicUrl(r.url)} — ${r.reason}; final, not waiting on a second ask`);
     }
   },
   settleMs: SETTLE_MS,
@@ -820,8 +833,19 @@ const { merged: probedWithProbe, recovered } = await settlePass({
 // and `inconclusive` would be two places to remember, and `recovered`-state rows reach `okUrls`
 // from here too. The existing leakage case inspected the SETTLE callback's return, where the field
 // never was: these rows come from the first pass, which is the pass the new cases drive.
-const stripDeclaredProbe = ({ declaredProbe, ...row }) => row;
-const probed = probedWithProbe.map(stripDeclaredProbe);
+//
+// AND THE URL IS REDACTED HERE TOO, for the same reason and in the same pass. `probeOnce` refuses a
+// credentialed declaration and says so without quoting it, but the ROW it is refused on still
+// carried the URL -- the job carries `url` and the first pass spreads the job into its result -- and
+// the row's `url` is what the scheduled run quotes into a public issue. See `publicUrl` in lib.js.
+// Two concerns, one pass over the rows, because a row that is safe to publish is one thing a reader
+// of this file should be able to check in one place.
+const reportable = ({ declaredProbe, ...row }) => (
+  typeof row.url === 'string' ? { ...row, url: publicUrl(row.url) } : row);
+const probed = probedWithProbe.map(reportable);
+// `recovered` is built by applySettle from the first-pass rows, so it carries their URLs and needs
+// the same pass. It has no `declaredProbe` to strip; `reportable` is a no-op on that half.
+const recovered = recoveredWithRawUrls.map(reportable);
 
 const dead = probed.filter((r) => r.state === 'dead');
 // Every URL that answered. Without this a corroborator cannot distinguish "the other vantage
@@ -836,7 +860,10 @@ const inconclusive = probed.filter((r) => r.state === 'inconclusive');
 // not dead, not missing, absent from the output entirely, exit 0. That is exactly the false
 // green this script exists to prevent, so it is now a failure in its own right.
 const unprobed = skills.flatMap((s) => [
-  ...s.unusable.map((v) => ({ slug: s.slug, value: v, reason: 'not an https:// URL' })),
+  // `publicUrl` on the VALUE: these are the declared strings that failed the predicate, written by
+  // a contributor, and `http://u:secret@host/x` is one of them. The other three values below are
+  // literals this file wrote, so they need nothing.
+  ...s.unusable.map((v) => ({ slug: s.slug, value: publicUrl(v), reason: 'not an https:// URL' })),
   ...(s.unparseable ? [{ slug: s.slug, value: '(frontmatter)', reason: 'frontmatter is not valid YAML' }] : []),
   ...(s.shapeError ? [{ slug: s.slug, value: '(datasets)', reason: 'datasets must be a list, so nothing here was probed' }] : []),
   ...s.probeErrors.map((e) => ({ slug: s.slug, value: '(dataset_probes)', reason: e })),

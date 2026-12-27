@@ -10,7 +10,7 @@ import {
   pythonRegions, bareAssertLines,
   CATEGORIES, SLUG_RE, VERSION_RE, ALLOWED_EXTENSIONS,
   MAX_COVERS, MAX_PAPERS, ACCESS_LEVELS, PAPER_ID_RE, CLIENT_READ_KEYS,
-  hasSection, sectionBody, rawSection, DATASET_URL_RE, parseDatasetProbes, normaliseEol,
+  hasSection, sectionBody, rawSection, DATASET_URL_RE, parseDatasetProbes, normaliseEol, publicUrl,
 } from './lib.js';
 // The licence rules, in their own module so scripts/licence-selftest.js can put inputs through
 // them without running a whole validation. See the header of scripts/licence.js.
@@ -497,8 +497,39 @@ for (const slug of slugs) {
         // own test. `/^https:\/\//` alone accepted a URL with internal whitespace, which fetch
         // percent-encodes and the routine rejects, so a URL could pass review and be refused
         // there (#709 finding 7). All 954 declared URLs satisfy it today.
+        //
+        // QUOTED THROUGH `publicUrl`, never through `String(d)`. Two reasons, and the first is the
+        // one that matters: a declared `http://user:SECRET@host/x` fails the predicate and this
+        // message quoted it, so the credential reached the PR's own check output. The second is
+        // that `String(x)` calls x.toString, and a YAML mapping carrying a non-callable own
+        // `toString` makes it throw -- the defect #709 fixed in the probe parser, still live in
+        // this line. `publicUrl` is total and describes a non-string instead of coercing it.
         if (typeof d !== 'string' || !DATASET_URL_RE.test(d.trim())) {
-          err(slug, `dataset "${String(d).slice(0, 60)}" must be an https:// URL — anything else is silently skipped by the liveness check`);
+          err(slug, `dataset "${publicUrl(d).slice(0, 60)}" must be an https:// URL — anything else is silently skipped by the liveness check`);
+        } else if (publicUrl(d.trim()) !== d.trim()) {
+          // THE SAME PREDICATE THAT DOES THE REDACTION, asked as a question. A separate
+          // `hasUserinfo` here would be a second opinion about one string, and the two would drift:
+          // the interesting inputs are the ones `new URL` refuses, where the two implementations
+          // would have to agree about a grammar the URL parser itself would not accept. "Did
+          // `publicUrl` change it?" cannot disagree with what `publicUrl` does. It returns a
+          // parseable URL with no userinfo UNCHANGED -- not re-serialised -- precisely so this
+          // comparison has no false positives on host case or a default port.
+          //
+          // DEFENCE IN DEPTH, and deliberately not the fix. `DATASET_URL_RE` accepts userinfo, so
+          // such an entry passes the predicate above and merges; the prober then refuses to send it
+          // and files it dead every night. Refusing it here stops that at the PR, which is where a
+          // credential in a declaration should be caught -- it is never intended, and a published
+          // declaration is a bad place to learn it was.
+          //
+          // The redaction in check-datasets.js is what actually protects the output, because it
+          // holds for an entry that bypassed this rule -- one written before it existed, or in a
+          // form it does not recognise. This rule is the earlier, narrower half.
+          //
+          // The URL is NOT quoted back. The slug and the fault are what an author acts on, and this
+          // message is printed by CI on a public repository.
+          err(slug, 'a declared dataset URL carries credentials in its userinfo, before the @ — '
+            + 'remove them: the prober cannot send such a URL, and a credential in a published '
+            + 'declaration is exposed whether or not it still works');
         }
       }
     }

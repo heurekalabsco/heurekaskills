@@ -1004,6 +1004,46 @@ export const DATASET_URL_RE = /^https:\/\/\S+$/;
 // drift, so this is the rule, and both call it.
 
 
+// ---- a URL on its way into something published
+//
+// EVERY URL THAT REACHES A REPORT ROW OR A DIAGNOSTIC GOES THROUGH HERE. The scheduled run posts
+// its findings to a PUBLIC GitHub issue, and the issue body quotes the row's `url` field verbatim;
+// the workflow's own `clean()` caps length and strips backticks and newlines, and knows nothing
+// about credentials. `redactToken` knows only `GITHUB_TOKEN`. So a `datasets:` entry written as
+// `https://user:SECRET@host/path` completed the whole chain: it passes `DATASET_URL_RE`, which
+// accepts userinfo; validate.js had no rule against it; `probeOnce` refuses to SEND it and says so
+// without quoting it -- but the row it is refused on still carried the URL, because `allJobs`
+// carries `url` and the first pass spreads the job into its result. Reproduced end to end on this
+// branch: the secret reached `dead[].url` and would have reached the issue.
+//
+// Refusing the declaration is the other half and both are wanted, but redaction is the half that
+// holds when the refusal is bypassed -- by a URL form the refusal does not recognise, by a future
+// caller that builds a row some other way, or by a field nobody thought of. A refusal protects one
+// path; this protects the output.
+//
+// RETURNS THE VALUE UNCHANGED when there is no userinfo, which is every URL in the registry (955
+// checked). It is not a sanitiser and not a shortener: control characters, length and backticks are
+// other concerns with their own call sites, and folding them in here would silently change 955 rows
+// to fix none of them.
+export function publicUrl(value) {
+  if (typeof value !== 'string') return '(not a string)';
+  try {
+    const u = new URL(value);
+    if (!u.username && !u.password) return value;
+    u.username = '';
+    u.password = '';
+    return u.href;
+  } catch { /* not parseable; see below */ }
+  // `new URL` has refused it, so the userinfo cannot be located structurally -- and a hand-written
+  // strip of a string the URL parser would not accept is a second URL grammar, which is how two
+  // readers of one string start disagreeing. So this does not EDIT an unparseable value: it detects
+  // the shape an authority-section credential has -- an `@` before the first `/`, `?` or `#` after
+  // the scheme -- and replaces the whole value when it matches. Fail-closed, and the row still
+  // names the slug and the reason, which is what a reader needs to find the declaration.
+  return /^[a-z][a-z0-9+.-]*:\/\/[^/?#]*@/i.test(value) ? '(a URL carrying userinfo)' : value;
+}
+
+
 // ---- what "the approved endpoint" means, as one function both sides read
 //
 // A tuple authorises an ENDPOINT, not a host. The round-2 audit of #720 found the host-only match

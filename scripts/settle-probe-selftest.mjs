@@ -14,7 +14,7 @@
 // Run: node scripts/settle-probe-selftest.mjs   (no network)
 import fs from 'node:fs';
 import yaml from 'js-yaml';
-import { parseDatasetProbes, ALLOWED_PROBES, DATASET_URL_RE, describeEndpoint, normaliseEol, hasSection } from './lib.js';
+import { parseDatasetProbes, ALLOWED_PROBES, DATASET_URL_RE, describeEndpoint, normaliseEol, hasSection, publicUrl } from './lib.js';
 
 const source = fs.readFileSync(new URL('./check-datasets.js', import.meta.url), 'utf8');
 const at = (needle) => {
@@ -32,9 +32,12 @@ const impl = source.slice(at('function looksLikeLogin('), at('async function pro
 // declared probe to #709's refusal classification need a real `rejectIfInternal` behind it, and
 // building a second probeOnce with its own copy of this evaluation string is how two harnesses
 // start disagreeing about one function.
-const makeProbeOnce = (guard = async () => null) => new Function('rejectIfInternal',
+// `publicUrl` is injected rather than redefined: the probe's own "not a valid URL" reason runs it
+// over a URL the parser refused, and a stand-in here would be a second redaction rule tested
+// against the real one's name.
+const makeProbeOnce = (guard = async () => null) => new Function('rejectIfInternal', 'publicUrl',
   `${impl}const TIMEOUT_MS=100;const MAX_REDIRECTS=5;const UA="t";const LOGIN_RE=/(^|\\/)(login|signin|auth|session)(\\/|$)/i;const LOGIN_QUERY_RE=/(?:login)/i;return probeOnce;`
-)(guard);
+)(guard, publicUrl);
 const probeOnce = makeProbeOnce();
 
 let bad = 0;
@@ -61,7 +64,7 @@ const check = (name, cond, extra) => {
 //
 // If this fires after you ADDED cases, put the new count here. If it fires after you did not, read
 // what went quiet.
-const EXPECTED_CASES = 293;
+const EXPECTED_CASES = 345;
 const U = 'https://data.test/file.csv';
 let seen = [];
 // `runFrom` exists for the authentication cases below, which have to start on api.github.com --
@@ -1496,7 +1499,7 @@ const firstPassFnSrc = source.slice(at('firstPassFn: () =>'), at('// A finding t
 // BOTH LINES, the helper AND the `.map` that applies it. Slicing the helper alone would pin a
 // function nothing had to call: deleting the `.map` is the mutation that matters, and it is only
 // visible if `probed` is what the case reads.
-const stripSrc = source.slice(at('const stripDeclaredProbe ='), at('const dead = probed.filter'));
+const stripSrc = source.slice(at('const reportable = ({ declaredProbe'), at('const dead = probed.filter'));
 {
   const poolStub = async (items, n, fn) => Promise.all(items.map(fn));
   // THE SECOND ARGUMENT IS RECORDED. The first version of this stub ignored it and asserted only
@@ -1528,7 +1531,8 @@ const stripSrc = source.slice(at('const stripDeclaredProbe ='), at('const dead =
   check('#720 control: ...and the first-pass row really is a reportable `dead`',
     first.length > 0 && first.every((r) => r.state === 'dead' && r.status === 404), first);
 
-  const { probed } = new Function('probedWithProbe', `${stripSrc}return { probed };`)(first);
+  const { probed } = new Function('probedWithProbe', 'recoveredWithRawUrls', 'publicUrl',
+    `${stripSrc}return { probed };`)(first, [], publicUrl);
   check('#720 no reported row carries declaredProbe, declared or not',
     probed.length === 2 && probed.every((r) => !('declaredProbe' in r)), probed);
   check('#720 ...and the tuple body appears nowhere in the serialised report rows',
@@ -1542,6 +1546,189 @@ const stripSrc = source.slice(at('const stripDeclaredProbe ='), at('const dead =
   check('#720 ...and the strip copies rather than mutating the row the settle pass reads',
     first[0].declaredProbe?.body === ALLOWED.body, first[0]);
 }
+
+
+// ---- #720 round 3: a credential in a declaration must not reach anything published ----
+//
+// The chain, reproduced end to end before this was written: `DATASET_URL_RE` accepts userinfo, so
+// `https://user:SECRET@host/path` passes the shape rule; validate.js had no rule against it, so it
+// merges; `probeOnce` refuses to SEND it and its reason quotes nothing -- but the ROW it is refused
+// on carried the URL, because the job carries `url` and the first pass spreads the job into its
+// result. The scheduled run posts `dead[].url` into a PUBLIC issue body, and the workflow's own
+// cleaner caps length and strips backticks and newlines while knowing nothing about credentials.
+//
+// The refusal is one half; the redaction is the half that holds when the refusal is bypassed. Both
+// are tested, and the REDACTION is tested over the whole report rather than per field, because a
+// per-field check is what let three call sites accumulate in the first place.
+const CANARY = 'SUPERSECRETCANARY';
+{
+  // `publicUrl` itself, both directions. The accept half first, and it is the load-bearing one:
+  // `okUrls` is compared across vantages by a corroborator, so a function that re-serialised an
+  // ordinary URL -- lowercasing a host, dropping a default port, adding a trailing slash -- would
+  // silently stop those comparisons matching. It returns the input UNCHANGED when there is no
+  // userinfo, which is all 955 URLs in the registry.
+  for (const u of [
+    'https://gnomad.broadinstitute.org/api',
+    'https://GNOMAD.BROADINSTITUTE.ORG:443/api',
+    'https://data.test/a.csv?q=1&r=2#frag',
+    'https://data.test/ok@notuserinfo.csv',
+    'https://data.test/f?to=a@b.com',
+    'https://data.test/a%20b.csv',
+    'not a url at all',
+    '',
+  ]) {
+    check(`#720 publicUrl leaves a URL with no userinfo byte-identical: ${u || '(empty)'}`,
+      publicUrl(u) === u, [u, publicUrl(u)]);
+  }
+  // The refuse half: every shape a credential can take, including the ones `new URL` will not parse.
+  for (const [what, u, want] of [
+    ['a username and password', `https://user:${CANARY}@host.test/p`, 'https://host.test/p'],
+    ['a username only', `https://${CANARY}@host.test/p`, 'https://host.test/p'],
+    ['a password only', `https://:${CANARY}@host.test/p`, 'https://host.test/p'],
+    ['userinfo with a port', `https://u:${CANARY}@host.test:8443/p`, 'https://host.test:8443/p'],
+    ['userinfo and a query', `https://u:${CANARY}@host.test/p?x=1`, 'https://host.test/p?x=1'],
+    ['a percent-encoded credential', `https://u:%20${CANARY}@host.test/p`, 'https://host.test/p'],
+    // `new URL` refuses these, so the userinfo cannot be located structurally and the whole value
+    // is replaced. This is the shape that reached the reason at the top of probeOnce.
+    ['an unparseable authority', `https://u:${CANARY}@[`, '(a URL carrying userinfo)'],
+    ['an unparseable authority, no scheme slashes', `https://u:${CANARY}@h:99999999/p`, '(a URL carrying userinfo)'],
+    ['a non-https scheme', `http://u:${CANARY}@host.test/p`, 'http://host.test/p'],
+  ]) {
+    check(`#720 publicUrl removes ${what}`, publicUrl(u) === want, [u, publicUrl(u), want]);
+    check(`#720 ...and the secret is gone: ${what}`, !publicUrl(u).includes(CANARY), publicUrl(u));
+  }
+  check('#720 publicUrl describes a non-string instead of coercing it',
+    publicUrl(null) === '(not a string)' && publicUrl(undefined) === '(not a string)'
+      && publicUrl({}) === '(not a string)', [publicUrl(null), publicUrl({})]);
+  // The hostile-toString shape, which is what made `String(x)` unusable in a diagnostic.
+  const hostileToString = Object.create(null, { toString: { value: 1, enumerable: true } });
+  let threw = null;
+  try { publicUrl(hostileToString); } catch (e) { threw = e; }
+  check('#720 publicUrl does not throw on a value whose toString is not callable', threw === null,
+    threw && String(threw.message));
+}
+{
+  // THE WHOLE REPORT, built by the shipped code, swept for the canary. This is the assertion that
+  // does not depend on my having found every field: the region from the row-shaping function down
+  // to the closing brace of `report` is sliced and evaluated with a first pass that carries
+  // credentialed URLs in every class they can arrive in.
+  const reportSrc = source.slice(at('const reportable = ({ declaredProbe'), at('let writeFailed = false;'));
+  const credentialled = `https://user:${CANARY}@gnomad.broadinstitute.org/api`;
+  const unparseable = `https://u:${CANARY}@[`;
+  const unusable = `http://u:${CANARY}@example.org/x`;
+  const operatorSupplied = `https://op:${CANARY}@notdeclared.test/y`;
+  const skills = [{
+    slug: 'zzleak', urls: [credentialled, unparseable], unusable: [unusable],
+    unparseable: false, shapeError: false, probeErrors: [],
+    hasTryIt: true, present: true, isData: false, hasGetFiles: true,
+    intentionallyNone: false, ageDays: null, verifiedPending: false, coverage: null, verifiedOn: null,
+  }];
+  const probedWithProbe = [
+    { slug: 'zzleak', url: credentialled, declaredProbe: null, state: 'dead',
+      reason: 'the declared URL carries credentials in its userinfo, which cannot be sent' },
+    { slug: 'zzleak', url: unparseable, declaredProbe: null, state: 'dead',
+      reason: `not a valid URL: ${publicUrl(unparseable)}` },
+    // An `inconclusive` and a `recovered`-state row too: three of the five report arrays are fed
+    // from this list and each filters on a different state, so one state exercises only one array.
+    { slug: 'zzleak', url: credentialled, declaredProbe: null, state: 'inconclusive',
+      status: 0, reason: 'timeout after 100ms' },
+    { slug: 'zzleak', url: credentialled, declaredProbe: null, state: 'recovered', settledStatus: 200 },
+  ];
+  const recoveredWithRawUrls = [{
+    slug: 'zzleak', url: credentialled, firstStatus: 404, firstReason: 'HTTP 404', settledStatus: 200,
+  }];
+  const { report } = new Function('reportableInput', 'recoveredInput', 'skills', 'jobs', 'ONLY_URLS',
+    'notDeclared', 'STALE_AFTER_DAYS', 'publicUrl',
+    `const probedWithProbe = reportableInput; const recoveredWithRawUrls = recoveredInput;
+     ${reportSrc} return { report };`)(
+    probedWithProbe, recoveredWithRawUrls, skills, [{}, {}],
+    new Set([credentialled, operatorSupplied]), [publicUrl(operatorSupplied)], 90, publicUrl);
+
+  const serialised = JSON.stringify(report);
+  check('#720 the canary appears NOWHERE in the published report', !serialised.includes(CANARY),
+    serialised.length > 20000 ? `${serialised.length} chars, canary present` : serialised);
+  // THE POPULATION, or the sweep above is a sweep of nothing: the rows really are in the report,
+  // under the field names the scheduled run reads, and they still name the slug and the reason so a
+  // maintainer can act on them.
+  check('#720 ...and the rows it would have leaked from are really there',
+    report.dead.length === 2 && report.inconclusive.length === 1 && report.recovered.length === 1
+      && report.unprobed.length === 1 && report.okUrls.length === 1, {
+      dead: report.dead.length, inconclusive: report.inconclusive.length,
+      recovered: report.recovered.length, unprobed: report.unprobed.length, okUrls: report.okUrls.length,
+    });
+  check('#720 ...and every one of them carries the redacted URL, not a blank',
+    report.dead[0].url === 'https://gnomad.broadinstitute.org/api'
+      && report.dead[1].url === '(a URL carrying userinfo)'
+      && report.inconclusive[0].url === 'https://gnomad.broadinstitute.org/api'
+      && report.recovered[0].url === 'https://gnomad.broadinstitute.org/api'
+      && report.okUrls[0] === 'https://gnomad.broadinstitute.org/api'
+      && report.unprobed[0].value === 'http://example.org/x', report);
+  check('#720 ...and the slug and reason survive, so the row is still actionable',
+    report.dead.every((r) => r.slug === 'zzleak' && typeof r.reason === 'string' && r.reason.length > 0),
+    report.dead);
+  check('#720 ...and the operator-supplied --only-urls entry is redacted too',
+    report.onlyUrls.notDeclared.every((u) => !u.includes(CANARY)), report.onlyUrls);
+  // `ok` is false, so a report full of redacted rows is still a FAILING report. Redaction must not
+  // be mistaken for resolution.
+  check('#720 ...and redacting does not clear the finding', report.ok === false, report.ok);
+}
+{
+  // THE TWO SITES THE REPORT SWEEP ABOVE CANNOT SEE, each sliced and run on its own. The sweep
+  // injects `notDeclared` already built, and it never runs the progress callback at all, so a
+  // mutation removing the redaction at either site survived it. A sweep over the finished object
+  // only covers the fields that object is built from.
+  //
+  // `notDeclared` is operator input rather than contributor input, but it lands in the same
+  // published report. Note the FILTER still compares the raw value: redacting before it would stop
+  // a credentialed entry matching the job it names, and the case asserts both halves.
+  const notDeclaredSrc = source.slice(at('const notDeclared = ONLY_URLS'), at('\n\n// Ask every host-answered death'));
+  const declaredJob = `https://user:${CANARY}@declared.test/a.csv`;
+  const absentJob = `https://op:${CANARY}@notdeclared.test/y`;
+  const { notDeclared } = new Function('ONLY_URLS', 'allJobs', 'publicUrl',
+    `${notDeclaredSrc}return { notDeclared };`)(
+    new Set([declaredJob, absentJob]), [{ url: declaredJob }], publicUrl);
+  check('#720 the --only-urls notDeclared list is redacted',
+    notDeclared.length === 1 && notDeclared[0] === 'https://notdeclared.test/y', notDeclared);
+  check('#720 ...and the canary is not in it', !JSON.stringify(notDeclared).includes(CANARY), notDeclared);
+  check('#720 ...and the filter still matched the declared job on its RAW value, so it was excluded',
+    !notDeclared.some((u) => u.includes('declared.test/a.csv')), notDeclared);
+}
+{
+  // The first-pass progress callback. It prints the RAW rows -- `reportable` has not run yet -- and
+  // its own filter, `dead` with no numeric status, is exactly the shape a credentialed declaration
+  // produces. So this is the one diagnostic most likely to carry one, and nothing watched it.
+  const onFirstPassSrc = source.slice(at('  onFirstPass: (rows) =>'), at('  settleMs: SETTLE_MS,'));
+  const lines = [];
+  const { onFirstPass } = new Function('console', 'publicUrl',
+    `return { ${onFirstPassSrc.replace(/,\s*$/, '')} };`)(
+    { error: (m) => lines.push(m) }, publicUrl);
+  onFirstPass([
+    { slug: 'zzleak', url: `https://user:${CANARY}@gnomad.broadinstitute.org/api`, state: 'dead',
+      reason: 'the declared URL carries credentials in its userinfo, which cannot be sent' },
+    // A host-attributable death, which this callback must NOT print: it waits for the settle pass.
+    { slug: 'other', url: 'https://data.test/f.csv', state: 'dead', status: 404, reason: 'HTTP 404' },
+  ]);
+  check('#720 the first-pass diagnostic printed the row it is for', lines.length === 1, lines);
+  check('#720 ...with the credential removed', !lines.join('\n').includes(CANARY), lines);
+  check('#720 ...and still names the slug and the host, so it is actionable',
+    /zzleak/.test(lines[0]) && /gnomad\.broadinstitute\.org/.test(lines[0]), lines);
+  check('#720 ...and a host-attributable death is still left to the settle pass',
+    !lines.join('\n').includes('data.test'), lines);
+}
+{
+  // The transport half, at hop 0, for a credentialed URL `new URL` cannot parse -- which reaches a
+  // DIFFERENT line from the userinfo refusal, because the refusal needs a parsed URL to read
+  // `username` off and the parse has already failed. That reason interpolated the raw URL.
+  const asked = [];
+  globalThis.fetch = async (u) => { asked.push(String(u)); return body(null, { status: 200 }); };
+  const v = await probeOnce(`https://u:${CANARY}@[`);
+  check('#720 an unparseable credentialed URL is dead and does not quote itself',
+    v.state === 'dead' && !JSON.stringify(v).includes(CANARY), v);
+  check('#720 ...and nothing was sent', asked.length === 0, asked);
+  check('#720 ...and the reason still says what was wrong with it',
+    /not a valid URL/.test(String(v.reason)), v);
+}
+
 
 
 // ---- validate.js's own wiring, sliced the way check-datasets.js is ----
@@ -1569,8 +1756,9 @@ const vAt = (needle) => {
 const vDatasetRules = vSource.slice(vAt("  const hasTryIt = hasSection(raw, 'Try it');"), vAt('  // 4d. Every skill must be testable'));
 const runValidateRules = (raw, fm) => {
   const errs = [];
-  new Function('raw', 'fm', 'slug', 'err', 'hasSection', 'DATASET_URL_RE', 'parseDatasetProbes', vDatasetRules)(
-    raw, fm, 'one', (slug, m) => errs.push(m), hasSection, DATASET_URL_RE, parseDatasetProbes);
+  new Function('raw', 'fm', 'slug', 'err', 'hasSection', 'DATASET_URL_RE', 'parseDatasetProbes',
+    'publicUrl', vDatasetRules)(
+    raw, fm, 'one', (slug, m) => errs.push(m), hasSection, DATASET_URL_RE, parseDatasetProbes, publicUrl);
   return errs;
 };
 const TRY_IT = '\n\n## Try it\n\ntext\n';
@@ -1637,6 +1825,40 @@ for (const [what, url, wantRefused] of [
     check(`#720 validate.js reads the frontmatter under ${what} line endings`,
       fm && fm.name === 'one' && Array.isArray(fm.datasets) && fm.datasets.length === 1, [what, fm]);
   }
+}
+
+
+// ---- #720 round 3, the validator half of the credential rule ----
+{
+  // The validator half: the refusal, and the message not quoting the credential. Driven through the
+  // same sliced rules the other validate.js cases use.
+  const errs = runValidateRules(`---\n---${TRY_IT}`, { datasets: [`https://u:${CANARY}@host.test/p`] });
+  check('#720 validate.js refuses a credentialed datasets: entry',
+    errs.some((e) => /carries credentials in its userinfo/.test(e)), errs);
+  check('#720 ...without quoting the credential', !errs.join(' ').includes(CANARY), errs.length);
+  // The pre-existing message quoted `String(d).slice(0, 60)`, so an UNUSABLE credentialed entry --
+  // one that fails the predicate, like an http:// URL -- leaked into the PR's own check output.
+  const unusableErrs = runValidateRules(`---\n---${TRY_IT}`, { datasets: [`http://u:${CANARY}@host.test/p`] });
+  check('#720 validate.js refuses an unusable credentialed entry',
+    unusableErrs.some((e) => /must be an https:\/\/ URL/.test(e)), unusableErrs);
+  check('#720 ...and that message does not quote the credential either',
+    !unusableErrs.join(' ').includes(CANARY), unusableErrs.length);
+  // THE ACCEPT CONTROL, and the one a false positive would be most expensive on: an `@` is legal in
+  // a path and in a query, and neither is userinfo. A rule that refused these would refuse real
+  // declarations.
+  for (const u of ['https://data.test/ok@notuserinfo.csv', 'https://data.test/f?to=a@b.com',
+    'https://data.test/a.csv']) {
+    const ok = runValidateRules(`---\n---${TRY_IT}`, { datasets: [u] });
+    check(`#720 accept: an @ outside the authority is not userinfo: ${u}`, ok.length === 0, [u, ok]);
+  }
+  // And the hostile-toString value, which used to crash this rule through `String(d)`.
+  const hostile = Object.create(null, { toString: { value: 1, enumerable: true } });
+  let crashed = null;
+  let out = null;
+  try { out = runValidateRules(`---\n---${TRY_IT}`, { datasets: [hostile] }); } catch (e) { crashed = e; }
+  check('#720 a dataset whose toString is not callable is reported, not thrown',
+    crashed === null && out.some((e) => /must be an https:\/\/ URL/.test(e)),
+    crashed ? String(crashed.message) : out);
 }
 
 
