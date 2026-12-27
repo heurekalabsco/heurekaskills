@@ -12,8 +12,8 @@ access: [open]
 datasets: [https://jaspar.elixir.no/download/data/2026/CORE/JASPAR2026_CORE_redundant_pfms_jaspar.txt, https://jaspar.elixir.no/download/data/2026/CORE/JASPAR2026_CORE_non-redundant_pfms_jaspar.txt, https://jaspar.elixir.no/download/data/2026/collections/JASPAR2026_UNVALIDATED_non-redundant_pfms_jaspar.txt, https://jaspar.elixir.no/download/database/JASPAR2026.sql.gz, "https://jaspar.elixir.no/api/v1/matrix/MA0106.3/?format=json", "https://api.genome.ucsc.edu/getData/sequence?genome=hg38;chrom=chr8;start=127735434;end=127736434"]
 allowed-tools: Read, Write, Edit, Bash
 verified:
-  date: 2026-12-26
-  against: JASPAR 2026 (11th release, PMID 41325984) at jaspar.elixir.no live 2026-12-26, all six blocks re-run that day / Python 3.14.6 standard library for five of them / Biopython 1.89 on Python 3.14.6 for the scanning block, whose sequence comes from api.genome.ucsc.edu hg38 / curl 8.7.1 / macOS arm64. The exact zero-count census is from the 2026 dump's MATRIX_DATA, not the rounding release file. The tail-probability inversion was checked against exhaustive enumeration of all 65,536 words of the 8-bp MA0060.4. The JASPAR 2024 figures in the identifier and UniProt sections are from the 2026-11-24 run against the 2024 release files and dump and were not re-taken.
+  date: 2026-12-27
+  against: JASPAR 2026 (11th release, PMID 41325984) at jaspar.elixir.no / the five standard-library blocks re-run live on 2026-12-26 under Python 3.14.6, the scanning block re-run live on 2026-12-27 under Biopython 1.89 on Python 3.14.6 with its sequence from api.genome.ucsc.edu hg38 / curl 8.7.1 / macOS arm64. The exact zero-count census is from the 2026 dump's MATRIX_DATA, not the rounding release file. Every exact false-positive rate quoted here is a word count over an enumerated 8- or 4-column matrix, not an estimate; no score distribution is inverted anywhere on this page. Fourteen deliberate breakages were run against the scanning block and each fails it. The JASPAR 2024 figures in the identifier and UniProt sections are from the 2026-11-24 run against the 2024 release files and dump and were not re-taken.
   executed: 6
   unverified: 0
 ---
@@ -303,7 +303,7 @@ comparable.
 
 `MA0139.2` (CTCF, 15 bp) against hg38 `chr8:127,735,434-127,736,434` — 1,000 bp read 0-based
 half-open, 986 windows per strand, both strands counted — with `pseudocounts = 0.5`, Biopython
-1.89, JASPAR 2026, on 2026-12-26. `pssm.min` −74.082, `pssm.max` 22.596.
+1.89, JASPAR 2026, on 2026-12-27. `pssm.min` −74.082, `pssm.max` 22.596.
 
 | relative score | score cutoff | hits | | p-value | score cutoff | hits | expected by chance |
 |---|---|---|---|---|---|---|---|
@@ -340,12 +340,21 @@ remembered from this paragraph.
 
 These counts are observations, not invariants. The curators can reversion `MA0139`, and a hit count
 is a property of the matrix version and the release as much as of the cutoff — so a mismatch here
-is drift to re-take, not a bug. What the block asserts is the shape that must hold whatever the
-curators do: that the region which arrived is the one asked for; that the scan produced finite
-scores over real sequence rather than an array of `nan`; that hits fall as the cutoff rises, over at
-least two comparisons from finite cutoffs; that a zero count empties a relative scan at the default
-pseudocount while `distribution()` raises on the same PSSM; that the guard refuses a degenerate
-range; and that relative 0.80 lands on a different absolute cutoff for each motif.
+is drift to re-take, not a bug.
+
+What the block asserts instead is the shape that must hold whatever the curators do, and **one
+known answer**. The known answer comes first and matters most: a six-column matrix and a 90-base
+sequence, both written out in the block, holding two forward copies of the consensus and three
+reverse-complement copies, so the scan must return exactly two forward and three reverse hits. That
+fixture is the only check here that knows what the right answer is rather than that the answers are
+in order, and it is what notices a scanner that has stopped finding anything — every ordering check
+on this page passes when every count is zero. The rest: that the region which arrived is the one
+asked for, its end bases included; that the scan produced finite scores over real bases; that hits
+fall as the cutoff rises, over at least two comparisons from cutoffs that are finite and all
+distinct; that a zero count empties a relative scan at the default pseudocount while
+`distribution()` raises on the same PSSM; that the guard refuses both degenerate ranges, and that
+both cases actually ran; and that relative 0.80 gives each of the four profiles its own cutoff, in
+more than one rate bracket.
 
 ### Relative scores do not transfer between motifs
 
@@ -356,32 +365,53 @@ many cells recorded no observations, and with the pseudocount, all of which belo
 experiment the curators aligned and to the choice you made before scanning. A denominator assembled
 from those is not a scale two motifs share.
 
-Converting each motif's relative-0.80 cutoff back to its false-positive rate puts the four on one
-scale that they do share:
+To put the four on a scale they do share, ask each distribution for the cutoff at a ladder of
+requested rates and see which pair the relative-0.80 cutoff falls between. That uses
+`threshold_fpr` in the direction it is defined — rate in, score out — and so needs no inversion:
 
-| TF | matrix | width | `pssm.min` | relative 0.80 cutoff | that cutoff's p-value |
+| TF | matrix | width | `pssm.min` | relative 0.80 cutoff | sits between |
 |---|---|---|---|---|---|
-| CTCF | `MA0139.2` | 15 | −74.082 | 3.260 | 8.9e-4 |
-| TP53 | `MA0106.3` | 18 | −100.222 | 2.664 | 2.6e-4 |
-| NFYA | `MA0060.4` | 8 | −39.646 | 3.651 | 2.5e-3 |
-| YY1 | `MA0095.2` | 12 | −78.107 | −0.349 | 1.9e-3 |
+| CTCF | `MA0139.2` | 15 | −74.082 | 3.260 | p 1e-3 and p 1e-4 |
+| TP53 | `MA0106.3` | 18 | −100.222 | 2.664 | p 1e-3 and p 1e-4 |
+| NFYA | `MA0060.4` | 8 | −39.646 | 3.651 | p 1e-2 and p 1e-3 |
+| YY1 | `MA0095.2` | 12 | −78.107 | −0.349 | p 1e-2 and p 1e-3 |
 
-One "relative 0.80" is `2.6e-4` for TP53 and `2.5e-3` for NFYA: a tenfold spread in false-positive
-rate across four ordinary human profiles. A pipeline applying one relative cutoff across a motif
-set is therefore silently inconsistent.
+The same "relative 0.80" is stricter than `1e-3` for CTCF and TP53 and looser than `1e-3` for NFYA
+and YY1. One number, two sides of a decade, four ordinary human profiles: a pipeline applying one
+relative cutoff across a motif set is silently inconsistent, and the inconsistency is at least the
+width of a bracket, not a rounding difference.
 
-Read that spread as four measurements, not as a law. The widest matrix here is the strictest and
-the narrowest the loosest, which invites the conclusion that width sets the stringency. It does
-not. Holding width at 8 positions and varying only how sharp the matrix is moves relative 0.80 from
-a false-positive rate of `3.8e-4` to `1.1e-2` — a factor of 28 with the width unchanged. And a flat
-8-position matrix (`1.1e-2`) is *looser* than a sharp 4-position one (`3.9e-3`), so a wider motif is
-not the stricter one. Those are exact rates over all 4⁸ and 4⁴ words of constructed matrices, not
-estimates.
+The brackets are what this page publishes, and a bracket is all it publishes. Naming an exact
+false-positive rate for a cutoff requires inverting the score distribution, which Biopython does
+not offer and which an earlier version of this section did by hand — wrongly, at both ends of the
+range. For a motif narrow enough to enumerate you can have the exact figure honestly: all 4⁸ words
+of `MA0060.4` put relative 0.80 at `2.533e-3`. For the 15- and 18-column matrices here, enumeration
+is 10⁹ and 10¹¹ words, so take the bracket and do not reach for a decimal.
+
+Read the table as four measurements, not as a law. The widest matrix here is the strictest and the
+narrowest the loosest, which invites the conclusion that width sets the stringency. It does not.
+Hold the width at 8 and change only how sharp the matrix is, and relative 0.80 moves from a
+false-positive rate of `3.8e-4` to `1.1e-2` — a factor of 28 at one width. Both matrices are
+8 columns wide and both are given `pseudocounts = 0.5`:
+
+| matrix, every column identical | relative 0.80 cutoff | exact rate over all 4⁸ words |
+|---|---|---|
+| sharp — `A` 100, `C` 0, `G` 0, `T` 0 | 3.587 | `3.815e-4` (25 words) |
+| near-uniform — `A` 26, `C` 25, `G` 25, `T` 24 | 0.263 | `1.064e-2` (697 words) |
+
+Those are counted, not estimated: 4⁸ is 65,536 words, so the tail is exact. Note that the
+near-uniform matrix is **not** a flat one — an exactly flat matrix has `pssm.max == pssm.min`, so
+its relative score is undefined and `relative_cutoff` refuses it, as the block checks. A relative
+scale needs a non-zero range before it needs anything else.
+
+Across widths the same point holds the other way: the near-uniform 8-column matrix (`1.064e-2`) is
+*looser* than a sharp 4-column one (`3.906e-3`, 1 word in 256), so the wider motif is not the
+stricter one.
 
 What relative 0.80 lands on is the matrix's information content together with its width, its zero
 counts and the pseudocount you chose — and no one of those predicts it. The reliable statement is
-the negative one: a relative cutoff carries no fixed stringency between motifs, so measure the rate
-for each matrix you scan rather than inferring it from the matrix's shape.
+the negative one: a relative cutoff carries no fixed stringency between motifs, so measure where it
+falls for each matrix you scan rather than inferring it from the matrix's shape.
 
 Do not express that spread as a ratio of the cutoffs themselves. They straddle zero here — YY1's is
 −0.349, meaning relative 0.80 on that matrix admits windows the background model likes better than
@@ -422,8 +452,11 @@ Three costs, all real:
   and `P(T)=0.20`, one cutoff admitted `TT` on one strand and `AA` on the other, at null rates of 4%
   and 36%. So: keep the uniform background when you scan both strands with one threshold, or use a
   strand-symmetric background (`A` with `T`, `C` with `G`), or score each strand against its own
-  calibration. Changing `background` also invalidates any distribution already computed — rebuild
-  it, or the threshold describes the old model.
+  calibration. And changing `background` invalidates more than the distribution: **rebuild the PSSM
+  too**, not only the distribution. A PSSM already built keeps the old log-odds — the same `TT`
+  window scored 4.5175 on a stale PSSM against 2.5175 on one rebuilt from the new background — so
+  `m.background = ...` followed by a fresh `m.pssm` and a fresh `.distribution(...)` is the whole
+  operation.
 - **The distribution is discretised, and cannot deliver a rate finer than the motif allows.**
   `pssm.distribution(precision=10**4)` approximates; a coarser precision moves the threshold and a
   finer one is slower. It is computed once per motif, so the cost is per motif set, not per
@@ -445,43 +478,76 @@ conversion.
 **How the block picks its matrices.** Not by pinned version, because a reversion would stop the run
 on a page that is still correct. Not by bare base id either: `MA0095`'s newest version is `MA0095.4`,
 **mouse** Yy1 (`Q00899`), so "newest" silently crosses species — the trap the identifier section
-above is about. It resolves the highest version of each base id that still carries the **UniProt
-accession** the comparison is about, which is this page's rule everywhere else, and prints the
-version it got. The four resolved to `MA0139.2`, `MA0106.3`, `MA0060.4` and `MA0095.2` on
-2026-12-26.
+above is about. It resolves the highest version of each base id carrying both the **UniProt
+accession** and the **species** the comparison is about, which is this page's rule everywhere else,
+and prints the version it got. The four resolved to `MA0139.2`, `MA0106.3`, `MA0060.4` and
+`MA0095.2` on 2026-12-27.
 
-**Two inputs this code does not take.** A sequence **exactly one motif wide** makes
-`pssm.calculate()` return a 0-d scalar rather than a one-element array, so `len()` raises
-`TypeError` and `pssm.search()` raises `ValueError`; the block wraps scoring in
-`numpy.atleast_1d`, which fixes `calculate` but not `search` — pad the sequence by one base, or
-score it with `calculate` alone. A **flat matrix** has `pssm.max == pssm.min` even with a positive
-pseudocount, so the relative normalisation and `distribution()` both raise `ZeroDivisionError`;
-`relative_cutoff` below refuses that case with a message rather than dividing, and the block checks
-that it does.
+Three things that resolution has to survive, because each has a way of going wrong quietly. The
+versions list **pages** like every other list here, so it is walked rather than read once — a
+profile on page two is otherwise invisible. A listed id that answers `404` is **skipped**, not
+fatal: the list can name a version the matrix route no longer serves, and aborting there would
+hide a perfectly good older version behind it. And every per-matrix fetch asserts the record
+returned **is the record asked for**, because the API answers a bare base id with its newest
+version and will happily hand back a different real matrix — returning human CTCF `MA1929.1` for a
+request for `MA0139.2` otherwise passes every downstream check, since the accession matches. When
+nothing carries the accession in that species the block raises and names both, rather than
+substituting: a profile that moved protein or organism is a fact to look at, not a gap to fill.
+
+**Two inputs this code does not take.** A **flat matrix** has `pssm.max == pssm.min` even with a
+positive pseudocount, so the relative normalisation and `distribution()` both raise
+`ZeroDivisionError` — `relative_cutoff` refuses that case with a message rather than dividing, and
+the block checks that it does. A sequence **exactly one motif wide** is *not* handled: `calculate()`
+returns a 0-d scalar rather than a one-element array, so `len()` raises `TypeError` and `search()`
+raises `ValueError`. `numpy.atleast_1d` fixes the scoring path and nothing fixes `search` from
+outside, so pad the sequence by one base, or score it with `calculate` alone and threshold the
+array yourself. A reader scanning a single candidate site hits this immediately; it is stated here
+rather than worked around because the workaround belongs at the call site.
 
 ```python
-import json, math, urllib.request
+import atexit, json, math, urllib.error, urllib.request
 import numpy as np
 from Bio import motifs
 from Bio.Seq import Seq
 
+API = "https://jaspar.elixir.no/api/v1"
 UA = {"User-Agent": "heurekaskills-registry-check"}
 GENOME, CHROM, START, END = "hg38", "chr8", 127_735_434, 127_736_434   # 0-based half-open: 1,000 bp
+HEAD20, TAIL20 = "GAGTTTATTCATAACGCGCT", "CCGCATCCACGAAACTTTGC"       # hg38 is frozen; pin the ends
 PSEUDO = 0.5                       # state it: Biopython's default of 0.0 is the trap below
 RELATIVE = (0.70, 0.75, 0.80, 0.85)
 PVALUES = (1e-3, 1e-4, 1e-5)
-# Base id plus the UniProt accession the comparison is about. Not a pinned version: a
-# reversion must not stop the run. Not a bare base id either — MA0095's newest version is
-# mouse Yy1 (Q00899), so "newest" would silently swap the species. This page's own rule is
-# to resolve on accession, and that is what makes the four rows comparable.
-PROFILES = [("CTCF", "MA0139", "P49711"), ("TP53", "MA0106", "P04637"),
-            ("NFYA", "MA0060", "P23511"), ("YY1", "MA0095", "P25490")]
+LADDER = (1e-2, 1e-3, 1e-4, 1e-5)  # for bracketing a relative cutoff against requested rates
+
+# Base id, the UniProt accession, and the species the comparison is about. Not a pinned
+# version: a reversion must not stop the run. Not a bare base id either — MA0095's newest
+# version is mouse Yy1 (Q00899), so "newest" would silently swap the species.
+PROFILES = [("CTCF", "MA0139", "P49711", "Homo sapiens"),
+            ("TP53", "MA0106", "P04637", "Homo sapiens"),
+            ("NFYA", "MA0060", "P23511", "Homo sapiens"),
+            ("YY1",  "MA0095", "P25490", "Homo sapiens")]
+
+# A self-contained fixture: the matrix and the sequence are both defined here, so the number
+# of hits is a property of this block and cannot drift with a JASPAR release. It is the only
+# check on this page that knows what the answer should be rather than that the answers are
+# ordered — every other check here passes when the scanner returns nothing.
+CONSENSUS = "ACGTTG"                                   # not palindromic: its revcomp is CAACGT
+FIXTURE_PFM = {b: [97.0 if CONSENSUS[i] == b else 1.0 for i in range(len(CONSENSUS))]
+               for b in "ACGT"}
+FILLER = "TTTTTTTTTT"
+FWD_PLANTED, REV_PLANTED = 2, 3
 
 # Not `assert`: `python -O` and PYTHONOPTIMIZE=1 strip every assert statement, and a block
 # whose checks have all been stripped still prints its last line and exits 0. EXPECTED makes
 # a run that completed none of these checks, or only some, visible in that line.
 EXPECTED = 11
-ran, failed = 0, []
+ran, failed, done = 0, [], False
+
+def tally():                       # an exception before the end must still print a count
+    if not done:
+        print(f"\n{ran - len(failed)} of {ran} checks passed, {EXPECTED} expected"
+              f"  -- RUN ENDED EARLY, {EXPECTED - ran} never reached")
+atexit.register(tally)
 
 def ok(cond, msg):
     global ran
@@ -490,29 +556,52 @@ def ok(cond, msg):
     if not cond:
         failed.append(msg)
 
-def get_json(url):
-    with urllib.request.urlopen(urllib.request.Request(url, headers=UA), timeout=300) as r:
-        return json.loads(r.read())
+def get_json(url, allow_404=False):
+    try:
+        with urllib.request.urlopen(urllib.request.Request(url, headers=UA), timeout=300) as r:
+            return json.loads(r.read())
+    except urllib.error.HTTPError as e:
+        if allow_404 and e.code == 404:
+            return None                        # a stale listed id: skip it, do not abort
+        raise
 
-def profile(base_id, acc, pseudocounts=PSEUDO):
-    """Highest version of `base_id` that still carries UniProt `acc`. Survives a reversion,
-    and refuses to follow a version that moved to another protein or species."""
+def matrix(matrix_id):
+    """One profile. The record returned must be the record asked for — the API will answer a
+    bare base id with its newest version, and a wrong id with a real matrix."""
+    rec = get_json(f"{API}/matrix/{matrix_id}/?format=json", allow_404=True)
+    if rec is not None and rec.get("matrix_id") != matrix_id:
+        raise AssertionError(("asked for", matrix_id, "server returned", rec.get("matrix_id")))
+    return rec
+
+def profile(base_id, acc, species, pseudocounts=PSEUDO):
+    """Highest version of base_id carrying both this accession and this species. Survives a
+    reversion; refuses to follow a version that moved protein or organism."""
+    url, listed = f"{API}/matrix/{base_id}/versions/?format=json", []
+    while url:                                 # the versions list pages like every other list
+        page = get_json(url)
+        listed += [v["matrix_id"] for v in page["results"]]
+        url = page.get("next")
     best = None
-    for v in get_json(f"https://jaspar.elixir.no/api/v1/matrix/{base_id}/versions/"
-                      f"?format=json")["results"]:
-        rec = get_json(f"https://jaspar.elixir.no/api/v1/matrix/{v['matrix_id']}/?format=json")
-        if acc in (rec.get("uniprot_ids") or []):
-            n = int(rec["matrix_id"].rsplit(".", 1)[1])
+    for mid in listed:
+        if not mid.startswith(base_id + "."):
+            raise AssertionError(("versions of", base_id, "listed", mid))
+        rec = matrix(mid)
+        if rec is None:
+            continue
+        names = [s.get("name") for s in rec.get("species") or []]
+        if acc in (rec.get("uniprot_ids") or []) and species in names:
+            n = int(mid.rsplit(".", 1)[1])
             if best is None or n > best[0]:
                 best = (n, rec)
     if best is None:
-        raise AssertionError(("no version of", base_id, "carries", acc, "- re-check the accession"))
+        raise AssertionError((base_id, "has no version carrying", acc, "in", species,
+                              "- it moved protein or organism; re-check it, do not substitute"))
     m = motifs.Motif(alphabet="ACGT", counts=best[1]["pfm"])
     m.pseudocounts = pseudocounts
     return best[1], m
 
 def relative_cutoff(pssm, frac):
-    """The guard the page recommends. Refuses the two PSSMs that make a relative scale
+    """The guard this section recommends. Refuses the two PSSMs that make a relative scale
     meaningless: a -inf minimum (a zero count at pseudocounts 0.0) and a flat matrix."""
     span = pssm.max - pssm.min
     if not (math.isfinite(span) and span > 0):
@@ -521,46 +610,77 @@ def relative_cutoff(pssm, frac):
                          f"and check the matrix is not flat")
     return pssm.min + frac * span
 
-def hits(pssm, seq, threshold):
-    return len(list(pssm.search(seq, threshold=threshold, both=True)))   # both strands
+def strand_hits(pssm, seq, threshold):
+    """(forward, reverse). search(both=True) reports a reverse-strand hit at a negative
+    position. Counting the strands apart is what lets the fixture below notice a scan that
+    has quietly stopped looking at one of them."""
+    fwd = rev = 0
+    for pos, _ in pssm.search(seq, threshold=threshold, both=True):
+        if pos >= 0:
+            fwd += 1
+        else:
+            rev += 1
+    return fwd, rev
 
-def fpr_of(dist, score):
-    """Tail probability at or above `score`. The comparison must be `>=`: the scan itself
-    accepts `score >= threshold`, and a `>` here drops the mass exactly at the cutoff, which
-    sends any score at the top of the distribution to the search floor instead of the
-    best-word probability. Checked against exhaustive enumeration of an 8-bp motif."""
-    lo, hi = 1e-12, 0.5
-    for _ in range(60):
-        mid = math.sqrt(lo * hi)
-        lo, hi = (mid, hi) if dist.threshold_fpr(mid) >= score else (lo, mid)
-    return math.sqrt(lo * hi)
+def hits(pssm, seq, threshold):
+    return sum(strand_hits(pssm, seq, threshold))
 
 def monotone(xs, cutoffs, values, label):
-    """Non-increasing, over at least two comparisons, from finite cutoffs. Both extra
-    conditions are load-bearing: a one-element ladder compares nothing, and a nan cutoff
-    scans nothing. Either way every hit count is equal, so bare monotonicity would pass."""
+    """Non-increasing, over at least two comparisons, from cutoffs that are finite and all
+    distinct. Each condition closes a way of passing while the scan found nothing: a short
+    ladder compares nothing, a repeated cutoff compares a value with itself, and a nan cutoff
+    scans nothing. In all three every count is equal, so bare monotonicity holds."""
+    cs = [cutoffs[x] for x in xs]
+    distinct = len(cs) >= 3 and len({round(c, 9) for c in cs}) == len(cs)
+    finite = all(math.isfinite(c) for c in cs)
     pairs = list(zip(xs, xs[1:]))
-    finite = all(math.isfinite(cutoffs[x]) for x in xs)
-    return (len(pairs) >= 2 and finite and all(values[a] >= values[b] for a, b in pairs),
-            f"{label}, over {len(pairs)} comparisons from finite cutoffs")
+    return (distinct and finite and all(values[a] >= values[b] for a, b in pairs),
+            f"{label}, over {len(pairs)} comparisons from {len({round(c, 9) for c in cs})} "
+            f"distinct finite cutoffs")
 
-# --- the sequence: assert the region that arrived is the region asked for
+def bracket(dist, cut):
+    """Which two requested rates the cutoff falls between, from threshold_fpr forward only.
+    No inversion: asking this distribution what rate a score achieves needs machinery that
+    is wrong at the ends of the range, so the question asked here is the one the public API
+    answers directly."""
+    ts = [(p, dist.threshold_fpr(p)) for p in LADDER]
+    looser = [p for p, t in ts if t <= cut]
+    stricter = [p for p, t in ts if t > cut]
+    return (min(looser) if looser else None, max(stricter) if stricter else None)
+
+# --- 1. the fixture: a known number of hits on each strand, for a matrix and a sequence
+#        defined above. Both counting paths are anchored, so neither can return nothing.
+rc = str(Seq(CONSENSUS).reverse_complement())
+fix_seq = Seq(FILLER + (CONSENSUS + FILLER) * FWD_PLANTED + (rc + FILLER) * REV_PLANTED)
+fm = motifs.Motif(alphabet="ACGT", counts=FIXTURE_PFM)
+fm.pseudocounts = PSEUDO
+fix_cut = relative_cutoff(fm.pssm, 0.95)
+fix_fwd, fix_rev = strand_hits(fm.pssm, fix_seq, fix_cut)
+fix_total = hits(fm.pssm, fix_seq, fix_cut)
+print(f"fixture: {len(fix_seq)} bp holding {FWD_PLANTED}x {CONSENSUS} and {REV_PLANTED}x {rc}"
+      f" | cutoff {fix_cut:.3f} -> {fix_fwd} forward, {fix_rev} reverse, {fix_total} total")
+ok((fix_fwd, fix_rev, fix_total) == (FWD_PLANTED, REV_PLANTED, FWD_PLANTED + REV_PLANTED),
+   f"the scanner finds exactly the planted hits: {FWD_PLANTED} forward and {REV_PLANTED} "
+   f"reverse, {FWD_PLANTED + REV_PLANTED} together")
+
+# --- 2. the sequence: the region that arrived is the region asked for, content included
 d = get_json(f"https://api.genome.ucsc.edu/getData/sequence?"
              f"genome={GENOME};chrom={CHROM};start={START};end={END}")
 seq = Seq(d["dna"].upper())
-ok((d.get("genome"), d.get("chrom"), d.get("start"), d.get("end"), len(seq))
-   == (GENOME, CHROM, START, END, END - START),
-   f"the region that arrived is the one asked for ({d.get('genome')} {d.get('chrom')}:"
-   f"{d.get('start')}-{d.get('end')}, {len(seq)} bp)")
+meta = (d.get("genome"), d.get("chrom"), d.get("start"), d.get("end"), len(seq))
+ok(meta == (GENOME, CHROM, START, END, END - START)
+   and str(seq[:20]) == HEAD20 and str(seq[-20:]) == TAIL20,
+   f"the region that arrived is the one asked for, ends included ({d.get('genome')} "
+   f"{d.get('chrom')}:{d.get('start')}-{d.get('end')}, {len(seq)} bp)")
 
-rec, m = profile("MA0139", "P49711")
+rec, m = profile("MA0139", "P49711", "Homo sapiens")
 pssm, w = m.pssm, len(m)
 print(f"\n{rec['matrix_id']} {rec['name']}, {w} bp | {GENOME} {CHROM}:{START:,}-{END:,}, {len(seq)} bp"
       f" | pseudocounts {PSEUDO}")
 print(f"pssm.min {pssm.min:.3f}  pssm.max {pssm.max:.3f}  range {pssm.max - pssm.min:.3f}")
 
-# --- the accept case: the scan produced real scores, not an array of nothing.
-# `atleast_1d` because a sequence exactly one motif wide makes calculate() return a 0-d scalar.
+# --- 3. the scan ran on real sequence and produced real scores.
+# atleast_1d because a sequence exactly one motif wide makes calculate() return a 0-d scalar.
 scores = np.atleast_1d(pssm.calculate(seq))
 finite = scores[np.isfinite(scores)]
 acgt = sum(seq.count(b) for b in "ACGT")
@@ -569,27 +689,29 @@ ok(len(finite) == len(seq) - w + 1 and smax > smin and acgt == len(seq),
    f"the scan scored real sequence: {len(finite)} finite scores over "
    f"{smin:.2f}..{smax:.2f}, {acgt}/{len(seq)} bases ACGT")
 
-# --- relative score
+# --- 4. relative score
 rel_cut = {r: relative_cutoff(pssm, r) for r in RELATIVE}
 rel_hits = {r: hits(pssm, seq, rel_cut[r]) for r in RELATIVE}
 print("\nrelative  abs cutoff   hits")
 for r in RELATIVE:
     print(f"  {r:.2f}    {rel_cut[r]:9.3f} {rel_hits[r]:6d}")
 ok(*monotone(RELATIVE, rel_cut, rel_hits,
-                "hit counts are non-increasing as the relative cutoff rises"))
+             "hit counts are non-increasing as the relative cutoff rises"))
 
-# --- p-value
+# --- 5. p-value
 dist = pssm.distribution(background=m.background, precision=10**4)
 pv_cut = {p: dist.threshold_fpr(p) for p in PVALUES}
 pv_hits = {p: hits(pssm, seq, pv_cut[p]) for p in PVALUES}
 print("\np-value   abs cutoff   hits   expected by chance")
 for p in PVALUES:
     print(f"  {p:.0e}  {pv_cut[p]:9.3f} {pv_hits[p]:6d}   {2 * len(finite) * p:18.2f}")
-ok(*monotone(PVALUES, pv_cut, pv_hits,
-                "hit counts are non-increasing as the p-value falls"))
-
-# where threshold_balanced and threshold_patser actually sit: a higher threshold is stricter
+mono_pv, mono_msg = monotone(PVALUES, pv_cut, pv_hits,
+                             "hit counts are non-increasing as the p-value falls")
 bal, pat = dist.threshold_balanced(), dist.threshold_patser()
+in_range = all(math.isfinite(v) and pssm.min <= v <= pssm.max for v in (bal, pat))
+ok(mono_pv and in_range, mono_msg + "; threshold_balanced and threshold_patser are finite "
+                                    "and inside the score range")
+
 ladder = sorted([(v, f"relative {r:.2f}") for r, v in rel_cut.items()]
                 + [(v, f"p {p:.0e}") for p, v in pv_cut.items()]
                 + [(bal, "threshold_balanced"), (pat, "threshold_patser")])
@@ -597,22 +719,12 @@ print("\nevery cutoff on one axis, loosest first (a higher threshold is stricter
 for v, label in ladder:
     print(f"  {v:9.4f}  {label}")
 
-# --- the inversion used for the cross-motif table, against the collapse it used to have.
-# Lower bound only: a short motif's score granularity can legitimately put the achieved rate
-# ABOVE the rate requested, and NFYA cannot go below 1/4**8. What must never happen is the
-# inversion returning its own search floor.
-achieved = {p: fpr_of(dist, pv_cut[p]) for p in PVALUES}
-print("\nrequested p -> rate the cutoff actually achieves:",
-      ", ".join(f"{p:.0e}->{achieved[p]:.2e}" for p in PVALUES))
-ok(all(achieved[p] >= p / 2 for p in PVALUES),
-   "the tail inversion recovers each requested rate instead of collapsing to its search floor")
-
-# --- the trap, accept half first: the same matrix with an explicit pseudocount is well defined
+# --- 6. the trap, accept half first: the same matrix with an explicit pseudocount is defined
 ok(math.isfinite(pssm.max - pssm.min) and (pssm.max - pssm.min) > 0
    and math.isfinite(relative_cutoff(pssm, 0.80)),
    f"with pseudocounts {PSEUDO} the same matrix has a finite range and a real 0.80 cutoff")
 
-# --- the trap itself, on a matrix we zero deliberately so the demonstration cannot go vacuous
+# --- 7. the trap, on a matrix zeroed here so the demonstration cannot go vacuous
 zeroed = {b: list(v) for b, v in rec["pfm"].items()}
 col0 = {b: zeroed[b][0] for b in "ACGT"}
 rarest = min(col0, key=col0.get)
@@ -622,11 +734,12 @@ mz.pseudocounts = 0.0                        # Biopython's default
 pz = mz.pssm
 naive = pz.min + 0.80 * (pz.max - pz.min)    # what a reader writes before reading this section
 silent = hits(pz, seq, naive)
-print(f"\nforced a zero at position 0 ({rarest}, was {col0[rarest]:g}) and left pseudocounts at 0.0:")
+print(f"\nforced a zero at position 0 ({rarest}, was {col0[rarest]:g}), pseudocounts left at 0.0:")
 print(f"  pssm.min {pz.min}  ->  relative-0.80 threshold {naive}  ->  {silent} hits, nothing raised")
 ok(pz.min == float("-inf") and math.isnan(naive) and silent == 0,
    "a zero count at pseudocounts 0.0 gives pssm.min exactly -inf, a nan threshold and 0 silent hits")
 
+# --- 8. and the p-value route refuses the same PSSM instead of going quiet
 try:
     pz.distribution(background=mz.background, precision=10**4)
     raised = None
@@ -636,70 +749,80 @@ print(f"  distribution() on the same PSSM: {type(raised).__name__}: {raised}")
 ok(isinstance(raised, ValueError),
    "and distribution() on that same PSSM raises instead of returning an empty answer")
 
-# --- the guard refuses both degenerate PSSMs, and says why
+# --- 9. the guard refuses both degenerate PSSMs. The count of cases is asserted too: an
+#        empty collection satisfies all(), which is how a skipped loop reads as a pass.
 flat = motifs.Motif(alphabet="ACGT", counts={b: [10.0] * 6 for b in "ACGT"})
 flat.pseudocounts = PSEUDO
-refusals = []
-for label, p in [("-inf minimum", pz), ("flat matrix", flat.pssm)]:
+cases, refusals = [("-inf minimum", pz), ("flat matrix", flat.pssm)], []
+for label, p in cases:
     try:
         relative_cutoff(p, 0.80)
         refusals.append(f"{label}: NOT REFUSED")
     except ValueError as exc:
         refusals.append(f"{label}: {type(exc).__name__}")
 print("  relative_cutoff on degenerate input ->", "; ".join(refusals))
-ok(all(r.endswith("ValueError") for r in refusals),
-   "relative_cutoff refuses a -inf range and a flat matrix rather than dividing by zero")
+ok(len(refusals) == len(cases) == 2 and all(r.endswith("ValueError") for r in refusals),
+   f"relative_cutoff refused both degenerate PSSMs ({len(refusals)} cases run)")
 
-# --- the relative scale does not transfer between motifs
-print("\nrelative 0.80 per motif        width   pssm.min   abs cutoff   = p-value")
+# --- 10. the relative scale does not transfer between motifs
+print("\nrelative 0.80 per motif        width   pssm.min   abs cutoff   sits between")
 rows = []
-for name, base, acc in PROFILES:
-    r2, mm = profile(base, acc)
+for name, base, acc, species in PROFILES:
+    r2, mm = profile(base, acc, species)
     pm = mm.pssm
     cut = relative_cutoff(pm, 0.80)
-    f = fpr_of(pm.distribution(background=mm.background, precision=10**4), cut)
-    rows.append((name, r2["matrix_id"], len(mm), pm.min, cut, f))
-    print(f"  {name:5s} {r2['matrix_id']:10s} {len(mm):5d} bp {pm.min:10.3f} {cut:11.3f}   {f:.2e}")
+    lo, hi = bracket(pm.distribution(background=mm.background, precision=10**4), cut)
+    rows.append((name, r2["matrix_id"], len(mm), pm.min, cut, (lo, hi)))
+    print(f"  {name:5s} {r2['matrix_id']:10s} {len(mm):5d} bp {pm.min:10.3f} {cut:11.3f}"
+          f"   p {lo:.0e} and p {hi:.0e}")
 cuts = [r[4] for r in rows]
-fprs = [r[5] for r in rows]
-print(f"  cutoffs span {min(cuts):.3f} to {max(cuts):.3f} = {max(cuts) - min(cuts):.2f} log2-odds units"
-      f" (straddle zero: {min(cuts) < 0 < max(cuts)})")
-print(f"  observed: the same relative 0.80 runs from p {min(fprs):.1e} to p {max(fprs):.1e}"
-      f" = {max(fprs) / min(fprs):.0f}-fold in false-positive rate")
-ok(len({round(c, 6) for c in cuts}) > 1,
-   "relative 0.80 maps to a different absolute cutoff for each motif")
+brackets = {r[5] for r in rows}
+print(f"  cutoffs span {min(cuts):.3f} to {max(cuts):.3f} = {max(cuts) - min(cuts):.2f} log2-odds"
+      f" units (straddle zero: {min(cuts) < 0 < max(cuts)})")
+print(f"  the same relative 0.80 falls in {len(brackets)} different rate brackets across"
+      f" {len(rows)} profiles")
+ok(len(rows) == len(PROFILES) >= 4
+   and len({round(c, 6) for c in cuts}) == len(rows) and len(brackets) > 1,
+   f"relative 0.80 gives each of {len(rows)} profiles its own cutoff, in "
+   f"{len(brackets)} different rate brackets")
 
-# --- and it is not reproducible for one motif without stating the pseudocount
+# --- 11. and it is not reproducible for one motif without stating the pseudocount
 print("\npseudocount  rel 0.80 cutoff   rel 0.70/0.75/0.80/0.85   p 1e-3/1e-4/1e-5")
-pc_cut, pc_rate = {}, {}
+pc_cut = {}
 for pc in (0.25, 0.5, 1.0):
-    _, mp = profile("MA0139", "P49711", pseudocounts=pc)
+    _, mp = profile("MA0139", "P49711", "Homo sapiens", pseudocounts=pc)
     pp = mp.pssm
     dp = pp.distribution(background=mp.background, precision=10**4)
     pc_cut[pc] = relative_cutoff(pp, 0.80)
-    pc_rate[pc] = fpr_of(dp, dp.threshold_fpr(1e-3))
     rel_row = [hits(pp, seq, relative_cutoff(pp, r)) for r in RELATIVE]
     pv_row = [hits(pp, seq, dp.threshold_fpr(p)) for p in PVALUES]
     print(f"  {pc:<11} {pc_cut[pc]:13.3f}   {str(rel_row):<25} {pv_row}")
-print(f"  relative-0.80 cutoff moves {min(pc_cut.values()):.3f}..{max(pc_cut.values()):.3f}; "
-      f"the p=1e-3 tail stays {min(pc_rate.values()):.2e}..{max(pc_rate.values()):.2e}")
-ok(len({round(c, 6) for c in pc_cut.values()}) == len(pc_cut)
-   and max(pc_rate.values()) <= 1e-3 * 1.05,
-   "the relative cutoff moves with the pseudocount while threshold_fpr holds its target rate")
+print(f"  relative-0.80 cutoff moves {min(pc_cut.values()):.3f}..{max(pc_cut.values()):.3f}")
+ok(len({round(c, 6) for c in pc_cut.values()}) == len(pc_cut) >= 3,
+   f"the relative 0.80 cutoff is a different absolute score at each of {len(pc_cut)} pseudocounts")
 
+done = True
 print(f"\n{ran - len(failed)} of {ran} checks passed, {EXPECTED} expected")
 if failed or ran != EXPECTED:
     raise SystemExit(f"FAILED: {len(failed)} failed, {ran} of {EXPECTED} ran")
 print("OK")
 ```
 
-The last line is the one to read: `11 of 11 checks passed, 11 expected` and exit 0. A block whose
-checks were stripped, or that stopped early, prints a smaller `ran` against the same `EXPECTED` and
-exits non-zero. Four of the eleven exist because an earlier draft of this section passed all of its
-checks while displaying wrong numbers: a scan whose thresholds were `nan` reported no hits and read
-as a pass, because every hit count was then equal and monotonicity held over zeros. The region
-check, the finite-score check, the finite-cutoff condition inside `monotone`, and forcing the zero
-count instead of hoping the live matrix still has one are each there to close one of those.
+The last line is the one to read: `11 of 11 checks passed, 11 expected` and exit 0. A block that
+stops early still prints its count — the tally is registered with `atexit`, so a run that raises
+before the end reports `RUN ENDED EARLY` and how many checks it never reached, rather than dying
+with no count at all.
+
+Most of these checks exist because earlier drafts of this section reported a clean pass while
+showing wrong numbers. Fourteen deliberate breakages were run against this version and each one
+fails it: a scanner returning zero, a scanner reading one strand, one cutoff repeated across a
+ladder, a constant cutoff in the pseudocount table, `nan` thresholds, `nan` balanced and Patser
+cutoffs, a skipped guard loop, a dropped profile, an empty profile list, a reversed DNA string with
+intact metadata, a wrong assembly, an all-`N` sequence, a single-element ladder, and a different
+real matrix returned for the one requested. Earlier drafts passed seven of those. The ones that
+closed them are the fixture, the end-base pin on the region, the distinct-cutoff condition in
+`monotone`, the case count on the guard loop, the identity assertion on every fetch, and forcing
+the zero count rather than hoping the live matrix still carries one.
 
 ## Get the files
 
@@ -792,7 +915,8 @@ There is no TFFM tarball under this path (see below); the dump's `TFFM` table is
 | `jaspar`-format text for exact counts | rounded to integers for 275 matrices | API `pfm` or the dump's `MATRIX_DATA` |
 | a removed id such as `MA0553.1` | `404` | `matrix-history/?base_id=MA0553` |
 | a relative-score threshold at Biopython's default `pseudocounts = 0.0` | `pssm.min` is `-inf`, the threshold is `nan`, the scan returns 0 hits and raises nothing — for the 1,650 of 2,633 CORE non-redundant matrices holding an exact zero count | set `pseudocounts` explicitly, and threshold on a p-value |
-| one relative-score cutoff across a motif set | a different false-positive rate per motif, tenfold across four | `threshold_fpr`, which means the same thing on every matrix |
+| one relative-score cutoff across a motif set | a different stringency per motif — relative 0.80 is stricter than p 1e-3 for two of four human profiles and looser for the other two | `threshold_fpr`, which means the same thing on every matrix |
+| asking a `ScoreDistribution` what rate a given score achieves | there is no such method; inverting `threshold_fpr` by hand misreports both ends of the range | `threshold_fpr` forward, and bracket the score between requested rates |
 | counting zero counts in the `jaspar`-format file | 1,660, ten of them a fraction below 0.5 printed as `0` (`MA2130.1` shows twelve and holds none) | the dump's `MATRIX_DATA` or the API's `pfm` |
 | `pssm.calculate` / `pssm.search` on a sequence exactly one motif wide | `calculate` returns a 0-d scalar, so `len()` raises `TypeError` and `search` raises `ValueError` | `numpy.atleast_1d` around `calculate`; pad by one base before `search` |
 | a flat matrix, even with a positive pseudocount | `pssm.max == pssm.min`, so the relative normalisation and `distribution()` both raise `ZeroDivisionError` | check the range before dividing, as `relative_cutoff` does |
