@@ -416,6 +416,34 @@ rather than a host's — a malformed URL, a redirect loop, a checker crash — a
 first pass, because asking again cannot change them. Set `DATASET_CHECK_SETTLE_MS=0` to skip
 the wait when you want an answer about one URL right now.
 
+**The full rows are the run's artifact; the issue body carries counts and one bounded list.** The
+scheduled check uploads its whole report as the `ci-liveness-report` artifact and publishes a
+summary to the `ci-liveness-report` issue: counts, a pointer to the artifact, `deadUrls` (the URLs
+to re-probe), and a capped `deadSample` that is for a human reading the issue and is never read for
+a verdict. The body keeps a list because the consumer is anonymous — it reads the issue without
+auth, and an anonymous artifact *download* answers 401 — but it can never carry the complete basis:
+every declared URL dead is 81,911 characters as a bare array of URLs, over GitHub's 65,536 on its
+own. So `deadUrls` is **complete or absent, never partial**: past 400 distinct URLs, or past what fits,
+the list is omitted whole and `deadUrlsOmitted` says so. `deadUrlsFiltered` and
+`deadUrlsDuplicate` travel with it, so that on every published list
+`deadUrls.length + deadUrlsFiltered + deadUrlsDuplicate == counts.dead` — which is what makes "no
+row was silently dropped" a checkable property rather than a claim. Do not put the full rows back
+in the body, and do not make any list degrade gracefully — a cap keeps the front of a list built in
+skills-directory order, so the same entries are withheld on every run, which is silencing rather
+than delay.
+
+**A report that cannot be summarised is refused, not summarised as zero.** A malformed or missing
+`dead`, an `ok` that is not a boolean, or `ok: false` with nothing that failed, makes the builder
+exit 2 and publish nothing. `checkedAt` is parsed and stored as canonical ISO or `null`, never as a
+truncated prefix — a shortened date is a different date, and the publishing step's ordering guard
+believes what it is given. Reading those as "0 dead" published the healthy-run body for a broken report, which is a
+worse failure than the overflow this machinery exists to fix: the overflow published something
+wrong, that published something reassuring.
+
+`scripts/liveness-basis.js` builds the body and bounds it by construction, and
+`npm run basis-selftest` holds every bound in it — including the publishing step's own text, read
+out of the workflow and run against stubs.
+
 **Declare the dataset in frontmatter, not just in prose:**
 
 ```yaml

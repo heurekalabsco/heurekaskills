@@ -61,6 +61,15 @@ jobs:
       - name: Self-test the settle probe's request and recovery rules
         run: npm run settle-probe-selftest
 
+      # The cross-vantage basis the nightshift corroborates against. It runs HERE, not only in
+      # dataset-liveness.yml, for the reason the auto-merge gate's step above gives: `validate` is
+      # the only required context, and dataset-liveness.yml's pull_request trigger is path-filtered,
+      # so a PR touching nothing but this script would otherwise ship with its suite unrun. What it
+      # guards is a bound — a body over 65,536 characters is REFUSED by GitHub, so a defect here is
+      # not a wrong line in a report, it is the basis silently not updating on the worst night.
+      - name: Self-test the liveness comparison basis
+        run: npm run basis-selftest
+
       # The census itself is NOT a gate — see the note above writtenFiles in lib.js. Its
       # self-test runs here so the detector cannot change silently underneath the report.
       - name: Self-test the helper-publication census
