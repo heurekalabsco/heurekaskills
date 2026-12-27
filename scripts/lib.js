@@ -69,11 +69,19 @@ export function runnableBlocks(md) {
   let buf = [];
   // A blockquoted fence is a real fence to CommonMark; `>` is not whitespace, so without
   // this the scanner is blind from the opening fence to the closing one.
-  const unquote = (line) => line.replace(/^(\s*>)+\s?/, '');
-  // A CRLF file leaves a trailing \r on every line. `.` does not match \r, so an anchored
-  // info-string capture fails on `” ```python\r ”` and the whole block goes uncounted.
-  for (const rawCrlf of md.split('\n')) {
-    const line = unquote(rawCrlf.replace(/\r$/, ''));
+  //
+  // ONE SPACE after the marker, not one whitespace character. `\s?` also ate a TAB, so
+  // `>\tassert x == 1` yielded the body `assert x == 1` here while codeFences yielded
+  // `\tassert x == 1` -- two scanners disagreeing about one document, which is what the audit of
+  // #709 found (finding 3). markdown-it 14.3.0 settles it: `> \x60\x60\x60python` then
+  // `>\tassert x == 1` renders as `<code>\tassert x == 1</code>`, tab intact. The space is the
+  // quote's separator; a tab is content. codeFences was already right, so this side changed.
+  const unquote = (line) => line.replace(/^(\s*>)+ ?/, '');
+  // Line endings are normalised first (see normaliseEol), so splitting on \n is splitting on
+  // every line ending CommonMark recognises -- a CRLF file no longer leaves a trailing \r on
+  // every line, and a CR in the middle of one ends a line here as it does in pandoc.
+  for (const raw of normaliseEol(md).split('\n')) {
+    const line = unquote(raw);
     if (open === null) {
       const o = FENCE.exec(line);
       // Groups are (leading whitespace, marker, info). A backtick fence may hold no backtick in
@@ -101,6 +109,58 @@ export function runnableBlocks(md) {
 }
 
 
+// CommonMark's three line endings folded to one, before anything below splits a document into
+// lines (#695). The spec, §2.1: a line ending is a line feed, "a carriage return (U+000D) not
+// followed by a line feed", or a carriage return and a following line feed. Both scanners used
+// to split on \n and strip a TRAILING \r, so a lone CR in the middle of a line was an ordinary
+// character, and two shapes followed from that:
+//
+//   "```python\nx = 1\r```\nassert this..."   the CR ends a line, so the `\`\`\`` after it is a
+//                                             CLOSER. Before: the closer sat mid-line, the fence
+//                                             stayed open to end of document, and the prose
+//                                             after it was handed to the bare-assert rule as
+//                                             python -- a correct page refused.
+//   "intro\r```python\nassert x\n```"         the CR ends a line, so the `\`\`\`python` after it
+//                                             is an OPENER. Before: it sat mid-line, so the
+//                                             fence was missed and its python went unscanned.
+//
+// And one that was already harmless and changes only a count:
+//
+//   "```python\r```\nassert this is prose."   an empty python fence, then prose. Before:
+//                                             `fenceInfo` refused the line as an opener, because
+//                                             an info string may not cross a line terminator, so
+//                                             no fence existed and the count was one short. The
+//                                             prose was prose either way.
+//
+// WHICH PARSER THIS AGREES WITH, measured rather than assumed, because the issue that asked for
+// this got it wrong.
+//
+// THE RENDERER. The site renders these pages with markdown-it; there is no pandoc anywhere in
+// that repo. Run against the site's own installed copy, markdown-it 14.3.0 treats a lone CR as a
+// line ending in every shape above: the empty fence opens AND closes and the prose after it is a
+// separate paragraph; a closer after a CR closes; an opener after text-plus-CR opens. The
+// sharpest case is not a fence at all -- "# Heading\rtext" renders as <h1>Heading</h1> followed
+// by <p>text</p>. So this scanner and the renderer now agree, which is what AGENTS.md claims
+// when it says the fence count is checked against a real CommonMark parser.
+//
+// PANDOC DISAGREES WITH BOTH, and it is worth recording that it does. pandoc 3.1.8's `commonmark`
+// and `gfm` readers DELETE a lone CR rather than ending a line on it: the same input is one
+// heading, "Headingtext", and "alpha\r\rbeta" is one paragraph, "alphabeta". The old behaviour
+// here happened to match pandoc; it matched neither the spec nor the renderer. Nothing renders
+// this registry with pandoc: in the site repo the string does not occur at all, and here it
+// occurs in these comments and in four SKILL.md pages that document pandoc as a tool a reader
+// runs. It is not what a reader's page goes through.
+//
+// Nothing in the registry is affected either way: zero of the 341 markdown files contain a CR, so
+// the corpus output is byte-identical before and after -- 4,567 fences, 3,318 runnable blocks,
+// 280 assert lines, 0 files differing.
+//
+// NOT applied to scanFences() below, which is a separate scanner behind hasSection/proseOf and
+// still splits on \n only. A deliberate bound, not an oversight: those feed the section gates
+// rather than the python rule, and folding there would move `## Try it` detection on input
+// nobody has measured.
+const normaliseEol = (md) => md.replace(/\r\n?/g, '\n');
+
 // See the note inside codeFences: the same regex as the original, with `[^]*` in place of
 // `\s*(.*)$` so it cannot backtrack. Shared with runnableBlocks, which had its own copy of the
 // quadratic form -- `codeFences` finished a 32k-space opener in under 1 ms while the block
@@ -111,15 +171,56 @@ const FENCE = /^(\s*)(`{3,}|~{3,})([^]*)$/;
 // no line terminator (its `(.*)$` could not cross one, so such a line matched nothing at all and
 // opened no fence).
 //
-// Both matter. Dropping the first made `fenceLang` read "python" where the old code read
+// Both mattered. Dropping the first made `fenceLang` read "python" where the old code read
 // "title". Dropping the second made "```python\rtitle" OPEN a fence where the old code opened
 // none — 243 of 6,561 whitespace combinations changed `runnableBlocks`, and that count gates
 // every PR through the #388 block floor, so a page with a stray CR would have been refused for
 // declaring too few blocks.
 //
-// The second is arguably a bug being reproduced: CommonMark treats a lone CR as a line ending,
-// so the fence really does open. That is #695, which covers CR handling in both directions and
-// can change it deliberately. This commit is a performance fix and changes no behaviour.
+// The \r half of the second constraint is now unreachable and that is the point: normaliseEol
+// has already turned every CR into a newline, so "```python\rtitle" arrives here as two lines
+// and the first of them opens a fence with the info string "python", which is what the
+// CommonMark spec says (#695). What remains load-bearing is U+2028 and U+2029, which `\s` matches
+// and `.` did not: the CommonMark spec does NOT list either as a line ending, so a fence whose
+// info string holds one is reproduced as the old regex left it — opening nothing. That is the old
+// behaviour kept deliberately, because changing it moves `runnableBlocks` counts on input nobody
+// has measured, and #695 asked only about CR. Whether the renderer agrees is answerable the same
+// way the CR question was -- run the two shapes through the site's installed markdown-it and read
+// the HTML -- and is worth doing before anyone changes this line, not here.
+// WHY THERE IS NO INDENTATION RULE HERE, and what that costs. CommonMark allows an OPENING fence
+// up to three spaces of indentation; four or more is an indented code block. This scanner accepts
+// any indentation, and that is a deliberate, documented bound (AGENTS.md says so): it does not
+// know what container a line sits in, and inside a list item the content column is itself
+// indented, so `    ```python` after `1. a step` is a real fenced block that any depth rule would
+// have to let through.
+//
+// Two attempts at a line-local rule were measured and both refused valid pages, which is why the
+// third attempt is not to write one. Bounding the opener to three spaces breaks a four-space fence
+// inside a list item -- skills/polars-bio has five such markers, and markdown-it 14.3.0 renders
+// them as code blocks. Gating a deeper opener on a preceding blank line instead breaks tight
+// lists: the audit of #709 appended
+//
+//     - Step
+//         ````text
+//       ```python
+//       assert example prose.
+//       ```
+//         ````
+//
+// to a real reference page and `validate.js` went from exit 0 to exit 1, flagging an English
+// sentence, because the gate dropped the outer `text` fence and read the example inside it as
+// python. A plain four-space python fence after `1. Step` fell from one runnable block to zero,
+// which the #388 floor would have refused. A line containing only U+00A0 counted as blank through
+// `.trim()` and reopened the same false refusal.
+//
+// The shapes differ; the cause does not. A line-local predicate cannot reproduce container-block
+// semantics, and each rule that looked right closed one shape by opening another. So the
+// over-count stays: a four-space block at TOP level, which the renderer reads as literal text, is
+// counted here as a fence. It has never affected a page in this registry, it is stated in
+// AGENTS.md, and the honest fix is not a third heuristic -- it is to parse with markdown-it, which
+// the site repo already depends on, rather than to keep a hand-written scanner in step with a
+// container grammar.
+//
 const fenceInfo = (raw) => {
   const info = raw.replace(/^\s+/, '');
   return /[\n\r\u2028\u2029]/.test(info) ? null : info;
@@ -146,6 +247,19 @@ export function codeFences(md) {
       if (!m) break;
       out = out.slice(m[0].length);
     }
+    // ONE SPACE, never a tab. The space is the `>` marker's separator; a tab after it is content,
+    // which markdown-it 14.3.0 confirms -- `>\tassert x == 1` inside a quoted fence renders as
+    // `<code>\tassert x == 1</code>`. runnableBlocks' `\s?` ate the tab and so read a different
+    // body from this scanner for the same document (audit of #709, finding 3); that side changed to
+    // match this one.
+    //
+    // Applied to an unquoted line too, which is a space this scanner has always eaten and which
+    // nothing observes: FENCE's `\s*` absorbs any indent, fence BODIES come from the raw line, and
+    // `quoted`/`depthOf` test the raw line. An earlier round scoped the strip to lines that really
+    // carried a `>`, because the indentation gate then being tried read this value; the gate was
+    // withdrawn and the scoping went with it, measured as making no difference to any output over
+    // the whole corpus and 1,536 generated fence documents. Keeping an unobservable refinement is
+    // how a scanner accumulates machinery no test can pin.
     return out.replace(/^ /, '');
   };
   const quoted = (line) => /^[ \t]*>/.test(line);
@@ -167,14 +281,16 @@ export function codeFences(md) {
     if (!m) return null;
     // CommonMark forbids a backtick anywhere in a BACKTICK fence's info string, so that inline
     // code cannot be read as a fence opener. The old regex rejected such a line as a side effect
-    // of `.` not crossing a separator; this says it outright.
+    // of `.` not crossing a separator; this says it outright. A TILDE fence is different --
+    // CommonMark allows a backtick in a `~~~` info string -- so the test reads the marker.
     const info = fenceInfo(m[3]);
     if (info === null) return null;
     if (m[2][0] === '`' && info.includes('`')) return null;
     return { char: m[2][0], len: m[2].length, info };
   };
-  for (const rawCrlf of md.split('\n')) {
-    const rawLine = rawCrlf.replace(/\r$/, '');
+  // Line endings folded first, so a CR ends a line here as it does in pandoc (#695). See
+  // normaliseEol.
+  for (const rawLine of normaliseEol(md).split('\n')) {
     // A blockquote prefix is stripped only where there IS one: inside a quoted fence, or on a
     // line being tested as an opener. Stripping it from every line removed a literal `>` from
     // the body of an ordinary top-level fence -- `immunebuilder` publishes a FASTA whose `>H`
@@ -375,10 +491,17 @@ export function parseFrontmatterNaive(content) {
 //     that is not a heading at all. Hence `[ \t]+` below.
 //
 // This is what `## Try it` — the registry's claim that skills are runnable — was resting on.
+// Line endings folded here too, for the same reason as the fence scanners above and with a
+// consequence the audit of #709 reproduced (finding 5). JavaScript's `m` flag treats a lone CR as
+// a line terminator, so `^##[ \t]+Try it` MATCHED across a bare CR and `hasSection` returned true,
+// while everything that splits on \n -- this scanner, and `rawSection`'s own line indexing -- did
+// not see a line break there and returned an empty section. The page then declared `## Try it`,
+// satisfied the gate that the section exists, and had none of the section's own runnable-block
+// checks applied to it, silently. One line model for the regexes and the splitters closes that.
 function scanFences(md, blank) {
   const out = [];
   let fence = null;                       // the opening run, e.g. ``` or ~~~~
-  for (const line of md.split('\n')) {
+  for (const line of normaliseEol(md).split('\n')) {
     const m = /^[ \t]{0,3}(`{3,}|~{3,})/.exec(line);
     if (fence) {
       // A closing fence is the same character, at least as long, and carries no info string.
@@ -433,7 +556,10 @@ export const hasSection = (md, name) => sectionBody(md, name) !== null;
 export function rawSection(md, name) {
   // Frontmatter first, as proseOf does: a `~~~` or ``` line inside a YAML block scalar would
   // otherwise open a fence that swallows the real heading, and the gate would scan nothing.
-  const body = md.replace(/^---\s*\n[\s\S]*?\n---\s*\n/, '');
+  // Normalised BEFORE both splits, not inside one of them: `lines` and `blank` are indexed against
+  // each other, so they have to be built from the same line model or the start/end indices refer
+  // to different lines. See scanFences.
+  const body = normaliseEol(md).replace(/^---\s*\n[\s\S]*?\n---\s*\n/, '');
   const lines = body.split('\n');
   const blank = blankFences(body).split('\n');
   const esc = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -834,6 +960,26 @@ export function applySettle(probed, settled) {
 }
 
 
+// One predicate for what counts as a declared dataset URL, because the validator, this checker and
+// the nightshift routine all ask that question and disagreed about the answer: the first two
+// accepted `https://a b/c`, which fetch quietly percent-encodes and the routine's own
+// /^https:\/\/\S+$/ rejects, so a URL could pass review here and be refused there (#709 finding 7).
+//
+// THE CONSUMER'S REGEX, COPIED NOT PARAPHRASED -- including its flags. The first version of this
+// added `/i`, which looks like harmless leniency and is not: `HTTPS://data.test/f` then passed the
+// validator and produced a checker job while the routine still rejected it, which is the same
+// disagreement one layer along. Pinned by source AND flags in the self-test against the routine's
+// literal, so a future edit to either has to fail there rather than diverge quietly.
+//
+// All 954 declared URLs satisfy this today -- every one a lowercase scheme -- so it refuses
+// nothing that exists.
+//
+// `parseDatasetProbes` below reads this one too, rather than keeping a second copy: "declared" has
+// to mean in the validator what it means in the prober, and the prober only ever probes the
+// entries that satisfy this.
+export const DATASET_URL_RE = /^https:\/\/\S+$/;
+
+
 // ---- `dataset_probes`: how to ask a specific declared URL, when HEAD/GET is the wrong question
 //
 // `gnomad` declares https://gnomad.broadinstitute.org/api, a GraphQL endpoint. A bare GET is
@@ -925,8 +1071,15 @@ export function parseDatasetProbes(raw, declaredUrls) {
     errors.push(`dataset_probes must be a list of entries — got ${describe(raw)}, which describes no URL`);
     return { probes, errors };
   }
-  // The same trimmed strings check-datasets.js probes, so "declared" here means what it means there.
-  const declared = new Set((declaredUrls || []).filter((u) => typeof u === 'string').map((u) => u.trim()));
+  // The same trimmed strings check-datasets.js probes, so "declared" here means what it means
+  // there -- including DATASET_URL_RE, the one predicate both readers use. check-datasets.js
+  // filters its `urls` through it before probing anything, so an entry it refuses is probed by
+  // nothing; without the same filter here, validate.js would accept a probe for a URL the prober
+  // never sends, which is the disagreement the single parser exists to prevent. Separating the two
+  // sets is what lets the refusal below name WHICH of the two things went wrong.
+  const trimmed = (declaredUrls || []).filter((u) => typeof u === 'string').map((u) => u.trim());
+  const declared = new Set(trimmed.filter((u) => DATASET_URL_RE.test(u)));
+  const unusable = new Set(trimmed.filter((u) => !DATASET_URL_RE.test(u)));
   raw.forEach((entry, i) => {
     const at = `dataset_probes[${i}]`;
     if (entry === null || typeof entry !== 'object' || Array.isArray(entry)) {
@@ -943,6 +1096,10 @@ export function parseDatasetProbes(raw, declaredUrls) {
     const url = typeof entry.url === 'string' ? entry.url.trim() : null;
     if (!url) {
       errors.push(`${at} needs a url: naming which declared dataset it describes — got ${describe(entry.url)}`);
+    } else if (unusable.has(url)) {
+      errors.push(`${at} names "${oneLine(url, 80)}", which is in this skill's datasets: but is not an `
+        + 'https:// URL without whitespace — it is reported unprobed there, so a probe describing '
+        + 'it describes a request nothing sends');
     } else if (!declared.has(url)) {
       errors.push(`${at} names "${oneLine(url, 80)}", which is not in this skill's datasets: — `
         + 'a probe for a URL nobody declares is probed by nothing and drifts silently');

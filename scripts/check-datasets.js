@@ -20,7 +20,7 @@ import net from 'node:net';
 import dns from 'node:dns/promises';
 import { fileURLToPath } from 'node:url';
 import yaml from 'js-yaml';
-import { listSkillDirs, hasSection, settlePass, parseDatasetProbes } from './lib.js';
+import { listSkillDirs, hasSection, settlePass, DATASET_URL_RE, parseDatasetProbes } from './lib.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, '..');
@@ -175,16 +175,33 @@ function isPrivateAddress(host) {
     || h.startsWith('fe80') || h.startsWith('::ffff:127.') || h.startsWith('::ffff:10.');
 }
 
+// Two kinds of refusal, and they are not the same evidence (#688).
+//
+// A refusal that reads the DECLARATION -- a non-https scheme, an internal name, a literal private
+// address -- is a defect in the page, true from any vantage, and a finding. `dead`.
+//
+// A refusal that depends on what OUR resolver said is evidence about our network, not about the
+// dataset. On 2026-12-26 the probe filed `human-gem` as dead because api.github.com resolved to
+// 127.0.0.2 on the GitHub Actions runner; the same URL answered 200 with 23,162 bytes from a
+// second vantage. The registry's own rule is do not judge what you could not reach, and the
+// bucket for it already exists: `transient`, which `probe()` retries and then reports
+// `inconclusive`, exactly the way a timeout is already handled. `inconclusive` does not fail the
+// build, which is the point -- an unreachable prober is not a dead dataset.
+const refusal = (reason) => ({ state: 'dead', reason });
+const unreachable = (reason) => ({ state: 'transient', status: 0, reason });
+
 // `datasets:` is community-contributed input by construction, so treat every hop as
 // attacker-chosen. Resolving the name and checking each returned address closes the
 // public-hostname-pointing-at-localhost case a literal check alone misses.
 async function rejectIfInternal(u) {
-  if (u.protocol !== 'https:') return `refused: ${u.protocol}// is not allowed (https only)`;
+  if (u.protocol !== 'https:') return refusal(`refused: ${u.protocol}// is not allowed (https only)`);
   const host = u.hostname.replace(/^\[|\]$/g, '');
   if (host === 'localhost' || host.endsWith('.localhost') || host.endsWith('.internal')) {
-    return `refused: ${u.hostname} is an internal name`;
+    return refusal(`refused: ${u.hostname} is an internal name`);
   }
-  if (isPrivateAddress(host)) return `refused: ${u.hostname} is a private or link-local address`;
+  // A literal private address in the declaration, which no resolver was consulted about. Still
+  // a finding, and the control that keeps the change above narrow.
+  if (isPrivateAddress(host)) return refusal(`refused: ${u.hostname} is a private or link-local address`);
   // Resolution is retried before it is believed. A failed lookup used to return a string,
   // which `probeOnce` turns straight into `state: 'dead'` — and `probe()`'s retry loop only
   // re-runs `transient`, so a DNS blip became a permanent dead dataset having been asked
@@ -204,7 +221,9 @@ async function rejectIfInternal(u) {
   for (let attempt = 0; attempt < DNS_ATTEMPTS; attempt++) {
     try {
       for (const { address } of await dns.lookup(host, { all: true })) {
-        if (isPrivateAddress(address)) return `refused: ${u.hostname} resolves to the private address ${address}`;
+        // OUR resolver's answer about a public name. See `unreachable` above: this is the one
+        // refusal here that says nothing about the dataset.
+        if (isPrivateAddress(address)) return unreachable(`refused: ${u.hostname} resolves to the private address ${address} — this prober's resolver, not the dataset`);
       }
       return null;
     } catch (e) {
@@ -212,7 +231,10 @@ async function rejectIfInternal(u) {
       if (attempt < DNS_ATTEMPTS - 1) await new Promise((r) => setTimeout(r, 200 * 2 ** attempt));
     }
   }
-  return `DNS lookup failed after ${DNS_ATTEMPTS} attempts: ${lastDnsError.code || lastDnsError.message}`;
+  // Still `dead`, deliberately, and unchanged by #688: three attempts over ~1.4s separate a
+  // loaded resolver from a name that is genuinely gone, and a name that is gone fails all three.
+  // Downgrading this too would give up detection of a removed hostname, which is a real finding.
+  return refusal(`DNS lookup failed after ${DNS_ATTEMPTS} attempts: ${lastDnsError.code || lastDnsError.message}`);
 }
 
 function looksLikeLogin(u, contentType) {
@@ -338,7 +360,24 @@ async function once(url, method, { auth = false, declared = null } = {}) {
     // this line, which is the point: its body is the whole question and a Range on it asks
     // something nobody meant.
     if (method === 'GET') headers.Range = 'bytes=0-0';
-    return await fetch(url, init);
+    const res = await fetch(url, init);
+    // The timeout is cleared as soon as headers arrive, so a response body left open outlives it:
+    // a stubbed streaming response was neither cancelled nor aborted (#709 finding 8). This probe
+    // reads status and headers and never a body -- nothing in this file touches one -- so release
+    // the stream here, for every verb at once.
+    //
+    // ON THE ONE RETURN, not per branch. A declared POST answers with a body like any other
+    // request, and a release written only on the default path would leave exactly that body open --
+    // the defect #709 fixed, reintroduced on the verb that was the reason for this key. There is
+    // one exit from this function so there is one place to get this right.
+    //
+    // NOT AWAITED, deliberately. Cancelling is housekeeping: the verdict is already decided from
+    // the status and headers, and awaiting it would put a round trip to the host on the critical
+    // path of every one of ~954 probes. A reviewer confirmed it is fire-and-forget; that is the
+    // intent, and `.catch` is there so a rejection from an already-errored stream cannot surface
+    // as an unhandled rejection and take the run down.
+    res.body?.cancel().catch(() => {});
+    return res;
   } finally {
     clearTimeout(timer);
   }
@@ -346,14 +385,39 @@ async function once(url, method, { auth = false, declared = null } = {}) {
 
 async function probeOnce(startUrl, declaredProbe = null) {
   let url = startUrl;
-  let authenticated = false; // sticky across hops: any authenticated hop marks the verdict
+  // Sticky across hops, and that is deliberate: `applySettle` refuses to clear a finding with an
+  // authenticated result, because a reader following the page carries no token and a URL that
+  // answers 404 to the world and 200 to a credential is still unreachable for them. A chain that
+  // needed a credential ANYWHERE is not one such a reader can follow, so the mark has to outlive
+  // the hop that set it.
+  //
+  // With exactly one exception, which is #694: a chain that comes back to the URL the page
+  // declares. A reader starts there too, so if the declared URL answers anonymously on the way
+  // back, the anonymous answer is the one that describes them. Before this reset, an
+  // authenticated 302 to the declared URL followed by an anonymous 200 THERE was still marked
+  // authenticated, the first pass's 404 was never cleared, and a reachable dataset was reported
+  // dead -- and would have been every night, because the shape repeats.
+  //
+  // It cannot weaken the case the stickiness exists for. An authenticated redirect to a DIFFERENT
+  // download host never returns to startUrl, so the mark survives there, and a tokenless reader
+  // genuinely cannot reach that host. The comparison is exact href equality on purpose: anything
+  // looser (same host, same path) would start clearing the mark on chains a reader cannot in fact
+  // follow, and the safe direction for a guard like this is to keep the mark, not drop it.
+  let authenticated = false;
   // WITHOUT THE FRAGMENT. A fragment is never sent to a server and never names a different
-  // resource, but `href` carries it, so a fragment-only 307 made `u.href !== startHref` and the
-  // declared probe stopped applying -- a declared POST silently became a HEAD and the HEAD's 200
-  // was accepted as the verdict. Host case and the default port already normalise through
-  // `new URL`; a changed path, trailing slash, query, percent-encoding or host all still count as
-  // a move. In a normalised href the first `#` is always the fragment delimiter -- a literal one
-  // in a path or query is percent-encoded -- so cutting there is exact.
+  // resource, but `href` carries it, so a fragment-only 307 made `u.href !== startHref` and TWO
+  // things that key off "are we still at the declared URL" stopped firing at once. The
+  // authentication reset stopped: an anonymous success still read as authenticated and
+  // `applySettle` kept the original failure (#709 finding 5). And the declared probe stopped
+  // applying: a declared POST silently became a HEAD, and the HEAD's 200 was accepted as the
+  // verdict -- the flapping false green this key exists to remove. Host case
+  // and the default port already normalise through `new URL`; a changed path, trailing slash,
+  // query, percent-encoding or host all still count as a move, which is what the audit confirmed.
+  // In a normalised href the first `#` is always the fragment delimiter -- a literal one in a path
+  // or query is percent-encoded -- so cutting there is exact.
+  //
+  // ONE comparison for both, deliberately: they are the same question, and two copies of it would
+  // be two places for the next fragment-shaped surprise to be fixed in only one of.
   const sameTarget = (href) => href.replace(/#.*$/, '');
   let startHref = null;
   try { startHref = sameTarget(new URL(startUrl).href); } catch { /* hop 0's own parse reports it below */ }
@@ -362,9 +426,13 @@ async function probeOnce(startUrl, declaredProbe = null) {
     try { u = new URL(url); } catch { return { state: 'dead', reason: `not a valid URL: ${url}` }; }
     const here = sameTarget(u.href);
 
+    // See above. A no-op on hop 0, where the flag is false already.
+    if (here === startHref) authenticated = false;
+
     // Re-checked on every hop, not just the first — otherwise a public URL redirects inward.
+    // The verdict comes back whole, carrying its own state: see `refusal` and `unreachable`.
     const refused = await rejectIfInternal(u);
-    if (refused) return { state: 'dead', reason: refused };
+    if (refused) return refused;
 
     // A declared probe describes ONE url -- the one the page names -- so it applies only while
     // the chain is still there. If the host redirects somewhere else, the default HEAD/GET asks
@@ -376,6 +444,10 @@ async function probeOnce(startUrl, declaredProbe = null) {
       if (declared) {
         // No HEAD first and no fallback list: the page has said what this endpoint answers, so
         // asking anything else would be the same wrong question the key exists to stop asking.
+        //
+        // The HEAD-200/GET-404 bound recorded below is about the default path and stays true of it.
+        // It does not apply here, because here there is no HEAD to short-circuit a GET: the one
+        // declared request is the whole probe, and its status is the verdict.
         res = await once(u.href, declared.method, { declared });
       } else {
         res = await once(u.href, 'HEAD');
@@ -395,6 +467,21 @@ async function probeOnce(startUrl, declaredProbe = null) {
         // decides anything when the GET *succeeds*: a URL that is really gone answers 404 to
         // both verbs and is still reported dead. What it costs is one extra ranged GET on a
         // truly-404 URL, which is the cheap direction to be wrong in.
+        //
+        // THE BLIND SPOT ABOVE THIS LINE, measured rather than guessed (#696). A HEAD that
+        // answers 2xx returns `ok` below without any GET, so a host answering HEAD 200 and GET
+        // 404 would be reported healthy. Swept 2026-12-27 over all 954 declared https:// URLs
+        // across 214 skills: 715 answered HEAD 200, and ZERO of those 715 answered the GET with a
+        // definitive non-2xx/3xx status. Nine looked like disagreements -- three biogrid URLs
+        // answering GET 429, six EBI and zenodo URLs failing at the network -- and all nine
+        // returned 200 or 206 to a GET issued alone four seconds later, so what disagreed was the
+        // sweep's own back-to-back pair, not the host. Measured against that zero, always issuing
+        // the GET would cost 715 extra requests per run at four runs a day and would turn clean
+        // rows into retries, since a paired HEAD+GET is itself enough to trip a rate limiter. A
+        // content-type or content-length heuristic is not on the table; this file has been burnt
+        // by those before. So: the bound is stated, not guarded. It holds at the DECLARED URL
+        // only -- a redirect target is not covered, nor is any URL added since -- and
+        // settle-probe-selftest.mjs pins the behaviour so a change to it fails and gets read.
         if ([400, 403, 404, 405, 406, 501].includes(res.status)) res = await once(u.href, 'GET');
       }
       // Limit 2 above: the token only ever answers a rate limit, never a first request.
@@ -540,20 +627,35 @@ function collect() {
     catch { unparseable = true; }
 
     const present = Object.prototype.hasOwnProperty.call(fm, 'datasets');
-    const declared = present ? (Array.isArray(fm.datasets) ? fm.datasets : [fm.datasets]) : [];
+    // A SCALAR IS NOT A LIST. This wrapped a bare string into a one-item list and probed it, while
+    // validate.js refuses the same page -- so the nightly checker dispatched a request for a
+    // declaration CI had already rejected (#709 finding 7). The two now answer the same way, and
+    // the row is reported rather than dropped. No skill declares a scalar today (238 validate
+    // clean), so this probes nothing differently.
+    const shapeError = present && !Array.isArray(fm.datasets);
+    const declared = present && Array.isArray(fm.datasets) ? fm.datasets : [];
     const urls = [];
     const unusable = [];
     for (const d of declared) {
-      const s = typeof d === 'string' ? d.trim() : '';
-      if (/^https:\/\//i.test(s)) urls.push(s);
-      else unusable.push(String(d));
+      const t = typeof d === 'string' ? d.trim() : '';
+      // DATASET_URL_RE, shared with validate.js and matching the nightshift routine's own test.
+      // `/^https:\/\//` alone accepted a URL with internal whitespace, which fetch silently
+      // percent-encodes and the routine rejects.
+      if (DATASET_URL_RE.test(t)) urls.push(t);
+      else unusable.push(typeof d === 'string' ? d : `(${Array.isArray(d) ? 'a list' : typeof d})`);
     }
 
     // The same parser validate.js uses, so a declaration this script cannot read is a declaration
     // CI already refused. Its errors become `unprobed` rows rather than being ignored: a probe
     // override the prober silently dropped would leave it asking the wrong question while the
     // report looked clean.
-    const { probes, errors: probeErrors } = parseDatasetProbes(fm.dataset_probes, urls);
+    //
+    // Handed `declared`, the same raw list validate.js hands it, NOT the filtered `urls` above.
+    // One parser given two different inputs is two rules again: with `urls`, a probe naming a
+    // declared-but-unusable URL was refused here as "not in datasets:" and there as "not a usable
+    // URL", so the two readers disagreed about the same page in their text. The parser applies
+    // DATASET_URL_RE itself, so the filtering still happens -- once, in one place.
+    const { probes, errors: probeErrors } = parseDatasetProbes(fm.dataset_probes, declared);
 
     // Verification age, for the re-audit queue.
     const V = fm.verified;
@@ -580,7 +682,7 @@ function collect() {
       // not see it. Same reasoning as withoutTryIt: an untracked queue is not a queue.
       isData: fm.category === 'data',
       hasGetFiles: hasSection(raw, 'Get the files'),
-      present, urls, unusable, unparseable,
+      present, urls, unusable, unparseable, shapeError,
       probes, probeErrors,
       // An explicit empty list is how a skill says "generated inline, nothing to fetch".
       intentionallyNone: present && Array.isArray(fm.datasets) && fm.datasets.length === 0,
@@ -677,6 +779,7 @@ const inconclusive = probed.filter((r) => r.state === 'inconclusive');
 const unprobed = skills.flatMap((s) => [
   ...s.unusable.map((v) => ({ slug: s.slug, value: v, reason: 'not an https:// URL' })),
   ...(s.unparseable ? [{ slug: s.slug, value: '(frontmatter)', reason: 'frontmatter is not valid YAML' }] : []),
+  ...(s.shapeError ? [{ slug: s.slug, value: '(datasets)', reason: 'datasets must be a list, so nothing here was probed' }] : []),
   ...s.probeErrors.map((e) => ({ slug: s.slug, value: '(dataset_probes)', reason: e })),
 ]);
 

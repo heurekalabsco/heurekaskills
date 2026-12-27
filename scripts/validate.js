@@ -10,7 +10,7 @@ import {
   pythonRegions, bareAssertLines,
   CATEGORIES, SLUG_RE, VERSION_RE, ALLOWED_EXTENSIONS,
   MAX_COVERS, MAX_PAPERS, ACCESS_LEVELS, PAPER_ID_RE, CLIENT_READ_KEYS,
-  hasSection, sectionBody, rawSection, parseDatasetProbes,
+  hasSection, sectionBody, rawSection, DATASET_URL_RE, parseDatasetProbes,
 } from './lib.js';
 // The licence rules, in their own module so scripts/licence-selftest.js can put inputs through
 // them without running a whole validation. See the header of scripts/licence.js.
@@ -480,7 +480,11 @@ for (const slug of slugs) {
       err(slug, `datasets must be a list (e.g. [https://…]) — "${String(fm.datasets).slice(0, 40)}" would never be probed`);
     } else {
       for (const d of fm.datasets) {
-        if (typeof d !== 'string' || !/^https:\/\//.test(d.trim())) {
+        // DATASET_URL_RE, shared with check-datasets.js and matching the nightshift routine's
+        // own test. `/^https:\/\//` alone accepted a URL with internal whitespace, which fetch
+        // percent-encodes and the routine rejects, so a URL could pass review and be refused
+        // there (#709 finding 7). All 954 declared URLs satisfy it today.
+        if (typeof d !== 'string' || !DATASET_URL_RE.test(d.trim())) {
           err(slug, `dataset "${String(d).slice(0, 60)}" must be an https:// URL — anything else is silently skipped by the liveness check`);
         }
       }
@@ -500,6 +504,11 @@ for (const slug of slugs) {
   //     and the prober cannot disagree about what a declaration means. Reported here rather than
   //     ignored: a declaration the prober cannot read would leave the probe asking the wrong
   //     question while the page looked fine, which is a guard quietly becoming a no-op.
+  //
+  //     Every declared string goes in, bad ones included: the parser applies DATASET_URL_RE itself,
+  //     the same predicate check-datasets.js filters its probe jobs with, so filtering here as well
+  //     would be a second copy of the rule in the caller. A dataset that fails that predicate is
+  //     already reported by 4c above; what this adds is that a probe naming it is reported too.
   {
     const declaredForProbes = Array.isArray(fm.datasets) ? fm.datasets.filter((d) => typeof d === 'string') : [];
     for (const e of parseDatasetProbes(fm.dataset_probes, declaredForProbes).errors) err(slug, e);
