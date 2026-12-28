@@ -77,19 +77,16 @@ Each case pins a behaviour that was wrong in the first version of the script, fo
 time, with each row's request identity, for the #717 accept case: all of them confirm when both
 vantages saw them dead, and all downgrade as a disagreement when the other vantage reached them.
 
-**The #717 and #693 cases are derived**, from `agree-*`, `path404-*`, `blanket-theirs` and
-`v2-agree-theirs`. #717: a report carries request identity when it has an `okRequests` array; a row's
-`request` names which request it answers (absent means the default probe), and when both sides carry
-identity two findings at one URL are one finding only when the requests match — a POST failure beside
-a default failure, beside another skill's GET failure, or beside a default success is a different
-question and inconclusive. A report without `okRequests` predates #717 and is joined on the URL
-alone, exactly as on main (transitional). A v2 basis names no request, so it confirms only a
-default-probe row asked no other way, at a URL no skill in the registry asks with a declared probe.
-#693, with identity on both sides only: recovered rows count, at the status they first failed with,
-and a confirmation is withheld only when the two sides share identical failures — the same other URLs
-and requests, failed with the same status — on at least the signature threshold minus one distinct
-hostnames other than the finding's own. Legacy comparisons are unchanged from main: every pair of
-committed fixtures gives main's exit code and output.
+**The #717 cases are derived**, from `agree-*` and `v2-agree-theirs`. A report carries request
+identity when it has an `okRequests` array; a row's `request` names which request it answers (absent
+means the default probe), and when both sides carry identity two findings at one URL are one finding
+only when the requests match — a POST failure beside a default failure, beside another skill's GET
+failure, or beside a default success is a different question and inconclusive. A report without
+`okRequests` predates #717 and is joined on the URL alone, exactly as on main (transitional). A v2
+basis that says `deadUrlsDefaultOnly: true` lists default-probe failures only, so it confirms only a
+default-probe row and cannot speak to a declared one; a basis without the flag is joined on the URL
+alone. The report-shape rules both readers apply live in `fullReportFault` in `scripts/lib.js`;
+`mutations.tsv` mutates them with `lib:` labels.
 
 `v2-unlisted-theirs` is `liveness-basis.js` output, not hand-written: it is what the publisher emits
 for a report with one dead row whose URL contains a space, which `HTTPS_URL` filters out of

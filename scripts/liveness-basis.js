@@ -101,7 +101,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { reportIdentityFault } from './lib.js';
+import { fullReportFault } from './lib.js';
 
 // A margin under GitHub's 65,536. The counts-only body is a few hundred characters, so the gap
 // is not there to be used -- it is there so a future field cannot creep up on the real cap.
@@ -199,12 +199,14 @@ function refuseMalformed(r) {
       );
     }
   }
-  // THE REQUEST-IDENTITY FIELDS (#717), checked by the SAME function the corroborator uses. A report
-  // the corroborator refuses as a full report must not reach it, through this publisher, as a basis it
-  // believes: `okRequests: {}` was refused (exit 2) as the run artifact and, published, confirmed a
-  // death (exit 1) — audit of #736, round 2.
-  const identityFault = reportIdentityFault(r);
-  if (identityFault) throw new MalformedReport(`report ${identityFault}`);
+  // EVERY RULE THE CORROBORATOR HOLDS A FULL REPORT TO, checked by the SAME function (fullReportFault
+  // in lib.js). A report the corroborator refuses as the run artifact must not reach it, through this
+  // publisher, as a basis it believes: `okRequests: {}`, and then a dead row whose `reason` was an
+  // object, were each refused (exit 2) as the artifact and, published, confirmed a death (exit 1)
+  // — audit of #736, rounds 2 and 3. This publisher used to count such rows as filtered and publish;
+  // a report malformed enough that the corroborator refuses it is not one to publish anything from.
+  const fault = fullReportFault(r);
+  if (fault) throw new MalformedReport(`report ${fault}`);
   // `ok` MUST be a boolean or absent. Everything the body says about a healthy run rests on it —
   // "nothing answered as dead at this vantage" is printed on its word — and the two checks below
   // compare against the boolean, so any other type slips past both. `ok: "false"`, a string, read
@@ -337,6 +339,14 @@ export function basisSummary(report, opts = {}) {
   //               de-duplicates into a Set and `--only-urls` then matches every declaration of that
   //               URL, so one line re-probes all of them. Counted separately in `deadUrlsDuplicate`.
   //
+  //   DECLARED  — a row with a `request`: it answered a declared probe, not the default (#717). Left
+  //               out so that every URL in the list means "failed under the default probe" — the
+  //               only request a reader of a URL list can assume — and `deadUrlsDefaultOnly: true`
+  //               says so. Counted in `deadUrlsDeclared` AND inside `deadUrlsFiltered`, so the
+  //               identity below still holds and an older reader still sees them as counted, not
+  //               listed. The cost: a URL that died only under its declared probe is not in the
+  //               re-probe list; the artifact has the row.
+  //
   // Those two counts exist so that, whenever a list is published,
   //   deadUrls.length + deadUrlsFiltered + deadUrlsDuplicate === counts.dead
   // exactly. basis-selftest.js asserts that identity on every published list, which is what makes
@@ -345,9 +355,10 @@ export function basisSummary(report, opts = {}) {
   // basis.
   const listed = [];
   const seen = new Set();
-  let filtered = 0, duplicate = 0;
-  const filterReasons = { nourl: 0, notReprobable: 0, tooLong: 0, notTransportable: 0 };
+  let filtered = 0, duplicate = 0, declared = 0;
+  const filterReasons = { nourl: 0, notReprobable: 0, tooLong: 0, notTransportable: 0, declared: 0 };
   for (const f of deadRows) {
+    if (f && f.request !== undefined) { filtered++; declared++; filterReasons.declared++; continue; }
     const u = f && typeof f.url === 'string' ? f.url : null;
     if (u === null || u === '') { filtered++; filterReasons.nourl++; continue; }
     if (!HTTPS_URL.test(u)) { filtered++; filterReasons.notReprobable++; continue; }
@@ -379,7 +390,7 @@ export function basisSummary(report, opts = {}) {
       rows: {
         complete: false,
         artifact,
-        note: `deadUrls is the actionable list and is complete unless deadUrlsOmitted is true, in which case no list is published for this run. When a list is published, deadUrls.length + deadUrlsFiltered + deadUrlsDuplicate equals counts.dead. The full rows, and okUrls, are in the ${artifact.name} artifact of this run; deadSample here is a capped excerpt for human eyes and is never a corroboration basis.`,
+        note: `deadUrls is the actionable list and is complete unless deadUrlsOmitted is true, in which case no list is published for this run. When a list is published, deadUrls.length + deadUrlsFiltered + deadUrlsDuplicate equals counts.dead. deadUrls lists default-probe failures only; declared-probe rows are counted in deadUrlsDeclared, which is part of deadUrlsFiltered. The full rows, and okUrls, are in the ${artifact.name} artifact of this run; deadSample here is a capped excerpt for human eyes and is never a corroboration basis.`,
       },
       deadUrls,
       deadUrlsOmitted,
@@ -388,6 +399,10 @@ export function basisSummary(report, opts = {}) {
       // not the list was omitted.
       deadUrlsFiltered: filtered,
       deadUrlsDuplicate: duplicate,
+      // Declared-probe rows, a part of `deadUrlsFiltered` (#717), and the statement that the list
+      // holds default-probe failures only. A corroborator confirms only a default-probe row from it.
+      deadUrlsDeclared: declared,
+      deadUrlsDefaultOnly: true,
       deadSample,
       deadSampleComplete,
     };
@@ -472,6 +487,7 @@ function render(summary, { runUrl, omitWhy, filterReasons }) {
   if (fr.nourl) why.push(`${fr.nourl} carry no \`url\` at all`);
   if (fr.notReprobable) why.push(`${fr.notReprobable} declare a URL this body cannot offer (not \`https://\`, or containing whitespace, which the re-probe step drops)`);
   if (fr.tooLong) why.push(`${fr.tooLong} declare a URL over ${MAX_URL_CHARS} characters, which makes the re-probe step refuse the WHOLE list`);
+  if (fr.declared) why.push(`${fr.declared} come from a declared probe rather than the default one, and this list holds default-probe failures only`);
   if (fr.notTransportable) why.push(`${fr.notTransportable} declare a URL holding an unpaired surrogate, which cannot survive the UTF-8 text the re-probe step reads`);
   const dup = summary.deadUrlsDuplicate
     ? ` ${summary.deadUrlsDuplicate} further row(s) repeat a URL already listed; re-probing it once covers every declaration of it.`

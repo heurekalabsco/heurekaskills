@@ -645,6 +645,13 @@ async function probeOnce(startUrl, declaredProbe = null) {
   const sameTarget = (href) => href.replace(/#.*$/, '');
   let startHref = null;
   try { startHref = sameTarget(new URL(startUrl).href); } catch { /* hop 0's own parse reports it below */ }
+  // WHERE A DECLARED PROBE'S ANSWER CAME FROM, when it was not the declared URL (#717, #736 audit
+  // round 3). The declared request is sent only at hop 0; past a redirect the default probe asks at
+  // the new URL. So a POST that redirected and ended in a GET 404 elsewhere is not the failure a
+  // direct POST 404 is, and the two must not share a request identity. The answering href is folded
+  // into the row's digest by `reportable` and never published itself -- a redirect target can carry
+  // a ticket in its query string, which is why `provenance` keeps only the host.
+  const leftDeclared = (href) => (declaredProbe && sameTarget(href) !== startHref ? { answeredAt: sameTarget(href) } : {});
   for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
     let u;
     // `publicUrl`, because this branch fires BEFORE the userinfo refusal below -- it is the parse
@@ -696,7 +703,7 @@ async function probeOnce(startUrl, declaredProbe = null) {
     // hold (#726) can tell which host was unreachable. A `dead` refusal is returned as it was.
     // `noRequest`: nothing was sent, so this is not the host being unavailable and is never
     // evidence for a hold (#726) -- it is our resolver.
-    if (vetted?.state) return vetted.state === 'transient' ? { ...vetted, noRequest: true, ...provenance(startUrl, u.href) } : vetted;
+    if (vetted?.state) return vetted.state === 'transient' ? { ...vetted, noRequest: true, ...provenance(startUrl, u.href), ...leftDeclared(u.href) } : vetted;
     const pin = vetted?.addresses ?? null;
 
     // A declared probe describes ONE url -- the one the page names -- so it applies only while
@@ -771,7 +778,7 @@ async function probeOnce(startUrl, declaredProbe = null) {
         status: 0,
         reason: e.name === 'AbortError' ? `timeout after ${TIMEOUT_MS}ms` : redactToken(String(e.message || e)),
         // Which hop failed, for the same reason as the guard's refusal above.
-        ...provenance(startUrl, u.href),
+        ...provenance(startUrl, u.href), ...leftDeclared(u.href),
         ...(authenticated ? { authenticated: true } : {}),
       };
     }
@@ -782,7 +789,7 @@ async function probeOnce(startUrl, declaredProbe = null) {
     if (res.status >= 300 && res.status < 400) {
       const loc = res.headers.get('location');
       if (!loc) {
-        return { state: 'dead', status: res.status, reason: `HTTP ${res.status} with no Location header`, ...provenance(startUrl, u.href), ...auth };
+        return { state: 'dead', status: res.status, reason: `HTTP ${res.status} with no Location header`, ...provenance(startUrl, u.href), ...leftDeclared(u.href), ...auth };
       }
       let next;
       try {
@@ -801,7 +808,7 @@ async function probeOnce(startUrl, declaredProbe = null) {
           state: 'dead',
           status: res.status,
           reason: `HTTP ${res.status} redirecting to a URL that carries credentials in its userinfo`,
-          ...provenance(startUrl, u.href),
+          ...provenance(startUrl, u.href), ...leftDeclared(u.href),
           ...auth,
         };
       }
@@ -821,14 +828,14 @@ async function probeOnce(startUrl, declaredProbe = null) {
           // The status and the hop that answered are what a reader needs; the header itself is
           // in the run's own log if anyone has to see it.
           reason: `HTTP ${res.status} with an unparseable Location header`,
-          ...provenance(startUrl, u.href),
+          ...provenance(startUrl, u.href), ...leftDeclared(u.href),
           ...auth,
         };
       }
       continue;
     }
 
-    const where = { ...provenance(startUrl, u.href), ...auth };
+    const where = { ...provenance(startUrl, u.href), ...leftDeclared(u.href), ...auth };
 
     // Transient BEFORE gated, and the order is the whole point. A 429 or 5xx says nothing
     // about whether a host has added a login — it says the host would not answer this time.
@@ -874,7 +881,7 @@ async function probeOnce(startUrl, declaredProbe = null) {
     if (!res.ok) return { state: 'dead', status: res.status, reason: `HTTP ${res.status}`, ...where };
     return { state: 'ok', status: res.status, ...where };
   }
-  return { state: 'dead', reason: `more than ${MAX_REDIRECTS} redirects` };
+  return { state: 'dead', reason: `more than ${MAX_REDIRECTS} redirects`, ...(declaredProbe ? { answeredAt: '(redirect limit)' } : {}) };
 }
 
 async function probe(url, declaredProbe = null) {
@@ -1102,15 +1109,18 @@ const { merged: probedWithProbe, recovered: recoveredWithRawUrls } = await settl
 // alone and a POST failure was "confirmed" by another skill's GET failure at the same URL. The row
 // now carries `request`, a digest that names the request without quoting the body, and only when
 // the request is not the default -- see requestIdentity in lib.js.
-const reportable = ({ declaredProbe, attempts, ...row }) => {
+//
+// When a declared probe's answer came from somewhere other than the declared URL, `answeredAt` (set
+// in probeOnce) is folded into that digest and stripped, so a POST that redirected and ended in a
+// GET elsewhere has a different identity from a direct POST.
+const reportable = ({ declaredProbe, attempts, answeredAt, ...row }) => {
   const out = typeof row.url === 'string' ? { ...row, url: publicUrl(row.url) } : row;
-  const request = requestIdentity(declaredProbe);
+  const request = requestIdentity(declaredProbe, answeredAt);
   return request === null ? out : { ...out, request };
 };
 const probed = probedWithProbe.map(reportable);
 // `recovered` is built by applySettle from the first-pass rows, so it carries their URLs and needs
-// the same pass. A recovery from a declared probe carries `declaredProbe` from applySettle, which
-// `reportable` turns into `request` and strips, as on every other row.
+// the same pass. It has no `declaredProbe` to strip; `reportable` is a no-op on that half.
 const recovered = recoveredWithRawUrls.map(reportable);
 
 const dead = probed.filter((r) => r.state === 'dead');

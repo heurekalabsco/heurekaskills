@@ -1591,12 +1591,7 @@ export function applySettle(probed, settled) {
     if (s.state === 'ok' && !s.authenticated) {
       // `firstStatus` is carried because a corroborator asks whether this vantage saw a BLANKET
       // failure -- one status repeated across unrelated hosts -- and a recovered row was part of it.
-      //
-      // The declared probe travels too, so check-datasets.js can name the request this recovery
-      // answered (#717/#693): a corroborator matches recoveries to failures on (url, request). It is
-      // stripped to a digest before publication, exactly as on every other row. Absent for the default.
-      recovered.push({ slug: r.slug, url: r.url, firstStatus: r.status, firstReason: r.reason, settledStatus: s.status,
-        ...(r.declaredProbe ? { declaredProbe: r.declaredProbe } : {}) });
+      recovered.push({ slug: r.slug, url: r.url, firstStatus: r.status, firstReason: r.reason, settledStatus: s.status });
       return { ...r, state: 'recovered', settledStatus: s.status };
     }
     // A held row stays held: nothing short of a clean fetch changes it, in this run.
@@ -2002,11 +1997,18 @@ export function parseDatasetProbes(raw, declaredUrls) {
 // rows (#720 round 2, finding 5); a row is pasted into a public issue. The method stays readable
 // because it is what a person comparing two rows needs first. Sixteen hex characters is far more
 // than the handful of tuples ALLOWED_PROBES can ever hold needs to tell apart.
-export function requestIdentity(declared) {
+//
+// `answeredAt`, when given, is the URL that actually answered after the declared request redirected
+// (see probeOnce). Past a redirect the default probe asks there, so the failure is a different
+// request's and gets a different digest. A direct answer has no `answeredAt` and digests exactly as
+// before.
+export function requestIdentity(declared, answeredAt = undefined) {
   if (declared === null || declared === undefined) return null;
   const { method, contentType = null, body = null } = declared;
+  const parts = [method, contentType, body];
+  if (answeredAt !== undefined && answeredAt !== null) parts.push('answered-at', answeredAt);
   const digest = crypto.createHash('sha256')
-    .update(JSON.stringify([method, contentType, body]))
+    .update(JSON.stringify(parts))
     .digest('hex')
     .slice(0, 16);
   return `${method} sha256:${digest}`;
@@ -2017,23 +2019,28 @@ export function requestIdentity(declared) {
 export const REQUEST_ID = /^[A-Z]+ sha256:[0-9a-f]{16}$/;
 export const isRequestId = (v) => typeof v === 'string' && REQUEST_ID.test(v);
 
+// A value's TYPE for a report-shape refusal, in the words corroborate.js has always used (its own
+// selftest pins them). Never the content: a message about a malformed report must not depend on the
+// report being well formed.
+const describeType = (v) => (Array.isArray(v) ? `an array of ${v.length}` : v === null ? 'null' : `a ${typeof v}`);
+
 // THE REQUEST-IDENTITY FIELDS OF A FULL REPORT, checked in ONE place for both readers (#717). The
 // corroborator refuses a report these fail, and the basis publisher must refuse it too: a report the
 // corroborator would refuse as a full report must not become, through the publisher, a published
 // basis the corroborator then believes (#736 audit round 2: `okRequests: {}` was refused as a full
 // report and confirmed a death once published).
 //
-// Returns the first fault as text that reads after "<label> report ", or null. Callers have already
-// checked that `dead`, `inconclusive` and `recovered` are arrays of row objects, if present.
+// Returns the first fault as text that reads after "<label> report ", or null. Called by
+// fullReportFault below, after it has checked that `dead` and `inconclusive` are arrays of rows.
 export function reportIdentityFault(r) {
-  const rowFields = ['dead', 'inconclusive', 'recovered'];
+  const rowFields = ['dead', 'inconclusive'];
   for (const field of rowFields) {
     const rows = Array.isArray(r[field]) ? r[field] : [];
     for (let i = 0; i < rows.length; i++) {
       const row = rows[i];
       if (row && typeof row === 'object' && row.request !== undefined && !isRequestId(row.request)) {
         return `has a ${field} entry at index ${i} whose request is not in the producer's format`
-          + ` <METHOD> sha256:<16 hex> (got ${describe(row.request)}) — refusing rather than reading it as some request`;
+          + ` <METHOD> sha256:<16 hex> (got ${describeType(row.request)}) — refusing rather than reading it as some request`;
       }
     }
   }
@@ -2065,7 +2072,7 @@ export function reportIdentityFault(r) {
     const e = r.okRequests[i];
     if (e === null || typeof e !== 'object' || Array.isArray(e) || typeof e.url !== 'string' || !isRequestId(e.request)) {
       return `has an okRequests entry at index ${i} that is not a row with a string url and a`
-        + ` request in the producer's format (got ${describe(e)}) — refusing rather than guessing at a malformed report`;
+        + ` request in the producer's format (got ${describeType(e)}) — refusing rather than guessing at a malformed report`;
     }
     named.set(e.url, (named.get(e.url) || 0) + 1);
     if (named.get(e.url) > (listed.get(e.url) || 0)) {
@@ -2074,4 +2081,78 @@ export function reportIdentityFault(r) {
     }
   }
   return null;
+}
+
+// EVERY RULE A FULL REPORT IS HELD TO, in ONE place for both of its readers (#717, #736 audit round
+// 3). corroborate.js refuses a report this faults, as `--ours` or as a full `--theirs`; and
+// liveness-basis.js refuses to publish one. Before, the publisher shared only the identity checks,
+// so a dead row whose `reason` was an object was refused (exit 2) as a full report and then, once
+// published as a basis, confirmed a death (exit 1). A report the corroborator would refuse is not a
+// report anyone may publish a basis from.
+//
+// Returns the first fault as text that reads after "<label> report ", or null.
+const FULL_REPORT_ROW_ARRAYS = ['dead', 'inconclusive', 'unprobed'];
+export function fullReportFault(r) {
+  // Every array a full report contributes, AND the members inside the row arrays. `|| []` defends
+  // against null and undefined but NOT against a wrong type, so `inconclusive: {}` used to reach a
+  // spread and throw — which exits 1, and 1 is the corroborator's "confirmed dead" signal.
+  for (const field of [...FULL_REPORT_ROW_ARRAYS, 'okUrls']) {
+    if (r[field] !== undefined && !Array.isArray(r[field])) {
+      return `has a ${field} that is not an array — refusing rather than guessing at a malformed report`;
+    }
+  }
+  for (const field of FULL_REPORT_ROW_ARRAYS) {
+    const rows = r[field] || [];
+    for (let i = 0; i < rows.length; i++) {
+      const row = rows[i];
+      if (row === null || typeof row !== 'object' || Array.isArray(row)) {
+        return `has a ${field} entry at index ${i} that is not a row object (got ${describeType(row)})`
+          + ' — refusing rather than guessing at a malformed report';
+      }
+    }
+  }
+  // A DEAD ROW IS A FINDING ABOUT ONE https URL. Its `url` is the join key and the line a re-probe
+  // reads: missing, blank, or not an https URL at all (`"anything"`), two such rows on two sides
+  // joined and confirmed each other with exit 1 — the code for a confirmed death (also on main).
+  // check-datasets.js only ever writes a dead row for a declared https URL. A row in `dead[]` whose
+  // own `state` says it is not dead (a held, inconclusive row placed there) is refused too: its
+  // evidence was the checker's own refusal to call it dead. `status` and `reason` are quoted by a
+  // confirmation and keyed on by the blanket guard, so they are an integer and a string or absent.
+  const dead = r.dead || [];
+  for (let i = 0; i < dead.length; i++) {
+    const row = dead[i];
+    // THE SHAPE, NOT A PARSE. check-datasets.js writes a dead row for a declaration that matches the
+    // https pattern and then fails to parse (`https://[`, reason "not a valid URL") — a real finding
+    // about a broken declaration, and refusing the whole report for it would lose every other
+    // verdict that night. What it never writes is a dead row whose url is not an https URL at all.
+    if (typeof row.url !== 'string' || !/^https:\/\/\S/.test(row.url)) {
+      return `has a dead entry at index ${i} with no https url (got ${describeType(row.url)})`
+        + ' — refusing: a death with no URL to re-probe has nothing to corroborate against, and joining'
+        + ' on such a key confirms one malformed row with another';
+    }
+    if (row.state !== undefined && row.state !== 'dead') {
+      return `has a dead entry at index ${i} whose state is not "dead" (got ${describeType(row.state)})`
+        + ' — refusing rather than corroborating a row its own checker did not call dead';
+    }
+    if (row.status !== undefined && row.status !== null && !Number.isInteger(row.status)) {
+      return `has a dead entry at index ${i} whose status is not an integer (got ${describeType(row.status)})`
+        + ' — refusing rather than quoting or counting a status no checker wrote';
+    }
+    if (row.reason !== undefined && row.reason !== null && typeof row.reason !== 'string') {
+      return `has a dead entry at index ${i} whose reason is not a string (got ${describeType(row.reason)})`
+        + ' — refusing rather than quoting a reason no checker wrote';
+    }
+  }
+  // AN UNPROBED ROW FAILS THE RUN ON ITS OWN (exit 1), so it must name a skill and a reason, neither
+  // blank. `unprobed: [{}]`, or one of whitespace, exited 1 with nothing to name. `value` is not
+  // checked: a value the prose cannot print is still a named failure.
+  const unprobed = r.unprobed || [];
+  for (let i = 0; i < unprobed.length; i++) {
+    const row = unprobed[i];
+    if (typeof row.slug !== 'string' || row.slug.trim() === '' || typeof row.reason !== 'string' || row.reason.trim() === '') {
+      return `has an unprobed entry at index ${i} without a slug and a reason`
+        + ' — refusing rather than failing the run for a declaration it cannot name';
+    }
+  }
+  return reportIdentityFault(r);
 }

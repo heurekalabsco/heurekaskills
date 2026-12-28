@@ -71,7 +71,7 @@ const check = (name, cond, extra) => {
 //
 // If this fires after you ADDED cases, put the new count here. If it fires after you did not, read
 // what went quiet.
-const EXPECTED_CASES = 401;
+const EXPECTED_CASES = 408;
 const U = 'https://data.test/file.csv';
 let seen = [];
 // `runFrom` exists for the authentication cases below, which have to start on api.github.com --
@@ -658,6 +658,37 @@ r = await runDeclared(U, { method: 'GET', contentType: null, body: null },
   (m) => (m === 'GET' ? body('x', { status: 206, headers: { 'content-type': 'text/csv' } }) : body(null, { status: 500 })));
 check('#688 a declared GET sends one ranged GET and no HEAD',
   seen.length === 1 && seen[0].method === 'GET' && seen[0].range === 'bytes=0-0' && r.state === 'ok', [seen, r]);
+
+// ---- #717 (#736 audit round 3): the request identity names the request that ANSWERED ----
+//
+// A declared POST that redirects ends in a default probe at another URL, so a 404 there is not the
+// failure a direct POST 404 is. probeOnce records where the answer came from as `answeredAt` (only
+// for a declared probe, only when it left the declared URL), and requestIdentity folds it in.
+{
+  r = await runDeclared(U, GQL, () => body(null, { status: 404 }));
+  check('#717 a direct declared POST 404 records no answeredAt', r.state === 'dead' && !('answeredAt' in r), r);
+  const direct = requestIdentity(GQL, r.answeredAt);
+  let hop = 0;
+  r = await runDeclared(U, GQL, () => (hop++ === 0
+    ? body(null, { status: 302, headers: { location: 'https://data.test/elsewhere?ticket=SECRET' } })
+    : body(null, { status: 404 })));
+  check('#717 a declared POST that redirected and died records where it was answered',
+    r.state === 'dead' && r.status === 404 && r.answeredAt === 'https://data.test/elsewhere?ticket=SECRET', r);
+  const redirected = requestIdentity(GQL, r.answeredAt);
+  check('#717 ...and its request identity differs from a direct POST 404',
+    redirected !== direct && /^POST sha256:[0-9a-f]{16}$/.test(redirected), [direct, redirected]);
+  check('#717 ...and the identity does not quote the answering URL', !redirected.includes('SECRET'), redirected);
+  // The default probe has no identity to qualify: no answeredAt, whatever the chain did.
+  hop = 0;
+  r = await runDeclared(U, null, () => (hop++ === 0
+    ? body(null, { status: 302, headers: { location: 'https://data.test/elsewhere' } })
+    : body(null, { status: 404 })));
+  check('#717 a default probe that redirected records no answeredAt', r.state === 'dead' && !('answeredAt' in r), r);
+  // A chain that never stops is a declared probe's answer from nowhere in particular.
+  r = await runDeclared(U, GQL, (m, rg, u) => body(null, { status: 302, headers: { location: `${u}x` } }));
+  check('#717 a declared probe past the redirect limit is marked as such',
+    r.state === 'dead' && r.answeredAt === '(redirect limit)', r);
+}
 
 // The declaration names ONE url. After a redirect the prober is at a URL the page said nothing
 // about, so it falls back to the default HEAD/GET rather than POSTing a GraphQL query at it.
@@ -1977,6 +2008,14 @@ const stripSrc = source.slice(at('const reportable = ({ declaredProbe'), at('con
   const gnomadRequest = requestIdentity({ method: 'POST', contentType: ALLOWED.contentType, body: ALLOWED.body });
   check('#717 a declared-probe row carries its request identity',
     probed[0].request === gnomadRequest && /^POST sha256:[0-9a-f]{16}$/.test(probed[0].request), probed[0]);
+  {
+    const { probed: folded } = new Function('probedWithProbe', 'recoveredWithRawUrls', 'publicUrl', 'requestIdentity',
+      `${stripSrc}return { probed };`)([{ ...first[0], answeredAt: 'https://data.test/elsewhere?ticket=SECRET' }], [], publicUrl, requestIdentity);
+    check('#717 reportable folds answeredAt into the request and strips it',
+      folded[0].request === requestIdentity(first[0].declaredProbe, 'https://data.test/elsewhere?ticket=SECRET')
+        && folded[0].request !== probed[0].request && !('answeredAt' in folded[0])
+        && !JSON.stringify(folded[0]).includes('SECRET'), folded[0]);
+  }
   check('#717 ...and a default-probe row carries no request field at all',
     probed.length === 2 && !('request' in probed[1]), probed[1]);
   // The body test above already reads the serialised rows WITH the new field on them, so the
