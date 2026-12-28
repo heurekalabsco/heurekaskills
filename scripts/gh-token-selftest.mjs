@@ -19,7 +19,10 @@ const at = (needle) => {
   return i;
 };
 const impl = source.slice(at('function looksLikeLogin('), at('async function probe('));
-const probeOnce = new Function('rejectIfInternal', impl + 'const TIMEOUT_MS=100;const MAX_REDIRECTS=5;const UA="t";const LOGIN_RE=/(?:login)/i;const LOGIN_QUERY_RE=/(?:login)/i;return probeOnce;')(async () => null);
+// `pinnedRequest` is the transport (#718) and sits above the slice; it is stood in for by the stubbed
+// global `fetch`, which is what every case here drives. The pin itself is tested in
+// settle-probe-selftest.mjs.
+const probeOnce = new Function('rejectIfInternal', 'pinnedRequest', impl + 'const TIMEOUT_MS=100;const MAX_REDIRECTS=5;const UA="t";const LOGIN_RE=/(?:login)/i;const LOGIN_QUERY_RE=/(?:login)/i;return probeOnce;')(async () => null, (u, init) => fetch(u, init));
 let sent = [];
 const run = async (url, responder) => { sent = []; globalThis.fetch = async (u, o) => { const h = new Headers(o.headers); sent.push({ u, auth: h.get('authorization') }); return responder(u, h); }; return probeOnce(url); };
 const J = { 'content-type': 'application/json' };

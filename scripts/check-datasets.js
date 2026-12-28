@@ -18,9 +18,10 @@ import fs from 'node:fs';
 import path from 'node:path';
 import net from 'node:net';
 import dns from 'node:dns/promises';
+import https from 'node:https';
 import { fileURLToPath } from 'node:url';
 import yaml from 'js-yaml';
-import { listSkillDirs, hasSection, settlePass, DATASET_URL_RE, parseDatasetProbes, normaliseEol, publicUrl } from './lib.js';
+import { listSkillDirs, hasSection, settlePass, DATASET_URL_RE, parseDatasetProbes, normaliseEol, publicUrl, classificationMoved, isClientErrorStatus, attemptOf, isHeld } from './lib.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, '..');
@@ -160,19 +161,77 @@ const CONCURRENCY = positiveInt(process.env.DATASET_CHECK_CONCURRENCY, 8, 'DATAS
 // Set to 0 to skip the pass.
 const SETTLE_MS = nonNegativeInt(process.env.DATASET_CHECK_SETTLE_MS, 120000, 'DATASET_CHECK_SETTLE_MS');
 
-function isPrivateAddress(host) {
-  if (net.isIP(host) === 0) return false;
-  if (net.isIPv4(host)) {
-    const [a, b] = host.split('.').map(Number);
-    return a === 10 || a === 127 || a === 0
-      || (a === 172 && b >= 16 && b <= 31)
-      || (a === 192 && b === 168)
-      || (a === 169 && b === 254)             // link-local, incl. cloud metadata
-      || (a === 100 && b >= 64 && b <= 127);  // CGNAT
+// Every address a probe may not reach, as CIDR ranges. ONE table for URL literals and for DNS
+// answers alike, applied after the address is reduced to a canonical byte form -- so
+// `::ffff:7f00:1`, `::ffff:127.0.0.1` and `127.0.0.1` are one address, not three spellings of which
+// only one was caught. The earlier version matched two dotted IPv4-mapped prefixes by string and
+// `fe80` by prefix, which missed the hexadecimal mapped form (what the URL parser itself produces
+// for `[::ffff:127.0.0.1]`), every other private IPv4 range once mapped, and fe90::-febf:: of the
+// link-local /10. Node does not call the pinned `lookup` for an IP literal, so for a literal this
+// table is the whole guard.
+//
+// IPv4: "this network" 0/8, RFC 1918, CGNAT, loopback, link-local (incl. cloud metadata), IETF
+// protocol assignments 192.0.0/24, the three documentation nets, the 6to4 relay anycast, the
+// benchmarking 198.18/15, multicast 224/4 and reserved 240/4 (which includes broadcast).
+const BLOCKED_V4 = [
+  ['0.0.0.0', 8], ['10.0.0.0', 8], ['100.64.0.0', 10], ['127.0.0.0', 8], ['169.254.0.0', 16],
+  ['172.16.0.0', 12], ['192.0.0.0', 24], ['192.0.2.0', 24], ['192.88.99.0', 24], ['192.168.0.0', 16],
+  ['198.18.0.0', 15], ['198.51.100.0', 24], ['203.0.113.0', 24], ['224.0.0.0', 4], ['240.0.0.0', 4],
+];
+// IPv6: unspecified and loopback (both inside ::/96, see below), NAT64 local-use 64:ff9b:1::/48,
+// the discard prefix 100::/64 and the dummy prefix 100:0:0:1::/64 (RFC 9780, the neighbouring /64,
+// which the discard entry does not cover), benchmarking 2001:2::/48, documentation 2001:db8::/32
+// and 3fff::/20, 5f00::/16 (IANA: forwardable only within an administrative domain), ULA fc00::/7, link-local fe80::/10, the deprecated site-local fec0::/10, and
+// multicast ff00::/8.
+const BLOCKED_V6 = [
+  ['64:ff9b:1::', 48], ['100::', 64], ['100:0:0:1::', 64], ['2001:2::', 48], ['2001:db8::', 32], ['3fff::', 20], ['5f00::', 16],
+  ['fc00::', 7], ['fe80::', 10], ['fec0::', 10], ['ff00::', 8],
+];
+// IPv6 prefixes that CARRY an IPv4 address, which is then judged by the IPv4 table: IPv4-mapped
+// ::ffff:0:0/96, IPv4-compatible ::/96 (deprecated, and it contains :: and ::1, whose embedded
+// 0.0.0.0 and 0.0.0.1 fall in 0/8), the NAT64 well-known prefix 64:ff9b::/96, and 6to4 2002::/16
+// (bits 16-47). A NAT64 or 6to4 gateway would deliver to the embedded address, so it is the one
+// that matters.
+const EMBEDS_V4 = [['::ffff:0:0', 96, 12], ['::', 96, 12], ['64:ff9b::', 96, 12], ['2002::', 16, 2]];
+
+// Canonical bytes, or null for anything that is not an IP literal. IPv6 parsing is delegated to
+// the WHATWG URL parser, which accepts exactly the literal forms a URL can carry and normalises
+// them (dotted tails, `::` compression, case); a zone id is not valid there and is refused.
+function ipBytes(text) {
+  const h = String(text).replace(/^\[|\]$/g, '');
+  if (net.isIPv4(h)) return Uint8Array.from(h.split('.').map(Number));
+  if (!net.isIPv6(h)) return null;
+  let norm;
+  try { norm = new URL(`http://[${h}]/`).hostname.slice(1, -1); } catch { return null; }
+  const [head, tail = null] = norm.split('::');
+  const part = (x) => (x ? x.split(':') : []);
+  const hs = tail === null ? part(head) : [...part(head), ...Array(8 - part(head).length - part(tail).length).fill('0'), ...part(tail)];
+  if (hs.length !== 8) return null;
+  const out = new Uint8Array(16);
+  hs.forEach((x, i) => { const v = parseInt(x, 16); out[2 * i] = v >> 8; out[2 * i + 1] = v & 255; });
+  return out;
+}
+const inPrefix = (bytes, base, bits) => {
+  for (let i = 0; i < bits; i++) {
+    const bit = (b) => (b[i >> 3] >> (7 - (i & 7))) & 1;
+    if (bit(bytes) !== bit(base)) return false;
   }
-  const h = host.toLowerCase().replace(/^\[|\]$/g, '');
-  return h === '::1' || h === '::' || h.startsWith('fc') || h.startsWith('fd')
-    || h.startsWith('fe80') || h.startsWith('::ffff:127.') || h.startsWith('::ffff:10.');
+  return true;
+};
+const BLOCKED_V4_BYTES = BLOCKED_V4.map(([a, n]) => [ipBytes(a), n]);
+const BLOCKED_V6_BYTES = BLOCKED_V6.map(([a, n]) => [ipBytes(a), n]);
+const EMBEDS_V4_BYTES = EMBEDS_V4.map(([a, n, at]) => [ipBytes(a), n, at]);
+
+function isPrivateAddress(host) {
+  const b = ipBytes(host);
+  // Node calls it an IP but it would not reduce to bytes -- a zone id (`fe80::1%en0`) is the case
+  // that exists. Refused: an address this function cannot classify is not one it vetted.
+  if (!b) return net.isIP(String(host).replace(/^\[|\]$/g, '')) !== 0;
+  if (b.length === 4) return BLOCKED_V4_BYTES.some(([base, n]) => inPrefix(b, base, n));
+  for (const [base, n, at] of EMBEDS_V4_BYTES) {
+    if (inPrefix(b, base, n)) return isPrivateAddress(Array.from(b.slice(at, at + 4)).join('.'));
+  }
+  return BLOCKED_V6_BYTES.some(([base, n]) => inPrefix(b, base, n));
 }
 
 // Two kinds of refusal, and they are not the same evidence (#688).
@@ -193,10 +252,33 @@ const unreachable = (reason) => ({ state: 'transient', status: 0, reason });
 // `datasets:` is community-contributed input by construction, so treat every hop as
 // attacker-chosen. Resolving the name and checking each returned address closes the
 // public-hostname-pointing-at-localhost case a literal check alone misses.
+//
+// Returns a refusal verdict (it carries `state`), or `{ addresses }`: the answer set that was
+// checked. THE CHECKED SET IS WHAT GETS CONNECTED TO (#718). This used to return null and leave
+// `fetch()` to resolve the name again on its own, so the address vetted here and the address
+// connected to came from two separate lookups -- a short TTL, a round-robin with one private
+// member, or deliberate rebinding could put the request at an address this function never saw.
+// `pinnedRequest` below now connects only to an address in `addresses`, and never resolves the
+// name itself.
+//
+// A NAME WITH ANY PRIVATE MEMBER IS REFUSED WHOLE, not filtered down to its public members. That
+// is the conservative reading and it is the rule this function already applied, so it changes no
+// verdict. Measured before keeping it, 2026-12-28: all 163 distinct hosts named by the 957
+// declared URLs, each resolved three times, gave 94 multi-address answer sets, 57 with IPv6
+// members, and ZERO with a mix of public and private addresses. The permissive reading would be
+// defensible only if some declared dataset needed it, and none does.
 async function rejectIfInternal(u) {
   if (u.protocol !== 'https:') return refusal(`refused: ${u.protocol}// is not allowed (https only)`);
+  // The port fetch would have refused, before anything is resolved or sent. See BAD_PORTS.
+  if (isBadPort(u)) return refusal(`refused: port ${u.port} is on fetch's blocked-port list`);
   const host = u.hostname.replace(/^\[|\]$/g, '');
-  if (host === 'localhost' || host.endsWith('.localhost') || host.endsWith('.internal')) {
+  // Compared without a trailing root dot and in lower case. `foo.internal.` is the same name as
+  // `foo.internal` to a resolver, and the suffix test used to let the dotted spelling through to
+  // DNS, leaving the address filter as the only guard. The URL parser lowercases already; the
+  // explicit fold keeps this line true if that ever stops.
+  const name = host.replace(/\.+$/, '').toLowerCase();
+  // `internal` itself as well as its subdomains: ICANN reserved the whole TLD for private use.
+  if (name === 'localhost' || name.endsWith('.localhost') || name === 'internal' || name.endsWith('.internal')) {
     return refusal(`refused: ${u.hostname} is an internal name`);
   }
   // A literal private address in the declaration, which no resolver was consulted about. Still
@@ -220,12 +302,20 @@ async function rejectIfInternal(u) {
   let lastDnsError;
   for (let attempt = 0; attempt < DNS_ATTEMPTS; attempt++) {
     try {
-      for (const { address } of await dns.lookup(host, { all: true })) {
+      const answers = await dns.lookup(host, { all: true });
+      for (const { address } of answers) {
         // OUR resolver's answer about a public name. See `unreachable` above: this is the one
         // refusal here that says nothing about the dataset.
         if (isPrivateAddress(address)) return unreachable(`refused: ${u.hostname} resolves to the private address ${address} — this prober's resolver, not the dataset`);
       }
-      return null;
+      // An empty answer is not a vetted one. `dns.lookup` throws rather than return [] today; if
+      // it ever did not, an empty pin would leave nothing to connect to, so fail it as a lookup.
+      if (!answers.length) throw Object.assign(new Error('no addresses'), { code: 'ENODATA' });
+      // The WHOLE vetted set, not its first member. 57 declared hosts have IPv6 members, and Node
+      // connects with happy-eyeballs across the set; pinning one address would turn "this runner
+      // has no IPv6 route" into a dead dataset. Every member was checked above, so any of them is
+      // an address this function saw.
+      return { addresses: answers.map(({ address, family }) => ({ address, family })) };
     } catch (e) {
       lastDnsError = e;
       if (attempt < DNS_ATTEMPTS - 1) await new Promise((r) => setTimeout(r, 200 * 2 ** attempt));
@@ -236,6 +326,138 @@ async function rejectIfInternal(u) {
   // Downgrading this too would give up detection of a removed hostname, which is a real finding.
   return refusal(`DNS lookup failed after ${DNS_ATTEMPTS} attempts: ${lastDnsError.code || lastDnsError.message}`);
 }
+
+// The only way this script makes a request, and it connects ONLY to an address the guard above
+// already checked (#718). `addresses` is that guard's answer set for this hop's host.
+//
+// node:https rather than `fetch`, because fetch takes a hostname and resolves it itself, and the
+// way to stop that -- a custom undici dispatcher -- needs the `undici` package: the copy bundled
+// with Node is not importable by name. node:https takes a `lookup` function, and the one given
+// here answers from the vetted set and nothing else; it never consults DNS. The hostname is still
+// what is sent for SNI and in the Host header, so the server sees exactly the request it saw
+// before, and the certificate is still verified against the name.
+//
+// `agent: false`, so no pooled socket is reused. A keep-alive pool keys on host and port, not on
+// the address it connected to, so a socket opened under an earlier hop's vetting would be handed
+// to a later request whose own vetting returned a different set. One connection per request costs
+// a TLS handshake per probe; this script makes a few thousand requests a run, so that is cheap.
+//
+// THE REQUEST ON THE WIRE MATCHES WHAT `fetch` SENT, as far as a host can see it: the same header
+// set in the same order (Host and Connection first, then ours, then the three undici adds --
+// accept-language, sec-fetch-mode, accept-encoding) and `http/1.1` offered by ALPN in the TLS
+// hello. This is not cosmetic. The first CI run of this transport without them had vmh.life (5 URLs)
+// and rhea-db.org answer 403 with an HTML page, at the GitHub runner only, while every scheduled
+// run with `fetch` that day answered them normally and both answered 200 here to either transport.
+// Bot filters score exactly these features, and a change of transport must not change the answer.
+// accept-encoding follows fetch's rule per request, read off Node's fetch over HTTPS on 2026-12-28:
+// `identity` when the request carries a Range (the ranged GET fallback), `br, gzip, deflate`
+// otherwise. No body is ever read, so the encoding asked for costs nothing either way.
+//
+// RESPONSE HEADERS ARE BUILT FROM rawHeaders, appended one by one, which is what fetch does: a
+// header sent twice is joined with ", " (Set-Cookie excepted, by Headers itself). `res.headers`
+// keeps only the FIRST Location and the first Content-Type, so a host repeating either would have
+// been read differently here than by fetch -- a different redirect target, or HTML missed.
+//
+// EVERY PATH SETTLES. A response resolves; an error rejects; an unexpected `upgrade` (a 101 to a
+// request that asked for none) rejects and destroys the socket -- with no listener, Node closes
+// the socket and emits neither `response` nor `error`, so the promise would never settle, the pool
+// worker would hang, and the report would never be written. Any other `close` before a response
+// rejects for the same reason. The timeout in `once()` cannot rescue a request already closed.
+//
+// Redirects are never followed here, by construction: probeOnce follows them by hand, one call per
+// hop, and re-runs the guard at every hop before this is called again. The returned object has the
+// small part of the fetch Response surface probeOnce reads -- status, ok, headers, body.cancel().
+function pinnedRequest(url, { method, headers = {}, body, signal } = {}, addresses) {
+  if (!Array.isArray(addresses) || !addresses.length) {
+    // Fail closed. A caller that forgot to vet must never fall through to resolving the name.
+    return Promise.reject(new Error('no vetted address for this request; refusing to resolve the name again'));
+  }
+  const u = new URL(url);
+  if (isBadPort(u)) return Promise.reject(new Error(`port ${u.port} is on fetch's blocked-port list; refusing to connect`));
+  const host = u.hostname.replace(/^\[|\]$/g, '');
+  const lookup = (name, opts, cb) => {
+    if (typeof opts === 'function') { cb = opts; opts = {}; }
+    const fam = typeof opts === 'number' ? opts : opts?.family;
+    const want = fam === 'IPv4' ? 4 : fam === 'IPv6' ? 6 : Number(fam) || 0;
+    const pick = addresses.filter((a) => !want || a.family === want);
+    // `name` is always `host` -- it is what this function passed -- and that is asserted rather
+    // than assumed, so a future option that changed it could not route around the pin.
+    if (name !== host || !pick.length) {
+      const e = new Error(`no vetted ${want ? `IPv${want} ` : ''}address for ${name}`);
+      e.code = 'ENOTFOUND';
+      return process.nextTick(cb, e);
+    }
+    if (opts?.all) return process.nextTick(cb, null, pick.map((a) => ({ address: a.address, family: a.family })));
+    return process.nextTick(cb, null, pick[0].address, pick[0].family);
+  };
+  const hdrs = {
+    host: u.host,
+    // fetch's own value per method: `close` on HEAD, `keep-alive` otherwise (captured from Node 20
+    // and 22's fetch). keep-alive with `agent: false` pools nothing: the socket is destroyed as soon
+    // as the headers are read (see body.cancel below) or the request fails.
+    connection: method === 'HEAD' ? 'close' : 'keep-alive',
+    ...headers,
+    'accept-language': '*',
+    'sec-fetch-mode': 'cors',
+    'accept-encoding': Object.keys(headers).some((k) => k.toLowerCase() === 'range') ? 'identity' : 'br, gzip, deflate',
+  };
+  if (body !== null && body !== undefined) hdrs['content-length'] = Buffer.byteLength(body);
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    const done = (fn, v) => { if (!settled) { settled = true; fn(v); } };
+    const req = https.request({
+      protocol: 'https:',
+      hostname: host,
+      port: u.port || 443,
+      path: `${u.pathname}${u.search}`,
+      method,
+      headers: hdrs,
+      signal,
+      agent: false,
+      ALPNProtocols: ['http/1.1'],
+      lookup,
+      ...(net.isIP(host) ? {} : { servername: host }),
+    }, (res) => {
+      res.on('error', () => {});
+      const h = new Headers();
+      for (let i = 0; i + 1 < res.rawHeaders.length; i += 2) {
+        try { h.append(res.rawHeaders[i], res.rawHeaders[i + 1]); } catch { /* a value Headers refuses carries no verdict */ }
+      }
+      if (settled) { res.destroy(); return; }
+      done(resolve, {
+        status: res.statusCode,
+        ok: res.statusCode >= 200 && res.statusCode < 300,
+        headers: h,
+        body: { cancel: () => { res.destroy(); return Promise.resolve(); } },
+      });
+    });
+    req.on('upgrade', (res, socket) => {
+      socket.destroy();
+      done(reject, new Error(`HTTP ${res.statusCode} upgrade that was not asked for`));
+    });
+    req.on('close', () => done(reject, new Error('connection closed before any response')));
+    // Happy-eyeballs over several addresses fails with an AggregateError whose own message is
+    // empty, which reached the report as the bare word "AggregateError". Name what each address
+    // said instead.
+    req.on('error', (e) => done(reject, e && !e.message && Array.isArray(e.errors) && e.errors.length
+      ? Object.assign(new Error(e.errors.map((x) => x && x.message).filter(Boolean).join('; ') || String(e.code || e)), { code: e.code })
+      : e));
+    req.end(body ?? undefined);
+  });
+}
+
+// THE PORTS FETCH REFUSED TO CONNECT TO, from the WHATWG Fetch standard's "bad port" list. `fetch`
+// rejected a URL on one of these before sending anything; node:https has no such list, so without
+// this the new transport would send a request -- with our headers -- to port 25 or 6379-adjacent
+// service ports that fetch never reached. Checked in the guard, so it applies at EVERY hop, and
+// again in the transport so a caller that skipped the guard is still refused. No declared URL names
+// a port at all today, so this refuses nothing that exists.
+const BAD_PORTS = new Set([1, 7, 9, 11, 13, 15, 17, 19, 20, 21, 22, 23, 25, 37, 42, 43, 53, 69, 77, 79,
+  87, 95, 101, 102, 103, 104, 109, 110, 111, 113, 115, 117, 119, 123, 135, 137, 139, 143, 161, 179,
+  389, 427, 465, 512, 513, 514, 515, 526, 530, 531, 532, 540, 548, 554, 556, 563, 587, 601, 636, 989,
+  990, 993, 995, 1719, 1720, 1723, 2049, 3659, 4045, 4190, 5060, 5061, 6000, 6566, 6665, 6666, 6667,
+  6668, 6669, 6679, 6697, 10080]);
+const isBadPort = (u) => u.port !== '' && BAD_PORTS.has(Number(u.port));
 
 function looksLikeLogin(u, contentType) {
   if (LOGIN_RE.test(u.pathname)) return `redirected to a login page (${u.host})`;
@@ -346,7 +568,7 @@ const ghAuthHeader = (url) => {
 // ALLOWED_PROBES in lib.js. Nothing a contributor writes reaches this function as a body -- a page
 // can only select a probe a maintainer has already put in that list. When one applies it supplies
 // the method, and the pair if it has one; everything else about the request is unchanged.
-async function once(url, method, { auth = false, declared = null } = {}) {
+async function once(url, method, { auth = false, declared = null, pin = null } = {}) {
   const ctl = new AbortController();
   const timer = setTimeout(() => ctl.abort(), TIMEOUT_MS);
   try {
@@ -360,7 +582,9 @@ async function once(url, method, { auth = false, declared = null } = {}) {
     // this line, which is the point: its body is the whole question and a Range on it asks
     // something nobody meant.
     if (method === 'GET') headers.Range = 'bytes=0-0';
-    const res = await fetch(url, init);
+    // `redirect: 'manual'` above is kept for what it states: pinnedRequest never follows a redirect
+    // at all, and the selftest asserts the field so that statement stays on every request.
+    const res = await pinnedRequest(url, init, pin);
     // The timeout is cleared as soon as headers arrive, so a response body left open outlives it:
     // a stubbed streaming response was neither cancelled nor aborted (#709 finding 8). This probe
     // reads status and headers and never a body -- nothing in this file touches one -- so release
@@ -464,8 +688,16 @@ async function probeOnce(startUrl, declaredProbe = null) {
 
     // Re-checked on every hop, not just the first — otherwise a public URL redirects inward.
     // The verdict comes back whole, carrying its own state: see `refusal` and `unreachable`.
-    const refused = await rejectIfInternal(u);
-    if (refused) return refused;
+    // Otherwise it carries the vetted answer set, and THAT is what this hop connects to (#718):
+    // each hop is resolved once, here, and every request at this hop -- HEAD, the GET fallback,
+    // the authenticated retry -- is pinned to it. The next hop is vetted and pinned afresh.
+    const vetted = await rejectIfInternal(u);
+    // A resolver refusal at a redirect hop names that hop, like any other answer from it, so a
+    // hold (#726) can tell which host was unreachable. A `dead` refusal is returned as it was.
+    // `noRequest`: nothing was sent, so this is not the host being unavailable and is never
+    // evidence for a hold (#726) -- it is our resolver.
+    if (vetted?.state) return vetted.state === 'transient' ? { ...vetted, noRequest: true, ...provenance(startUrl, u.href) } : vetted;
+    const pin = vetted?.addresses ?? null;
 
     // A declared probe describes ONE url -- the one the page names -- so it applies only while
     // the chain is still there. If the host redirects somewhere else, the default HEAD/GET asks
@@ -481,9 +713,9 @@ async function probeOnce(startUrl, declaredProbe = null) {
         // The HEAD-200/GET-404 bound recorded below is about the default path and stays true of it.
         // It does not apply here, because here there is no HEAD to short-circuit a GET: the one
         // declared request is the whole probe, and its status is the verdict.
-        res = await once(u.href, declared.method, { declared });
+        res = await once(u.href, declared.method, { declared, pin });
       } else {
-        res = await once(u.href, 'HEAD');
+        res = await once(u.href, 'HEAD', { pin });
         // Plenty of hosts reject HEAD outright; a ranged GET is the cheap fallback.
         // 406 belongs here with 405: www.metabolomicsworkbench.org/rest/ answers HEAD with
         // 406 Not Acceptable and the identical URL with 200 application/json under GET.
@@ -515,7 +747,7 @@ async function probeOnce(startUrl, declaredProbe = null) {
         // by those before. So: the bound is stated, not guarded. It holds at the DECLARED URL
         // only -- a redirect target is not covered, nor is any URL added since -- and
         // settle-probe-selftest.mjs pins the behaviour so a change to it fails and gets read.
-        if ([400, 403, 404, 405, 406, 501].includes(res.status)) res = await once(u.href, 'GET');
+        if ([400, 403, 404, 405, 406, 501].includes(res.status)) res = await once(u.href, 'GET', { pin });
       }
       // Limit 2 above: the token only ever answers a rate limit, never a first request.
       //
@@ -528,21 +760,29 @@ async function probeOnce(startUrl, declaredProbe = null) {
       // so `probe()` retries and then reports it inconclusive. Not knowing is the right answer
       // there; spending a credential to find out is not.
       if (isRateLimited(u, res) && ghAuthHeader(u.href).Authorization) {
-        res = await once(u.href, 'GET', { auth: true });
+        // Marked BEFORE the request, so a retry that throws is still recorded as credentialed and
+        // is never read as the anonymous reader's outage.
         authenticated = true;
+        res = await once(u.href, 'GET', { auth: true, pin });
       }
     } catch (e) {
       return {
         state: 'transient',
         status: 0,
         reason: e.name === 'AbortError' ? `timeout after ${TIMEOUT_MS}ms` : redactToken(String(e.message || e)),
+        // Which hop failed, for the same reason as the guard's refusal above.
+        ...provenance(startUrl, u.href),
+        ...(authenticated ? { authenticated: true } : {}),
       };
     }
 
+    // Every return below this line says whether a credential was carried (#726 counts only
+    // anonymous answers).
+    const auth = authenticated ? { authenticated: true } : {};
     if (res.status >= 300 && res.status < 400) {
       const loc = res.headers.get('location');
       if (!loc) {
-        return { state: 'dead', status: res.status, reason: `HTTP ${res.status} with no Location header`, ...provenance(startUrl, u.href) };
+        return { state: 'dead', status: res.status, reason: `HTTP ${res.status} with no Location header`, ...provenance(startUrl, u.href), ...auth };
       }
       let next;
       try {
@@ -562,6 +802,7 @@ async function probeOnce(startUrl, declaredProbe = null) {
           status: res.status,
           reason: `HTTP ${res.status} redirecting to a URL that carries credentials in its userinfo`,
           ...provenance(startUrl, u.href),
+          ...auth,
         };
       }
       if (next) {
@@ -581,12 +822,13 @@ async function probeOnce(startUrl, declaredProbe = null) {
           // in the run's own log if anyone has to see it.
           reason: `HTTP ${res.status} with an unparseable Location header`,
           ...provenance(startUrl, u.href),
+          ...auth,
         };
       }
       continue;
     }
 
-    const where = { ...provenance(startUrl, u.href), ...(authenticated ? { authenticated: true } : {}) };
+    const where = { ...provenance(startUrl, u.href), ...auth };
 
     // Transient BEFORE gated, and the order is the whole point. A 429 or 5xx says nothing
     // about whether a host has added a login — it says the host would not answer this time.
@@ -636,13 +878,27 @@ async function probeOnce(startUrl, declaredProbe = null) {
 }
 
 async function probe(url, declaredProbe = null) {
-  let last;
+  // Every answer this URL gave, in order, so a death that followed an outage can be seen as one
+  // (#726): see `classificationMoved` in lib.js. A 503 and then a 400 from one host inside one
+  // probe is a host whose answers moved between unavailable and client error, and that is held as
+  // inconclusive with every answer quoted. A 400 on the first attempt is still a death.
+  //
+  // `attempts` goes on EVERY result, not only on a held one, because the settle pass judges a
+  // hold on the whole history of both passes: its second ask can be a 503 followed by two 429s,
+  // and the 503 is the evidence even though the probe ends on a 429. It is internal and is
+  // stripped before the report (see `reportable`); the trail a reader sees is the hold's own.
+  const answers = [];
   for (let attempt = 0; attempt <= RETRIES; attempt++) {
-    last = await probeOnce(url, declaredProbe);
-    if (last.state !== 'transient') return last;
+    const last = await probeOnce(url, declaredProbe);
+    answers.push(last);
+    if (last.state !== 'transient') {
+      const attempts = answers.map(attemptOf);
+      const moved = last.state === 'dead' && isClientErrorStatus(last.status) ? classificationMoved(answers) : null;
+      return moved ? { ...last, ...moved, attempts } : { ...last, attempts };
+    }
     if (attempt < RETRIES) await new Promise((r) => setTimeout(r, 500 * 2 ** attempt));
   }
-  return { ...last, state: 'inconclusive' };
+  return { ...answers[answers.length - 1], state: 'inconclusive', attempts: answers.map(attemptOf) };
 }
 
 function collect() {
@@ -817,7 +1073,7 @@ const { merged: probedWithProbe, recovered: recoveredWithRawUrls } = await settl
   // declared-probe URL could never recover from a flap.
   probeFn: (cands) => pool(cands, CONCURRENCY, async (j) =>
     ({ slug: j.slug, url: j.url, row: j.row, ...(await probe(j.url, j.declaredProbe ?? null)) })),
-  onWait: (cands, ms) => console.error(`${cands.length} dataset${cands.length === 1 ? '' : 's'} answered as dead; `
+  onWait: (cands, ms) => console.error(`${cands.length} dataset${cands.length === 1 ? '' : 's'} answered as dead or held; `
     + `re-asking in ${Math.round(ms / 1000)}s before reporting`),
 });
 
@@ -840,7 +1096,7 @@ const { merged: probedWithProbe, recovered: recoveredWithRawUrls } = await settl
 // the row's `url` is what the scheduled run quotes into a public issue. See `publicUrl` in lib.js.
 // Two concerns, one pass over the rows, because a row that is safe to publish is one thing a reader
 // of this file should be able to check in one place.
-const reportable = ({ declaredProbe, ...row }) => (
+const reportable = ({ declaredProbe, attempts, ...row }) => (
   typeof row.url === 'string' ? { ...row, url: publicUrl(row.url) } : row);
 const probed = probedWithProbe.map(reportable);
 // `recovered` is built by applySettle from the first-pass rows, so it carries their URLs and needs
@@ -855,6 +1111,10 @@ const dead = probed.filter((r) => r.state === 'dead');
 // corroborator "this vantage fetched it fine" is the same evidence whichever pass fetched it.
 const okUrls = probed.filter((r) => r.state === 'ok' || r.state === 'recovered').map((r) => r.url);
 const inconclusive = probed.filter((r) => r.state === 'inconclusive');
+// Held rows (#726) are inside `inconclusive`. Counted on their own because they are not
+// transient noise: each ended on a client error that was not believed, so the run must not
+// call the registry reachable while any remain.
+const held = inconclusive.filter(isHeld);
 
 // A declared dataset we could not even turn into a URL used to fall into no bucket at all:
 // not dead, not missing, absent from the output entirely, exit 0. That is exactly the false
@@ -945,7 +1205,10 @@ if (JSON_OUT) {
   for (const u of unprobed) console.log(`  ✗ ${u.slug}: declared "${u.value}" — ${u.reason}, so it was never checked`);
   for (const t of inconclusive) {
     const via = t.via ? ` [at ${t.via}]` : '';
-    console.log(`  ? ${t.slug}: ${t.url} — ${t.reason}${via} after ${RETRIES + 1} attempts (not counted as dead)`);
+    // A held row (#726) quotes its own sequence of answers, so the attempt count would be wrong
+    // for it: the answers it quotes can span the first pass and the settle pass.
+    const tail = t.classificationMoved ? '(not counted as dead)' : `after ${RETRIES + 1} attempts (not counted as dead)`;
+    console.log(`  ? ${t.slug}: ${t.url} — ${t.reason}${via} ${tail}`);
   }
   for (const r of recovered) {
     console.log(`  ~ ${r.slug}: ${r.url} — ${r.firstReason}, then HTTP ${r.settledStatus} `
@@ -958,7 +1221,13 @@ if (JSON_OUT) {
   if (withoutTryIt.length) console.log(`  · ${withoutTryIt.length} skill(s) awaiting "## Try it": ${withoutTryIt.map((s) => s.slug).join(', ')}`);
   if (withoutGetFiles.length) console.log(`  · ${withoutGetFiles.length} data skill(s) awaiting "## Get the files": ${withoutGetFiles.map((s) => s.slug).join(', ')}`);
   if (inline.length) console.log(`  · ${inline.length} skill(s) generate their data inline, nothing to probe: ${inline.map((s) => s.slug).join(', ')}`);
-  if (!failed) console.log(jobs.length ? '✓ every probed dataset is reachable' : '✓ nothing to probe');
+  if (held.length) {
+    console.log(`  ! ${held.length} dataset(s) held, not reachable and not counted as dead — the host's answers moved between `
+      + `unavailable and client error, so this run cannot tell; a later run that sees no outage at that host will report `
+      + `a real death: ${held.map((h) => `${h.slug} ${h.url}`).join(', ')}`);
+  }
+  if (!failed && !held.length) console.log(jobs.length ? '✓ every probed dataset is reachable' : '✓ nothing to probe');
+  else if (!failed) console.log(`· no dataset is dead; ${held.length} held (see above), so not every probed dataset is known to be reachable`);
 }
 
 // process.exitCode, not process.exit() — the latter can truncate piped stdout, and the
