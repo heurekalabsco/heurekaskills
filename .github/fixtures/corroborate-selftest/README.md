@@ -83,9 +83,9 @@ means the default probe), and when both sides carry identity two findings at one
 only when the requests match — a POST failure beside a default failure, beside another skill's GET
 failure, or beside a default success is a different question and inconclusive. A report without
 `okRequests` predates #717 and is joined on the URL alone, exactly as on main (transitional). A v2
-basis that says `deadUrlsDefaultOnly: true` lists default-probe failures only, so it confirms only a
-default-probe row and cannot speak to a declared one; a basis without the flag is joined on the URL
-alone. The report-shape rules both readers apply live in `fullReportFault` in `scripts/lib.js`;
+basis carrying `deadUrlsDeclaredOnly` (the listed URLs that failed only under a declared probe)
+confirms a default-probe row only against a URL listed with a default failure, and cannot speak to a
+declared one; a basis without the list is joined on the URL alone. The report-shape rules both readers apply live in `fullReportFault` in `scripts/lib.js`;
 `mutations.tsv` mutates them with `lib:` labels.
 
 `v2-unlisted-theirs` is `liveness-basis.js` output, not hand-written: it is what the publisher emits

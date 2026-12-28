@@ -412,35 +412,51 @@ const refuses = (what, report, expect) => {
      && body.includes('cannot offer'));
 }
 
-{ // A DECLARED-PROBE ROW IS COUNTED, NOT LISTED (#717). `deadUrls` lists default-probe failures only,
-  // and says so with `deadUrlsDefaultOnly: true`, so a corroborator reading a URL there knows which
-  // request failed. Declared rows are counted in `deadUrlsDeclared`, inside `deadUrlsFiltered`, so the
-  // completeness identity still holds.
+{ // A DECLARED-PROBE ROW IS LISTED, AND NAMED AGAIN (#717). `deadUrls` is the nightshift's re-probe
+  // queue and stays exactly as main built it: every dead URL, declared probe or not (#736 audit round
+  // 5 — a declared death dropped from it was never re-probed). A request-aware report names, in
+  // `deadUrlsDeclaredOnly`, the listed URLs whose every dead row came from a declared probe, so a
+  // corroborator can tell which request failed without the rows.
   const req = 'POST sha256:0123456789abcdef';
   const { summary, body } = build(withDead([
     { slug: 'gnomad', url: 'https://gnomad.test/api', status: 404, reason: 'HTTP 404', request: req },
     { slug: 'plain', url: 'https://h/live', status: 404, reason: 'HTTP 404' },
-    { slug: 'other', url: 'https://gnomad.test/api', status: 404, reason: 'HTTP 404' },
+    { slug: 'both-a', url: 'https://h/both', status: 404, reason: 'HTTP 404', request: req },
+    { slug: 'both-b', url: 'https://h/both', status: 404, reason: 'HTTP 404' },
   ], { okRequests: [] }));
-  eq('declared: only default-probe failures are listed', summary.deadUrls, ['https://h/live', 'https://gnomad.test/api']);
-  eq('declared: counted in deadUrlsDeclared', summary.deadUrlsDeclared, 1);
-  eq('declared: and inside deadUrlsFiltered', summary.deadUrlsFiltered, 1);
-  eq('declared: the list says it is default-only', summary.deadUrlsDefaultOnly, true);
-  eq('declared: the identity holds',
-     summary.deadUrls.length + summary.deadUrlsFiltered + summary.deadUrlsDuplicate, summary.counts.dead);
-  ok('declared: the prose says why it is not listed', body.includes('come from a declared probe rather than the default one'));
-  eq('declared: and the json block carries both fields',
-     [jsonBlock(body)?.deadUrlsDeclared, jsonBlock(body)?.deadUrlsDefaultOnly], [1, true]);
-  // A request-aware report with no declared rows says default-only too, with a zero count.
+  eq('declared: every dead URL is listed, as on main', summary.deadUrls, ['https://gnomad.test/api', 'https://h/live', 'https://h/both']);
+  eq('declared: the declared-only URL is named again', summary.deadUrlsDeclaredOnly, ['https://gnomad.test/api']);
+  eq('declared: main\'s identity holds', summary.deadUrls.length + summary.deadUrlsFiltered + summary.deadUrlsDuplicate, summary.counts.dead);
+  eq('declared: nothing is filtered for being declared', summary.deadUrlsFiltered, 0);
+  eq('declared: and the json block carries the list', jsonBlock(body)?.deadUrlsDeclaredOnly, ['https://gnomad.test/api']);
+  // A request-aware report with no declared rows publishes an empty list.
   const plain = build({ ...synth({ dead: 2 }), okRequests: [] });
-  eq('declared: none declared -> zero, still default-only', [plain.summary.deadUrlsDeclared, plain.summary.deadUrlsDefaultOnly], [0, true]);
-  // A LEGACY REPORT (no `okRequests`, as the checker wrote before #717) cannot say which rows were
-  // default probes — it recorded a declared POST's failure with no `request` — so the basis makes
-  // no default-only claim and the corroborator joins on the URL alone (#736 audit round 4).
+  eq('declared: none declared -> an empty list', plain.summary.deadUrlsDeclaredOnly, []);
+  // A LEGACY REPORT (no `okRequests`) cannot say which rows were declared probes — it recorded a
+  // declared POST's failure with no `request` — so no list is published and the corroborator joins on
+  // the URL alone (#736 audit round 4).
   const legacy = build(synth({ dead: 2 }));
-  ok('legacy: no deadUrlsDefaultOnly', !('deadUrlsDefaultOnly' in legacy.summary) && !('deadUrlsDefaultOnly' in (jsonBlock(legacy.body) || {})));
-  ok('legacy: no deadUrlsDeclared', !('deadUrlsDeclared' in legacy.summary));
+  ok('legacy: no deadUrlsDeclaredOnly', !('deadUrlsDeclaredOnly' in legacy.summary) && !('deadUrlsDeclaredOnly' in (jsonBlock(legacy.body) || {})));
   eq('legacy: every row is still listed', legacy.summary.deadUrls.length, 2);
+  // OMITTED WITH THE LIST: past the URL bound no list is published, and the declared-only list is
+  // empty with it, so it can never name a URL the basis did not list.
+  const many = build({ ...withDead(Array.from({ length: MAX_DEAD_URLS + 1 }, (_, i) => ({ slug: `s${i}`, url: `https://h/${i}`, status: 404, reason: 'HTTP 404', request: req }))), okRequests: [] });
+  eq('declared: omitted with the list', [many.summary.deadUrlsOmitted, many.summary.deadUrlsDeclaredOnly], [true, []]);
+}
+
+{ // A CHECKER PLACEHOLDER IN PLACE OF A URL (#736 audit round 5). check-datasets.js writes
+  // `(a URL carrying userinfo)` for a credential-bearing declaration it will not publish. That is a
+  // real checker row: it is counted and not listed, and the report — with its unrelated deaths — still
+  // publishes, as it did on main. Only the exact strings the writer uses are accepted.
+  const { summary, body } = build(withDead([
+    { slug: 'cred', url: '(a URL carrying userinfo)', reason: 'the declared URL carries credentials in its userinfo, which cannot be sent' },
+    { slug: 'gone', url: 'https://h/gone', status: 404, reason: 'HTTP 404' },
+  ]));
+  eq('placeholder: the unrelated death is listed', summary.deadUrls, ['https://h/gone']);
+  eq('placeholder: the placeholder row is counted, not listed', [summary.counts.dead, summary.deadUrlsFiltered], [2, 1]);
+  ok('placeholder: and the prose names it', body.includes('carry a placeholder the checker wrote'));
+  refuses('a placeholder-like string the checker never writes', withDead([{ slug: 'x', url: '(a url carrying userinfo)', reason: 'r' }]),
+    'dead entry at index 0 with no https url');
 }
 
 { // NOTHING DEAD. An empty list is not an omitted one, and the body says which.

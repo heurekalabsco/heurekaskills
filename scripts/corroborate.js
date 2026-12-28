@@ -75,7 +75,7 @@ import fs from 'node:fs';
 import { HTTPS_URL, MAX_URL_CHARS, LONE_SURROGATE, MAX_DEAD_URLS, BODY_MAX } from './liveness-basis.js';
 // Every rule a full report is held to, shared with the basis publisher so the two cannot disagree
 // about what a well-formed report is (#717, #736 audit round 3).
-import { fullReportFault, declaresSummary } from './lib.js';
+import { fullReportFault, declaresSummary, isUrlSentinel } from './lib.js';
 
 const arg = (name) => {
   const i = process.argv.indexOf(name);
@@ -182,14 +182,18 @@ const sayRequest = (req) => (req === DEFAULT_REQUEST ? 'the default probe' : req
 // Every (url -> set of requests) a full report says it asked: dead, inconclusive, and answered.
 // An `okUrls` entry is the default probe unless an `okRequests` entry accounts for it, which is
 // what makes a report from before `okRequests` existed read exactly as it always did.
-function requestsAsked(r, known = carriesIdentity(r)) {
+//
+// `answeredOnly` leaves out the dead and inconclusive rows, so the result is what that vantage
+// REACHED — which is what tells "it got an answer, and the answer was fine" from "it could not get
+// an answer" (#736 audit round 5).
+function requestsAsked(r, known = carriesIdentity(r), answeredOnly = false) {
   const reqOf = known ? requestOf : () => DEFAULT_REQUEST;
   const ways = new Map();
   const add = (url, req) => {
     if (!ways.has(url)) ways.set(url, new Set());
     ways.get(url).add(req);
   };
-  for (const row of [...(r.dead || []), ...(r.inconclusive || [])]) add(row.url, reqOf(row));
+  if (!answeredOnly) for (const row of [...(r.dead || []), ...(r.inconclusive || [])]) add(row.url, reqOf(row));
   const declaredOk = new Map();
   for (const e of known ? (r.okRequests || []) : []) {
     add(e.url, e.request);
@@ -316,7 +320,7 @@ function v1View(t) {
       if (!atUrl.has(req)) atUrl.set(req, []);
       atUrl.get(req).push(d);
     }
-    return { deadRow, seen: requestsAsked(t, known) };
+    return { deadRow, seen: requestsAsked(t, known), reached: requestsAsked(t, known, true) };
   };
   return {
     basis: 'v1-report',
@@ -356,12 +360,15 @@ function v2View(t) {
       + ' — refusing rather than reading it as neither true nor false. It is the one flag that says'
       + ' whether a list was published at all.');
   }
-  // `deadUrlsDefaultOnly` says every listed URL failed under the default probe (#717). It is a
-  // boolean or absent, and when true the declared-probe rows it left out must be counted, inside
-  // `deadUrlsFiltered`, so the completeness identity still accounts for them.
-  if (t.deadUrlsDefaultOnly !== undefined && typeof t.deadUrlsDefaultOnly !== 'boolean') {
-    die(`theirs basis has a deadUrlsDefaultOnly that is not a boolean (got ${describe(t.deadUrlsDefaultOnly)})`
-      + ' — refusing rather than guessing which requests its list covers');
+  // `deadUrlsDefaultOnly` and `deadUrlsDeclared` were written by a draft of #717 that never shipped:
+  // its basis left declared failures out of `deadUrls`. No publisher writes them, and a body that
+  // carries either is not one whose list this reader can interpret, so it refuses rather than read the
+  // list as legacy (#736 audit round 5: a body with the count and no flag confirmed the wrong request).
+  for (const stale of ['deadUrlsDefaultOnly', 'deadUrlsDeclared']) {
+    if (t[stale] !== undefined) {
+      die(`theirs basis carries ${stale}, which no publisher writes — refusing rather than guessing which`
+        + ' requests its list covers. The request-aware field is deadUrlsDeclaredOnly.');
+    }
   }
   // AN OMITTED LIST IS NOT AN EMPTY LIST. When the publisher cannot fit the dead URLs it sets this
   // flag and publishes NO list — `deadUrls` absent, or present and empty. Reading either as
@@ -428,10 +435,24 @@ function v2View(t) {
         + ' itself states, and an unchecked list is not a complete one.');
     }
   }
-  if (t.deadUrlsDefaultOnly === true && !(isCount(t.deadUrlsDeclared) && t.deadUrlsDeclared <= t.deadUrlsFiltered)) {
-    die(`theirs basis says deadUrlsDefaultOnly but its deadUrlsDeclared is not a count within deadUrlsFiltered`
-      + ` (got ${describe(t.deadUrlsDeclared)}) — refusing. The declared-probe rows a default-only list leaves out`
-      + ' are counted there, and an unaccounted omission is not a complete list.');
+  // `deadUrlsDeclaredOnly` (#717): the listed URLs whose every dead row came from a declared probe.
+  // Present only on a request-aware basis, and then it must be an array of distinct URLs, each one in
+  // `deadUrls`. Anything else is a body whose request information cannot be trusted, and it refuses
+  // rather than falling back to the URL-only reading of a legacy basis.
+  let declaredOnly = null;
+  if (t.deadUrlsDeclaredOnly !== undefined) {
+    if (!Array.isArray(t.deadUrlsDeclaredOnly)) {
+      die(`theirs basis has a deadUrlsDeclaredOnly that is not an array (got ${describe(t.deadUrlsDeclaredOnly)})`
+        + ' — refusing rather than guessing which requests its list covers');
+    }
+    declaredOnly = new Set();
+    t.deadUrlsDeclaredOnly.forEach((u, i) => {
+      if (typeof u !== 'string' || !deadUrls.has(u) || declaredOnly.has(u)) {
+        die(`theirs basis has a deadUrlsDeclaredOnly entry at index ${i} that is not a distinct URL from its`
+          + ' deadUrls — refusing. It names listed URLs only, once each.');
+      }
+      declaredOnly.add(u);
+    });
   }
   const accounted = t.deadUrls.length + t.deadUrlsFiltered + t.deadUrlsDuplicate;
   if (!Number.isSafeInteger(accounted)) {
@@ -468,13 +489,12 @@ function v2View(t) {
     // verdict would confirm the first ten deaths and silently downgrade the rest on every run.
     // There is no field here that could carry it.
     //
-    // NOR DOES IT NAME A REQUEST PER URL. What it can say, since #717, is that EVERY listed URL failed
-    // under the default probe: the publisher lists only rows with no `request` and counts declared-
-    // probe rows in `deadUrlsDeclared` (part of `deadUrlsFiltered`). `deadUrlsDefaultOnly: true`
-    // declares that. A basis without the flag predates it and may list a declared-probe failure.
+    // NOR DOES IT NAME A REQUEST PER URL. What a request-aware basis can say, since #717, is which
+    // listed URLs failed ONLY under a declared probe (`deadUrlsDeclaredOnly`); every other listed URL
+    // had at least one default-probe failure. null for a basis that predates the field.
     requestsKnown: false,
     identity: false,
-    defaultOnly: t.deadUrlsDefaultOnly === true,
+    declaredOnly,
     // No rows at all, so the blanket-failure guard has nothing to test on this side. Said as a
     // null rather than an empty array, because an empty array reads as "tested, nothing found".
     deadRows: null,
@@ -689,9 +709,9 @@ function adjudicate() {
   // identity; when either predates it the join is on the URL alone, as it was before #717 — see
   // carriesIdentity for why that is transitional rather than a weakening.
   const joinOnRequest = their.requestsKnown && their.identity && carriesIdentity(ours);
-  const { deadRow: theirDead, seen: theirSeen } = their.requestsKnown
+  const { deadRow: theirDead, seen: theirSeen, reached: theirReached } = their.requestsKnown
     ? their.keyedBy(joinOnRequest)
-    : { deadRow: new Map(), seen: new Map() };
+    : { deadRow: new Map(), seen: new Map(), reached: new Map() };
 
   // WHICH OF THEIR ROWS AT ONE KEY A CONFIRMATION QUOTES, decided without reference to row order: the
   // row from the same skill if there is one, else the first by (slug, status, reason). Two skills
@@ -723,6 +743,19 @@ function adjudicate() {
   };
 
   for (const d of ours.dead) {
+    // A PLACEHOLDER THE CHECKER WROTE INSTEAD OF A URL (URL_SENTINELS in lib.js) is a real finding
+    // about a declaration, and it names no URL: two of them joined on the placeholder would confirm
+    // two unrelated declarations. It never confirms (#736 audit round 5).
+    if (isUrlSentinel(d.url)) {
+      downgraded.push({
+        ...d,
+        state: 'inconclusive',
+        reason: `${d.reason} — the checker published a placeholder instead of this declaration's URL, so there`
+          + ' is no URL to corroborate against',
+        disagreement: { oursSaid: d.reason ?? null, theirsSaid: 'not comparable — no URL was published' },
+      });
+      continue;
+    }
     const req = joinOnRequest ? requestOf(d) : DEFAULT_REQUEST;
     let match = null;
     let sameQuestion = false;
@@ -739,15 +772,19 @@ function adjudicate() {
         const theirWays = theirSeen.get(d.url);
         if (theirWays && !theirWays.has(req)) otherRequests = [...theirWays];
       }
-    } else if (carriesIdentity(ours) && their.defaultOnly && requestOf(d) !== DEFAULT_REQUEST) {
-      // A v2 BASIS LISTS DEFAULT-PROBE FAILURES ONLY (see the flag in v2View). A declared-probe row of
-      // ours is a different request, so that basis cannot confirm it — listed or not, the URL there
-      // would be another request's failure — and nothing in it can contradict it either.
-      ambiguousOurs = { ourReq: requestOf(d) };
+    } else if (carriesIdentity(ours) && their.declaredOnly !== null) {
+      // A REQUEST-AWARE v2 BASIS says, per listed URL, whether any default-probe row died there.
+      //   - A declared-probe row of ours: the basis names no declared request, so a listed URL may be
+      //     a default failure or a different declared probe's. Inconclusive, listed or not.
+      //   - A default-probe row of ours: confirms only against a URL listed with a default failure,
+      //     i.e. in `deadUrls` and not in `deadUrlsDeclaredOnly`. A declared-only URL is a different
+      //     request's failure.
+      if (requestOf(d) !== DEFAULT_REQUEST) ambiguousOurs = { ourReq: requestOf(d) };
+      else if (their.declaredOnly.has(d.url)) ambiguousOurs = { ourReq: DEFAULT_REQUEST, declaredOnly: true };
+      else if (their.deadUrls.has(d.url)) sameQuestion = true;
     } else if (their.deadUrls.has(d.url)) {
-      // A default-probe row of ours against a default-only basis is the same question by
-      // construction. A legacy side — ours with no `okRequests`, or a basis with no flag — joins on
-      // the URL alone, exactly as before #717 (transitional; see carriesIdentity).
+      // A legacy side — ours with no `okRequests`, or a basis with no `deadUrlsDeclaredOnly` — joins
+      // on the URL alone, exactly as before #717 (transitional; see carriesIdentity).
       sameQuestion = true;
     }
     if (sameQuestion) {
@@ -779,10 +816,13 @@ function adjudicate() {
         ? `but the other vantage asked this URL ${otherRequests.map(sayRequest).join(' and ')}, and this`
           + ` vantage asked ${sayRequest(req)} (checked ${their.checkedAt}); a different request is a`
           + ' different question, so its answer neither confirms nor contradicts this one'
-        : `and the other vantage's v2 basis (checked ${their.checkedAt}) lists default-probe failures only,`
-          + ` while this vantage asked ${sayRequest(ambiguousOurs.ourReq)}; that basis counts declared-probe`
-          + ' failures without listing them, so the request it found dead is unknown in v2 and it can neither'
-          + ' confirm nor contradict this one';
+        : ambiguousOurs.declaredOnly
+          ? `and the other vantage's v2 basis (checked ${their.checkedAt}) lists this URL only for declared-probe`
+            + ' failures, while this vantage asked the default probe; a different request is a different'
+            + ' question, so it neither confirms nor contradicts this one'
+          : `and the other vantage's v2 basis (checked ${their.checkedAt}) names no declared request, while this`
+            + ` vantage asked ${sayRequest(ambiguousOurs.ourReq)}; the request it found dead at this URL is`
+            + ' unknown in v2, so it can neither confirm nor contradict this one';
       downgraded.push({
         ...d,
         state: 'inconclusive',
@@ -791,7 +831,7 @@ function adjudicate() {
           oursSaid: d.reason ?? null,
           theirsSaid: otherRequests
             ? 'asked this URL a different request, so its answer is not comparable'
-            : 'lists default-probe failures only, so it cannot speak to this request',
+            : 'its v2 basis cannot speak to this request',
           // The row's own request. `req` is the JOIN key, which is the default for every row on a
           // URL-only comparison; against a v2 basis the declared request is in `ambiguousOurs`.
           ourRequest: ambiguousOurs ? ambiguousOurs.ourReq : req,
@@ -814,6 +854,10 @@ function adjudicate() {
     // `theySaw` is per request: by this point any request the other vantage asked this URL is ours,
     // because a different one was answered above.
     const theySaw = theirSeen.get(d.url)?.has(req) === true;
+    // Seen but not reached: the other vantage's only record of this request is an inconclusive row —
+    // a timeout, a closed connection, a refusal on its own network. That is no answer, not an answer
+    // that disagrees, and the reason says so (#736 audit round 5). The verdict is the same.
+    const noAnswer = theySaw && theirReached.get(d.url)?.has(req) !== true;
     if (theySaw || !their.coverageKnown || (their.probed !== null && their.probed > 0)) {
       // A FILTERED DEATH IS THE FOURTH POSSIBILITY, not an aside. The three this text named are all
       // about coverage — reached it, could not tell, never looked — and a dead row that vantage
@@ -822,7 +866,11 @@ function adjudicate() {
       // `deadUrlsFiltered` is above zero, so it is named only then, and the count is what says so.
       const unlistable = their.basis === 'v1-report' ? null : unlistableBy(d.url);
       const absence = their.basis === 'v1-report'
-        ? `but the other vantage did not find it dead (checked ${their.checkedAt}); two networks disagree, so this is not knowledge`
+        ? (noAnswer
+          ? `but the other vantage got no answer to this request (checked ${their.checkedAt}) — it is inconclusive`
+            + ' there, a transport failure or a refusal on its own network rather than a reply — so nothing'
+            + ' corroborates it'
+          : `but the other vantage did not find it dead (checked ${their.checkedAt}); two networks disagree, so this is not knowledge`)
         : `but the other vantage's v2 basis does not list it among its dead URLs (checked ${their.checkedAt}).`
           + ' That basis names no URL as reached, none as inconclusive and none as probed, so it cannot'
           + ' say whether that vantage fetched this one fine, tried and could not tell, or never'
@@ -843,7 +891,7 @@ function adjudicate() {
         disagreement: {
           oursSaid: d.reason ?? null,
           theirsSaid: theySaw
-            ? 'reached it, or could not attribute a failure to it'
+            ? (noAnswer ? 'got no answer — inconclusive there' : 'reached it, or could not attribute a failure to it')
             : (their.coverageKnown ? 'not in their report' : 'unknown — their report does not record which URLs answered'),
         },
       });

@@ -101,7 +101,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { fullReportFault } from './lib.js';
+import { fullReportFault, isUrlSentinel } from './lib.js';
 
 // A margin under GitHub's 65,536. The counts-only body is a few hundred characters, so the gap
 // is not there to be used -- it is there so a future field cannot creep up on the real cap.
@@ -339,36 +339,41 @@ export function basisSummary(report, opts = {}) {
   //               de-duplicates into a Set and `--only-urls` then matches every declaration of that
   //               URL, so one line re-probes all of them. Counted separately in `deadUrlsDuplicate`.
   //
-  //   DECLARED  — a row with a `request`: it answered a declared probe, not the default (#717). Left
-  //               out so that every URL in the list means "failed under the default probe" — the
-  //               only request a reader of a URL list can assume — and `deadUrlsDefaultOnly: true`
-  //               says so. Counted in `deadUrlsDeclared` AND inside `deadUrlsFiltered`, so the
-  //               identity below still holds and an older reader still sees them as counted, not
-  //               listed. The cost: a URL that died only under its declared probe is not in the
-  //               re-probe list; the artifact has the row.
-  //
   // Those two counts exist so that, whenever a list is published,
   //   deadUrls.length + deadUrlsFiltered + deadUrlsDuplicate === counts.dead
   // exactly. basis-selftest.js asserts that identity on every published list, which is what makes
   // "no row was silently dropped" a checkable property rather than a claim -- and what makes any
   // future filter added without its counter fail immediately instead of quietly shortening the
   // basis.
-  const requestAware = Array.isArray(r.okRequests);
   const listed = [];
   const seen = new Set();
-  let filtered = 0, duplicate = 0, declared = 0;
-  const filterReasons = { nourl: 0, notReprobable: 0, tooLong: 0, notTransportable: 0, declared: 0 };
+  let filtered = 0, duplicate = 0;
+  const filterReasons = { nourl: 0, notReprobable: 0, tooLong: 0, notTransportable: 0, redacted: 0 };
+  // WHICH LISTED URLs FAILED ONLY UNDER A DECLARED PROBE (#717). `deadUrls` lists every dead URL
+  // exactly as before — it is the nightshift's re-probe queue, and a declared probe's death must stay
+  // in it — so a URL there may be a default-probe failure, a declared-probe failure, or both. A URL
+  // every one of whose dead rows carries a `request` is named again in `deadUrlsDeclaredOnly`, so a
+  // corroborator can tell a default-probe failure from a declared one without reading the rows.
+  const hasDefaultRow = new Set();
   for (const f of deadRows) {
-    if (f && f.request !== undefined) { filtered++; declared++; filterReasons.declared++; continue; }
     const u = f && typeof f.url === 'string' ? f.url : null;
+    // A placeholder the checker wrote in place of a URL it would not publish (see URL_SENTINELS in
+    // lib.js). Not a URL, so not re-probable, and named for what it is.
+    if (isUrlSentinel(u)) { filtered++; filterReasons.redacted++; continue; }
     if (u === null || u === '') { filtered++; filterReasons.nourl++; continue; }
     if (!HTTPS_URL.test(u)) { filtered++; filterReasons.notReprobable++; continue; }
     if (u.length > MAX_URL_CHARS) { filtered++; filterReasons.tooLong++; continue; }
     if (LONE_SURROGATE.test(u)) { filtered++; filterReasons.notTransportable++; continue; }
+    if (f.request === undefined) hasDefaultRow.add(u);
     if (seen.has(u)) { duplicate++; continue; }
     seen.add(u);
     listed.push(u);
   }
+  // ONLY FOR A REPORT THAT CARRIES REQUEST IDENTITY (`okRequests`). A report from a checker before
+  // #717 recorded a declared probe's failure with no `request`, so its rows cannot be sorted into
+  // default and declared; without the list, a corroborator joins on the URL alone, as it always did.
+  const requestAware = Array.isArray(r.okRequests);
+  const declaredOnlyOf = (urls) => urls.filter((u) => !hasDefaultRow.has(u));
 
   const sample = deadRows.slice(0, SAMPLE_MAX).map((f) => ({
     slug: cleanField(f && f.slug),
@@ -391,7 +396,7 @@ export function basisSummary(report, opts = {}) {
       rows: {
         complete: false,
         artifact,
-        note: `deadUrls is the actionable list and is complete unless deadUrlsOmitted is true, in which case no list is published for this run. When a list is published, deadUrls.length + deadUrlsFiltered + deadUrlsDuplicate equals counts.dead. When deadUrlsDefaultOnly is true, deadUrls lists default-probe failures only and declared-probe rows are counted in deadUrlsDeclared, which is part of deadUrlsFiltered. The full rows, and okUrls, are in the ${artifact.name} artifact of this run; deadSample here is a capped excerpt for human eyes and is never a corroboration basis.`,
+        note: `deadUrls is the actionable list and is complete unless deadUrlsOmitted is true, in which case no list is published for this run. When a list is published, deadUrls.length + deadUrlsFiltered + deadUrlsDuplicate equals counts.dead. deadUrlsDeclaredOnly, when present, names the listed URLs whose every dead row came from a declared probe rather than the default one. The full rows, and okUrls, are in the ${artifact.name} artifact of this run; deadSample here is a capped excerpt for human eyes and is never a corroboration basis.`,
       },
       deadUrls,
       deadUrlsOmitted,
@@ -400,15 +405,9 @@ export function basisSummary(report, opts = {}) {
       // not the list was omitted.
       deadUrlsFiltered: filtered,
       deadUrlsDuplicate: duplicate,
-      // Declared-probe rows, a part of `deadUrlsFiltered` (#717), and the statement that the list
-      // holds default-probe failures only. A corroborator confirms only a default-probe row from it.
-      //
-      // ONLY FOR A REPORT THAT CARRIES REQUEST IDENTITY (`okRequests`). A report from a checker
-      // before #717 recorded a declared probe's failure with no `request`, so its rows cannot be
-      // sorted into default and declared, and claiming the list is default-only would mislabel a
-      // POST failure as a default one (#736 audit round 4). Without the flag a corroborator joins
-      // on the URL alone, as it always did.
-      ...(requestAware ? { deadUrlsDeclared: declared, deadUrlsDefaultOnly: true } : {}),
+      // The listed URLs that failed only under a declared probe (#717): always a subset of
+      // `deadUrls`, and omitted with it. Only for a request-aware report; see `requestAware`.
+      ...(requestAware ? { deadUrlsDeclaredOnly: declaredOnlyOf(deadUrls) } : {}),
       deadSample,
       deadSampleComplete,
     };
@@ -493,7 +492,7 @@ function render(summary, { runUrl, omitWhy, filterReasons }) {
   if (fr.nourl) why.push(`${fr.nourl} carry no \`url\` at all`);
   if (fr.notReprobable) why.push(`${fr.notReprobable} declare a URL this body cannot offer (not \`https://\`, or containing whitespace, which the re-probe step drops)`);
   if (fr.tooLong) why.push(`${fr.tooLong} declare a URL over ${MAX_URL_CHARS} characters, which makes the re-probe step refuse the WHOLE list`);
-  if (fr.declared) why.push(`${fr.declared} come from a declared probe rather than the default one, and this list holds default-probe failures only`);
+  if (fr.redacted) why.push(`${fr.redacted} carry a placeholder the checker wrote instead of a URL it would not publish`);
   if (fr.notTransportable) why.push(`${fr.notTransportable} declare a URL holding an unpaired surrogate, which cannot survive the UTF-8 text the re-probe step reads`);
   const dup = summary.deadUrlsDuplicate
     ? ` ${summary.deadUrlsDuplicate} further row(s) repeat a URL already listed; re-probing it once covers every declaration of it.`

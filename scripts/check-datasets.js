@@ -711,7 +711,10 @@ async function probeOnce(startUrl, declaredProbe = null) {
     // `noRequest`: nothing was sent, so this is not the host being unavailable and is never
     // evidence for a hold (#726) -- it is our resolver.
     if (vetted?.state) {
-      const stopped = unfinished(here === startHref ? 'not sent' : 'redirect refused', u.href);
+      // By HOP, not by URL: a fragment-only redirect (`Location: #again`) comes back to the declared
+      // URL with a request already sent, and choosing by URL equality called it "not sent" (#736
+      // audit round 5). Nothing has been sent only at hop 0.
+      const stopped = unfinished(hop === 0 ? 'not sent' : 'redirect refused', u.href);
       return vetted.state === 'transient'
         ? { ...vetted, noRequest: true, ...provenance(startUrl, u.href), ...leftDeclared(u.href), ...stopped }
         : { ...vetted, ...stopped };

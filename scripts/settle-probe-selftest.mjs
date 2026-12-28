@@ -71,7 +71,7 @@ const check = (name, cond, extra) => {
 //
 // If this fires after you ADDED cases, put the new count here. If it fires after you did not, read
 // what went quiet.
-const EXPECTED_CASES = 417;
+const EXPECTED_CASES = 419;
 const U = 'https://data.test/file.csv';
 let seen = [];
 // `runFrom` exists for the authentication cases below, which have to start on api.github.com --
@@ -709,6 +709,18 @@ check('#688 a declared GET sends one ranged GET and no HEAD',
   const n = await never(U, GQL);
   check('#717 a declared URL refused before anything was sent is marked "not sent"',
     n.state === 'dead' && n.answeredAt === `(not sent) ${U}`, n);
+  // A FRAGMENT-ONLY REDIRECT returns to the declared URL with a request already sent, so a refusal
+  // on the next hop is "redirect refused", not "not sent" (#736 audit round 5) — chosen by hop count.
+  {
+    let calls = 0;
+    const secondRefused = makeProbeOnce(async () => (calls++ === 0 ? null : { state: 'transient', reason: 'DNS refused' }));
+    globalThis.fetch = async () => body(null, { status: 302, headers: { location: '#again' } });
+    const fr = await secondRefused(U, GQL);
+    check('#717 a refusal after a fragment-only redirect is "redirect refused", not "not sent"',
+      String(fr.answeredAt).startsWith('(redirect refused) ') && fr.answeredAt !== `(not sent) ${U}`, fr);
+    check('#717 ...so it does not share the identity of a declared URL never sent to',
+      requestIdentity(GQL, fr.answeredAt) !== requestIdentity(GQL, `(not sent) ${U}`), fr.answeredAt);
+  }
   r = await runDeclared(U, GQL, () => body(null, { status: 302 }));
   check('#717 a declared POST answered by a 3xx with no Location is marked as not followed',
     r.state === 'dead' && r.answeredAt === `(redirect not followed) ${U}`, r);

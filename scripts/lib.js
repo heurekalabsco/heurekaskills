@@ -1673,8 +1673,17 @@ export const DATASET_URL_RE = /^https:\/\/\S+$/;
 // checked). It is not a sanitiser and not a shortener: control characters, length and backticks are
 // other concerns with their own call sites, and folding them in here would silently change 955 rows
 // to fix none of them.
+// THE STRINGS publicUrl WRITES IN PLACE OF A URL IT WILL NOT PUBLISH. Shared with fullReportFault,
+// which accepts a dead row carrying one of exactly these (#736 audit round 5): check-datasets.js
+// writes such a row for a credential-bearing declaration, and refusing the whole report for it lost
+// every unrelated verdict that night. A row carrying one is never listed and never confirms.
+export const REDACTED_URL = '(a URL carrying userinfo)';
+export const NOT_A_STRING_URL = '(not a string)';
+export const URL_SENTINELS = new Set([REDACTED_URL, NOT_A_STRING_URL]);
+export const isUrlSentinel = (v) => typeof v === 'string' && URL_SENTINELS.has(v);
+
 export function publicUrl(value) {
-  if (typeof value !== 'string') return '(not a string)';
+  if (typeof value !== 'string') return NOT_A_STRING_URL;
   try {
     const u = new URL(value);
     if (!u.username && !u.password) return value;
@@ -1688,7 +1697,7 @@ export function publicUrl(value) {
   // the shape an authority-section credential has -- an `@` before the first `/`, `?` or `#` after
   // the scheme -- and replaces the whole value when it matches. Fail-closed, and the row still
   // names the slug and the reason, which is what a reader needs to find the declaration.
-  return /^[a-z][a-z0-9+.-]*:\/\/[^/?#]*@/i.test(value) ? '(a URL carrying userinfo)' : value;
+  return /^[a-z][a-z0-9+.-]*:\/\/[^/?#]*@/i.test(value) ? REDACTED_URL : value;
 }
 
 
@@ -2157,7 +2166,11 @@ export function fullReportFault(r) {
     // https pattern and then fails to parse (`https://[`, reason "not a valid URL") — a real finding
     // about a broken declaration, and refusing the whole report for it would lose every other
     // verdict that night. What it never writes is a dead row whose url is not an https URL at all.
-    if (typeof row.url !== 'string' || !/^https:\/\/\S/.test(row.url)) {
+    //
+    // The one exception is a placeholder the checker itself writes instead of a URL it will not
+    // publish (URL_SENTINELS above, from publicUrl): a real checker row, which the corroborator
+    // reads as uncorroborable and the publisher does not list.
+    if (typeof row.url !== 'string' || !(/^https:\/\/\S/.test(row.url) || isUrlSentinel(row.url))) {
       return `has a dead entry at index ${i} with no https url (got ${describeType(row.url)})`
         + ' — refusing: a death with no URL to re-probe has nothing to corroborate against, and joining'
         + ' on such a key confirms one malformed row with another';

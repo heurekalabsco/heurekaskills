@@ -73,7 +73,6 @@ path-level-hosts-unbounded	const PATH_LEVEL_HOSTS = 6;	const PATH_LEVEL_HOSTS = 
 blanket-skips-ours	  for (const [rows, label] of [[their.deadRows, "the other vantage's"], [ours.dead, 'the ours']]) {	  for (const [rows, label] of [[their.deadRows, "the other vantage's"]]) {
 blanket-skips-theirs	  for (const [rows, label] of [[their.deadRows, "the other vantage's"], [ours.dead, 'the ours']]) {	  for (const [rows, label] of [[ours.dead, 'the ours']]) {
 blanket-reads-empty-rows	    if (rows === null) continue;	    if (rows === null) rows = [];
-v2-seen-takes-deadurls	    : { deadRow: new Map(), seen: new Map() };	    : { deadRow: new Map(), seen: new Map([...their.deadUrls, ...(theirs.okUrls || [])].map((u) => [u, new Set(['default'])])) };
 legacy-joins-on-request	  const joinOnRequest = their.requestsKnown && their.identity && carriesIdentity(ours);	  const joinOnRequest = their.requestsKnown;
 legacy-ours-joins-on-request	  const joinOnRequest = their.requestsKnown && their.identity && carriesIdentity(ours);	  const joinOnRequest = their.requestsKnown && their.identity;
 legacy-theirs-joins-on-request	  const joinOnRequest = their.requestsKnown && their.identity && carriesIdentity(ours);	  const joinOnRequest = their.requestsKnown && carriesIdentity(ours);
@@ -93,9 +92,6 @@ lib:row-check-skips-arrays	      if (row === null || typeof row !== 'object' || 
 lib:row-arrays-miss-unprobed	const FULL_REPORT_ROW_ARRAYS = ['dead', 'inconclusive', 'unprobed'];	const FULL_REPORT_ROW_ARRAYS = ['dead', 'inconclusive'];
 lib:row-arrays-miss-inconclusive	const FULL_REPORT_ROW_ARRAYS = ['dead', 'inconclusive', 'unprobed'];	const FULL_REPORT_ROW_ARRAYS = ['dead', 'unprobed'];
 lib:okurls-not-type-checked	  for (const field of [...FULL_REPORT_ROW_ARRAYS, 'okUrls']) {	  for (const field of [...FULL_REPORT_ROW_ARRAYS]) {
-lib:drop-dead-url-check	    if (typeof row.url !== 'string' || !/^https:\/\/\S/.test(row.url)) {	    if (false) {
-lib:dead-url-any-string	    if (typeof row.url !== 'string' || !/^https:\/\/\S/.test(row.url)) {	    if (typeof row.url !== 'string' || row.url.trim() === '') {
-lib:dead-url-must-parse	    if (typeof row.url !== 'string' || !/^https:\/\/\S/.test(row.url)) {	    if (typeof row.url !== 'string' || (() => { try { return new URL(row.url).protocol !== 'https:'; } catch { return true; } })()) {
 lib:drop-dead-state-check	    if (row.state !== undefined && row.state !== 'dead') {	    if (false) {
 lib:drop-dead-status-check	    if (row.status !== undefined && row.status !== null && !Number.isInteger(row.status)) {	    if (false) {
 lib:drop-dead-reason-check	    if (row.reason !== undefined && row.reason !== null && typeof row.reason !== 'string') {	    if (false) {
@@ -115,13 +111,23 @@ lib:drop-basis-declaration-refusal	  if (declaresSummary(r)) {	  if (false) {
 lib:drop-stray-deadurls-refusal	  if (Array.isArray(r.deadUrls)) {	  if (false) {
 lib:stray-deadurls-any-type	  if (Array.isArray(r.deadUrls)) {	  if (r.deadUrls !== undefined) {
 v2-downgrade-reports-join-key	          ourRequest: ambiguousOurs ? ambiguousOurs.ourReq : req,	          ourRequest: req,
-# ---- #717 round 3: v2 default-only basis, total tie-break ------------------------------------------
-v2-declared-row-confirms	    } else if (carriesIdentity(ours) && their.defaultOnly && requestOf(d) !== DEFAULT_REQUEST) {	    } else if (false) {
-v2-legacy-basis-read-as-default-only	    defaultOnly: t.deadUrlsDefaultOnly === true,	    defaultOnly: true,
-v2-default-only-read-as-legacy	    defaultOnly: t.deadUrlsDefaultOnly === true,	    defaultOnly: false,
-drop-default-only-flag-check	  if (t.deadUrlsDefaultOnly !== undefined && typeof t.deadUrlsDefaultOnly !== 'boolean') {	  if (false) {
-drop-declared-count-check	  if (t.deadUrlsDefaultOnly === true && !(isCount(t.deadUrlsDeclared) && t.deadUrlsDeclared <= t.deadUrlsFiltered)) {	  if (false) {
-declared-count-unbounded	  if (t.deadUrlsDefaultOnly === true && !(isCount(t.deadUrlsDeclared) && t.deadUrlsDeclared <= t.deadUrlsFiltered)) {	  if (t.deadUrlsDefaultOnly === true && !isCount(t.deadUrlsDeclared)) {
+# ---- #717 rounds 3-5: v2 request-aware basis, placeholders, no answer, total tie-break ----------
+v2-seen-takes-deadurls	    : { deadRow: new Map(), seen: new Map(), reached: new Map() };	    : { deadRow: new Map(), seen: new Map([...their.deadUrls, ...(theirs.okUrls || [])].map((u) => [u, new Set(['default'])])), reached: new Map() };
+lib:drop-dead-url-check	    if (typeof row.url !== 'string' || !(/^https:\/\/\S/.test(row.url) || isUrlSentinel(row.url))) {	    if (false) {
+lib:dead-url-any-string	    if (typeof row.url !== 'string' || !(/^https:\/\/\S/.test(row.url) || isUrlSentinel(row.url))) {	    if (typeof row.url !== 'string' || row.url.trim() === '') {
+lib:dead-url-must-parse	    if (typeof row.url !== 'string' || !(/^https:\/\/\S/.test(row.url) || isUrlSentinel(row.url))) {	    if (typeof row.url !== 'string' || !(isUrlSentinel(row.url) || (() => { try { return new URL(row.url).protocol === 'https:'; } catch { return false; } })())) {
+lib:sentinels-refused	    if (typeof row.url !== 'string' || !(/^https:\/\/\S/.test(row.url) || isUrlSentinel(row.url))) {	    if (typeof row.url !== 'string' || !/^https:\/\/\S/.test(row.url)) {
+lib:sentinel-any-parenthesised	export const isUrlSentinel = (v) => typeof v === 'string' && URL_SENTINELS.has(v);	export const isUrlSentinel = (v) => typeof v === 'string' && /^\(.*\)$/i.test(v);
+sentinel-row-confirms	    if (isUrlSentinel(d.url)) {\n      downgraded.push({	    if (false) {\n      downgraded.push({
+v2-declared-row-confirms	      if (requestOf(d) !== DEFAULT_REQUEST) ambiguousOurs = { ourReq: requestOf(d) };	      if (false) ambiguousOurs = { ourReq: requestOf(d) };
+v2-declared-only-confirms-default	      else if (their.declaredOnly.has(d.url)) ambiguousOurs = { ourReq: DEFAULT_REQUEST, declaredOnly: true };	
+v2-aware-basis-read-as-legacy	    } else if (carriesIdentity(ours) && their.declaredOnly !== null) {	    } else if (false) {
+legacy-ours-reads-aware-basis	    } else if (carriesIdentity(ours) && their.declaredOnly !== null) {	    } else if (their.declaredOnly !== null) {
+drop-declared-only-type-check	    if (!Array.isArray(t.deadUrlsDeclaredOnly)) {	    if (false) {
+declared-only-not-subset	      if (typeof u !== 'string' || !deadUrls.has(u) || declaredOnly.has(u)) {	      if (typeof u !== 'string' || declaredOnly.has(u)) {
+declared-only-allows-repeats	      if (typeof u !== 'string' || !deadUrls.has(u) || declaredOnly.has(u)) {	      if (typeof u !== 'string' || !deadUrls.has(u)) {
+stale-draft-fields-read-as-legacy	    if (t[stale] !== undefined) {	    if (false) {
+no-answer-reads-as-disagreement	    const noAnswer = theySaw && theirReached.get(d.url)?.has(req) !== true;	    const noAnswer = false;
 tie-empty-equals-absent	    if (ha !== hb) return ha ? 1 : -1;\n	
 # ---- the join, the verdict and the exit code ------------------------------------------------------------
 join-on-sample	    } else if (their.deadUrls.has(d.url)) {	    } else if (their.deadUrls.has(d.url) || (theirs.deadSample || []).some((s) => s && s.url === d.url)) {
@@ -155,8 +161,6 @@ log-does-not-name-the-basis	  const basisSaid = their.basis === 'v1-report'	  co
 # v2-rows-are-an-empty-array	    deadRows: null,	    deadRows: [],
 # their-saw-ignores-request: by this line any request the other vantage asked this URL is ours — a URL it asked only some other way took the different-request branch above and `continue`d — so `seen.get(url)?.has(req)` and `seen.has(url)` agree on every input that reaches it.
 # their-saw-ignores-request	    const theySaw = theirSeen.get(d.url)?.has(req) === true;	    const theySaw = theirSeen.has(d.url);
-# v2-legacy-ours-skips-declared-check: a legacy ours carries no `request` on any row (the half-identity check refuses one that does), so requestOf(d) is the default and the declared-row branch cannot be taken whether or not `carriesIdentity(ours)` is tested first.
-# v2-legacy-ours-skips-declared-check	    } else if (carriesIdentity(ours) && their.defaultOnly && requestOf(d) !== DEFAULT_REQUEST) {	    } else if (their.defaultOnly && requestOf(d) !== DEFAULT_REQUEST) {
 # dispatch-on-key-again: since #736 round 4 fullReportFault refuses a full report that declares itself a basis, so a declared body carrying dead[] that this mutant sends to v1View is refused there, as v2View refuses it, with the same exit code and the same named reason. Every other body is dispatched identically. It was a live defect before that check existed.
 # dispatch-on-key-again	const their = declared || !Array.isArray(theirs.dead) ? v2View(theirs) : v1View(theirs);	const their = Array.isArray(theirs.dead) ? v1View(theirs) : v2View(theirs);
 # drop-twosource-ambiguity: since #736 round 4 fullReportFault refuses a full report carrying a deadUrls[] array, so a body with both that skips this check is refused by v1View instead, with the same exit code and the same named reason. It was a live defect before that check existed.

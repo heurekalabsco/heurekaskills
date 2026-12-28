@@ -458,13 +458,12 @@ own. So `deadUrls` is **complete or absent, never partial**: past 400 distinct U
 the list is omitted whole and `deadUrlsOmitted` says so. `deadUrlsFiltered` and
 `deadUrlsDuplicate` travel with it, so that on every published list
 `deadUrls.length + deadUrlsFiltered + deadUrlsDuplicate == counts.dead` — which is what makes "no
-row was silently dropped" a checkable property rather than a claim. `deadUrls` lists **default-probe
-failures only**: a dead row from a declared probe (one carrying `request`) is counted in
-`deadUrlsDeclared`, which is part of `deadUrlsFiltered`, and `deadUrlsDefaultOnly: true` says so. A
-URL in the list therefore means "failed under the default probe", the only request a reader of a
-bare URL list can assume, and the corroborator confirms only a default-probe row from it. The flag is
-set only for a report that carries request identity (`okRequests`); a report from an older checker
-cannot tell its declared-probe rows apart, so it gets no flag and is joined on the URL alone. Do not put the full rows back
+row was silently dropped" a checkable property rather than a claim. `deadUrls` lists every dead URL, declared
+probe or not: it is the nightshift's re-probe queue. A report that carries request identity
+(`okRequests`) also publishes `deadUrlsDeclaredOnly`, the listed URLs whose every dead row came from a
+declared probe rather than the default one, so the corroborator confirms a default-probe row only
+against a URL listed with a default failure. A report from an older checker cannot tell its
+declared-probe rows apart, so it publishes no such list and is joined on the URL alone. Do not put the full rows back
 in the body, and do not make any list degrade gracefully — a cap keeps the front of a list built in
 skills-directory order, so the same entries are withheld on every run, which is silencing rather
 than delay.
@@ -472,9 +471,10 @@ than delay.
 **A report that cannot be summarised is refused, not summarised as zero.** A malformed or missing
 `dead`, an `ok` that is not a boolean, or `ok: false` with nothing that failed, makes the builder
 exit 2 and publish nothing. So does any report the corroborator would refuse as a full report: the
-builder runs the same `fullReportFault` (in `scripts/lib.js`), so a dead row without an https URL,
-with a non-integer status or a non-string reason, or with malformed request-identity fields is never
-published as a basis that then confirms a death. `checkedAt` is parsed and stored as canonical ISO or `null`, never as a
+builder runs the same `fullReportFault` (in `scripts/lib.js`), so a dead row without an https URL
+(other than a placeholder the checker itself writes in place of one), with a non-integer status or a
+non-string reason, malformed request-identity fields, or a report that also claims to be a basis is
+never published as a basis that then confirms a death. `checkedAt` is parsed and stored as canonical ISO or `null`, never as a
 truncated prefix — a shortened date is a different date, and the publishing step's ordering guard
 believes what it is given. Reading those as "0 dead" published the healthy-run body for a broken report, which is a
 worse failure than the overflow this machinery exists to fix: the overflow published something
