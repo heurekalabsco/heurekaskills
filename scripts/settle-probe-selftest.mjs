@@ -14,7 +14,7 @@
 // Run: node scripts/settle-probe-selftest.mjs   (no network)
 import fs from 'node:fs';
 import yaml from 'js-yaml';
-import { parseDatasetProbes, ALLOWED_PROBES, DATASET_URL_RE, describeEndpoint, normaliseEol, hasSection, publicUrl, classificationMoved, isClientErrorStatus, attemptOf, isHeld } from './lib.js';
+import { parseDatasetProbes, ALLOWED_PROBES, DATASET_URL_RE, describeEndpoint, normaliseEol, hasSection, publicUrl, classificationMoved, isClientErrorStatus, attemptOf, isHeld, applySettle } from './lib.js';
 
 const source = fs.readFileSync(new URL('./check-datasets.js', import.meta.url), 'utf8');
 const at = (needle) => {
@@ -71,7 +71,7 @@ const check = (name, cond, extra) => {
 //
 // If this fires after you ADDED cases, put the new count here. If it fires after you did not, read
 // what went quiet.
-const EXPECTED_CASES = 388;
+const EXPECTED_CASES = 395;
 const U = 'https://data.test/file.csv';
 let seen = [];
 // `runFrom` exists for the authentication cases below, which have to start on api.github.com --
@@ -1321,6 +1321,28 @@ const makeProbe = (once, retries = 0) => new Function('RETRIES', 'probeOnce', 'c
   check('#735 P2-5 accept-encoding is fetch\'s: br, gzip, deflate without a Range', aeHead === 'br, gzip, deflate', aeHead);
   check('#735 P2-5 ...and identity on the ranged GET, as fetch sends it', aeRange === 'identity', aeRange);
 
+  // ---- round 3: Connection per method, as fetch sends it -- close on HEAD, keep-alive otherwise ----
+  // And keep-alive must not leave a socket open: the server records the socket closing after the
+  // transport has read the headers and cancelled the body.
+  const within = (p, ms) => Promise.race([p, new Promise((r) => setTimeout(() => r({ hung: true }), ms))]);
+  const connWith = async (headers, method, body) => new Promise((resolve) => {
+    const srv = http2.createServer((q, res) => {
+      const conn = q.headers.connection;
+      q.socket.on('close', () => { srv.close(); resolve({ conn, closed: true }); });
+      res.end('payload');
+    });
+    srv.listen(0, '127.0.0.1', () => {
+      viaHttp(`https://rebind.test:${srv.address().port}/f.csv`, { method, headers, body }, [{ address: '127.0.0.1', family: 4 }])
+        .then((r) => r.body.cancel(), (e) => resolve({ err: e.message }));
+    });
+  });
+  const cHead = await within(connWith({ Accept: '*/*' }, 'HEAD'), 3000);
+  const cGet = await within(connWith({ Accept: '*/*', Range: 'bytes=0-0' }, 'GET'), 3000);
+  const cPost = await within(connWith({ Accept: '*/*', 'Content-Type': 'application/json' }, 'POST', '{"q":1}'), 3000);
+  check('R3 Connection: close on HEAD, as fetch sends it', cHead.conn === 'close' && cHead.closed, cHead);
+  check('R3 Connection: keep-alive on the ranged GET, and the socket is still closed after', cGet.conn === 'keep-alive' && cGet.closed, cGet);
+  check('R3 Connection: keep-alive on a declared POST, and the socket is still closed after', cPost.conn === 'keep-alive' && cPost.closed, cPost);
+
   // ---- P2-5: a header sent twice is JOINED, as fetch's Headers joins it, not truncated to the first ----
   const dup = await new Promise((resolve) => {
     const srv = net2.createServer((sock) => {
@@ -1342,7 +1364,6 @@ const makeProbe = (once, retries = 0) => new Function('RETRIES', 'probeOnce', 'c
   // With no `upgrade` listener Node closes the socket and emits neither `response` nor `error`, so
   // the probe hung forever and the report was never written. Bounded here by a race, so a
   // regression fails this case instead of hanging the suite.
-  const within = (p, ms) => Promise.race([p, new Promise((r) => setTimeout(() => r({ hung: true }), ms))]);
   {
     let closedAtServer = false;
     const srv = net2.createServer((sock) => {
@@ -1394,7 +1415,9 @@ const makeProbe = (once, retries = 0) => new Function('RETRIES', 'probeOnce', 'c
     '[ff02::1]', '[2001:db8::1]', '[fec0::1]', '0.0.0.1', '224.0.0.1', '239.255.255.250', '240.0.0.1', '255.255.255.255',
     '198.18.0.1', '192.0.2.1', '198.51.100.7', '203.0.113.9', '192.0.0.8', '100.127.255.254',
     // audit round 2: benchmarking 2001:2::/48, and both halves of 100::/63 (discard /64, dummy /64).
-    '[2001:2::1]', '[2001:2:0:ffff::1]', '[100::1]', '[100::ffff:1]', '[100:0:0:1::1]'];
+    '[2001:2::1]', '[2001:2:0:ffff::1]', '[100::1]', '[100::ffff:1]', '[100:0:0:1::1]',
+    // audit round 3: 5f00::/16, forwardable only within an administrative domain.
+    '[5f00::1]', '[5f00:ffff::1]'];
   const noLookup = makeGuard(async () => { throw new Error('no lookup should happen for a literal'); });
   const missedLit = [];
   for (const lit of refusedLiterals) {
@@ -1465,7 +1488,7 @@ const makeProbe = (once, retries = 0) => new Function('RETRIES', 'probeOnce', 'c
   // 2: a trailing root dot does not get an internal name past the suffix test.
   const noLookup = makeGuard(async () => { throw new Error('no lookup should happen'); });
   const missed = [];
-  for (const h of ['foo.internal.', 'localhost.', 'a.localhost..', 'FOO.INTERNAL.']) {
+  for (const h of ['foo.internal.', 'localhost.', 'a.localhost..', 'FOO.INTERNAL.', 'internal', 'internal.', 'INTERNAL..']) {
     const v = await noLookup(asUrl(`https://${h}/f.csv`));
     if (!(v && v.state === 'dead' && /is an internal name/.test(v.reason))) missed.push([h, v]);
   }
@@ -1546,6 +1569,37 @@ const makeProbe = (once, retries = 0) => new Function('RETRIES', 'probeOnce', 'c
   globalThis.fetch = async () => { if (hop++ === 0) return body(null, { status: 302, headers: { location: 'https://cdn.test/f' } }); throw new Error('ECONNRESET'); };
   v = await probeOnce(U);
   check('#735 P2-4 a network failure after a redirect carries the hop it happened at', v.state === 'transient' && v.via === 'cdn.test', v);
+}
+{
+  // ROUND 3 P1, through the REAL probe(): the first pass holds a 503-then-404 at a redirect target;
+  // the recheck gets three 403s at that target, which probeOnce calls unattributable (transient) and
+  // probe() reports inconclusive. The merge must read that classification, not the raw 403, and the
+  // row must stay held -- the second ask never creates a death.
+  const chain = (cdnStatuses) => {
+    let i = 0;
+    return async (u) => (String(u).startsWith('https://cdn.test/')
+      ? body(null, { status: cdnStatuses[Math.min(i++, cdnStatuses.length - 1)] })
+      : body(null, { status: 302, headers: { location: 'https://cdn.test/f' } }));
+  };
+  globalThis.fetch = chain([503, 404]);
+  const first = await makeProbe(probeOnce, 2)(U);
+  check('R3 P1 setup: 503 then 404 at the redirect target is held on the first pass', isHeld(first) && first.via === 'cdn.test', first);
+  globalThis.fetch = chain([403, 403, 403]);
+  const second = await makeProbe(probeOnce, 2)(U);
+  check('R3 P1 setup: three 403s at a redirect target are inconclusive, not dead', second.state === 'inconclusive' && second.status === 403, second);
+  const { merged } = applySettle([first], [{ row: 0, ...second }]);
+  check('R3 P1 held, then three unattributable 403s -> still held, not dead', merged[0].state === 'inconclusive' && isHeld(merged[0]), merged[0]);
+
+  // The anonymous api.github.com rate limit, no token: transient, inconclusive, and the held row stays held.
+  const GH = 'https://api.github.com/repos/a/b/tags';
+  let n = 0;
+  globalThis.fetch = async () => (n++ === 0 ? body(null, { status: 503 }) : body(null, { status: 404 }));
+  const ghFirst = await makeProbe(probeOnce, 2)(GH);
+  globalThis.fetch = async () => body('{}', { status: 403, headers: { 'content-type': 'application/json', 'x-ratelimit-remaining': '0' } });
+  const ghSecond = await makeProbe(probeOnce, 2)(GH);
+  const gm = applySettle([ghFirst], [{ row: 0, ...ghSecond }]).merged[0];
+  check('R3 P1 held, then an anonymous GitHub rate limit -> still held, not dead',
+    isHeld(ghFirst) && ghSecond.state === 'inconclusive' && isHeld(gm), [ghFirst, ghSecond, gm]);
 }
 {
   // #735 P2-3: the CLI never says every dataset is reachable while a held row remains, and names it.

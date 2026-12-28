@@ -181,10 +181,10 @@ const BLOCKED_V4 = [
 // IPv6: unspecified and loopback (both inside ::/96, see below), NAT64 local-use 64:ff9b:1::/48,
 // the discard prefix 100::/64 and the dummy prefix 100:0:0:1::/64 (RFC 9780, the neighbouring /64,
 // which the discard entry does not cover), benchmarking 2001:2::/48, documentation 2001:db8::/32
-// and 3fff::/20, ULA fc00::/7, link-local fe80::/10, the deprecated site-local fec0::/10, and
+// and 3fff::/20, 5f00::/16 (IANA: forwardable only within an administrative domain), ULA fc00::/7, link-local fe80::/10, the deprecated site-local fec0::/10, and
 // multicast ff00::/8.
 const BLOCKED_V6 = [
-  ['64:ff9b:1::', 48], ['100::', 64], ['100:0:0:1::', 64], ['2001:2::', 48], ['2001:db8::', 32], ['3fff::', 20],
+  ['64:ff9b:1::', 48], ['100::', 64], ['100:0:0:1::', 64], ['2001:2::', 48], ['2001:db8::', 32], ['3fff::', 20], ['5f00::', 16],
   ['fc00::', 7], ['fe80::', 10], ['fec0::', 10], ['ff00::', 8],
 ];
 // IPv6 prefixes that CARRY an IPv4 address, which is then judged by the IPv4 table: IPv4-mapped
@@ -277,7 +277,8 @@ async function rejectIfInternal(u) {
   // DNS, leaving the address filter as the only guard. The URL parser lowercases already; the
   // explicit fold keeps this line true if that ever stops.
   const name = host.replace(/\.+$/, '').toLowerCase();
-  if (name === 'localhost' || name.endsWith('.localhost') || name.endsWith('.internal')) {
+  // `internal` itself as well as its subdomains: ICANN reserved the whole TLD for private use.
+  if (name === 'localhost' || name.endsWith('.localhost') || name === 'internal' || name.endsWith('.internal')) {
     return refusal(`refused: ${u.hostname} is an internal name`);
   }
   // A literal private address in the declaration, which no resolver was consulted about. Still
@@ -391,7 +392,10 @@ function pinnedRequest(url, { method, headers = {}, body, signal } = {}, address
   };
   const hdrs = {
     host: u.host,
-    connection: 'close',
+    // fetch's own value per method: `close` on HEAD, `keep-alive` otherwise (captured from Node 20
+    // and 22's fetch). keep-alive with `agent: false` pools nothing: the socket is destroyed as soon
+    // as the headers are read (see body.cancel below) or the request fails.
+    connection: method === 'HEAD' ? 'close' : 'keep-alive',
     ...headers,
     'accept-language': '*',
     'sec-fetch-mode': 'cors',
@@ -1219,7 +1223,8 @@ if (JSON_OUT) {
   if (inline.length) console.log(`  · ${inline.length} skill(s) generate their data inline, nothing to probe: ${inline.map((s) => s.slug).join(', ')}`);
   if (held.length) {
     console.log(`  ! ${held.length} dataset(s) held, not reachable and not counted as dead — the host's answers moved between `
-      + `unavailable and client error: ${held.map((h) => `${h.slug} ${h.url}`).join(', ')}`);
+      + `unavailable and client error, so this run cannot tell; a later run that sees no outage at that host will report `
+      + `a real death: ${held.map((h) => `${h.slug} ${h.url}`).join(', ')}`);
   }
   if (!failed && !held.length) console.log(jobs.length ? '✓ every probed dataset is reachable' : '✓ nothing to probe');
   else if (!failed) console.log(`· no dataset is dead; ${held.length} held (see above), so not every probed dataset is known to be reachable`);

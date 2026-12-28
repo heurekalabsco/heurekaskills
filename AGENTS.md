@@ -409,9 +409,9 @@ A URL that answered as dead is asked a second time, two minutes later, and is on
 it fails both times. The reason is that the first alarms this check raised were all brief
 outages — EBI and NIH hosts answering HTTP 404 for a few minutes, every one of them fetching
 normally on a manual retry — and an alarm that is usually wrong is one people learn to ignore.
-Only a URL whose first-pass answer was a host-answered failure is asked again, so nothing a host
-does on the second pass can turn a URL that answered cleanly into drift. A death that clears is
-still printed, as a flap, because a URL that flaps repeatedly is a real problem with a declaration. Faults that are ours
+Only a URL whose first-pass answer was a host-answered failure is asked again, and the second ask
+can only clear a finding or keep it held, never create one, so nothing a host does on the second
+pass can turn a URL into drift. A death that clears is still printed, as a flap, because a URL that flaps repeatedly is a real problem with a declaration. Faults that are ours
 rather than a host's — a malformed URL, a redirect loop, a checker crash — are reported on the
 first pass, because asking again cannot change them. Set `DATASET_CHECK_SETTLE_MS=0` to skip
 the wait when you want an answer about one URL right now.
@@ -426,18 +426,19 @@ that actually sent a request count: an answer to a credentialed retry is not the
 and our own resolver refusing an address is not the host being unavailable. A 429 is neutral — it
 is neither an outage nor a verdict.
 
-Dead and held rows are both asked again, and each ends in exactly one of four outcomes:
+Dead and held rows are both asked again, and each ends in exactly one of three outcomes:
 
 - **Recovered** — the second ask ends in an anonymous clean fetch.
-- **Held** — the row's claim is an anonymous client error, and the second ask finds that same host
-  unavailable at least once. This applies to a dead row too: a 404 that is followed, two minutes
-  later, by a 503 from the same host is held.
-- **Confirmed** — a held row whose second ask gets a client error from that host with no outage
-  there; a 429 first does not matter, so 429 then 404 confirms. This is the only way the second ask
-  produces a death, and only for a row whose first pass already ended on a client error.
+- **Held** — a dead row whose claim is an anonymous client error, when the second ask finds that
+  same host unavailable at least once: a 404 followed, two minutes later, by a 503 from the same host.
+  A row already held stays held, whatever the second ask says short of a clean fetch.
 - **Unchanged** — anything else, such as a 404 followed only by rate limits, a credentialed answer,
-  or answers from a different host in the redirect chain. A dead row stays dead with its first-pass
-  reason; a held row stays held.
+  an unattributable refusal at a redirect target, or answers from a different host in the redirect
+  chain. A dead row stays dead with its first-pass reason.
+
+The second ask never turns a held row into a death, even when it answers a plain 404. A held row
+stays held for the run, and a dataset that is really gone is reported dead on the next run whose
+probe sees no outage at the same host.
 
 A held row is never counted as reachable: the run names every held row and does not print that
 every dataset is reachable while any remain. Two limits are accepted costs of #726, not oversights.

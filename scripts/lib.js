@@ -1440,6 +1440,7 @@ export const isClientErrorStatus = (status) => Number.isInteger(status) && statu
 // host), whether a credential was carried, and whether a request was sent at all. probe() records
 // one per attempt, so a hold is judged on every answer, not only on the attempt a probe ended on.
 export const attemptOf = (a) => ({
+  state: a.state ?? null,
   status: a.status ?? null,
   reason: a.reason ?? null,
   ...(a.via ? { via: a.via } : {}),
@@ -1450,11 +1451,18 @@ export const attemptOf = (a) => ({
 // THE WHOLE RULE, in two predicates. An attempt counts as evidence about a host only if it was
 // ANONYMOUS (a credentialed answer describes a request the reader cannot make) and a request was
 // actually SENT (our resolver refusing an address is not the host being unavailable). And it counts
-// only for the host that gave it: the hold, its lifting and its confirmation all look solely at the
-// host that returned the client error -- the row's terminal host, `via` or the declared host. A CDN
-// 503 does not hold an origin 404, and a 404 from another host neither confirms nor lifts a hold.
+// only for the host that gave it: the hold looks solely at the host that returned the client error
+// -- the row's terminal host, `via` or the declared host. A CDN 503 does not hold an origin 404.
+//
+// AND IT READS probe()'s CLASSIFICATION, never a raw status alone. "Unavailable" is an attempt
+// probeOnce called `transient` (or that probe() reported `inconclusive` after its retries) whose
+// status is a 5xx or no HTTP answer; a transient 403 -- a refusal at a redirect target, or the
+// api.github.com rate limit -- is not. "Client error" is an attempt probeOnce called `dead` with a
+// 4xx. A 429 is neither.
 const hostOf = (a) => (a && a.via) || '';
 const evidenceAt = (attempts, host) => attempts.filter((a) => a && !a.authenticated && !a.noRequest && hostOf(a) === host);
+const wasUnavailable = (a) => (a.state === 'transient' || a.state === 'inconclusive') && isUnavailableStatus(a.status);
+const wasClientError = (a) => a.state === 'dead' && isClientErrorStatus(a.status);
 
 // The fields that hold a row, quoting the deciding answers -- the claim host's evidence -- in order.
 const heldBy = (evidence) => ({
@@ -1469,9 +1477,9 @@ const heldBy = (evidence) => ({
 // unavailable. Returns the fields to merge, or null.
 export function classificationMoved(answers) {
   const claim = answers[answers.length - 1];
-  if (!claim || claim.authenticated || !isClientErrorStatus(claim.status)) return null;
+  if (!claim || claim.authenticated || !wasClientError(claim)) return null;
   const evidence = evidenceAt(answers, hostOf(claim));
-  return evidence.some((a) => isUnavailableStatus(a.status)) ? heldBy(evidence) : null;
+  return evidence.some(wasUnavailable) ? heldBy(evidence) : null;
 }
 const describeAnswers = (all) => all.map((a) => {
   const said = a.status === 0 ? String(a.reason || 'no HTTP answer') : `HTTP ${a.status}`;
@@ -1480,21 +1488,22 @@ const describeAnswers = (all) => all.map((a) => {
 
 // Merge a settle pass back over the first pass.
 //
-// The candidates are the first pass's deaths and its HELD rows (see settleCandidates). Each ends in
-// exactly one of four outcomes:
+// The candidates are the first pass's deaths and its HELD rows (see settleCandidates). THE SECOND
+// ASK CAN ONLY CLEAR A FINDING OR KEEP IT HELD; IT NEVER CREATES ONE. Each row ends in exactly one of
+// three outcomes:
 //
 //   - RECOVERED: the second ask ended in an anonymous clean fetch, as before #726;
 //   - HELD: the row's claim is an anonymous client error, and the second ask found the claim's host
 //     unavailable in at least one anonymous, sent attempt. Every deciding answer from both passes is
-//     quoted;
-//   - CONFIRMED: the row was held, and the second ask got a client error from the claim's host with
-//     no outage there. A 429 is neutral -- neither an outage nor a verdict -- so 429 then 404
-//     confirms. The host has stopped being unavailable and says the same thing two minutes later,
-//     which is the evidence a plain death needs. This is the one way this pass produces a death,
-//     and only from a row the first pass already found ending on a client error;
-//   - UNCHANGED: anything else -- a 404 then only rate limits, a credentialed answer, answers from
-//     another host -- leaves the row exactly as it was, reason and all. A held row stays held; a
-//     dead row stays dead with its first-pass reason.
+//     quoted. A held row stays held whatever else the second ask says;
+//   - UNCHANGED: anything else leaves the row exactly as it was, reason and all -- a dead row stays
+//     dead with its first-pass reason, a held row stays held.
+//
+// There is deliberately NO way for this pass to turn a held row into a death. An earlier version
+// "confirmed" a held row on a repeat client error, and reading that off the second ask's raw status
+// turned a recheck of three unattributable 403s (or an anonymous GitHub rate limit) into a death the
+// first pass never claimed. A dataset that is really gone is reported dead on the next run whose
+// probe sees no same-host outage.
 //
 // No outcome turns a URL into `ok` without a clean anonymous fetch, so a false green is still
 // impossible from this pass: a held row is not in `okUrls`, and it is reported, in `inconclusive`.
@@ -1585,25 +1594,13 @@ export function applySettle(probed, settled) {
       recovered.push({ slug: r.slug, url: r.url, firstStatus: r.status, firstReason: r.reason, settledStatus: s.status });
       return { ...r, state: 'recovered', settledStatus: s.status };
     }
-    // Only an anonymous client-error claim can be held or confirmed. A death for another reason --
-    // HTML where data was expected, a redirect with no Location -- or a credentialed claim is left
-    // exactly as it was.
-    if (r.authenticated || !isClientErrorStatus(r.status)) return r;
+    // A held row stays held: nothing short of a clean fetch changes it, in this run.
+    if (held) return r;
+    // Only an anonymous client-error death can be held. A death for another reason -- HTML where
+    // data was expected, a redirect with no Location -- or a credentialed claim is left as it was.
+    if (r.authenticated || !wasClientError(r)) return r;
     const evidence = evidenceAt(s.attempts || [s], hostOf(r));
-    const before = held ? r.classificationMoved : [attemptOf(r)];
-    if (evidence.some((a) => isUnavailableStatus(a.status))) return { ...r, ...heldBy([...before, ...evidence]) };
-    if (held && evidence.some((a) => isClientErrorStatus(a.status))) {
-      const { classificationMoved: trail, ...rest } = r;
-      const claim = trail[trail.length - 1] || r;
-      return {
-        ...rest,
-        state: 'dead',
-        reason: `${claim.reason || `HTTP ${r.status}`} — held on the first pass (${describeAnswers(trail)}), `
-          + `then asked again and answered ${describeAnswers(evidence)} with no outage, so the hold is lifted`,
-        heldThenConfirmed: [...trail, ...evidence.map(attemptOf)],
-      };
-    }
-    return r;
+    return evidence.some(wasUnavailable) ? { ...r, ...heldBy([attemptOf(r), ...evidence]) } : r;
   });
   return { merged, recovered };
 }
