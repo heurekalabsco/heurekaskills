@@ -1591,7 +1591,12 @@ export function applySettle(probed, settled) {
     if (s.state === 'ok' && !s.authenticated) {
       // `firstStatus` is carried because a corroborator asks whether this vantage saw a BLANKET
       // failure -- one status repeated across unrelated hosts -- and a recovered row was part of it.
-      recovered.push({ slug: r.slug, url: r.url, firstStatus: r.status, firstReason: r.reason, settledStatus: s.status });
+      //
+      // The declared probe travels too, so check-datasets.js can name the request this recovery
+      // answered (#717/#693): a corroborator matches recoveries to failures on (url, request). It is
+      // stripped to a digest before publication, exactly as on every other row. Absent for the default.
+      recovered.push({ slug: r.slug, url: r.url, firstStatus: r.status, firstReason: r.reason, settledStatus: s.status,
+        ...(r.declaredProbe ? { declaredProbe: r.declaredProbe } : {}) });
       return { ...r, state: 'recovered', settledStatus: s.status };
     }
     // A held row stays held: nothing short of a clean fetch changes it, in this run.
@@ -2005,4 +2010,68 @@ export function requestIdentity(declared) {
     .digest('hex')
     .slice(0, 16);
   return `${method} sha256:${digest}`;
+}
+
+// requestIdentity's output, exactly. Anything else in a report's `request` was not written by a
+// producer -- including the string "default", which is a reader's internal name for an absent field.
+export const REQUEST_ID = /^[A-Z]+ sha256:[0-9a-f]{16}$/;
+export const isRequestId = (v) => typeof v === 'string' && REQUEST_ID.test(v);
+
+// THE REQUEST-IDENTITY FIELDS OF A FULL REPORT, checked in ONE place for both readers (#717). The
+// corroborator refuses a report these fail, and the basis publisher must refuse it too: a report the
+// corroborator would refuse as a full report must not become, through the publisher, a published
+// basis the corroborator then believes (#736 audit round 2: `okRequests: {}` was refused as a full
+// report and confirmed a death once published).
+//
+// Returns the first fault as text that reads after "<label> report ", or null. Callers have already
+// checked that `dead`, `inconclusive` and `recovered` are arrays of row objects, if present.
+export function reportIdentityFault(r) {
+  const rowFields = ['dead', 'inconclusive', 'recovered'];
+  for (const field of rowFields) {
+    const rows = Array.isArray(r[field]) ? r[field] : [];
+    for (let i = 0; i < rows.length; i++) {
+      const row = rows[i];
+      if (row && typeof row === 'object' && row.request !== undefined && !isRequestId(row.request)) {
+        return `has a ${field} entry at index ${i} whose request is not in the producer's format`
+          + ` <METHOD> sha256:<16 hex> (got ${describe(row.request)}) — refusing rather than reading it as some request`;
+      }
+    }
+  }
+  // `okRequests` is the declaration that a report carries request identity: check-datasets.js writes
+  // it on every report since #717, empty or not. A row naming a request in a report without it
+  // half-carries the field.
+  if (r.okRequests === undefined) {
+    for (const field of rowFields) {
+      const rows = Array.isArray(r[field]) ? r[field] : [];
+      const i = rows.findIndex((row) => row && typeof row === 'object' && row.request !== undefined);
+      if (i !== -1) {
+        return `has a ${field} entry at index ${i} carrying a request, but no okRequests array —`
+          + ' a report that names requests declares it with okRequests (even an empty one), so refusing'
+          + ' rather than guessing whether its other rows are default probes or unlabelled ones';
+      }
+    }
+    return null;
+  }
+  if (!Array.isArray(r.okRequests)) {
+    return 'has a okRequests that is not an array — refusing rather than guessing at a malformed report';
+  }
+  if (!Array.isArray(r.okUrls)) {
+    return 'has an okRequests but no okUrls array for it to describe — refusing rather than guessing';
+  }
+  const listed = new Map();
+  for (const u of r.okUrls) listed.set(u, (listed.get(u) || 0) + 1);
+  const named = new Map();
+  for (let i = 0; i < r.okRequests.length; i++) {
+    const e = r.okRequests[i];
+    if (e === null || typeof e !== 'object' || Array.isArray(e) || typeof e.url !== 'string' || !isRequestId(e.request)) {
+      return `has an okRequests entry at index ${i} that is not a row with a string url and a`
+        + ` request in the producer's format (got ${describe(e)}) — refusing rather than guessing at a malformed report`;
+    }
+    named.set(e.url, (named.get(e.url) || 0) + 1);
+    if (named.get(e.url) > (listed.get(e.url) || 0)) {
+      return `has an okRequests entry at index ${i} for a URL its okUrls lists fewer times`
+        + ' — every okRequests entry describes an okUrls entry, so refusing rather than guessing which is wrong';
+    }
+  }
+  return null;
 }

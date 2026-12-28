@@ -209,6 +209,25 @@ const refuses = (what, report, expect) => {
   eq('absent arrays read as 0 and publish', [summary.counts.recovered, summary.counts.okUrls, summary.counts.unprobed], [0, 0, 0]);
 }
 
+{ // THE REQUEST-IDENTITY FIELDS (#717) are refused here exactly as the corroborator refuses them, by
+  // the same function. Audit of #736 round 2: `okRequests: {}` was refused (exit 2) as a full report
+  // and, once this publisher turned it into a basis, confirmed a death (exit 1).
+  const base = synth({ dead: 1, okUrls: 1 });
+  refuses('okRequests: {}', { ...base, okRequests: {} }, 'okRequests that is not an array');
+  refuses('okRequests entry null', { ...base, okRequests: [null] }, 'okRequests entry at index 0 that is not a row');
+  refuses('okRequests orphan', { ...base, okRequests: [{ url: 'https://h9.test/never', request: 'POST sha256:0123456789abcdef' }] },
+    'for a URL its okUrls lists fewer times');
+  refuses('a dead row request "default"', { ...base, okRequests: [], dead: [{ ...base.dead[0], request: 'default' }] },
+    "whose request is not in the producer's format");
+  refuses('a request with no okRequests', { ...base, dead: [{ ...base.dead[0], request: 'POST sha256:0123456789abcdef' }] },
+    'carrying a request, but no okRequests array');
+  // The controls: a report carrying well-formed identity, and one carrying none, both publish.
+  const ok1 = build({ ...base, okRequests: [{ url: base.okUrls[0], request: 'POST sha256:0123456789abcdef' }],
+    dead: [{ ...base.dead[0], request: 'POST sha256:fedcba9876543210' }] });
+  eq('well-formed request identity publishes', ok1.summary.counts.dead, 1);
+  eq('a report with no identity fields still publishes', build(base).summary.counts.dead, 1);
+}
+
 { // `dead` absent while the report does not say it is fine. The exact reproducer from the audit.
   refuses('dead removed, ok: false', { checkedAt: '2026-12-26T12:00:00.000Z', skills: 1, datasets: 1, ok: false }, 'no dead[] and does not say ok: true');
   refuses('dead removed, ok absent', { checkedAt: '2026-12-26T12:00:00.000Z', skills: 1, datasets: 1 }, 'no dead[] and does not say ok: true');

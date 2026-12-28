@@ -101,6 +101,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { reportIdentityFault } from './lib.js';
 
 // A margin under GitHub's 65,536. The counts-only body is a few hundred characters, so the gap
 // is not there to be used -- it is there so a future field cannot creep up on the real cap.
@@ -198,6 +199,12 @@ function refuseMalformed(r) {
       );
     }
   }
+  // THE REQUEST-IDENTITY FIELDS (#717), checked by the SAME function the corroborator uses. A report
+  // the corroborator refuses as a full report must not reach it, through this publisher, as a basis it
+  // believes: `okRequests: {}` was refused (exit 2) as the run artifact and, published, confirmed a
+  // death (exit 1) — audit of #736, round 2.
+  const identityFault = reportIdentityFault(r);
+  if (identityFault) throw new MalformedReport(`report ${identityFault}`);
   // `ok` MUST be a boolean or absent. Everything the body says about a healthy run rests on it —
   // "nothing answered as dead at this vantage" is printed on its word — and the two checks below
   // compare against the boolean, so any other type slips past both. `ok: "false"`, a string, read

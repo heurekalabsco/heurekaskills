@@ -83,12 +83,13 @@ vantages saw them dead, and all downgrade as a disagreement when the other vanta
 identity two findings at one URL are one finding only when the requests match — a POST failure beside
 a default failure, beside another skill's GET failure, or beside a default success is a different
 question and inconclusive. A report without `okRequests` predates #717 and is joined on the URL
-alone, as before (transitional). A v2 basis confirms only a default-probe row asked no other way.
-#693: recovered rows count, at the status they first failed with, toward each side's hosts on that
-status; a confirmation is withheld only when both sides failed it with the same status and their
-host sets overlap, away from its own host, in at least the signature threshold minus one. The issue's
-three reproductions, and unrelated flaps on each side, confirm; a blanket both settle passes partly
-cleared on the same hosts refuses.
+alone, exactly as on main (transitional). A v2 basis names no request, so it confirms only a
+default-probe row asked no other way, at a URL no skill in the registry asks with a declared probe.
+#693, with identity on both sides only: recovered rows count, at the status they first failed with,
+and a confirmation is withheld only when the two sides share identical failures — the same other URLs
+and requests, failed with the same status — on at least the signature threshold minus one distinct
+hostnames other than the finding's own. Legacy comparisons are unchanged from main: every pair of
+committed fixtures gives main's exit code and output.
 
 `v2-unlisted-theirs` is `liveness-basis.js` output, not hand-written: it is what the publisher emits
 for a report with one dead row whose URL contains a space, which `HTTPS_URL` filters out of

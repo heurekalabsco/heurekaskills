@@ -323,8 +323,9 @@ assert_json 0 "#717 v2: a URL asked two ways here cannot be confirmed" req-twowa
 expect 1 "#717 v2: a legacy ours still confirms"            agree-ours.json    v2-agree-theirs.json
 
 # DUPLICATE ROWS AT ONE KEY DO NOT MAKE THE VERDICT DEPEND ON ROW ORDER (audit of #736, finding 4).
-# Two skills sharing a URL are two rows at one (url, request). Every row is kept and read; the
-# confirmation quotes the same skill's row, else the first by (slug, status, reason).
+# Two skills sharing a URL are two rows at one (url, request). Every row is kept and read; with
+# identity on both sides the confirmation quotes the same skill's rows, else all of them, first by
+# status then reason. A legacy comparison quotes the last row at the URL, which is what main kept.
 derive id-theirs.json dup-a-theirs.json \
   "o.dead = [{ slug: 'zz', url: o.dead[0].url, status: 410, reason: 'HTTP 410' }, o.dead[0]];"
 derive id-theirs.json dup-b-theirs.json \
@@ -334,7 +335,7 @@ assert_json 1 "#717 duplicate rows at one key: quotes the same skill's row" id-o
 assert_json 1 "#717 ...and the same in the other order" id-ours.json dup-b-theirs.json \
   "r.corroboration.confirmedDead === 1 && r.dead[0].alsoDeadAt.status === 404"
 derive id-ours.json dup-other-ours.json "o.dead[0].slug = 'nomatch';"
-assert_json 1 "#717 no same-skill row: the first by slug, either order" dup-other-ours.json dup-a-theirs.json \
+assert_json 1 "#717 no same-skill row: the first by status, either order" dup-other-ours.json dup-a-theirs.json \
   "r.dead[0].alsoDeadAt.status === 404"
 assert_json 1 "#717 ...the other order quotes the same row" dup-other-ours.json dup-b-theirs.json \
   "r.dead[0].alsoDeadAt.status === 404"
@@ -345,6 +346,69 @@ assert_json 1 "#717 the same skill's row is quoted even when not first by slug" 
   "r.dead[0].alsoDeadAt.status === 410"
 assert_json 1 "#717 ...in the other order too" dup-zz-ours.json dup-b-theirs.json \
   "r.dead[0].alsoDeadAt.status === 410"
+
+# SAME-SKILL DUPLICATES (#736 audit, round 2): two rows from the SAME skill at one key, 404 and 410.
+# The quoted row was whichever came first; now it is the first by status, in either order.
+derive id-theirs.json samedup-a-theirs.json \
+  "o.dead = [{ ...o.dead[0], status: 410, reason: 'HTTP 410' }, o.dead[0]];"
+derive id-theirs.json samedup-b-theirs.json \
+  "o.dead = [o.dead[0], { ...o.dead[0], status: 410, reason: 'HTTP 410' }];"
+assert_json 1 "#717 same-skill duplicates: first by status, one order" id-ours.json samedup-a-theirs.json \
+  "r.dead[0].alsoDeadAt.status === 404"
+assert_json 1 "#717 ...and the other" id-ours.json samedup-b-theirs.json \
+  "r.dead[0].alsoDeadAt.status === 404"
+# Legacy: the last row at the URL, as main quoted it.
+derive samedup-a-theirs.json legacy-samedup-a-theirs.json 'delete o.okRequests;'
+derive samedup-b-theirs.json legacy-samedup-b-theirs.json 'delete o.okRequests;'
+assert_json 1 "#717 legacy duplicates quote the last row, as on main" agree-ours.json legacy-samedup-a-theirs.json \
+  "r.dead[0].alsoDeadAt.status === 404"
+assert_json 1 "#717 ...in either order" agree-ours.json legacy-samedup-b-theirs.json \
+  "r.dead[0].alsoDeadAt.status === 410"
+# A malformed reason on one duplicate could flip --json between a verdict and a serialiser fault by
+# row order. Every row is validated before any is chosen, so both orders refuse.
+derive samedup-a-theirs.json badreason-theirs.json "o.dead[0].reason = { nested: { deeper: true } };"
+expect_msg 2 "#717 a non-string reason on any dead row -> refused" id-ours.json badreason-theirs.json \
+  "whose reason is not a string"
+derive samedup-a-theirs.json badstatus-theirs.json "o.dead[0].status = '404';"
+expect_msg 2 "#717 a non-integer status on any dead row -> refused" id-ours.json badstatus-theirs.json \
+  "whose status is not an integer"
+
+# A v2 BASIS AT A URL THE REGISTRY ASKS WITH A DECLARED PROBE (#736 audit, round 2). The basis names
+# no request, so its listed URL may be any request's failure: a published POST failure confirmed a
+# local default-probe failure. Now nothing is confirmed at such a URL from v2 — including the same
+# POST on both sides, which is a #724-style gap and pinned as one. Uses gnomad's real API URL, which
+# the registry asks with a declared POST; the precondition is asserted so the case cannot pass after
+# that probe is removed.
+GNOMAD_API='https://gnomad.broadinstitute.org/api'
+node --input-type=module -e "
+  import { parseDatasetProbes } from './scripts/lib.js';
+  import yaml from 'js-yaml'; import fs from 'node:fs';
+  const fm = yaml.load(fs.readFileSync('skills/gnomad/SKILL.md', 'utf8').match(/^---\\s*\\n([\\s\\S]*?)\\n---/)[1]);
+  if (!parseDatasetProbes(fm.dataset_probes, fm.datasets).probes.has('$GNOMAD_API')) process.exit(1);
+" && echo "  ok   precondition: the registry declares a probe for $GNOMAD_API" \
+  || { echo "  FAIL precondition: the registry no longer declares a probe for $GNOMAD_API"; fail=1; }
+derive id-ours.json gnomad-default-ours.json "o.dead[0].url = '$GNOMAD_API'; o.dead[0].slug = 'other';"
+derive v2-agree-theirs.json v2-gnomad-theirs.json "o.deadUrls = ['$GNOMAD_API']; o.deadSample[0].url = '$GNOMAD_API';"
+assert_json 0 "#717 v2: a listed URL with a declared probe does not confirm a default row" gnomad-default-ours.json v2-gnomad-theirs.json \
+  "r.corroboration.confirmedDead === 0 && /unknown in v2/.test(r.inconclusive[0].reason)"
+derive gnomad-default-ours.json gnomad-post-ours.json "o.dead[0].slug = 'gnomad'; o.dead[0].request = '$POST_REQ';"
+assert_json 0 "KNOWN GAP (#724-style): the same POST on both sides via v2 is inconclusive" gnomad-post-ours.json v2-gnomad-theirs.json \
+  "r.corroboration.confirmedDead === 0 && /unknown in v2/.test(r.inconclusive[0].reason)"
+# A REGISTRY THIS SCRIPT CANNOT READ is not a registry with no declared probes: refused, not confirmed.
+mkdir -p "$TMP/no-skills"
+CORROBORATE_SKILLS_DIR="$TMP/no-skills" node scripts/corroborate.js --ours "$TMP/id-ours.json" --theirs "$TMP/v2-agree-theirs.json" \
+  >"$TMP/out.txt" 2>"$TMP/err.txt"
+got=$?
+if [ "$got" = 2 ] && [ ! -s "$TMP/out.txt" ] && grep -q "cannot read the registry" "$TMP/err.txt"; then
+  printf '  ok   %-58s exit=%s\n' "#717 v2 with an unreadable registry -> refused" "$got"
+else
+  printf '  FAIL %-58s exit=%s, wanted 2\n' "#717 v2 with an unreadable registry -> refused" "$got"; show "$TMP/err.txt"; fail=1
+fi
+# Also for a legacy ours, which main would have confirmed: the registry, not the report, says how the
+# URL is asked.
+derive gnomad-default-ours.json gnomad-legacy-ours.json 'delete o.okRequests;'
+assert_json 0 "#717 v2: ...and for a legacy ours" gnomad-legacy-ours.json v2-gnomad-theirs.json \
+  "r.corroboration.confirmedDead === 0"
 
 # MALFORMED FIELDS REFUSE. Each would otherwise be read as some request or some URL, and exit 1 is
 # the code for a confirmed death — a malformed row must never reach it.
@@ -383,6 +447,33 @@ derive id-theirs.json req-okreq-nourls-theirs.json \
   "delete o.okUrls; o.okRequests = [];"
 expect_msg 2 "#717 okRequests with no okUrls -> refused" id-ours.json req-okreq-nourls-theirs.json \
   "has an okRequests but no okUrls array"
+# A BLANK URL, AN UNNAMED UNPROBED ROW, AN UNSAFE COUNT (#736 audit round 2; all three also exit 1
+# on main). Each refuses: exit 1 is reserved for a verdict about a dataset.
+derive agree-ours.json   blankurl-ours.json   "o.dead[0].url = ' ';"
+derive agree-theirs.json blankurl-theirs.json "o.dead[0].url = ' ';"
+expect_msg 2 "a whitespace-only url on both sides -> refused" blankurl-ours.json blankurl-theirs.json \
+  "dead entry at index 0 with no url string"
+derive disagree-ours.json emptyunprobed-ours.json 'o.dead = []; o.unprobed = [{}];'
+expect_msg 2 "an unprobed row naming nothing -> refused, not exit 1" emptyunprobed-ours.json disagree-theirs.json \
+  "unprobed entry at index 0 without a slug and a reason"
+derive v2-agree-theirs.json v2-unsafe-theirs.json \
+  "o.deadUrlsFiltered = 2 ** 53; o.counts.dead = 2 ** 53;"
+expect_msg 2 "a count past 2**53 in a v2 basis -> refused" agree-ours.json v2-unsafe-theirs.json \
+  "is not a count"
+# Every count safe on its own, but the sum past 2**53: the identity would compare a rounded sum.
+derive v2-agree-theirs.json v2-unsafesum-theirs.json \
+  "o.deadUrlsFiltered = Number.MAX_SAFE_INTEGER; o.counts.dead = Number.MAX_SAFE_INTEGER;"
+expect_msg 2 "counts whose sum passes 2**53 -> refused" agree-ours.json v2-unsafesum-theirs.json \
+  "where integers are not exact"
+# A CLOSED OUTPUT PIPE: the reader goes away before the verdict is written. EPIPE was an unhandled
+# error and exit 1, with no verdict delivered (also on main). Now exit 2 and a named refusal.
+( sleep 0.5; node scripts/corroborate.js --ours "$TMP/agree-ours.json" --theirs "$TMP/agree-theirs.json" 2>"$TMP/epipe.err" ) | true
+epipe=${PIPESTATUS[0]}
+if [ "$epipe" = 2 ] && grep -q "could not write the verdict" "$TMP/epipe.err"; then
+  printf '  ok   %-58s exit=%s\n' "a closed stdout -> exit 2, not 1" "$epipe"
+else
+  printf '  FAIL %-58s exit=%s, wanted 2\n' "a closed stdout -> exit 2, not 1" "$epipe"; show "$TMP/epipe.err"; fail=1
+fi
 # A DEAD ROW WITH NO URL. On main two of them, one each side, joined on `undefined` and confirmed
 # each other with exit 1 (audit finding 3; pre-existing, refused here because exit 1 is a verdict).
 derive agree-ours.json   nourl-ours.json   'delete o.dead[0].url;'
@@ -434,23 +525,29 @@ expect 0 "the same report with the recovered key absent"           agree-ours.js
 #
 # THE ISSUE'S THREE REPRODUCTIONS FIRST: each confirmed by both vantages, each refused by the
 # withdrawn version. One side flapping is not two networks failing.
+# EVERY CASE HERE CARRIES REQUEST IDENTITY (`okRequests`), because the withholding is off for a report
+# that predates it: recovered rows cannot be matched to the request that failed, so a legacy comparison
+# runs exactly as main did. The legacy cases at the end of this block pin that.
+derive path404-ours.json   idp404-ours.json     'o.okRequests = [];'
+derive path404-theirs.json idp404-theirs.json   'o.okRequests = [];'
+derive blanket-theirs.json idblanket-theirs.json 'o.okRequests = [];'
 flaps () { # <src> <dst> <status> <reason> <host>...  — append one recovered row per host
   local src=$1 dst=$2 st=$3 rs=$4; shift 4
   derive "$src" "$dst" "o.recovered = (o.recovered || []).concat('$*'.split(' ').map((h) => ({ slug: 'flap-' + h, url: 'https://' + h + '/f', firstStatus: $st, firstReason: '$rs', settledStatus: 200 })));"
 }
-flaps path404-ours.json flap404-ours.json 404 'HTTP 404' h4.test h5.test h6.test
-assert_json 1 "#693 three 404s both saw, plus three 404 flaps here -> 3 confirmed" flap404-ours.json path404-theirs.json \
+flaps idp404-ours.json flap404-ours.json 404 'HTTP 404' h4.test h5.test h6.test
+assert_json 1 "#693 three 404s both saw, plus three 404 flaps here -> 3 confirmed" flap404-ours.json idp404-theirs.json \
   'r.corroboration.confirmedDead === 3 && r.corroboration.downgraded === 0'
-flaps path404-theirs.json flap404-theirs.json 404 'HTTP 404' h4.test h5.test h6.test
-assert_json 1 "#693 ...and the same with the flaps on the other side" path404-ours.json flap404-theirs.json \
+flaps idp404-theirs.json flap404-theirs.json 404 'HTTP 404' h4.test h5.test h6.test
+assert_json 1 "#693 ...and the same with the flaps on the other side" idp404-ours.json flap404-theirs.json \
   'r.corroboration.confirmedDead === 3 && r.corroboration.downgraded === 0'
-derive blanket-theirs.json two403-theirs.json 'o.dead = o.dead.slice(0, 2);'
+derive idblanket-theirs.json two403-theirs.json 'o.dead = o.dead.slice(0, 2);'
 derive two403-theirs.json two403-flap-ours.json \
   "o.checkedAt = '$NOW'; o.recovered = [{ slug: 'c', url: 'https://h3.test/f', firstStatus: 403, firstReason: 'HTTP 403', settledStatus: 200 }];"
 assert_json 1 "#693 two 403s both saw, plus one 403 flap here -> 2 confirmed" two403-flap-ours.json two403-theirs.json \
   'r.corroboration.confirmedDead === 2'
-flaps agree-ours.json html-flap-ours.json 200 'an HTML login page' h4.test h5.test h6.test
-assert_json 1 "#693 one 404 both saw, plus three HTML-200 flaps -> confirmed" html-flap-ours.json agree-theirs.json \
+flaps id-ours.json html-flap-ours.json 200 'an HTML login page' h4.test h5.test h6.test
+assert_json 1 "#693 one 404 both saw, plus three HTML-200 flaps -> confirmed" html-flap-ours.json id-theirs.json \
   'r.corroboration.confirmedDead === 1'
 # THE GAP ITSELF: both vantages failing 403 across three hosts, each settle pass clearing one. Each
 # side's `dead` is two hosts, under the threshold, so the whole-night guard saw nothing and the two
@@ -469,7 +566,7 @@ derive two403-flap-theirs.json mixed-theirs.json \
 assert_json 1 "#693 ...an independent death beside it still confirms" mixed-ours.json mixed-theirs.json \
   "r.corroboration.confirmedDead === 1 && r.dead[0].slug === 'real' && r.corroboration.downgraded === 2
    && r.inconclusive.every((d) => d.disagreement.blanket && d.disagreement.blanket.status === 'HTTP 403'
-     && /on the same 3 unrelated hosts/.test(d.reason))"
+     && /failed the same URLs with HTTP 403 at 3 unrelated hosts/.test(d.reason))"
 # A BLANKET IS WITHHELD ONLY WHEN IT IS COMMON TO BOTH VANTAGES (audit of #736, finding 1): the same
 # status on both sides, and the hosts each side failed with it — dead plus recovered — overlapping,
 # away from this URL's host, in at least the threshold minus one. The first cut tested each side
@@ -477,25 +574,25 @@ assert_json 1 "#693 ...an independent death beside it still confirms" mixed-ours
 #
 # The same persistent 404 on both sides, plus five recovered 404s on hosts the two do not share: each
 # side spans six hosts on 404 alone, and they share nothing but the finding's own host.
-flaps agree-ours.json   disjoint-ours.json   404 'HTTP 404' a1.test a2.test a3.test a4.test a5.test
-flaps agree-theirs.json disjoint-theirs.json 404 'HTTP 404' b1.test b2.test b3.test b4.test b5.test
+flaps id-ours.json   disjoint-ours.json   404 'HTTP 404' a1.test a2.test a3.test a4.test a5.test
+flaps id-theirs.json disjoint-theirs.json 404 'HTTP 404' b1.test b2.test b3.test b4.test b5.test
 assert_json 1 "#693 unrelated 404 flaps on each side do not withhold a shared 404" disjoint-ours.json disjoint-theirs.json \
   'r.corroboration.confirmedDead === 1'
 # A 404 here and a 410 there, each side with flaps of its own status on the SAME five hosts: a
 # shared host set but two statuses, which is not one blanket.
-flaps agree-ours.json   s404-ours.json   404 'HTTP 404' a1.test a2.test a3.test a4.test a5.test
-derive agree-theirs.json s410-base-theirs.json 'o.dead[0].status = 410; o.dead[0].reason = "HTTP 410";'
+flaps id-ours.json   s404-ours.json   404 'HTTP 404' a1.test a2.test a3.test a4.test a5.test
+derive id-theirs.json s410-base-theirs.json 'o.dead[0].status = 410; o.dead[0].reason = "HTTP 410";'
 flaps s410-base-theirs.json s410-theirs.json 410 'HTTP 410' a1.test a2.test a3.test a4.test a5.test
 assert_json 1 "#693 a 404 here and a 410 there are not one blanket" s404-ours.json s410-theirs.json \
   'r.corroboration.confirmedDead === 1'
 # The positive control on 404: the same five flaps on BOTH sides is a common blanket of six hosts
 # with the finding's own, at 404's threshold, and the confirmation is withheld.
-flaps agree-theirs.json shared404-theirs.json 404 'HTTP 404' a1.test a2.test a3.test a4.test a5.test
+flaps id-theirs.json shared404-theirs.json 404 'HTTP 404' a1.test a2.test a3.test a4.test a5.test
 expect_msg 2 "#693 the same six 404 hosts on both sides -> refused" s404-ours.json shared404-theirs.json \
-  "on the same 6 unrelated hosts"
+  "failed the same URLs with HTTP 404 at 6 unrelated hosts"
 # The threshold boundary: one host short. Four shared flaps make five common hosts with the finding,
 # one under 404's six, so the death confirms.
-flaps agree-theirs.json shared404x4-theirs.json 404 'HTTP 404' a1.test a2.test a3.test a4.test
+flaps id-theirs.json shared404x4-theirs.json 404 'HTTP 404' a1.test a2.test a3.test a4.test
 assert_json 1 "#693 one host short of a common blanket -> confirmed" s404-ours.json shared404x4-theirs.json \
   'r.corroboration.confirmedDead === 1'
 # On 403: each side has two persistent 403s and one recovered 403, but the recovered hosts differ.
@@ -529,6 +626,46 @@ derive v2-agree-theirs.json v2-two403-theirs.json \
   "o.deadUrls = ['https://h1.test/f', 'https://h2.test/f']; o.counts.dead = 2;"
 assert_json 1 "KNOWN GAP #724: a blanket here against a v2 basis still confirms" two403-flap-ours.json v2-two403-theirs.json \
   'r.corroboration.confirmedDead === 2'
+# SAME HOSTS, DIFFERENT FAILURES ARE NOT A COMMON BLANKET (#736 audit, round 2). Both sides persist
+# at 404 on the target; on five other hosts ours recovered /left and reached /right, theirs the
+# reverse. Overlapping HOSTS called that a shared blanket and refused; the failures share no URL, so
+# the death confirms — as on main.
+lr () { # <src> <dst> <failed-path> <reached-path>
+  derive "$1" "$2" "o.recovered = ['a1','a2','a3','a4','a5'].map((h) => ({ slug: 'f-' + h, url: 'https://' + h + '.test/$3', firstStatus: 404, firstReason: 'HTTP 404', settledStatus: 200 })); o.okUrls = o.okUrls.concat(['a1','a2','a3','a4','a5'].flatMap((h) => ['https://' + h + '.test/$3', 'https://' + h + '.test/$4']));"
+}
+lr id-ours.json   lr-ours.json   left right
+lr id-theirs.json lr-theirs.json right left
+assert_json 1 "#693 /left recovered here, /right there, on the same hosts -> confirmed" lr-ours.json lr-theirs.json \
+  'r.corroboration.confirmedDead === 1'
+# Its control: the same five recovered URLs on BOTH sides is a common blanket, and refuses.
+lr id-theirs.json lr-same-theirs.json left right
+expect_msg 2 "#693 ...and the same /left on both sides -> refused" lr-ours.json lr-same-theirs.json \
+  "failed the same URLs with HTTP 404 at 6 unrelated hosts"
+# The same URLs failed with a DIFFERENT status on the other side are not the same failures: /left
+# recovered at 404 here and at 403 there, on all five hosts, shares no failure with this 404.
+derive lr-same-theirs.json lr-403-theirs.json 'for (const r of o.recovered) { r.firstStatus = 403; r.firstReason = "HTTP 403"; }'
+assert_json 1 "#693 the same URLs failed with another status there -> confirmed" lr-ours.json lr-403-theirs.json \
+  'r.corroboration.confirmedDead === 1'
+# ALTERNATE PORTS ON THE TARGET'S OWN HOST ARE ONE HOST. Five recovered 404s at h1.test:8001..8005
+# on both sides share URLs, but every one is on the finding's own hostname, so none counts.
+ports () { derive "$1" "$2" "o.recovered = [8001,8002,8003,8004,8005].map((p) => ({ slug: 'p' + p, url: 'https://h1.test:' + p + '/f', firstStatus: 404, firstReason: 'HTTP 404', settledStatus: 200 })); o.okUrls = o.okUrls.concat([8001,8002,8003,8004,8005].map((p) => 'https://h1.test:' + p + '/f'));"; }
+ports id-ours.json   port-ours.json
+ports id-theirs.json port-theirs.json
+assert_json 1 "#693 alternate ports on the target's own host are not unrelated hosts" port-ours.json port-theirs.json \
+  'r.corroboration.confirmedDead === 1'
+# LEGACY REPORTS RUN EXACTLY AS ON MAIN: the gap case, and the shared six-404 case, with neither side
+# carrying `okRequests`, confirm as main did.
+derive two403-flap-ours.json   legacy-gap-ours.json   'delete o.okRequests;'
+derive two403-flap-theirs.json legacy-gap-theirs.json 'delete o.okRequests;'
+assert_json 1 "#693 legacy: the gap case confirms, as on main" legacy-gap-ours.json legacy-gap-theirs.json \
+  'r.corroboration.confirmedDead === 2'
+assert_json 1 "#693 legacy on one side only: withholding is off" legacy-gap-ours.json two403-flap-theirs.json \
+  'r.corroboration.confirmedDead === 2'
+derive lr-ours.json legacy-lr-ours.json 'delete o.okRequests;'
+derive lr-same-theirs.json legacy-lr-theirs.json 'delete o.okRequests;'
+assert_json 1 "#693 legacy: a shared six-404 blanket confirms, as on main" legacy-lr-ours.json legacy-lr-theirs.json \
+  'r.corroboration.confirmedDead === 1'
+
 # MALFORMED `recovered` REFUSES, now that it is read. `{}` and `[null]` threw a TypeError and exited
 # 1 when this was first tried in #691 — the code for a confirmed death.
 derive agree-theirs.json rec-obj-theirs.json 'o.recovered = {};'

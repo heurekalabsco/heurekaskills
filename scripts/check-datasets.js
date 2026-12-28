@@ -1109,7 +1109,8 @@ const reportable = ({ declaredProbe, attempts, ...row }) => {
 };
 const probed = probedWithProbe.map(reportable);
 // `recovered` is built by applySettle from the first-pass rows, so it carries their URLs and needs
-// the same pass. It has no `declaredProbe` to strip; `reportable` is a no-op on that half.
+// the same pass. A recovery from a declared probe carries `declaredProbe` from applySettle, which
+// `reportable` turns into `request` and strips, as on every other row.
 const recovered = recoveredWithRawUrls.map(reportable);
 
 const dead = probed.filter((r) => r.state === 'dead');
