@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 import yaml from 'js-yaml';
 import {
   listSkillDirs, listSkillFiles, listSkillSymlinks, parseFrontmatterNaive, runnableBlocks,
-  pythonRegions, bareAssertLines, checkCounter,
+  pythonRegions, checkPythonRegions, bareAssertLines, checkCounter,
   CATEGORIES, SLUG_RE, VERSION_RE, ALLOWED_EXTENSIONS,
   MAX_COVERS, MAX_PAPERS, ACCESS_LEVELS, PAPER_ID_RE, CLIENT_READ_KEYS,
   hasSection, sectionBody, rawSection, DATASET_URL_RE, parseDatasetProbes, normaliseEol, publicUrl,
@@ -833,9 +833,9 @@ for (const slug of slugs) {
   //     (`N checks ran`, `N checks passed`, `N of M checks passed`) and a test of that count
   //     that ends the run non-zero at zero. Its note lists the shapes it accepts.
   //
-  //     Scope is narrower than the bare-assert rule beside it, on purpose. On 2026-12-28, 4 of
-  //     the 236 pages whose `## Try it` holds python passed this (cbioportal, complexmpnn,
-  //     npcbench, scardock). Adding a count is a rewrite of every check in the block, and a
+  //     Scope is narrower than the bare-assert rule beside it, on purpose. On 2026-12-28, 5 of
+  //     the 235 pages whose `## Try it` holds python passed this (cbioportal, complexmpnn,
+  //     crop-ontology, npcbench, scardock). Adding a count is a rewrite of every check in the block, and a
   //     rewritten block has to be run again before `verified:` can stand — so requiring it of
   //     any edit to a skill would make a typo fix or a reference-page correction either
   //     re-run the whole block or ship code nobody ran. It is therefore REQUIRED only when the
@@ -858,10 +858,12 @@ for (const slug of slugs) {
       } else if (!CHANGED.has(slug)) {
         checkCountQueue.push(slug);
       } else {
-        const pyOf = (md) => pythonRegions(rawSection(md, 'Try it')).join('\n\0\n');
+        // The same python checkCounter reads, so an edit to a data heredoc (a TSV fixture, an R
+        // script) is not a change to the python and cannot make the section owe a count.
+        const pyOf = (md) => checkPythonRegions(rawSection(md, 'Try it')).join('\n\0\n');
         if (pyOf(raw) !== pyOf(atBase(slug))) {
           const missing = cc.reports
-            ? `prints a check count (of ${cc.counter.join(', ') || 'a value this check could not name'}) but nothing ends the run non-zero when it is 0`
+            ? `prints a check count (of ${cc.counter.slice(0, 3).join(', ') || 'a value this check could not name'}) but nothing ends the run non-zero when it is 0`
             : 'prints no check count';
           err(slug, `"## Try it" ${missing}. A changed Try it must report how many checks ran and fail when none did (#682): `
             + 'count each check in an `ok(cond, what)` helper, end with `print(f"{len(checks)} checks ran, {len(failed)} failed")` '

@@ -15,7 +15,7 @@
 //      the validator uses, never a copy of its regexes.
 //
 // Usage:  node scripts/check-count-selftest.js
-import { checkCounter, rawSection } from './lib.js';
+import { checkCounter, rawSection, hasSection, maskPython } from './lib.js';
 
 let failed = 0;
 let ran = 0;
@@ -49,6 +49,10 @@ eq(verdict(page(py(
   pass(['checks']), 'npcbench: f-string count, `not checks` inside SystemExit');
 
 eq(verdict(page(py(
+  'def ok(cond, what):',
+  '    global ran',
+  '    ran += 1',
+  '    if not cond: fails.append(what)',
   'EXPECTED_CHECKS = 114',
   'ok(ran == EXPECTED_CHECKS - 1, "this block ran the checks it is specified to run")',
   'print("%d checks ran, %d failed" % (ran, len(fails)))',
@@ -169,6 +173,130 @@ eq(verdict(page(`${T}bash\nset -e\ncurl -sf https://x.test/a | grep -q ok\n${T}\
 eq(verdict(page('Prose only, no fence.\n')),
   { python: false, reports: false, guard: false, counter: [] },
   'a Try it holding no code at all is not python');
+
+console.log('audit of #734: each finding, reproduced as a case');
+
+const NO = { python: true, reports: false, guard: false, counter: [] };
+const sh = (...lines) => `${T}bash\n${lines.join('\n')}\n${T}\n`;
+
+// 1. Only heredocs that are python are python. dimsum's Try it is shell and R; a heredoc of
+// TSV or R fed to anything but python was read as python and the section was refusable.
+eq(verdict(page(sh(
+  "cat > runs.tsv <<'EOF'",
+  'SRR8713496  bTDP1-IN-5A',
+  'EOF',
+  "Rscript - <<'R'",
+  'library(data.table); print(fread("runs.tsv"))',
+  'R'))),
+  { python: false, reports: false, guard: false, counter: [] },
+  'dimsum: a TSV heredoc and an R heredoc are not python, so the section is not judged');
+eq(verdict(page(sh(
+  "cat > check.py <<'EOF'",
+  'print(f"{n} checks ran")',
+  'if not n: raise SystemExit(1)',
+  'EOF'))).guard, true, 'a heredoc written to a .py file is python');
+eq(verdict(page(sh(
+  'python3 - <<EOF',
+  'print(f"{n} checks ran")',
+  'if not n: raise SystemExit(1)',
+  'EOF'))).guard, true, 'a heredoc fed to python is python, whatever its tag');
+eq(verdict(page(sh(
+  "cat > check <<'PYEOF'",
+  'print(f"{n} checks ran")',
+  'if not n: raise SystemExit(1)',
+  'PYEOF',
+  'python3 check'))).guard, true, 'a heredoc tagged PY... is python');
+
+// 2. The section is whatever hasSection says it is.
+{
+  const md = `## Try it: smoke test\n\n${py('print("no count here")')}\n## Limits\n`;
+  eq([hasSection(md, 'Try it'), verdict(md)], [true, NO],
+     'a suffixed `## Try it: smoke test` is judged, not skipped');
+}
+eq(verdict(`<!--\n## Try it\n${py('print(f"{n} checks ran")', 'if not n: raise SystemExit(1)')}-->\n\n## Try it\n\n${py('print("no count")')}`),
+   NO, 'a commented-out heading does not shadow the real section');
+eq(verdict(`## Try it\n\n${py('print("no count")')}\n# Appendix\n\n${py('print(f"{n} checks ran")', 'if not n: raise SystemExit(1)')}`),
+   NO, 'a count under a following H1 is outside the section');
+
+// 3. The exit can be anywhere in the guarded block, not only on the next line.
+eq(verdict(page(py(
+  'print(f"{n} checks ran")',
+  'if n == 0:',
+  '    print("nothing was checked; the response was probably empty")',
+  '    raise SystemExit(1)'))),
+  pass(['n']), 'a log line before the raise inside `if n == 0:`');
+eq(verdict(page(py(
+  'print(f"{n} checks ran")',
+  'if n == 0:',
+  '    if verbose:',
+  '        raise SystemExit(1)',
+  '    print("nothing ran")'))).guard,
+  false, 'an exit nested one level deeper inside the suite is conditional, and does not count');
+eq(verdict(page(py(
+  'print(f"{n} checks ran")',
+  'if n == 0:',
+  '    raise SystemExit(0)'))).guard,
+  false, 'a suite that exits 0 is not a guard');
+
+// 4. The zero branch has to be the one that exits non-zero.
+eq(verdict(page(py('print(f"{n} checks ran")', 'raise SystemExit(0 if not n else 1)'))).guard,
+   false, '`SystemExit(0 if not n else 1)` exits 0 at zero');
+eq(verdict(page(py('print(f"{n} checks ran")', 'print(n > 0)'))).guard,
+   false, '`print(n > 0)` is not a check: print is not a helper the section defines');
+eq(verdict(page(py(
+  'def ok(c, w):',
+  '    pass',
+  'print(f"{n} checks ran")',
+  'ok(n >= 0, "count")'))).guard,
+  false, '`ok(n >= 0, ...)` passes at zero');
+eq(verdict(page(py('print(f"{n} checks ran")', 'sys.exit(1 if n else 0)'))).guard,
+   false, '`sys.exit(1 if n else 0)` exits 0 at zero');
+eq(verdict(page(py('print(f"{n} checks ran")', 'if n != 0: raise SystemExit(1)'))).guard,
+   false, '`if n != 0:` is false at zero');
+
+// 5. The count has to be printed, and really interpolated.
+eq(verdict(page(py('summary = f"{n} checks ran"', 'if not n: raise SystemExit(1)'))),
+   NO, 'a count assigned to a variable and never printed is not a report');
+eq(verdict(page(py('print("{n} checks ran")', 'if not n: raise SystemExit(1)'))),
+   NO, 'a non-f-string prints its braces literally');
+eq(verdict(page(py('print("%d checks ran")', 'if not n: raise SystemExit(1)'))),
+   NO, 'a %d with no % operator prints literally');
+eq(verdict(page(py('log(f"{n} checks ran")', 'if not n: raise SystemExit(1)'))),
+   NO, 'a string passed to anything but print or a std-stream write is not a report');
+eq(verdict(page(py('sys.stdout.write(f"{n} checks ran\\n")', 'if not n: raise SystemExit(1)'))),
+   pass(['n']), 'sys.stdout.write is a report');
+eq(verdict(page(py('print("{n} checks ran".format(n=len(checks)))', 'if not checks: raise SystemExit(1)'))),
+   pass(['checks']), 'a named .format placeholder reads the keyword argument');
+
+// 6. No crash, and no quadratic time, on a page under the 1 MiB cap.
+{
+  // 130,000 DISTINCT names in one placeholder: the shape that overflowed `counter.push(...idents)`.
+  const many = Array.from({ length: 130000 }, (_, i) => `v${i.toString(36)}`).join('+');   // ~730 KB
+  const deep = 'not '.repeat(40000) + 'n';                                        // ~160 KB
+  const md = page(py(`print(f"{${many}} checks ran")`, `if ${deep}: raise SystemExit(1)`,
+    ...Array.from({ length: 3000 }, () => 'print(f"{n} checks ran")')));
+  const t0 = Date.now();
+  let r;
+  try { r = verdict(md); } catch (e) { r = String(e); }
+  eq([typeof r === 'object', Date.now() - t0 < 10000, md.length < 1024 * 1024], [true, true, true],
+     `a ${Math.round(md.length / 1024)} KB page is judged without throwing, in bounded time`);
+}
+
+{
+  // Many count lines, each naming a different counter: names times lines must not be the cost.
+  const md = page(py(...Array.from({ length: 20000 }, (_, i) => `print(f"{v${i}} checks ran")`)));
+  const t0 = Date.now();
+  const r = verdict(md);
+  eq([r.reports, r.guard, Date.now() - t0 < 10000], [true, false, true],
+     `${Math.round(md.length / 1024)} KB of count lines with 20,000 distinct counters, judged in bounded time`);
+}
+
+// Not rated, fixed: the text mask stays the length of its source when an unterminated string
+// ends in a backslash.
+for (const src of ['x = "abc\\', "y = '\\", 's = """a\\']) {
+  const m = maskPython(src);
+  eq([m.text.length, m.code.length], [src.length, src.length], `masks of ${JSON.stringify(src)} keep its length`);
+}
 
 // This file follows the rule it tests: it says how many cases ran, and an empty run fails.
 console.log(`\n${ran} check-count cases ran, ${failed} failed`);

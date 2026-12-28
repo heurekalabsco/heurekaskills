@@ -72,6 +72,35 @@ const cases = [
     md: '---\nname: x\n---\n\nIntro.\n## Try it\n```python\nassert x == 1\n```',
     want: '```python\nassert x == 1\n```',
   },
+  // Audit of #734: rawSection and hasSection must agree on what the section is. hasSection has
+  // always accepted trailing text after the name; this extractor matched the exact heading, so
+  // a suffixed heading was present to one and empty to the other, and every gate scanning the
+  // section's code scanned nothing.
+  {
+    name: 'a heading with trailing text after the name is the section, as hasSection says',
+    md: L('## Try it: smoke test', `${T}python`, 'print(1)', T, '## Limits', 'x'),
+    want: L(`${T}python`, 'print(1)', T),
+  },
+  {
+    name: 'a heading inside an HTML comment does not start the section',
+    md: L('<!--', '## Try it', `${T}python`, 'print("decoy")', T, '-->', '## Try it', `${T}python`, 'print("real")', T),
+    want: L(`${T}python`, 'print("real")', T),
+  },
+  {
+    name: 'a heading inside an HTML comment does not end the section either',
+    md: L('## Try it', `${T}python`, 'print(1)', T, '<!-- ## Notes -->', `${T}python`, 'print(2)', T, '## Limits'),
+    want: L(`${T}python`, 'print(1)', T, '<!-- ## Notes -->', `${T}python`, 'print(2)', T),
+  },
+  {
+    name: 'an H1 ends the section, so code under it is not part of Try it',
+    md: L('## Try it', `${T}python`, 'print(1)', T, '# Appendix', `${T}python`, 'print("outside")', T),
+    want: L(`${T}python`, 'print(1)', T),
+  },
+  {
+    name: 'an H3 inside the section does not end it',
+    md: L('## Try it', '### Run', `${T}python`, 'print(1)', T, '## Limits'),
+    want: L('### Run', `${T}python`, 'print(1)', T),
+  },
 ];
 
 let failed = 0;
