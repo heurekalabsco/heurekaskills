@@ -179,10 +179,12 @@ const BLOCKED_V4 = [
   ['198.18.0.0', 15], ['198.51.100.0', 24], ['203.0.113.0', 24], ['224.0.0.0', 4], ['240.0.0.0', 4],
 ];
 // IPv6: unspecified and loopback (both inside ::/96, see below), NAT64 local-use 64:ff9b:1::/48,
-// the discard prefix 100::/64, documentation 2001:db8::/32 and 3fff::/20, ULA fc00::/7, link-local
-// fe80::/10, the deprecated site-local fec0::/10, and multicast ff00::/8.
+// the discard prefix 100::/64 and the dummy prefix 100:0:0:1::/64 (RFC 9780, the neighbouring /64,
+// which the discard entry does not cover), benchmarking 2001:2::/48, documentation 2001:db8::/32
+// and 3fff::/20, ULA fc00::/7, link-local fe80::/10, the deprecated site-local fec0::/10, and
+// multicast ff00::/8.
 const BLOCKED_V6 = [
-  ['64:ff9b:1::', 48], ['100::', 64], ['2001:db8::', 32], ['3fff::', 20],
+  ['64:ff9b:1::', 48], ['100::', 64], ['100:0:0:1::', 64], ['2001:2::', 48], ['2001:db8::', 32], ['3fff::', 20],
   ['fc00::', 7], ['fe80::', 10], ['fec0::', 10], ['ff00::', 8],
 ];
 // IPv6 prefixes that CARRY an IPv4 address, which is then judged by the IPv4 table: IPv4-mapped
@@ -267,8 +269,15 @@ const unreachable = (reason) => ({ state: 'transient', status: 0, reason });
 // defensible only if some declared dataset needed it, and none does.
 async function rejectIfInternal(u) {
   if (u.protocol !== 'https:') return refusal(`refused: ${u.protocol}// is not allowed (https only)`);
+  // The port fetch would have refused, before anything is resolved or sent. See BAD_PORTS.
+  if (isBadPort(u)) return refusal(`refused: port ${u.port} is on fetch's blocked-port list`);
   const host = u.hostname.replace(/^\[|\]$/g, '');
-  if (host === 'localhost' || host.endsWith('.localhost') || host.endsWith('.internal')) {
+  // Compared without a trailing root dot and in lower case. `foo.internal.` is the same name as
+  // `foo.internal` to a resolver, and the suffix test used to let the dotted spelling through to
+  // DNS, leaving the address filter as the only guard. The URL parser lowercases already; the
+  // explicit fold keeps this line true if that ever stops.
+  const name = host.replace(/\.+$/, '').toLowerCase();
+  if (name === 'localhost' || name.endsWith('.localhost') || name.endsWith('.internal')) {
     return refusal(`refused: ${u.hostname} is an internal name`);
   }
   // A literal private address in the declaration, which no resolver was consulted about. Still
@@ -363,6 +372,7 @@ function pinnedRequest(url, { method, headers = {}, body, signal } = {}, address
     return Promise.reject(new Error('no vetted address for this request; refusing to resolve the name again'));
   }
   const u = new URL(url);
+  if (isBadPort(u)) return Promise.reject(new Error(`port ${u.port} is on fetch's blocked-port list; refusing to connect`));
   const host = u.hostname.replace(/^\[|\]$/g, '');
   const lookup = (name, opts, cb) => {
     if (typeof opts === 'function') { cb = opts; opts = {}; }
@@ -431,6 +441,19 @@ function pinnedRequest(url, { method, headers = {}, body, signal } = {}, address
     req.end(body ?? undefined);
   });
 }
+
+// THE PORTS FETCH REFUSED TO CONNECT TO, from the WHATWG Fetch standard's "bad port" list. `fetch`
+// rejected a URL on one of these before sending anything; node:https has no such list, so without
+// this the new transport would send a request -- with our headers -- to port 25 or 6379-adjacent
+// service ports that fetch never reached. Checked in the guard, so it applies at EVERY hop, and
+// again in the transport so a caller that skipped the guard is still refused. No declared URL names
+// a port at all today, so this refuses nothing that exists.
+const BAD_PORTS = new Set([1, 7, 9, 11, 13, 15, 17, 19, 20, 21, 22, 23, 25, 37, 42, 43, 53, 69, 77, 79,
+  87, 95, 101, 102, 103, 104, 109, 110, 111, 113, 115, 117, 119, 123, 135, 137, 139, 143, 161, 179,
+  389, 427, 465, 512, 513, 514, 515, 526, 530, 531, 532, 540, 548, 554, 556, 563, 587, 601, 636, 989,
+  990, 993, 995, 1719, 1720, 1723, 2049, 3659, 4045, 4190, 5060, 5061, 6000, 6566, 6665, 6666, 6667,
+  6668, 6669, 6679, 6697, 10080]);
+const isBadPort = (u) => u.port !== '' && BAD_PORTS.has(Number(u.port));
 
 function looksLikeLogin(u, contentType) {
   if (LOGIN_RE.test(u.pathname)) return `redirected to a login page (${u.host})`;
@@ -667,7 +690,9 @@ async function probeOnce(startUrl, declaredProbe = null) {
     const vetted = await rejectIfInternal(u);
     // A resolver refusal at a redirect hop names that hop, like any other answer from it, so a
     // hold (#726) can tell which host was unreachable. A `dead` refusal is returned as it was.
-    if (vetted?.state) return vetted.state === 'transient' ? { ...vetted, ...provenance(startUrl, u.href) } : vetted;
+    // `noRequest`: nothing was sent, so this is not the host being unavailable and is never
+    // evidence for a hold (#726) -- it is our resolver.
+    if (vetted?.state) return vetted.state === 'transient' ? { ...vetted, noRequest: true, ...provenance(startUrl, u.href) } : vetted;
     const pin = vetted?.addresses ?? null;
 
     // A declared probe describes ONE url -- the one the page names -- so it applies only while
@@ -731,8 +756,10 @@ async function probeOnce(startUrl, declaredProbe = null) {
       // so `probe()` retries and then reports it inconclusive. Not knowing is the right answer
       // there; spending a credential to find out is not.
       if (isRateLimited(u, res) && ghAuthHeader(u.href).Authorization) {
-        res = await once(u.href, 'GET', { auth: true, pin });
+        // Marked BEFORE the request, so a retry that throws is still recorded as credentialed and
+        // is never read as the anonymous reader's outage.
         authenticated = true;
+        res = await once(u.href, 'GET', { auth: true, pin });
       }
     } catch (e) {
       return {
@@ -741,13 +768,17 @@ async function probeOnce(startUrl, declaredProbe = null) {
         reason: e.name === 'AbortError' ? `timeout after ${TIMEOUT_MS}ms` : redactToken(String(e.message || e)),
         // Which hop failed, for the same reason as the guard's refusal above.
         ...provenance(startUrl, u.href),
+        ...(authenticated ? { authenticated: true } : {}),
       };
     }
 
+    // Every return below this line says whether a credential was carried (#726 counts only
+    // anonymous answers).
+    const auth = authenticated ? { authenticated: true } : {};
     if (res.status >= 300 && res.status < 400) {
       const loc = res.headers.get('location');
       if (!loc) {
-        return { state: 'dead', status: res.status, reason: `HTTP ${res.status} with no Location header`, ...provenance(startUrl, u.href) };
+        return { state: 'dead', status: res.status, reason: `HTTP ${res.status} with no Location header`, ...provenance(startUrl, u.href), ...auth };
       }
       let next;
       try {
@@ -767,6 +798,7 @@ async function probeOnce(startUrl, declaredProbe = null) {
           status: res.status,
           reason: `HTTP ${res.status} redirecting to a URL that carries credentials in its userinfo`,
           ...provenance(startUrl, u.href),
+          ...auth,
         };
       }
       if (next) {
@@ -786,12 +818,13 @@ async function probeOnce(startUrl, declaredProbe = null) {
           // in the run's own log if anyone has to see it.
           reason: `HTTP ${res.status} with an unparseable Location header`,
           ...provenance(startUrl, u.href),
+          ...auth,
         };
       }
       continue;
     }
 
-    const where = { ...provenance(startUrl, u.href), ...(authenticated ? { authenticated: true } : {}) };
+    const where = { ...provenance(startUrl, u.href), ...auth };
 
     // Transient BEFORE gated, and the order is the whole point. A 429 or 5xx says nothing
     // about whether a host has added a login — it says the host would not answer this time.

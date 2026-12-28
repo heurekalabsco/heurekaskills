@@ -71,7 +71,7 @@ const check = (name, cond, extra) => {
 //
 // If this fires after you ADDED cases, put the new count here. If it fires after you did not, read
 // what went quiet.
-const EXPECTED_CASES = 379;
+const EXPECTED_CASES = 388;
 const U = 'https://data.test/file.csv';
 let seen = [];
 // `runFrom` exists for the authentication cases below, which have to start on api.github.com --
@@ -1392,7 +1392,9 @@ const makeProbe = (once, retries = 0) => new Function('RETRIES', 'probeOnce', 'c
   const refusedLiterals = ['[::ffff:7f00:1]', '[::ffff:a00:1]', '[::ffff:c0a8:1]', '[::ffff:a9fe:a9fe]', '[::ffff:6440:1]',
     '[fe90::1]', '[febf::1]', '[fc00::1]', '[fd12::1]', '[::]', '[::1]', '[64:ff9b::7f00:1]', '[64:ff9b:1::1]', '[2002:a9fe:a9fe::1]',
     '[ff02::1]', '[2001:db8::1]', '[fec0::1]', '0.0.0.1', '224.0.0.1', '239.255.255.250', '240.0.0.1', '255.255.255.255',
-    '198.18.0.1', '192.0.2.1', '198.51.100.7', '203.0.113.9', '192.0.0.8', '100.127.255.254'];
+    '198.18.0.1', '192.0.2.1', '198.51.100.7', '203.0.113.9', '192.0.0.8', '100.127.255.254',
+    // audit round 2: benchmarking 2001:2::/48, and both halves of 100::/63 (discard /64, dummy /64).
+    '[2001:2::1]', '[2001:2:0:ffff::1]', '[100::1]', '[100::ffff:1]', '[100:0:0:1::1]'];
   const noLookup = makeGuard(async () => { throw new Error('no lookup should happen for a literal'); });
   const missedLit = [];
   for (const lit of refusedLiterals) {
@@ -1434,6 +1436,54 @@ const makeProbe = (once, retries = 0) => new Function('RETRIES', 'probeOnce', 'c
     errs.length === 3 && errs.every((m) => /no vetted address for this request/.test(m)) && !connected, [errs, connected]);
 }
 
+
+// ---- audit round 2: fetch's blocked ports, root-dotted internal names, credential and resolver provenance ----
+{
+  // 1: a blocked port is refused before anything is resolved or sent, at hop 0 and at a redirect hop.
+  const noLookup = makeGuard(async () => { throw new Error('no lookup should happen'); });
+  for (const port of [25, 6000, 10080]) {
+    const v = await noLookup(asUrl(`https://data.test:${port}/f.csv`));
+    check(`R2-1 port ${port} is refused before resolving, as fetch refused it`, v && v.state === 'dead' && /blocked-port list/.test(v.reason), v);
+  }
+  const okPort = await makeGuard(async () => [{ address: '93.184.216.34', family: 4 }])(asUrl('https://data.test:8443/f.csv'));
+  check('R2-1 control: an ordinary non-default port is not refused', okPort && !okPort.state, okPort);
+  const asked = [];
+  globalThis.fetch = async (u) => { asked.push(String(u)); return body(null, { status: 302, headers: { location: 'https://smtp.test:25/' } }); };
+  const v = await makeProbeOnce(makeGuard(async () => [{ address: '93.184.216.34', family: 4 }]))('https://data.test/f.csv');
+  check('R2-1 a redirect to a blocked port is refused, and that hop is never requested',
+    v.state === 'dead' && /blocked-port list/.test(String(v.reason)) && asked.length === 1, [v, asked]);
+  // And the transport refuses on its own, so a caller that skipped the guard still cannot reach it.
+  const net3 = await import('node:net');
+  const https3 = await import('node:https');
+  const tSrc = source.slice(at('function pinnedRequest('), at('function looksLikeLogin('));
+  const pr = new Function('https', 'net', `${tSrc}return pinnedRequest;`)(https3.default, net3.default);
+  let e1 = null;
+  try { await pr('https://smtp.test:25/', { method: 'HEAD', headers: {} }, [{ address: '127.0.0.1', family: 4 }]); } catch (e) { e1 = e; }
+  check('R2-1 the transport itself refuses a blocked port', e1 && /blocked-port list/.test(e1.message), String(e1));
+}
+{
+  // 2: a trailing root dot does not get an internal name past the suffix test.
+  const noLookup = makeGuard(async () => { throw new Error('no lookup should happen'); });
+  const missed = [];
+  for (const h of ['foo.internal.', 'localhost.', 'a.localhost..', 'FOO.INTERNAL.']) {
+    const v = await noLookup(asUrl(`https://${h}/f.csv`));
+    if (!(v && v.state === 'dead' && /is an internal name/.test(v.reason))) missed.push([h, v]);
+  }
+  check('R2-2 root-dotted and upper-case internal names are refused', missed.length === 0, missed);
+}
+{
+  // 4: a resolver refusal is marked as sending nothing, so it is never read as the host's outage.
+  const v = await makeProbeOnce(makeGuard(async () => [{ address: '10.1.2.3', family: 4 }]))('https://data.test/f.csv');
+  check('R2-4 a resolver refusal carries noRequest', v.state === 'transient' && v.noRequest === true, v);
+  // 4: an authenticated retry that THROWS is still marked authenticated.
+  process.env.GITHUB_TOKEN = 'tokR2';
+  const r = await runFrom('https://api.github.com/repos/a/b/tags', (m, range, u, h) => {
+    if (h.get('authorization')) throw new Error('ECONNRESET');
+    return body('{}', { status: 403, headers: { 'content-type': 'application/json', 'x-ratelimit-remaining': '0' } });
+  });
+  delete process.env.GITHUB_TOKEN;
+  check('R2-4 an authenticated retry that throws is marked authenticated', r.state === 'transient' && r.authenticated === true, r);
+}
 
 // ---- #726: a host whose answers move between unavailable and client error is held ----
 //

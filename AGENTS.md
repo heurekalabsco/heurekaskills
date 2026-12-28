@@ -411,27 +411,40 @@ outages — EBI and NIH hosts answering HTTP 404 for a few minutes, every one of
 normally on a manual retry — and an alarm that is usually wrong is one people learn to ignore.
 Only a URL whose first-pass answer was a host-answered failure is asked again, so nothing a host
 does on the second pass can turn a URL that answered cleanly into drift. A death that clears is
-still printed, as a flap,
-because a URL that flaps repeatedly is a real problem with a declaration. Faults that are ours
+still printed, as a flap, because a URL that flaps repeatedly is a real problem with a declaration. Faults that are ours
 rather than a host's — a malformed URL, a redirect loop, a checker crash — are reported on the
 first pass, because asking again cannot change them. Set `DATASET_CHECK_SETTLE_MS=0` to skip
 the wait when you want an answer about one URL right now.
 
-A URL whose answers from one host within a run span "unavailable" (a 5xx, a timeout, a reset) and
-"client error" (a 4xx other than 429) is **held**: reported as `inconclusive`, with every answer
-quoted in order, rather than as dead (#726). A host that serves a maintenance window as HTTP 400
-looks exactly like a dead dataset to a status-based check, and the body is deliberately not read to
-tell them apart. Answers carrying a credential are not counted, and two hosts in one redirect chain
-each answering consistently are not a disagreement.
+A URL is **held** when, within one run, the host that answered it with a client error (a 4xx other
+than 429) was also found unavailable (a 5xx, a timeout, a reset) by an earlier attempt. A held URL is
+reported as `inconclusive`, with the deciding answers quoted in order, rather than as dead (#726). A
+host that serves a maintenance window as HTTP 400 looks exactly like a dead dataset to a
+status-based check, and the body is deliberately not read to tell them apart. Only the host that
+returned the client error counts: a CDN's 503 does not hold an origin's 404. Only anonymous attempts
+that actually sent a request count: an answer to a credentialed retry is not the reader's answer,
+and our own resolver refusing an address is not the host being unavailable. A 429 is neutral — it
+is neither an outage nor a verdict.
 
-So the second ask has three outcomes, not one. It **clears** a death or a held row when the URL
-fetches cleanly. It **holds** a death when the second ask finds the same host unavailable. And it
-**confirms** a held row as dead when the second ask answers only client errors, with no outage: the
-host has stopped being unavailable and still says the same thing. That last is the only way the
-second ask produces a death, and only for a row whose first pass already ended on a client error.
-A held row is never counted as reachable: the run names every held row and does not print that every
-dataset is reachable while any remain. What this does not cover: a host answering 400 on every
-attempt of a run is still reported dead, because there is no disagreement within the run to read.
+Dead and held rows are both asked again, and each ends in exactly one of four outcomes:
+
+- **Recovered** — the second ask ends in an anonymous clean fetch.
+- **Held** — the row's claim is an anonymous client error, and the second ask finds that same host
+  unavailable at least once. This applies to a dead row too: a 404 that is followed, two minutes
+  later, by a 503 from the same host is held.
+- **Confirmed** — a held row whose second ask gets a client error from that host with no outage
+  there; a 429 first does not matter, so 429 then 404 confirms. This is the only way the second ask
+  produces a death, and only for a row whose first pass already ended on a client error.
+- **Unchanged** — anything else, such as a 404 followed only by rate limits, a credentialed answer,
+  or answers from a different host in the redirect chain. A dead row stays dead with its first-pass
+  reason; a held row stays held.
+
+A held row is never counted as reachable: the run names every held row and does not print that
+every dataset is reachable while any remain. Two limits are accepted costs of #726, not oversights.
+A host answering 400 on every attempt of a run is still reported dead, because there is no
+disagreement within the run to read. And because each run starts fresh, with no memory of earlier
+runs, a host whose outages recur on every run can keep a URL that is really gone held, run after
+run, without it ever being reported dead.
 
 **The full rows are the run's artifact; the issue body carries counts and one bounded list.** The
 scheduled check uploads its whole report as the `ci-liveness-report` artifact and publishes a

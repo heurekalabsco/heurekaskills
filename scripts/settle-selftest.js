@@ -516,5 +516,68 @@ const HELD = (slug, url) => ({ slug, url, state: 'inconclusive', status: 404, re
   eq('P2-4 control: an authenticated 503 does not hold an anonymous 404', merged.map((r) => r.state), ['dead']);
 }
 
+// ---------- audit round 2: the hold looks only at the claim's host, and only at anonymous, sent attempts ----------
+
+{ // 3: a CDN's 403 and 503 do not hold the origin's 404 on the first pass.
+  eq('R2-3 a CDN 503 then an origin 404 is not a hold', classificationMoved([{ status: 503, via: 'cdn.test' }, { status: 404 }]), null);
+  eq('R2-3 a CDN 403 and 503 then an origin 404 is not a hold',
+    classificationMoved([{ status: 403, via: 'cdn.test' }, { status: 503, via: 'cdn.test' }, { status: 404 }]), null);
+  ok('R2-3 control: the origin\'s own 503 then its 404 IS a hold', classificationMoved([{ status: 503 }, { status: 404 }]) !== null);
+}
+
+{ // 3: a 404 from ANOTHER host does not lift a hold.
+  const { merged } = applySettle([HELD('a', 'https://h/x')], [{ row: 0, state: 'dead', status: 404, reason: 'HTTP 404', via: 'cdn.test',
+    attempts: [{ status: 404, reason: 'HTTP 404', via: 'cdn.test' }] }]);
+  ok('R2-3 a 404 from another host leaves the row held', isHeld(merged[0]));
+}
+
+{ // 3: a CDN 503 and then a repeat origin 404 CONFIRMS: the CDN's outage is not the origin's.
+  const { merged } = applySettle([HELD('a', 'https://h/x')], [{ row: 0, state: 'dead', status: 404, reason: 'HTTP 404',
+    attempts: [{ status: 503, reason: 'HTTP 503', via: 'cdn.test' }, { status: 404, reason: 'HTTP 404' }] }]);
+  eq('R2-3 CDN 503 then a repeat origin 404 confirms', merged.map((r) => r.state), ['dead']);
+}
+
+{ // 3: an origin 404 with only a CDN outage on the recheck stays dead, unchanged.
+  const first = [D('a', 'https://h/x', 404, 'HTTP 404')];
+  const { merged } = applySettle(first, [{ row: 0, state: 'inconclusive', status: 503, reason: 'HTTP 503', via: 'cdn.test',
+    attempts: [{ status: 503, reason: 'HTTP 503', via: 'cdn.test' }] }]);
+  eq('R2-3 an origin 404 and a CDN outage on the recheck -> unchanged', merged, [D('a', 'https://h/x', 404, 'HTTP 404')]);
+}
+
+{ // 4: credentialed answers are not evidence, in any direction.
+  eq('R2-4 a credentialed outage does not hold an anonymous 404 (first pass)',
+    classificationMoved([{ status: 0, reason: 'timeout', authenticated: true }, { status: 404 }]), null);
+  eq('R2-4 a credentialed claim is never held', classificationMoved([{ status: 503 }, { status: 404, authenticated: true }]), null);
+  const lift = applySettle([HELD('a', 'https://h/x')], [{ row: 0, state: 'dead', status: 404, reason: 'HTTP 404', authenticated: true,
+    attempts: [{ status: 404, reason: 'HTTP 404', authenticated: true }] }]);
+  ok('R2-4 a credentialed 404 does not confirm a hold', isHeld(lift.merged[0]));
+  const keep = applySettle([D('a', 'https://h/x', 404, 'HTTP 404')], [{ row: 0, state: 'ok', status: 200, authenticated: true,
+    attempts: [{ status: 503, reason: 'HTTP 503' }, { status: 200, reason: null, authenticated: true }] }]);
+  eq('R2-4 a credentialed 200 neither recovers nor discards the anonymous 503 before it', keep.merged.map((r) => r.state), ['inconclusive']);
+  eq('R2-4 ...and the trail is the anonymous evidence', keep.merged[0].classificationMoved.map((a) => a.status), [404, 503]);
+}
+
+{ // 4: a resolver refusal sent nothing, so it is not an outage.
+  eq('R2-4 our resolver refusing, then a 404, is not a hold',
+    classificationMoved([{ status: 0, reason: 'refused: resolves to the private address', noRequest: true }, { status: 404 }]), null);
+  const first = [D('a', 'https://h/x', 404, 'HTTP 404')];
+  const { merged } = applySettle(first, [{ row: 0, state: 'inconclusive', status: 0, reason: 'refused', noRequest: true,
+    attempts: [{ status: 0, reason: 'refused', noRequest: true }] }]);
+  eq('R2-4 a 404 then only resolver refusals on the recheck -> unchanged', merged, [D('a', 'https://h/x', 404, 'HTTP 404')]);
+}
+
+{ // 5: 429 is neutral. 429 then 404 confirms a hold; a 404 then only 429s is unchanged.
+  const c = applySettle([HELD('a', 'https://h/x')], [{ row: 0, state: 'dead', status: 404, reason: 'HTTP 404',
+    attempts: [{ status: 429, reason: 'HTTP 429' }, { status: 404, reason: 'HTTP 404' }] }]);
+  eq('R2-5 held, then 429 then 404 -> confirmed', c.merged.map((r) => r.state), ['dead']);
+  const first = [D('a', 'https://h/x', 404, 'HTTP 404')];
+  const u = applySettle(first, [{ row: 0, state: 'inconclusive', status: 429, reason: 'HTTP 429',
+    attempts: [{ status: 429, reason: 'HTTP 429' }, { status: 429, reason: 'HTTP 429' }, { status: 429, reason: 'HTTP 429' }] }]);
+  eq('R2-5 a 404 then only rate limits -> unchanged', u.merged, [D('a', 'https://h/x', 404, 'HTTP 404')]);
+  const h = applySettle([HELD('a', 'https://h/x')], [{ row: 0, state: 'inconclusive', status: 429, reason: 'HTTP 429',
+    attempts: [{ status: 429, reason: 'HTTP 429' }] }]);
+  ok('R2-5 held, then only rate limits -> still held', isHeld(h.merged[0]));
+}
+
 console.log(failed === 0 ? `settle self-test: all cases ok` : `settle self-test: ${failed} FAILED`);
 process.exit(failed === 0 ? 0 : 1);
