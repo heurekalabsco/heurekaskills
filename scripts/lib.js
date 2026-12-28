@@ -441,8 +441,10 @@ export function pythonRegions(md) {
 // assay, organism, modality, whatever a reader would actually type. It is NOT rendered as
 // filter chips (that is what `tags` is for) and it is NOT loaded into session context, so
 // unlike `description` its length costs nothing per session. The cap is a sanity bound, not
-// a budget.
-export const MAX_COVERS = 30;
+// a budget. It was 30 until 2026-12-28, when 101 of the 173 pages that declare `covers` sat
+// exactly at 30 and authors were dropping one term to add another (#701). No client caps it;
+// the registry site's search matches each query word as a substring of the joined terms.
+export const MAX_COVERS = 50;
 export const MAX_PAPERS = 20;
 
 // What a reader must do to obtain the data by the route the skill documents.
