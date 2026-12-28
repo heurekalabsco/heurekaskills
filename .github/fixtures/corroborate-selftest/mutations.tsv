@@ -38,8 +38,9 @@ drop-array-type-check	    if (r[field] !== undefined && !Array.isArray(r[field])
 drop-row-object-check	      if (row === null || typeof row !== 'object' || Array.isArray(row)) {	      if (false) {
 row-check-skips-null	      if (row === null || typeof row !== 'object' || Array.isArray(row)) {	      if (row !== null && (typeof row !== 'object' || Array.isArray(row))) {
 row-check-skips-arrays	      if (row === null || typeof row !== 'object' || Array.isArray(row)) {	      if (row === null || typeof row !== 'object') {
-row-arrays-miss-unprobed	const ROW_ARRAYS = ['dead', 'inconclusive', 'unprobed'];	const ROW_ARRAYS = ['dead', 'inconclusive'];
-row-arrays-miss-inconclusive	const ROW_ARRAYS = ['dead', 'inconclusive', 'unprobed'];	const ROW_ARRAYS = ['dead', 'unprobed'];
+row-arrays-miss-unprobed	const ROW_ARRAYS = ['dead', 'inconclusive', 'unprobed', 'recovered'];	const ROW_ARRAYS = ['dead', 'inconclusive', 'recovered'];
+row-arrays-miss-recovered	const ROW_ARRAYS = ['dead', 'inconclusive', 'unprobed', 'recovered'];	const ROW_ARRAYS = ['dead', 'inconclusive', 'unprobed'];
+row-arrays-miss-inconclusive	const ROW_ARRAYS = ['dead', 'inconclusive', 'unprobed', 'recovered'];	const ROW_ARRAYS = ['dead', 'unprobed', 'recovered'];
 okurls-not-type-checked	  for (const field of [...ROW_ARRAYS, 'okUrls']) {	  for (const field of [...ROW_ARRAYS]) {
 # ---- the member rules on a published list, each imported from the publisher ---------------------
 drop-string-member-check	    if (typeof u !== 'string') {	    if (false) {
@@ -76,13 +77,25 @@ ours-is-not-aged	  const ourAgeHours = ageOf(ours.checkedAt, 'ours');	  const ou
 drop-gap-bound	  if (gapHours > MAX_GAP_HOURS) {	  if (false) {
 gap-bound-back-to-six	const MAX_GAP_HOURS = Number(process.env.CORROBORATE_MAX_GAP_HOURS || 12);	const MAX_GAP_HOURS = Number(process.env.CORROBORATE_MAX_GAP_HOURS || 6);
 # ---- the blanket-failure guard -----------------------------------------------------------------------
-blanket-threshold-raised	    if (hosts.size >= (pathLevel ? PATH_LEVEL_HOSTS : 3)) return { status, hosts: [...hosts] };	    if (hosts.size >= (pathLevel ? PATH_LEVEL_HOSTS : 7)) return { status, hosts: [...hosts] };
+blanket-threshold-raised	    if (hosts.size >= (pathLevel ? PATH_LEVEL_HOSTS : 3)) firing.set(status, [...hosts]);	    if (hosts.size >= (pathLevel ? PATH_LEVEL_HOSTS : 7)) firing.set(status, [...hosts]);
 path-level-drops-404	const PATH_LEVEL_STATUSES = new Set([404, 410]);	const PATH_LEVEL_STATUSES = new Set([410]);
 path-level-drops-410	const PATH_LEVEL_STATUSES = new Set([404, 410]);	const PATH_LEVEL_STATUSES = new Set([404]);
 path-level-hosts-unbounded	const PATH_LEVEL_HOSTS = 6;	const PATH_LEVEL_HOSTS = 99;
 blanket-skips-ours	  for (const [rows, label] of [[their.deadRows, "the other vantage's"], [ours.dead, 'the ours']]) {	  for (const [rows, label] of [[their.deadRows, "the other vantage's"]]) {
 blanket-skips-theirs	  for (const [rows, label] of [[their.deadRows, "the other vantage's"], [ours.dead, 'the ours']]) {	  for (const [rows, label] of [[ours.dead, 'the ours']]) {
 blanket-reads-empty-rows	    if (rows === null) continue;	    if (rows === null) rows = [];
+# ---- #693: recovered rows decide which confirmations are independent -----------------------------
+naive-whole-night-counts-recovered	  for (const [rows, label] of [[their.deadRows, "the other vantage's"], [ours.dead, 'the ours']]) {	  for (const [rows, label] of [[their.deadRows && [...their.deadRows, ...their.recoveredRows], "the other vantage's"], [[...ours.dead, ...recoveredAsRows(ours)], 'the ours']]) {
+one-suspect-side-is-enough	      if (theirSuspect && oursSuspect.has(ourStatus) && theirSuspect.has(theirStatus)) {	      if (theirSuspect && (oursSuspect.has(ourStatus) || theirSuspect.has(theirStatus))) {
+drop-suspect-refusal	      if (theirSuspect && oursSuspect.has(ourStatus) && theirSuspect.has(theirStatus)) {	      if (false) {
+v2-is-suspect	      if (theirSuspect && oursSuspect.has(ourStatus) && theirSuspect.has(theirStatus)) {	      if ((theirSuspect === null || theirSuspect.has(theirStatus)) && oursSuspect.has(ourStatus)) {
+ours-suspect-ignores-recovered	  const oursSuspect = blanketStatuses([...ours.dead, ...recoveredAsRows(ours)]);	  const oursSuspect = blanketStatuses(ours.dead);
+theirs-suspect-ignores-recovered	    : blanketStatuses([...their.deadRows, ...their.recoveredRows]);	    : blanketStatuses(their.deadRows);
+recovered-counted-at-settled-status	  return (r.recovered || []).map((x) => ({ url: x.url, status: x.firstStatus, reason: x.firstReason }));	  return (r.recovered || []).map((x) => ({ url: x.url, status: x.settledStatus, reason: x.firstReason }));
+refused-night-exits-clean	  if (blanketRefused.length && !confirmed.length) {	  if (false) {
+drop-recovered-url-check	    const bad = typeof row.url !== 'string' ? 'a url that is not a string'	    const bad = false ? 'a url that is not a string'
+drop-recovered-status-check	      : (row.firstStatus !== undefined && row.firstStatus !== null && !Number.isInteger(row.firstStatus))	      : (false)
+drop-recovered-reason-check	        : (row.firstReason !== undefined && row.firstReason !== null && typeof row.firstReason !== 'string')	        : (false)
 # ---- the join, the verdict and the exit code ------------------------------------------------------------
 join-on-sample	    } else if (their.deadUrls.has(d.url)) {	    } else if (their.deadUrls.has(d.url) || (theirs.deadSample || []).some((s) => s && s.url === d.url)) {
 confirmation-invents-a-status	        status: match ? (match.status ?? null) : null,	        status: match ? (match.status ?? null) : ((theirs.deadSample || []).find((s) => s && s.url === d.url)?.status ?? null),
