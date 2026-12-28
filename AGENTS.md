@@ -560,9 +560,10 @@ Expect quotes the last line (`23 checks ran, 0 failed`) so a reader knows what t
 `skills/scardock` does the same with a fixed expectation — `ok(ran == EXPECTED_CHECKS - 1, …)`
 as the final check, so a run that skips a comparison does not get to report a smaller clean
 run — and `skills/complexmpnn` and `skills/cbioportal` compare the count to an `EXPECTED`
-constant before exiting. `skills/crop-ontology` shows the helper at scale (41 checks, every
-failure collected rather than stopping at the first) but does not yet print the count; it
-ends on `all checks passed`, which a run of zero checks would also print.
+constant before exiting. `skills/crop-ontology` shows the helper at scale: 41 checks against
+a live service, every failure collected rather than stopping at the first. Until 2026-12-28 it
+ended on `all checks passed`, which a run of zero checks would also have printed; it was
+converted to the two lines above and re-run end to end before the change merged.
 
 `validate.js` enforces the count — a printed `N checks ran` (or `N checks passed`, `N of M
 checks passed`) and a test of that count that exits non-zero at zero — **only when the python
@@ -576,8 +577,8 @@ the count there would force either an unplanned full run or code shipped unrun. 
 - Skill changed, Try-it python byte-identical (a prose edit, an updated observed value under
   Expect, a reference-page fix) → named in the output, not refused.
 - Skill unchanged → counted in the queue line at the end of a green run. On 2026-12-28 that was
-  232 of 236 python Try-it blocks, which is why it is printed as a number and the four that
-  comply are named instead.
+  232 of 236 python Try-it blocks before crop-ontology was converted, which is why it is
+  printed as a number and the pages that comply are named instead.
 
 The detector is `checkCounter` in `scripts/lib.js`, and its note lists every shape it accepts;
 `npm run check-count-selftest` holds the accepted and refused cases, each taken from a real
