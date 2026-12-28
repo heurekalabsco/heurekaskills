@@ -35,9 +35,16 @@ const impl = source.slice(at('function looksLikeLogin('), at('async function pro
 // `publicUrl` is injected rather than redefined: the probe's own "not a valid URL" reason runs it
 // over a URL the parser refused, and a stand-in here would be a second redaction rule tested
 // against the real one's name.
-const makeProbeOnce = (guard = async () => null) => new Function('rejectIfInternal', 'publicUrl',
+//
+// `pinnedRequest` (#718) is the one transport, and it sits above the slice. Here it is a stand-in
+// that records the pin it was handed and then calls the stubbed global `fetch`, so every case in
+// this file still sees the request shape `once()` builds. What the REAL transport does with the
+// pin -- connect only there -- is pinned separately, against a real socket, in the #718 block.
+let pinsSeen = [];
+const pinRecorder = (u, init, pin) => { pinsSeen.push(pin); return fetch(u, init); };
+const makeProbeOnce = (guard = async () => null) => new Function('rejectIfInternal', 'publicUrl', 'pinnedRequest',
   `${impl}const TIMEOUT_MS=100;const MAX_REDIRECTS=5;const UA="t";const LOGIN_RE=/(^|\\/)(login|signin|auth|session)(\\/|$)/i;const LOGIN_QUERY_RE=/(?:login)/i;return probeOnce;`
-)(guard, publicUrl);
+)(guard, publicUrl, pinRecorder);
 const probeOnce = makeProbeOnce();
 
 let bad = 0;
@@ -64,7 +71,7 @@ const check = (name, cond, extra) => {
 //
 // If this fires after you ADDED cases, put the new count here. If it fires after you did not, read
 // what went quiet.
-const EXPECTED_CASES = 345;
+const EXPECTED_CASES = 354;
 const U = 'https://data.test/file.csv';
 let seen = [];
 // `runFrom` exists for the authentication cases below, which have to start on api.github.com --
@@ -1008,8 +1015,12 @@ const asUrl = (u) => new URL(u);
   // THE ACCEPT CASE FIRST: an ordinary public host resolving to an ordinary public address is
   // not refused at all. A guard that refused this would take the whole registry down.
   const guard = makeGuard(async () => [{ address: '93.184.216.34' }]);
+  // Not refused means a verdict with no `state` -- and since #718 it carries the vetted answer set,
+  // which is what the request is then pinned to. Asserted whole, so a guard that returned the set
+  // with a member dropped or rewritten fails here.
+  const v = await guard(asUrl('https://data.test/f.csv'));
   check('#688 accept: a public host resolving publicly is not refused',
-    (await guard(asUrl('https://data.test/f.csv'))) === null);
+    v && !v.state && JSON.stringify(v.addresses) === JSON.stringify([{ address: '93.184.216.34' }]), v);
 }
 {
   // The fix. A PUBLIC name that our resolver maps to a private address says nothing about the
@@ -1194,6 +1205,100 @@ const makeProbe = (once, retries = 0) => new Function('RETRIES', 'probeOnce',
 }
 
 
+
+
+// ---- #718: the address that was vetted is the address that is connected to ----
+//
+// The guard used to return null and leave `fetch()` to resolve the name a second time, so a name
+// whose answer changed between the two lookups was probed at an address the guard never saw. The
+// guard now hands back its checked answer set, every request at that hop is pinned to it, and the
+// transport connects only there. Three layers, each tested where it lives.
+{
+  // LAYER 1, the wiring. A resolver whose FIRST answer is public and every later answer private --
+  // rebinding in its simplest shape. The name must be resolved exactly once for the hop, and every
+  // request at the hop (here a HEAD and its GET fallback) must carry the first, vetted answer.
+  let lookups = 0;
+  const rebinding = makeGuard(async () => (lookups++ === 0 ? [{ address: '93.184.216.34', family: 4 }] : [{ address: '127.0.0.1', family: 4 }]));
+  pinsSeen = [];
+  globalThis.fetch = async (u, o) => body(null, { status: o.method === 'HEAD' ? 404 : 200 });
+  const v = await makeProbeOnce(rebinding)('https://rebind.test/f.csv');
+  check('#718 a hop is resolved ONCE, however many requests it makes', lookups === 1 && pinsSeen.length === 2, [lookups, pinsSeen]);
+  check('#718 ...and every request at the hop is pinned to the vetted answer, never a later one',
+    pinsSeen.length === 2 && pinsSeen.every((p) => JSON.stringify(p) === JSON.stringify([{ address: '93.184.216.34', family: 4 }])), pinsSeen);
+  check('#718 ...and the probe answers normally', v.state === 'ok', v);
+}
+{
+  // LAYER 1, across a redirect: each hop is vetted and pinned AFRESH. A pin carried over from hop 0
+  // would connect the redirect target to the declared host's address.
+  const sets = { 'data.test': [{ address: '93.184.216.34', family: 4 }], 'cdn.test': [{ address: '93.184.216.35', family: 4 }, { address: '2001:db8::1', family: 6 }] };
+  const guard = makeGuard(async (host) => sets[host]);
+  pinsSeen = [];
+  let n = 0;
+  globalThis.fetch = async () => (n++ === 0
+    ? body(null, { status: 302, headers: { location: 'https://cdn.test/f.csv' } })
+    : body('x', { status: 200, headers: { 'content-type': 'text/csv' } }));
+  const v = await makeProbeOnce(guard)('https://data.test/f.csv');
+  check('#718 a redirect target is pinned to ITS OWN vetted set, the whole set',
+    v.state === 'ok' && pinsSeen.length === 2
+      && JSON.stringify(pinsSeen[0]) === JSON.stringify(sets['data.test'])
+      && JSON.stringify(pinsSeen[1]) === JSON.stringify(sets['cdn.test']), [v, pinsSeen]);
+}
+{
+  // LAYER 1, the refusal: a redirect hop whose answer set has a private member -- even alongside a
+  // public one -- is refused whole and never requested. Measured before choosing the whole-name
+  // rule: no declared host has a mixed answer set (see rejectIfInternal).
+  const guard = makeGuard(async (host) => (host === 'mixed.test'
+    ? [{ address: '93.184.216.36', family: 4 }, { address: '10.0.0.7', family: 4 }]
+    : [{ address: '93.184.216.34', family: 4 }]));
+  const asked = [];
+  pinsSeen = [];
+  globalThis.fetch = async (u) => {
+    asked.push(String(u));
+    return body(null, { status: 302, headers: { location: 'https://mixed.test/f.csv' } });
+  };
+  const v = await makeProbeOnce(guard)('https://data.test/f.csv');
+  check('#718 a redirect hop resolving to a private address (with a public one beside it) is REFUSED',
+    v.state === 'transient' && /private address 10\.0\.0\.7/.test(String(v.reason)), v);
+  check('#718 ...and that hop was never requested', asked.length === 1 && asked[0] === 'https://data.test/f.csv' && pinsSeen.length === 1, [asked, pinsSeen]);
+}
+{
+  // LAYER 2, the transport, against a REAL socket. `rebind.test` cannot resolve anywhere (.test is
+  // reserved), so if pinnedRequest consulted DNS at all the request would die with ENOTFOUND and no
+  // connection would arrive. One arriving at the pinned loopback address, carrying the hostname as
+  // its TLS server name, is the transport connecting to the vetted address and nowhere else. The
+  // handshake is then dropped; the request failing afterwards is expected and is not what is tested.
+  const net2 = await import('node:net');
+  const https2 = await import('node:https');
+  const transportSrc = source.slice(at('function pinnedRequest('), at('function looksLikeLogin('));
+  const pinnedRequest = new Function('https', 'net', `${transportSrc}return pinnedRequest;`)(https2.default, net2.default);
+  const hello = await new Promise((resolve) => {
+    const srv = net2.createServer((sock) => {
+      sock.once('data', (d) => { resolve({ sni: d.includes(Buffer.from('rebind.test')), at: sock.localAddress }); sock.destroy(); srv.close(); });
+    });
+    srv.listen(0, '127.0.0.1', async () => {
+      const port = srv.address().port;
+      try { await pinnedRequest(`https://rebind.test:${port}/f.csv`, { method: 'HEAD', headers: {} }, [{ address: '127.0.0.1', family: 4 }]); }
+      catch (e) { if (e.code === 'ENOTFOUND') { resolve({ sni: false, at: null, enotfound: true }); srv.close(); } }
+    });
+  });
+  check('#718 the transport connects to the pinned address without resolving the name',
+    hello.at === '127.0.0.1' && !hello.enotfound, hello);
+  check('#718 ...and still sends the hostname as the TLS server name', hello.sni === true, hello);
+  // FAIL CLOSED. A caller that forgot to vet must not fall through to resolving the name: no pin, no
+  // connection. The server here would record any connection at all.
+  let connected = false;
+  const srv = net2.createServer((sock) => { connected = true; sock.destroy(); });
+  await new Promise((r) => srv.listen(0, '127.0.0.1', r));
+  const errs = [];
+  for (const pin of [null, undefined, []]) {
+    try { await pinnedRequest(`https://localhost:${srv.address().port}/f.csv`, { method: 'HEAD', headers: {} }, pin); errs.push('resolved'); }
+    catch (e) { errs.push(String(e.message)); }
+  }
+  await new Promise((r) => setTimeout(r, 50));
+  srv.close();
+  check('#718 the transport REFUSES to run with no vetted address, and connects nowhere',
+    errs.length === 3 && errs.every((m) => /no vetted address for this request/.test(m)) && !connected, [errs, connected]);
+}
 
 
 process.env.GITHUB_TOKEN = 'tok709b';

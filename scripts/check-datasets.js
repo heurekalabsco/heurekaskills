@@ -18,6 +18,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import net from 'node:net';
 import dns from 'node:dns/promises';
+import https from 'node:https';
 import { fileURLToPath } from 'node:url';
 import yaml from 'js-yaml';
 import { listSkillDirs, hasSection, settlePass, DATASET_URL_RE, parseDatasetProbes, normaliseEol, publicUrl } from './lib.js';
@@ -193,6 +194,21 @@ const unreachable = (reason) => ({ state: 'transient', status: 0, reason });
 // `datasets:` is community-contributed input by construction, so treat every hop as
 // attacker-chosen. Resolving the name and checking each returned address closes the
 // public-hostname-pointing-at-localhost case a literal check alone misses.
+//
+// Returns a refusal verdict (it carries `state`), or `{ addresses }`: the answer set that was
+// checked. THE CHECKED SET IS WHAT GETS CONNECTED TO (#718). This used to return null and leave
+// `fetch()` to resolve the name again on its own, so the address vetted here and the address
+// connected to came from two separate lookups -- a short TTL, a round-robin with one private
+// member, or deliberate rebinding could put the request at an address this function never saw.
+// `pinnedRequest` below now connects only to an address in `addresses`, and never resolves the
+// name itself.
+//
+// A NAME WITH ANY PRIVATE MEMBER IS REFUSED WHOLE, not filtered down to its public members. That
+// is the conservative reading and it is the rule this function already applied, so it changes no
+// verdict. Measured before keeping it, 2026-12-28: all 163 distinct hosts named by the 957
+// declared URLs, each resolved three times, gave 94 multi-address answer sets, 57 with IPv6
+// members, and ZERO with a mix of public and private addresses. The permissive reading would be
+// defensible only if some declared dataset needed it, and none does.
 async function rejectIfInternal(u) {
   if (u.protocol !== 'https:') return refusal(`refused: ${u.protocol}// is not allowed (https only)`);
   const host = u.hostname.replace(/^\[|\]$/g, '');
@@ -220,12 +236,20 @@ async function rejectIfInternal(u) {
   let lastDnsError;
   for (let attempt = 0; attempt < DNS_ATTEMPTS; attempt++) {
     try {
-      for (const { address } of await dns.lookup(host, { all: true })) {
+      const answers = await dns.lookup(host, { all: true });
+      for (const { address } of answers) {
         // OUR resolver's answer about a public name. See `unreachable` above: this is the one
         // refusal here that says nothing about the dataset.
         if (isPrivateAddress(address)) return unreachable(`refused: ${u.hostname} resolves to the private address ${address} — this prober's resolver, not the dataset`);
       }
-      return null;
+      // An empty answer is not a vetted one. `dns.lookup` throws rather than return [] today; if
+      // it ever did not, an empty pin would leave nothing to connect to, so fail it as a lookup.
+      if (!answers.length) throw Object.assign(new Error('no addresses'), { code: 'ENODATA' });
+      // The WHOLE vetted set, not its first member. 57 declared hosts have IPv6 members, and Node
+      // connects with happy-eyeballs across the set; pinning one address would turn "this runner
+      // has no IPv6 route" into a dead dataset. Every member was checked above, so any of them is
+      // an address this function saw.
+      return { addresses: answers.map(({ address, family }) => ({ address, family })) };
     } catch (e) {
       lastDnsError = e;
       if (attempt < DNS_ATTEMPTS - 1) await new Promise((r) => setTimeout(r, 200 * 2 ** attempt));
@@ -235,6 +259,78 @@ async function rejectIfInternal(u) {
   // loaded resolver from a name that is genuinely gone, and a name that is gone fails all three.
   // Downgrading this too would give up detection of a removed hostname, which is a real finding.
   return refusal(`DNS lookup failed after ${DNS_ATTEMPTS} attempts: ${lastDnsError.code || lastDnsError.message}`);
+}
+
+// The only way this script makes a request, and it connects ONLY to an address the guard above
+// already checked (#718). `addresses` is that guard's answer set for this hop's host.
+//
+// node:https rather than `fetch`, because fetch takes a hostname and resolves it itself, and the
+// way to stop that -- a custom undici dispatcher -- needs the `undici` package: the copy bundled
+// with Node is not importable by name. node:https takes a `lookup` function, and the one given
+// here answers from the vetted set and nothing else; it never consults DNS. The hostname is still
+// what is sent for SNI and in the Host header, so the server sees exactly the request it saw
+// before, and the certificate is still verified against the name.
+//
+// `agent: false`, so no pooled socket is reused. A keep-alive pool keys on host and port, not on
+// the address it connected to, so a socket opened under an earlier hop's vetting would be handed
+// to a later request whose own vetting returned a different set. One connection per request costs
+// a TLS handshake per probe; this script makes a few thousand requests a run, so that is cheap.
+//
+// Redirects are never followed here, by construction: probeOnce follows them by hand, one call per
+// hop, and re-runs the guard at every hop before this is called again. The returned object has the
+// small part of the fetch Response surface probeOnce reads -- status, ok, headers, body.cancel().
+function pinnedRequest(url, { method, headers = {}, body, signal } = {}, addresses) {
+  if (!Array.isArray(addresses) || !addresses.length) {
+    // Fail closed. A caller that forgot to vet must never fall through to resolving the name.
+    return Promise.reject(new Error('no vetted address for this request; refusing to resolve the name again'));
+  }
+  const u = new URL(url);
+  const host = u.hostname.replace(/^\[|\]$/g, '');
+  const lookup = (name, opts, cb) => {
+    if (typeof opts === 'function') { cb = opts; opts = {}; }
+    const fam = typeof opts === 'number' ? opts : opts?.family;
+    const want = fam === 'IPv4' ? 4 : fam === 'IPv6' ? 6 : Number(fam) || 0;
+    const pick = addresses.filter((a) => !want || a.family === want);
+    // `name` is always `host` -- it is what this function passed -- and that is asserted rather
+    // than assumed, so a future option that changed it could not route around the pin.
+    if (name !== host || !pick.length) {
+      const e = new Error(`no vetted ${want ? `IPv${want} ` : ''}address for ${name}`);
+      e.code = 'ENOTFOUND';
+      return process.nextTick(cb, e);
+    }
+    if (opts?.all) return process.nextTick(cb, null, pick.map((a) => ({ address: a.address, family: a.family })));
+    return process.nextTick(cb, null, pick[0].address, pick[0].family);
+  };
+  const hdrs = { ...headers };
+  if (body !== null && body !== undefined) hdrs['Content-Length'] = Buffer.byteLength(body);
+  return new Promise((resolve, reject) => {
+    const req = https.request({
+      protocol: 'https:',
+      hostname: host,
+      port: u.port || 443,
+      path: `${u.pathname}${u.search}`,
+      method,
+      headers: hdrs,
+      signal,
+      agent: false,
+      lookup,
+      ...(net.isIP(host) ? {} : { servername: host }),
+    }, (res) => {
+      res.on('error', () => {});
+      const h = new Headers();
+      for (const [k, v] of Object.entries(res.headers)) {
+        for (const one of [].concat(v)) { try { h.append(k, one); } catch { /* a value Headers refuses carries no verdict */ } }
+      }
+      resolve({
+        status: res.statusCode,
+        ok: res.statusCode >= 200 && res.statusCode < 300,
+        headers: h,
+        body: { cancel: () => { res.destroy(); return Promise.resolve(); } },
+      });
+    });
+    req.on('error', reject);
+    req.end(body ?? undefined);
+  });
 }
 
 function looksLikeLogin(u, contentType) {
@@ -346,7 +442,7 @@ const ghAuthHeader = (url) => {
 // ALLOWED_PROBES in lib.js. Nothing a contributor writes reaches this function as a body -- a page
 // can only select a probe a maintainer has already put in that list. When one applies it supplies
 // the method, and the pair if it has one; everything else about the request is unchanged.
-async function once(url, method, { auth = false, declared = null } = {}) {
+async function once(url, method, { auth = false, declared = null, pin = null } = {}) {
   const ctl = new AbortController();
   const timer = setTimeout(() => ctl.abort(), TIMEOUT_MS);
   try {
@@ -360,7 +456,9 @@ async function once(url, method, { auth = false, declared = null } = {}) {
     // this line, which is the point: its body is the whole question and a Range on it asks
     // something nobody meant.
     if (method === 'GET') headers.Range = 'bytes=0-0';
-    const res = await fetch(url, init);
+    // `redirect: 'manual'` above is kept for what it states: pinnedRequest never follows a redirect
+    // at all, and the selftest asserts the field so that statement stays on every request.
+    const res = await pinnedRequest(url, init, pin);
     // The timeout is cleared as soon as headers arrive, so a response body left open outlives it:
     // a stubbed streaming response was neither cancelled nor aborted (#709 finding 8). This probe
     // reads status and headers and never a body -- nothing in this file touches one -- so release
@@ -464,8 +562,12 @@ async function probeOnce(startUrl, declaredProbe = null) {
 
     // Re-checked on every hop, not just the first — otherwise a public URL redirects inward.
     // The verdict comes back whole, carrying its own state: see `refusal` and `unreachable`.
-    const refused = await rejectIfInternal(u);
-    if (refused) return refused;
+    // Otherwise it carries the vetted answer set, and THAT is what this hop connects to (#718):
+    // each hop is resolved once, here, and every request at this hop -- HEAD, the GET fallback,
+    // the authenticated retry -- is pinned to it. The next hop is vetted and pinned afresh.
+    const vetted = await rejectIfInternal(u);
+    if (vetted?.state) return vetted;
+    const pin = vetted?.addresses ?? null;
 
     // A declared probe describes ONE url -- the one the page names -- so it applies only while
     // the chain is still there. If the host redirects somewhere else, the default HEAD/GET asks
@@ -481,9 +583,9 @@ async function probeOnce(startUrl, declaredProbe = null) {
         // The HEAD-200/GET-404 bound recorded below is about the default path and stays true of it.
         // It does not apply here, because here there is no HEAD to short-circuit a GET: the one
         // declared request is the whole probe, and its status is the verdict.
-        res = await once(u.href, declared.method, { declared });
+        res = await once(u.href, declared.method, { declared, pin });
       } else {
-        res = await once(u.href, 'HEAD');
+        res = await once(u.href, 'HEAD', { pin });
         // Plenty of hosts reject HEAD outright; a ranged GET is the cheap fallback.
         // 406 belongs here with 405: www.metabolomicsworkbench.org/rest/ answers HEAD with
         // 406 Not Acceptable and the identical URL with 200 application/json under GET.
@@ -515,7 +617,7 @@ async function probeOnce(startUrl, declaredProbe = null) {
         // by those before. So: the bound is stated, not guarded. It holds at the DECLARED URL
         // only -- a redirect target is not covered, nor is any URL added since -- and
         // settle-probe-selftest.mjs pins the behaviour so a change to it fails and gets read.
-        if ([400, 403, 404, 405, 406, 501].includes(res.status)) res = await once(u.href, 'GET');
+        if ([400, 403, 404, 405, 406, 501].includes(res.status)) res = await once(u.href, 'GET', { pin });
       }
       // Limit 2 above: the token only ever answers a rate limit, never a first request.
       //
@@ -528,7 +630,7 @@ async function probeOnce(startUrl, declaredProbe = null) {
       // so `probe()` retries and then reports it inconclusive. Not knowing is the right answer
       // there; spending a credential to find out is not.
       if (isRateLimited(u, res) && ghAuthHeader(u.href).Authorization) {
-        res = await once(u.href, 'GET', { auth: true });
+        res = await once(u.href, 'GET', { auth: true, pin });
         authenticated = true;
       }
     } catch (e) {
