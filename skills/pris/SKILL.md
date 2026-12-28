@@ -4,7 +4,7 @@ description: Score inorganic crystal structures for chemical plausibility and sy
 category: analysis
 license: CC-BY-4.0
 author: Heureka Labs
-version: 1.0.2
+version: 1.1.0
 tags: [crystal-structure, materials, plausibility, synthesizability, screening]
 allowed-tools: Read, Write, Edit, Bash
 datasets: []
@@ -62,9 +62,17 @@ which before you plan around them. The scripts that reproduce the paper's
 rule-set comparison and ranking benchmarks (`src/validity_rulesets.py`,
 `src/rank_rulesets.py`) read a derived feature store of several gigabytes of
 parquet that is not redistributed; you can run the analyser without it, but not
-those. And the underlying structure collections differ in what they permit — COD
-is CC0, ELEMENTA is non-commercial, and ICSD is not redistributable at all — so a
-benchmark you assemble yourself inherits whichever terms you drew it from.
+those. And the underlying structure collections differ in what they permit. COD
+dedicates its collection under CC0-1.0, but a minority of its CIFs carry a
+per-file header naming IUCr Journals or AMCSD that asks for attribution ("may be
+used within the scientific community so long as proper attribution is given") —
+at least 20,775 of 535,261 entries (3.9%) by the COD-AMCSD cross-reference table,
+December 2026. Whether those headers bind beyond COD's CC0 grant has not been
+settled, so files without the header are the safe subset, and a build that
+redistributes COD files should read each header rather than assume CC0
+throughout. ELEMENTA is non-commercial, and ICSD's licence does not permit
+redistributing its records as a benchmark. A benchmark you assemble yourself
+inherits whichever terms you drew it from.
 
 ### One licence detail that decides which laws you can use commercially
 
