@@ -1592,7 +1592,12 @@ export function applySettle(probed, settled) {
       // `firstStatus` is carried because a corroborator asks whether this vantage saw a BLANKET
       // failure -- one status repeated across unrelated hosts -- and a recovered row was part of it.
       recovered.push({ slug: r.slug, url: r.url, firstStatus: r.status, firstReason: r.reason, settledStatus: s.status });
-      return { ...r, state: 'recovered', settledStatus: s.status };
+      // WHERE THE RECOVERY WAS ANSWERED comes from the recovering attempt, not the failed one
+      // (#717, #736 audit round 4). `answeredAt` names the request that produced an answer, and it
+      // is folded into the row's request identity; carried over from the first pass it credited
+      // the failed request with the success in `okRequests`, in both directions.
+      const { answeredAt: _failedAt, ...rest } = r;
+      return { ...rest, state: 'recovered', settledStatus: s.status, ...(s.answeredAt !== undefined ? { answeredAt: s.answeredAt } : {}) };
     }
     // A held row stays held: nothing short of a clean fetch changes it, in this run.
     if (held) return r;
@@ -2092,6 +2097,17 @@ export function reportIdentityFault(r) {
 //
 // Returns the first fault as text that reads after "<label> report ", or null.
 const FULL_REPORT_ROW_ARRAYS = ['dead', 'inconclusive', 'unprobed'];
+
+// WHETHER A BODY DECLARES ITSELF A v2 LIVENESS BASIS: `rows.complete: false` with `rows.artifact`
+// naming where the rows are, which `basisSummary` writes on every run and check-datasets.js never
+// writes. The corroborator dispatches on it, and a full report must not carry it.
+export function declaresSummary(t) {
+  const rows = t.rows;
+  if (rows === null || typeof rows !== 'object' || Array.isArray(rows)) return false;
+  const a = rows.artifact;
+  return rows.complete === false && a !== null && typeof a === 'object' && !Array.isArray(a);
+}
+
 export function fullReportFault(r) {
   // Every array a full report contributes, AND the members inside the row arrays. `|| []` defends
   // against null and undefined but NOT against a wrong type, so `inconclusive: {}` used to reach a
@@ -2110,6 +2126,22 @@ export function fullReportFault(r) {
           + ' — refusing rather than guessing at a malformed report';
       }
     }
+  }
+  // A FULL REPORT IS NOT ALSO A BASIS (#736 audit round 4). The corroborator refuses a body that
+  // carries its own rows beside a basis's `deadUrls[]`, or that declares itself a basis, because each
+  // offers two sources of dead URLs that can disagree. Those refusals lived in its dispatch, outside
+  // this function, so the publisher accepted such a report, published a basis from it, and the
+  // corroborator then confirmed a death off a report it had refused. Here, they bind both readers.
+  // A non-array `deadUrls` is left alone: a full report has no use for the key, and refusing it would
+  // change what the corroborator has always accepted.
+  if (declaresSummary(r)) {
+    return 'declares itself a v2 liveness basis (rows.complete: false, with rows.artifact naming the artifact'
+      + ' that holds the rows) — refusing it as a full report. check-datasets.js never writes that, and a body'
+      + ' saying its rows are elsewhere has ambiguous provenance as a report of them.';
+  }
+  if (Array.isArray(r.deadUrls)) {
+    return `carries a deadUrls[] of ${r.deadUrls.length} URL(s) beside its own rows — refusing. A full report has`
+      + ' no use for deadUrls, so a body with both offers two dead-URL sources that can disagree.';
   }
   // A DEAD ROW IS A FINDING ABOUT ONE https URL. Its `url` is the join key and the line a re-probe
   // reads: missing, blank, or not an https URL at all (`"anything"`), two such rows on two sides

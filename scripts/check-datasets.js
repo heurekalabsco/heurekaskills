@@ -652,6 +652,13 @@ async function probeOnce(startUrl, declaredProbe = null) {
   // into the row's digest by `reportable` and never published itself -- a redirect target can carry
   // a ticket in its query string, which is why `provenance` keeps only the host.
   const leftDeclared = (href) => (declaredProbe && sameTarget(href) !== startHref ? { answeredAt: sameTarget(href) } : {});
+  // A DECLARED PROBE WHOSE CHAIN STOPPED SHORT OF A TERMINAL ANSWER is not the failure a direct
+  // answer is either (#736 audit round 4: a POST whose redirect target was refused by our own
+  // guard shared the identity of a direct POST 404, and the two confirmed each other). Any declared
+  // probe that did not reach a terminal response -- a redirect we refused, could not parse, could
+  // not follow, or a declared URL we never sent to -- carries a marker naming why and where, folded
+  // into the digest like `answeredAt` and never published. Empty for the default probe.
+  const unfinished = (why, href) => (declaredProbe ? { answeredAt: `(${why}) ${sameTarget(href)}` } : {});
   for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
     let u;
     // `publicUrl`, because this branch fires BEFORE the userinfo refusal below -- it is the parse
@@ -703,7 +710,12 @@ async function probeOnce(startUrl, declaredProbe = null) {
     // hold (#726) can tell which host was unreachable. A `dead` refusal is returned as it was.
     // `noRequest`: nothing was sent, so this is not the host being unavailable and is never
     // evidence for a hold (#726) -- it is our resolver.
-    if (vetted?.state) return vetted.state === 'transient' ? { ...vetted, noRequest: true, ...provenance(startUrl, u.href), ...leftDeclared(u.href) } : vetted;
+    if (vetted?.state) {
+      const stopped = unfinished(here === startHref ? 'not sent' : 'redirect refused', u.href);
+      return vetted.state === 'transient'
+        ? { ...vetted, noRequest: true, ...provenance(startUrl, u.href), ...leftDeclared(u.href), ...stopped }
+        : { ...vetted, ...stopped };
+    }
     const pin = vetted?.addresses ?? null;
 
     // A declared probe describes ONE url -- the one the page names -- so it applies only while
@@ -789,7 +801,7 @@ async function probeOnce(startUrl, declaredProbe = null) {
     if (res.status >= 300 && res.status < 400) {
       const loc = res.headers.get('location');
       if (!loc) {
-        return { state: 'dead', status: res.status, reason: `HTTP ${res.status} with no Location header`, ...provenance(startUrl, u.href), ...leftDeclared(u.href), ...auth };
+        return { state: 'dead', status: res.status, reason: `HTTP ${res.status} with no Location header`, ...provenance(startUrl, u.href), ...unfinished('redirect not followed', u.href), ...auth };
       }
       let next;
       try {
@@ -808,7 +820,7 @@ async function probeOnce(startUrl, declaredProbe = null) {
           state: 'dead',
           status: res.status,
           reason: `HTTP ${res.status} redirecting to a URL that carries credentials in its userinfo`,
-          ...provenance(startUrl, u.href), ...leftDeclared(u.href),
+          ...provenance(startUrl, u.href), ...unfinished('redirect not followed', u.href),
           ...auth,
         };
       }
@@ -828,7 +840,7 @@ async function probeOnce(startUrl, declaredProbe = null) {
           // The status and the hop that answered are what a reader needs; the header itself is
           // in the run's own log if anyone has to see it.
           reason: `HTTP ${res.status} with an unparseable Location header`,
-          ...provenance(startUrl, u.href), ...leftDeclared(u.href),
+          ...provenance(startUrl, u.href), ...unfinished('redirect not followed', u.href),
           ...auth,
         };
       }

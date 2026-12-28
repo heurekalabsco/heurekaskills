@@ -24,11 +24,9 @@ json-mode-renders-prose	const payload = JSON_OUT ? JSON.stringify(result.out, nu
 throw-after-emit	    + ' — refusing. This is a fault in the corroborator, not a verdict about a dataset.');\n}	    + ' — refusing. This is a fault in the corroborator, not a verdict about a dataset.');\n}\nif (process.exitCode !== 2) throw new Error('after emit');
 catch-exits-1	die(`failed while adjudicating: ${e && e.stack	process.exitCode = 1; console.error(`failed while adjudicating: ${e && e.stack
 # ---- dispatch: the declaration anchor and the ambiguity refusals ------------------------------
-dispatch-on-key-again	const their = declared || !Array.isArray(theirs.dead) ? v2View(theirs) : v1View(theirs);	const their = Array.isArray(theirs.dead) ? v1View(theirs) : v2View(theirs);
-declared-ignores-complete	return rows.complete === false && a !== null	return a !== null
-declared-ignores-artifact	return rows.complete === false && a !== null && typeof a === 'object' && !Array.isArray(a);	return rows.complete === false;
+lib:declared-ignores-complete	return rows.complete === false && a !== null	return a !== null
+lib:declared-ignores-artifact	return rows.complete === false && a !== null && typeof a === 'object' && !Array.isArray(a);	return rows.complete === false;
 drop-declared-ambiguity	if (Array.isArray(t.dead)) {	if (false) {
-drop-twosource-ambiguity	if (!declared && Array.isArray(theirs.dead) && Array.isArray(theirs.deadUrls)) {	if (false && !declared && Array.isArray(theirs.dead) && Array.isArray(theirs.deadUrls)) {
 declared-takes-v1	const their = declared || !Array.isArray(theirs.dead) ? v2View(theirs) : v1View(theirs);	const their = declared && !Array.isArray(theirs.dead) ? v1View(theirs) : v2View(theirs);
 # ---- the --ours side is always a full report ---------------------------------------------------
 ours-may-be-a-basis	  if (!Array.isArray(ours.dead)) {	  if (false) {
@@ -113,6 +111,10 @@ lib:drop-okrequests-needs-okurls	  if (!Array.isArray(r.okUrls)) {\n    return '
 lib:drop-okrequests-row-check	    if (e === null || typeof e !== 'object' || Array.isArray(e) || typeof e.url !== 'string' || !isRequestId(e.request)) {	    if (false) {
 lib:drop-okrequests-count-check	    if (named.get(e.url) > (listed.get(e.url) || 0)) {	    if (false) {
 drop-full-validation	  if (fault) die(`${label} report ${fault}`);	
+lib:drop-basis-declaration-refusal	  if (declaresSummary(r)) {	  if (false) {
+lib:drop-stray-deadurls-refusal	  if (Array.isArray(r.deadUrls)) {	  if (false) {
+lib:stray-deadurls-any-type	  if (Array.isArray(r.deadUrls)) {	  if (r.deadUrls !== undefined) {
+v2-downgrade-reports-join-key	          ourRequest: ambiguousOurs ? ambiguousOurs.ourReq : req,	          ourRequest: req,
 # ---- #717 round 3: v2 default-only basis, total tie-break ------------------------------------------
 v2-declared-row-confirms	    } else if (carriesIdentity(ours) && their.defaultOnly && requestOf(d) !== DEFAULT_REQUEST) {	    } else if (false) {
 v2-legacy-basis-read-as-default-only	    defaultOnly: t.deadUrlsDefaultOnly === true,	    defaultOnly: true,
@@ -155,3 +157,7 @@ log-does-not-name-the-basis	  const basisSaid = their.basis === 'v1-report'	  co
 # their-saw-ignores-request	    const theySaw = theirSeen.get(d.url)?.has(req) === true;	    const theySaw = theirSeen.has(d.url);
 # v2-legacy-ours-skips-declared-check: a legacy ours carries no `request` on any row (the half-identity check refuses one that does), so requestOf(d) is the default and the declared-row branch cannot be taken whether or not `carriesIdentity(ours)` is tested first.
 # v2-legacy-ours-skips-declared-check	    } else if (carriesIdentity(ours) && their.defaultOnly && requestOf(d) !== DEFAULT_REQUEST) {	    } else if (their.defaultOnly && requestOf(d) !== DEFAULT_REQUEST) {
+# dispatch-on-key-again: since #736 round 4 fullReportFault refuses a full report that declares itself a basis, so a declared body carrying dead[] that this mutant sends to v1View is refused there, as v2View refuses it, with the same exit code and the same named reason. Every other body is dispatched identically. It was a live defect before that check existed.
+# dispatch-on-key-again	const their = declared || !Array.isArray(theirs.dead) ? v2View(theirs) : v1View(theirs);	const their = Array.isArray(theirs.dead) ? v1View(theirs) : v2View(theirs);
+# drop-twosource-ambiguity: since #736 round 4 fullReportFault refuses a full report carrying a deadUrls[] array, so a body with both that skips this check is refused by v1View instead, with the same exit code and the same named reason. It was a live defect before that check existed.
+# drop-twosource-ambiguity	if (!declared && Array.isArray(theirs.dead) && Array.isArray(theirs.deadUrls)) {	if (false && !declared && Array.isArray(theirs.dead) && Array.isArray(theirs.deadUrls)) {

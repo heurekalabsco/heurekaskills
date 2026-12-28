@@ -323,7 +323,8 @@ assert_json 1 "#717 v2 default-only: a URL asked two ways here still confirms it
 # published POST failure confirmed a local default probe, and the reverse (audit of #736, rounds 1-3).
 assert_json 0 "#717 v2 default-only: a declared-probe row is inconclusive" req-post-ours.json v2-default-theirs.json \
   "r.corroboration.confirmedDead === 0 && /lists default-probe failures only/.test(r.inconclusive[0].reason)
-   && /unknown in v2/.test(r.inconclusive[0].reason)"
+   && /unknown in v2/.test(r.inconclusive[0].reason)
+   && r.inconclusive[0].disagreement.ourRequest === '$POST_REQ'"
 derive v2-default-theirs.json v2-default-empty-theirs.json \
   'o.deadUrls = []; o.deadUrlsFiltered = 1; o.deadUrlsDeclared = 1; o.deadSample = [];'
 assert_json 0 "#717 v2 default-only: ...and when the URL is not listed, it says why" req-post-ours.json v2-default-empty-theirs.json \
@@ -480,6 +481,17 @@ expect 1 "...and a row whose state says dead is read as before" agree-ours.json 
 derive disagree-ours.json blankunprobed-ours.json "o.dead = []; o.unprobed = [{ slug: '  ', value: 'x', reason: ' ' }];"
 expect_msg 2 "an unprobed row of whitespace -> refused, not exit 1" blankunprobed-ours.json disagree-theirs.json \
   "unprobed entry at index 0 without a slug and a reason"
+# A FULL REPORT THAT IS ALSO A BASIS (#736 audit round 4). These refusals bind the --ours side too
+# now, because they live in fullReportFault with the publisher: a report the publisher would refuse
+# is one this side refuses. As --theirs they were refused already, by the dispatch.
+derive agree-ours.json strayurls-ours.json 'o.deadUrls = [];'
+expect_msg 2 "ours carrying a stray deadUrls[] -> refused" strayurls-ours.json agree-theirs.json \
+  "offers two dead-URL sources"
+derive agree-ours.json declares-ours.json 'o.rows = { complete: false, artifact: { name: "ci-liveness-report" } };'
+expect_msg 2 "ours declaring itself a basis -> refused" declares-ours.json agree-theirs.json \
+  "declares itself a v2 liveness basis"
+derive agree-ours.json strayurls-str-ours.json 'o.deadUrls = "x";'
+expect 1 "...and a non-array deadUrls on ours is read as before" strayurls-str-ours.json agree-theirs.json
 # A CLOSED OUTPUT PIPE: the reader goes away before the verdict is written. EPIPE was an unhandled
 # error and exit 1, with no verdict delivered (also on main). Now exit 2 and a named refusal.
 ( sleep 0.5; node scripts/corroborate.js --ours "$TMP/agree-ours.json" --theirs "$TMP/agree-theirs.json" 2>"$TMP/epipe.err" ) | true

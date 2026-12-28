@@ -75,7 +75,7 @@ import fs from 'node:fs';
 import { HTTPS_URL, MAX_URL_CHARS, LONE_SURROGATE, MAX_DEAD_URLS, BODY_MAX } from './liveness-basis.js';
 // Every rule a full report is held to, shared with the basis publisher so the two cannot disagree
 // about what a well-formed report is (#717, #736 audit round 3).
-import { fullReportFault } from './lib.js';
+import { fullReportFault, declaresSummary } from './lib.js';
 
 const arg = (name) => {
   const i = process.argv.indexOf(name);
@@ -585,12 +585,8 @@ function adjudicate() {
   // writes `rows.complete: false` with `rows.artifact` naming where the rows actually are, on every
   // run and in every branch; check-datasets.js emits no `rows` key at all. That is a declaration
   // rather than a side effect of which fields a hand-edit left behind.
-  const declaresSummary = (t) => {
-    const rows = t.rows;
-    if (rows === null || typeof rows !== 'object' || Array.isArray(rows)) return false;
-    const a = rows.artifact;
-    return rows.complete === false && a !== null && typeof a === 'object' && !Array.isArray(a);
-  };
+  // The test itself is `declaresSummary` in lib.js, shared with fullReportFault, so a full report
+  // that declares itself a basis is refused by the publisher as well as dispatched here.
   const declared = declaresSummary(theirs);
 
   // AMBIGUOUS PROVENANCE IS NOT KNOWLEDGE, so two dead-row sources fail closed rather than one of
@@ -796,7 +792,9 @@ function adjudicate() {
           theirsSaid: otherRequests
             ? 'asked this URL a different request, so its answer is not comparable'
             : 'lists default-probe failures only, so it cannot speak to this request',
-          ourRequest: req,
+          // The row's own request. `req` is the JOIN key, which is the default for every row on a
+          // URL-only comparison; against a v2 basis the declared request is in `ambiguousOurs`.
+          ourRequest: ambiguousOurs ? ambiguousOurs.ourReq : req,
           theirRequests: otherRequests,
         },
       });

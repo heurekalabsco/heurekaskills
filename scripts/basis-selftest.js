@@ -221,6 +221,19 @@ const refuses = (what, report, expect) => {
   eq('a report with no identity fields still publishes', build(base).summary.counts.dead, 1);
 }
 
+{ // A FULL REPORT THAT IS ALSO A BASIS is refused here as the corroborator refuses it (#736 audit
+  // round 4): a stray `deadUrls: []` beside the rows, or a `rows` block declaring itself a basis.
+  // Each was refused (exit 2) as the artifact and, published, confirmed a death (exit 1).
+  const base = synth({ dead: 1 });
+  refuses('a stray deadUrls: [] beside dead rows', { ...base, deadUrls: [] }, 'offers two dead-URL sources');
+  refuses('a rows block declaring a basis', { ...base, rows: { complete: false, artifact: { name: 'ci-liveness-report' } } },
+    'declares itself a v2 liveness basis');
+  // The controls: a non-array deadUrls, and a rows block that does not declare a basis, still publish
+  // — the corroborator accepts both as full reports.
+  eq('a non-array deadUrls still publishes', build({ ...base, deadUrls: 'x' }).summary.counts.dead, 1);
+  eq('a rows block without complete:false still publishes', build({ ...base, rows: { artifact: { name: 'a' } } }).summary.counts.dead, 1);
+}
+
 { // `dead` absent while the report does not say it is fine. The exact reproducer from the audit.
   refuses('dead removed, ok: false', { checkedAt: '2026-12-26T12:00:00.000Z', skills: 1, datasets: 1, ok: false }, 'no dead[] and does not say ok: true');
   refuses('dead removed, ok absent', { checkedAt: '2026-12-26T12:00:00.000Z', skills: 1, datasets: 1 }, 'no dead[] and does not say ok: true');
@@ -418,9 +431,16 @@ const refuses = (what, report, expect) => {
   ok('declared: the prose says why it is not listed', body.includes('come from a declared probe rather than the default one'));
   eq('declared: and the json block carries both fields',
      [jsonBlock(body)?.deadUrlsDeclared, jsonBlock(body)?.deadUrlsDefaultOnly], [1, true]);
-  // The control: a report with no declared rows says default-only too, with a zero count.
-  const plain = build(synth({ dead: 2 }));
+  // A request-aware report with no declared rows says default-only too, with a zero count.
+  const plain = build({ ...synth({ dead: 2 }), okRequests: [] });
   eq('declared: none declared -> zero, still default-only', [plain.summary.deadUrlsDeclared, plain.summary.deadUrlsDefaultOnly], [0, true]);
+  // A LEGACY REPORT (no `okRequests`, as the checker wrote before #717) cannot say which rows were
+  // default probes — it recorded a declared POST's failure with no `request` — so the basis makes
+  // no default-only claim and the corroborator joins on the URL alone (#736 audit round 4).
+  const legacy = build(synth({ dead: 2 }));
+  ok('legacy: no deadUrlsDefaultOnly', !('deadUrlsDefaultOnly' in legacy.summary) && !('deadUrlsDefaultOnly' in (jsonBlock(legacy.body) || {})));
+  ok('legacy: no deadUrlsDeclared', !('deadUrlsDeclared' in legacy.summary));
+  eq('legacy: every row is still listed', legacy.summary.deadUrls.length, 2);
 }
 
 { // NOTHING DEAD. An empty list is not an omitted one, and the body says which.

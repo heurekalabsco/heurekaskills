@@ -353,6 +353,7 @@ export function basisSummary(report, opts = {}) {
   // "no row was silently dropped" a checkable property rather than a claim -- and what makes any
   // future filter added without its counter fail immediately instead of quietly shortening the
   // basis.
+  const requestAware = Array.isArray(r.okRequests);
   const listed = [];
   const seen = new Set();
   let filtered = 0, duplicate = 0, declared = 0;
@@ -390,7 +391,7 @@ export function basisSummary(report, opts = {}) {
       rows: {
         complete: false,
         artifact,
-        note: `deadUrls is the actionable list and is complete unless deadUrlsOmitted is true, in which case no list is published for this run. When a list is published, deadUrls.length + deadUrlsFiltered + deadUrlsDuplicate equals counts.dead. deadUrls lists default-probe failures only; declared-probe rows are counted in deadUrlsDeclared, which is part of deadUrlsFiltered. The full rows, and okUrls, are in the ${artifact.name} artifact of this run; deadSample here is a capped excerpt for human eyes and is never a corroboration basis.`,
+        note: `deadUrls is the actionable list and is complete unless deadUrlsOmitted is true, in which case no list is published for this run. When a list is published, deadUrls.length + deadUrlsFiltered + deadUrlsDuplicate equals counts.dead. When deadUrlsDefaultOnly is true, deadUrls lists default-probe failures only and declared-probe rows are counted in deadUrlsDeclared, which is part of deadUrlsFiltered. The full rows, and okUrls, are in the ${artifact.name} artifact of this run; deadSample here is a capped excerpt for human eyes and is never a corroboration basis.`,
       },
       deadUrls,
       deadUrlsOmitted,
@@ -401,8 +402,13 @@ export function basisSummary(report, opts = {}) {
       deadUrlsDuplicate: duplicate,
       // Declared-probe rows, a part of `deadUrlsFiltered` (#717), and the statement that the list
       // holds default-probe failures only. A corroborator confirms only a default-probe row from it.
-      deadUrlsDeclared: declared,
-      deadUrlsDefaultOnly: true,
+      //
+      // ONLY FOR A REPORT THAT CARRIES REQUEST IDENTITY (`okRequests`). A report from a checker
+      // before #717 recorded a declared probe's failure with no `request`, so its rows cannot be
+      // sorted into default and declared, and claiming the list is default-only would mislabel a
+      // POST failure as a default one (#736 audit round 4). Without the flag a corroborator joins
+      // on the URL alone, as it always did.
+      ...(requestAware ? { deadUrlsDeclared: declared, deadUrlsDefaultOnly: true } : {}),
       deadSample,
       deadSampleComplete,
     };

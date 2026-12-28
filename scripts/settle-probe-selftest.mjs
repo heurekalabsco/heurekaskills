@@ -71,7 +71,7 @@ const check = (name, cond, extra) => {
 //
 // If this fires after you ADDED cases, put the new count here. If it fires after you did not, read
 // what went quiet.
-const EXPECTED_CASES = 408;
+const EXPECTED_CASES = 417;
 const U = 'https://data.test/file.csv';
 let seen = [];
 // `runFrom` exists for the authentication cases below, which have to start on api.github.com --
@@ -688,6 +688,50 @@ check('#688 a declared GET sends one ranged GET and no HEAD',
   r = await runDeclared(U, GQL, (m, rg, u) => body(null, { status: 302, headers: { location: `${u}x` } }));
   check('#717 a declared probe past the redirect limit is marked as such',
     r.state === 'dead' && r.answeredAt === '(redirect limit)', r);
+}
+
+// ---- #717 (#736 audit round 4): a chain that stops short of a terminal answer ----
+//
+// A declared POST whose redirect target is refused by our own guard never got an answer, and it
+// shared the identity of a direct POST 404 — so the two confirmed each other. Every declared probe
+// that stops short (redirect refused, not followed, or the declared URL never sent) is marked.
+{
+  const refusing = makeProbeOnce(async (u) => (u.protocol === 'http:' ? { state: 'dead', reason: 'refused: not https' } : null));
+  globalThis.fetch = async () => body(null, { status: 302, headers: { location: 'http://data.test/plain' } });
+  const v = await refusing(U, GQL);
+  check('#717 a declared POST whose redirect is refused is marked, not read as a direct answer',
+    v.state === 'dead' && v.answeredAt === '(redirect refused) http://data.test/plain', v);
+  check('#717 ...so its identity differs from a direct POST 404',
+    requestIdentity(GQL, v.answeredAt) !== requestIdentity(GQL, undefined), v.answeredAt);
+  const d = await refusing(U, null);
+  check('#717 ...and a default probe refused the same way carries no marker', d.state === 'dead' && !('answeredAt' in d), d);
+  const never = makeProbeOnce(async () => ({ state: 'dead', reason: 'refused: internal' }));
+  const n = await never(U, GQL);
+  check('#717 a declared URL refused before anything was sent is marked "not sent"',
+    n.state === 'dead' && n.answeredAt === `(not sent) ${U}`, n);
+  r = await runDeclared(U, GQL, () => body(null, { status: 302 }));
+  check('#717 a declared POST answered by a 3xx with no Location is marked as not followed',
+    r.state === 'dead' && r.answeredAt === `(redirect not followed) ${U}`, r);
+  r = await runDeclared(U, GQL, () => body(null, { status: 302, headers: { location: 'https://[' } }));
+  check('#717 ...and one with an unparseable Location', r.state === 'dead' && r.answeredAt === `(redirect not followed) ${U}`, r);
+  r = await runDeclared(U, GQL, () => body(null, { status: 302, headers: { location: 'https://u:p@data.test/x' } }));
+  check('#717 ...and one redirecting to a URL with userinfo', r.state === 'dead' && r.answeredAt === `(redirect not followed) ${U}`, r);
+}
+
+// ---- #717 (#736 audit round 4): a recovery is credited to the request that RECOVERED ----
+//
+// applySettle spread the failed first-pass row into the recovered row, `answeredAt` included, so
+// `okRequests` credited the failed request with the success — in both directions.
+{
+  const spec = { method: 'POST', contentType: ALLOWED.contentType, body: ALLOWED.body };
+  const failedRedirected = [{ slug: 'gnomad', url: GNOMAD, declaredProbe: spec, state: 'dead', status: 404, reason: 'HTTP 404', answeredAt: 'https://cdn.test/x' }];
+  let { merged } = applySettle(failedRedirected, [{ row: 0, state: 'ok', status: 200 }]);
+  check('#717 a redirected failure then a direct success: the recovered row carries no answeredAt',
+    merged[0].state === 'recovered' && !('answeredAt' in merged[0]), merged[0]);
+  const failedDirect = [{ slug: 'gnomad', url: GNOMAD, declaredProbe: spec, state: 'dead', status: 404, reason: 'HTTP 404' }];
+  ({ merged } = applySettle(failedDirect, [{ row: 0, state: 'ok', status: 200, answeredAt: 'https://cdn.test/y' }]));
+  check('#717 a direct failure then a redirected success: the recovered row carries the success\'s answeredAt',
+    merged[0].state === 'recovered' && merged[0].answeredAt === 'https://cdn.test/y', merged[0]);
 }
 
 // The declaration names ONE url. After a redirect the prober is at a URL the page said nothing

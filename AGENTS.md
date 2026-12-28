@@ -462,7 +462,9 @@ row was silently dropped" a checkable property rather than a claim. `deadUrls` l
 failures only**: a dead row from a declared probe (one carrying `request`) is counted in
 `deadUrlsDeclared`, which is part of `deadUrlsFiltered`, and `deadUrlsDefaultOnly: true` says so. A
 URL in the list therefore means "failed under the default probe", the only request a reader of a
-bare URL list can assume, and the corroborator confirms only a default-probe row from it. Do not put the full rows back
+bare URL list can assume, and the corroborator confirms only a default-probe row from it. The flag is
+set only for a report that carries request identity (`okRequests`); a report from an older checker
+cannot tell its declared-probe rows apart, so it gets no flag and is joined on the URL alone. Do not put the full rows back
 in the body, and do not make any list degrade gracefully — a cap keeps the front of a list built in
 skills-directory order, so the same entries are withheld on every run, which is silencing rather
 than delay.
