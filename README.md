@@ -36,7 +36,7 @@ A `data` skill carries four more keys, and needs a `## Get the files` section �
 the data is the point of the category:
 
 ```yaml
-covers: [liver, rna-seq, human]   # free-text search vocabulary, max 30 — how people find this
+covers: [liver, rna-seq, human]   # free-text search vocabulary, max 50 — how people find this
 papers: [PMID:39607691]           # provenance; doi:10.… also accepted
 access: [open]                    # open | registered | controlled
 platform: snovault                # optional — shared infrastructure, for drift sweeps

@@ -60,7 +60,7 @@ tags: [a, b]                 # max 5, no duplicates
 attribution: <source url>    # adapted skills only
 
 # data skills — see "Making a data skill findable" below
-covers: [liver, rna-seq, human]   # free-text search vocabulary; max 30
+covers: [liver, rna-seq, human]   # free-text search vocabulary; max 50
 papers: [PMID:39607691]           # or doi:10.…; max 20
 access: [open]                    # open | registered | controlled
 platform: snovault                # optional; shared infrastructure
@@ -208,7 +208,7 @@ A skill's whole searchable surface on the site is `name`, `slug`, `description`,
 reader searching `liver rna-seq` reaches a project skill only if both words are in that
 surface — and a description that spends its budget naming the project has nothing left.
 
-That is what `covers:` is for. Free text, up to 30 terms — tissue, assay, organism, modality,
+That is what `covers:` is for. Free text, up to 50 terms — tissue, assay, organism, modality,
 platform, whatever someone would actually type. It is indexed for search and is *not*
 rendered as filter chips (that is `tags`, which stays at five and stays curated). It is also
 not loaded into session context, so unlike `description` its length is free.

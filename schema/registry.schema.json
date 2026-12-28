@@ -36,7 +36,7 @@
           "covers": {
             "description": "Free-text discovery vocabulary — tissue, assay, organism, modality. Indexed for search; not rendered as filter chips.",
             "type": "array",
-            "maxItems": 30,
+            "maxItems": 50,
             "items": { "type": "string", "minLength": 1 }
           },
           "papers": {
