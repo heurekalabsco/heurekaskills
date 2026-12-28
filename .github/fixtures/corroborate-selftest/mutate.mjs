@@ -23,11 +23,16 @@ import { fileURLToPath } from 'node:url';
 const here = path.dirname(fileURLToPath(import.meta.url));
 const repo = path.resolve(here, '../../..');
 const target = path.join(repo, 'scripts/corroborate.js');
+// The report-shape rules corroborate.js enforces live in lib.js (fullReportFault, shared with the
+// basis publisher since #717). A label beginning `lib:` mutates that file instead; everything else
+// mutates corroborate.js. Both are restored from their original bytes in the finally.
+const libTarget = path.join(repo, 'scripts/lib.js');
 const suite = path.join(repo, 'scripts/corroborate-selftest.sh');
 const listing = path.join(here, 'mutations.tsv');
 
 const want = new Set(process.argv.slice(2));
 const original = fs.readFileSync(target, 'utf8');
+const libOriginal = fs.readFileSync(libTarget, 'utf8');
 
 // `\n` in the TSV is a line break, which is how a multi-line mutation is expressed on one line of a
 // tab-separated file. `\\n` is a LITERAL backslash-n, which the source itself contains in
@@ -53,13 +58,16 @@ const unapplied = [];
 
 try {
   for (const m of mutations) {
-    const hits = original.split(m.find).length - 1;
+    const onLib = m.label.startsWith('lib:');
+    const file = onLib ? libTarget : target;
+    const base = onLib ? libOriginal : original;
+    const hits = base.split(m.find).length - 1;
     if (hits !== 1) {
       unapplied.push(`${m.label} (matched ${hits} times, needs exactly 1)`);
       process.stdout.write(`  ??   ${m.label.padEnd(32)} did not apply: ${hits} matches\n`);
       continue;
     }
-    fs.writeFileSync(target, original.replace(m.find, m.replace));
+    fs.writeFileSync(file, base.replace(m.find, m.replace));
     let red = false;
     let note = '';
     try {
@@ -70,6 +78,7 @@ try {
       red = true;
       note = e.status === 0 ? '' : ` (suite exit ${e.status})`;
     }
+    fs.writeFileSync(file, base);
     if (red) {
       caught.push(m.label);
       process.stdout.write(`  ok   ${m.label.padEnd(32)} caught${note}\n`);
@@ -80,6 +89,7 @@ try {
   }
 } finally {
   fs.writeFileSync(target, original);
+  fs.writeFileSync(libTarget, libOriginal);
 }
 
 process.stdout.write(`\n  ${caught.length} of ${caught.length + survived.length} applied mutations caught`

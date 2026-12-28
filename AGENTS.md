@@ -458,14 +458,25 @@ own. So `deadUrls` is **complete or absent, never partial**: past 400 distinct U
 the list is omitted whole and `deadUrlsOmitted` says so. `deadUrlsFiltered` and
 `deadUrlsDuplicate` travel with it, so that on every published list
 `deadUrls.length + deadUrlsFiltered + deadUrlsDuplicate == counts.dead` — which is what makes "no
-row was silently dropped" a checkable property rather than a claim. Do not put the full rows back
+row was silently dropped" a checkable property rather than a claim. `deadUrls` lists every dead URL, declared
+probe or not: it is the nightshift's re-probe queue. A report that carries request identity
+(`okRequests`) also publishes `deadUrlsDeclaredOnly`: indexes into `deadUrls` of the URLs whose every
+dead row came from a declared probe rather than the default one. The corroborator confirms a
+default-probe row only against a URL listed with a default failure, and a declared-probe row is
+inconclusive against such a basis. That metadata never costs the list its place: if the list fits only
+without it, it is dropped, and the basis is joined on the URL alone, as one from an older checker
+always is — an older checker cannot tell its declared-probe rows apart, so it publishes no such list. Do not put the full rows back
 in the body, and do not make any list degrade gracefully — a cap keeps the front of a list built in
 skills-directory order, so the same entries are withheld on every run, which is silencing rather
 than delay.
 
 **A report that cannot be summarised is refused, not summarised as zero.** A malformed or missing
 `dead`, an `ok` that is not a boolean, or `ok: false` with nothing that failed, makes the builder
-exit 2 and publish nothing. `checkedAt` is parsed and stored as canonical ISO or `null`, never as a
+exit 2 and publish nothing. So does any report the corroborator would refuse as a full report: the
+builder runs the same `fullReportFault` (in `scripts/lib.js`), so a dead row without an https URL
+(other than a placeholder the checker itself writes in place of one), with a non-integer status or a
+non-string reason, malformed request-identity fields, or a report that also claims to be a basis is
+never published as a basis that then confirms a death. `checkedAt` is parsed and stored as canonical ISO or `null`, never as a
 truncated prefix — a shortened date is a different date, and the publishing step's ordering guard
 believes what it is given. Reading those as "0 dead" published the healthy-run body for a broken report, which is a
 worse failure than the overflow this machinery exists to fix: the overflow published something

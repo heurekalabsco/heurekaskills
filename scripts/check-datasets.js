@@ -21,7 +21,7 @@ import dns from 'node:dns/promises';
 import https from 'node:https';
 import { fileURLToPath } from 'node:url';
 import yaml from 'js-yaml';
-import { listSkillDirs, hasSection, settlePass, DATASET_URL_RE, parseDatasetProbes, normaliseEol, publicUrl, classificationMoved, isClientErrorStatus, attemptOf, isHeld } from './lib.js';
+import { listSkillDirs, hasSection, settlePass, DATASET_URL_RE, parseDatasetProbes, normaliseEol, publicUrl, classificationMoved, isClientErrorStatus, attemptOf, isHeld, requestIdentity } from './lib.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, '..');
@@ -645,6 +645,20 @@ async function probeOnce(startUrl, declaredProbe = null) {
   const sameTarget = (href) => href.replace(/#.*$/, '');
   let startHref = null;
   try { startHref = sameTarget(new URL(startUrl).href); } catch { /* hop 0's own parse reports it below */ }
+  // WHERE A DECLARED PROBE'S ANSWER CAME FROM, when it was not the declared URL (#717, #736 audit
+  // round 3). The declared request is sent only at hop 0; past a redirect the default probe asks at
+  // the new URL. So a POST that redirected and ended in a GET 404 elsewhere is not the failure a
+  // direct POST 404 is, and the two must not share a request identity. The answering href is folded
+  // into the row's digest by `reportable` and never published itself -- a redirect target can carry
+  // a ticket in its query string, which is why `provenance` keeps only the host.
+  const leftDeclared = (href) => (declaredProbe && sameTarget(href) !== startHref ? { answeredAt: sameTarget(href) } : {});
+  // A DECLARED PROBE WHOSE CHAIN STOPPED SHORT OF A TERMINAL ANSWER is not the failure a direct
+  // answer is either (#736 audit round 4: a POST whose redirect target was refused by our own
+  // guard shared the identity of a direct POST 404, and the two confirmed each other). Any declared
+  // probe that did not reach a terminal response -- a redirect we refused, could not parse, could
+  // not follow, or a declared URL we never sent to -- carries a marker naming why and where, folded
+  // into the digest like `answeredAt` and never published. Empty for the default probe.
+  const unfinished = (why, href) => (declaredProbe ? { answeredAt: `(${why}) ${sameTarget(href)}` } : {});
   for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
     let u;
     // `publicUrl`, because this branch fires BEFORE the userinfo refusal below -- it is the parse
@@ -696,7 +710,15 @@ async function probeOnce(startUrl, declaredProbe = null) {
     // hold (#726) can tell which host was unreachable. A `dead` refusal is returned as it was.
     // `noRequest`: nothing was sent, so this is not the host being unavailable and is never
     // evidence for a hold (#726) -- it is our resolver.
-    if (vetted?.state) return vetted.state === 'transient' ? { ...vetted, noRequest: true, ...provenance(startUrl, u.href) } : vetted;
+    if (vetted?.state) {
+      // By HOP, not by URL: a fragment-only redirect (`Location: #again`) comes back to the declared
+      // URL with a request already sent, and choosing by URL equality called it "not sent" (#736
+      // audit round 5). Nothing has been sent only at hop 0.
+      const stopped = unfinished(hop === 0 ? 'not sent' : 'redirect refused', u.href);
+      return vetted.state === 'transient'
+        ? { ...vetted, noRequest: true, ...provenance(startUrl, u.href), ...leftDeclared(u.href), ...stopped }
+        : { ...vetted, ...stopped };
+    }
     const pin = vetted?.addresses ?? null;
 
     // A declared probe describes ONE url -- the one the page names -- so it applies only while
@@ -771,7 +793,7 @@ async function probeOnce(startUrl, declaredProbe = null) {
         status: 0,
         reason: e.name === 'AbortError' ? `timeout after ${TIMEOUT_MS}ms` : redactToken(String(e.message || e)),
         // Which hop failed, for the same reason as the guard's refusal above.
-        ...provenance(startUrl, u.href),
+        ...provenance(startUrl, u.href), ...leftDeclared(u.href),
         ...(authenticated ? { authenticated: true } : {}),
       };
     }
@@ -782,7 +804,7 @@ async function probeOnce(startUrl, declaredProbe = null) {
     if (res.status >= 300 && res.status < 400) {
       const loc = res.headers.get('location');
       if (!loc) {
-        return { state: 'dead', status: res.status, reason: `HTTP ${res.status} with no Location header`, ...provenance(startUrl, u.href), ...auth };
+        return { state: 'dead', status: res.status, reason: `HTTP ${res.status} with no Location header`, ...provenance(startUrl, u.href), ...unfinished('redirect not followed', u.href), ...auth };
       }
       let next;
       try {
@@ -801,7 +823,7 @@ async function probeOnce(startUrl, declaredProbe = null) {
           state: 'dead',
           status: res.status,
           reason: `HTTP ${res.status} redirecting to a URL that carries credentials in its userinfo`,
-          ...provenance(startUrl, u.href),
+          ...provenance(startUrl, u.href), ...unfinished('redirect not followed', u.href),
           ...auth,
         };
       }
@@ -821,14 +843,14 @@ async function probeOnce(startUrl, declaredProbe = null) {
           // The status and the hop that answered are what a reader needs; the header itself is
           // in the run's own log if anyone has to see it.
           reason: `HTTP ${res.status} with an unparseable Location header`,
-          ...provenance(startUrl, u.href),
+          ...provenance(startUrl, u.href), ...unfinished('redirect not followed', u.href),
           ...auth,
         };
       }
       continue;
     }
 
-    const where = { ...provenance(startUrl, u.href), ...auth };
+    const where = { ...provenance(startUrl, u.href), ...leftDeclared(u.href), ...auth };
 
     // Transient BEFORE gated, and the order is the whole point. A 429 or 5xx says nothing
     // about whether a host has added a login — it says the host would not answer this time.
@@ -874,7 +896,7 @@ async function probeOnce(startUrl, declaredProbe = null) {
     if (!res.ok) return { state: 'dead', status: res.status, reason: `HTTP ${res.status}`, ...where };
     return { state: 'ok', status: res.status, ...where };
   }
-  return { state: 'dead', reason: `more than ${MAX_REDIRECTS} redirects` };
+  return { state: 'dead', reason: `more than ${MAX_REDIRECTS} redirects`, ...(declaredProbe ? { answeredAt: '(redirect limit)' } : {}) };
 }
 
 async function probe(url, declaredProbe = null) {
@@ -1096,8 +1118,21 @@ const { merged: probedWithProbe, recovered: recoveredWithRawUrls } = await settl
 // the row's `url` is what the scheduled run quotes into a public issue. See `publicUrl` in lib.js.
 // Two concerns, one pass over the rows, because a row that is safe to publish is one thing a reader
 // of this file should be able to check in one place.
-const reportable = ({ declaredProbe, attempts, ...row }) => (
-  typeof row.url === 'string' ? { ...row, url: publicUrl(row.url) } : row);
+//
+// THE DECLARATION LEAVES, ITS IDENTITY STAYS (#717). Stripping `declaredProbe` also stripped the
+// only record of WHICH request a row answers, so a corroborator joined two vantages on the URL
+// alone and a POST failure was "confirmed" by another skill's GET failure at the same URL. The row
+// now carries `request`, a digest that names the request without quoting the body, and only when
+// the request is not the default -- see requestIdentity in lib.js.
+//
+// When a declared probe's answer came from somewhere other than the declared URL, `answeredAt` (set
+// in probeOnce) is folded into that digest and stripped, so a POST that redirected and ended in a
+// GET elsewhere has a different identity from a direct POST.
+const reportable = ({ declaredProbe, attempts, answeredAt, ...row }) => {
+  const out = typeof row.url === 'string' ? { ...row, url: publicUrl(row.url) } : row;
+  const request = requestIdentity(declaredProbe, answeredAt);
+  return request === null ? out : { ...out, request };
+};
 const probed = probedWithProbe.map(reportable);
 // `recovered` is built by applySettle from the first-pass rows, so it carries their URLs and needs
 // the same pass. It has no `declaredProbe` to strip; `reportable` is a no-op on that half.
@@ -1109,7 +1144,13 @@ const dead = probed.filter((r) => r.state === 'dead');
 // evidence. The first downgrades a dead result; the second corroborates nothing.
 // `recovered` is included: that URL answered cleanly on the second pass, and for a
 // corroborator "this vantage fetched it fine" is the same evidence whichever pass fetched it.
-const okUrls = probed.filter((r) => r.state === 'ok' || r.state === 'recovered').map((r) => r.url);
+const answered = probed.filter((r) => r.state === 'ok' || r.state === 'recovered');
+const okUrls = answered.map((r) => r.url);
+// The request behind every `okUrls` entry that was NOT the default probe (#717). `okUrls` stays a
+// list of strings, unchanged, because liveness-basis.js counts it and older corroborators read it;
+// this sits beside it. A reader takes an `okUrls` entry as the default probe unless an entry here
+// accounts for it, so a report from before this field reads exactly as it always did.
+const okRequests = answered.filter((r) => r.request).map((r) => ({ url: r.url, request: r.request }));
 const inconclusive = probed.filter((r) => r.state === 'inconclusive');
 // Held rows (#726) are inside `inconclusive`. Counted on their own because they are not
 // transient noise: each ended on a client error that was not believed, so the run must not
@@ -1156,6 +1197,7 @@ const report = {
     // is a real problem with a declaration, and without this nobody could see it flapping.
     recovered,
     okUrls,
+    okRequests,
     verification: {
       staleAfterDays: STALE_AFTER_DAYS,
       stale: staleVerify.map((s) => ({ slug: s.slug, verifiedOn: s.verifiedOn, ageDays: s.ageDays })),

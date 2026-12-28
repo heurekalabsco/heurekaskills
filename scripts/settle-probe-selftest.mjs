@@ -14,7 +14,7 @@
 // Run: node scripts/settle-probe-selftest.mjs   (no network)
 import fs from 'node:fs';
 import yaml from 'js-yaml';
-import { parseDatasetProbes, ALLOWED_PROBES, DATASET_URL_RE, describeEndpoint, normaliseEol, hasSection, publicUrl, classificationMoved, isClientErrorStatus, attemptOf, isHeld, applySettle } from './lib.js';
+import { parseDatasetProbes, ALLOWED_PROBES, DATASET_URL_RE, describeEndpoint, normaliseEol, hasSection, publicUrl, classificationMoved, isClientErrorStatus, attemptOf, isHeld, applySettle, requestIdentity } from './lib.js';
 
 const source = fs.readFileSync(new URL('./check-datasets.js', import.meta.url), 'utf8');
 const at = (needle) => {
@@ -71,7 +71,7 @@ const check = (name, cond, extra) => {
 //
 // If this fires after you ADDED cases, put the new count here. If it fires after you did not, read
 // what went quiet.
-const EXPECTED_CASES = 395;
+const EXPECTED_CASES = 419;
 const U = 'https://data.test/file.csv';
 let seen = [];
 // `runFrom` exists for the authentication cases below, which have to start on api.github.com --
@@ -658,6 +658,93 @@ r = await runDeclared(U, { method: 'GET', contentType: null, body: null },
   (m) => (m === 'GET' ? body('x', { status: 206, headers: { 'content-type': 'text/csv' } }) : body(null, { status: 500 })));
 check('#688 a declared GET sends one ranged GET and no HEAD',
   seen.length === 1 && seen[0].method === 'GET' && seen[0].range === 'bytes=0-0' && r.state === 'ok', [seen, r]);
+
+// ---- #717 (#736 audit round 3): the request identity names the request that ANSWERED ----
+//
+// A declared POST that redirects ends in a default probe at another URL, so a 404 there is not the
+// failure a direct POST 404 is. probeOnce records where the answer came from as `answeredAt` (only
+// for a declared probe, only when it left the declared URL), and requestIdentity folds it in.
+{
+  r = await runDeclared(U, GQL, () => body(null, { status: 404 }));
+  check('#717 a direct declared POST 404 records no answeredAt', r.state === 'dead' && !('answeredAt' in r), r);
+  const direct = requestIdentity(GQL, r.answeredAt);
+  let hop = 0;
+  r = await runDeclared(U, GQL, () => (hop++ === 0
+    ? body(null, { status: 302, headers: { location: 'https://data.test/elsewhere?ticket=SECRET' } })
+    : body(null, { status: 404 })));
+  check('#717 a declared POST that redirected and died records where it was answered',
+    r.state === 'dead' && r.status === 404 && r.answeredAt === 'https://data.test/elsewhere?ticket=SECRET', r);
+  const redirected = requestIdentity(GQL, r.answeredAt);
+  check('#717 ...and its request identity differs from a direct POST 404',
+    redirected !== direct && /^POST sha256:[0-9a-f]{16}$/.test(redirected), [direct, redirected]);
+  check('#717 ...and the identity does not quote the answering URL', !redirected.includes('SECRET'), redirected);
+  // The default probe has no identity to qualify: no answeredAt, whatever the chain did.
+  hop = 0;
+  r = await runDeclared(U, null, () => (hop++ === 0
+    ? body(null, { status: 302, headers: { location: 'https://data.test/elsewhere' } })
+    : body(null, { status: 404 })));
+  check('#717 a default probe that redirected records no answeredAt', r.state === 'dead' && !('answeredAt' in r), r);
+  // A chain that never stops is a declared probe's answer from nowhere in particular.
+  r = await runDeclared(U, GQL, (m, rg, u) => body(null, { status: 302, headers: { location: `${u}x` } }));
+  check('#717 a declared probe past the redirect limit is marked as such',
+    r.state === 'dead' && r.answeredAt === '(redirect limit)', r);
+}
+
+// ---- #717 (#736 audit round 4): a chain that stops short of a terminal answer ----
+//
+// A declared POST whose redirect target is refused by our own guard never got an answer, and it
+// shared the identity of a direct POST 404 — so the two confirmed each other. Every declared probe
+// that stops short (redirect refused, not followed, or the declared URL never sent) is marked.
+{
+  const refusing = makeProbeOnce(async (u) => (u.protocol === 'http:' ? { state: 'dead', reason: 'refused: not https' } : null));
+  globalThis.fetch = async () => body(null, { status: 302, headers: { location: 'http://data.test/plain' } });
+  const v = await refusing(U, GQL);
+  check('#717 a declared POST whose redirect is refused is marked, not read as a direct answer',
+    v.state === 'dead' && v.answeredAt === '(redirect refused) http://data.test/plain', v);
+  check('#717 ...so its identity differs from a direct POST 404',
+    requestIdentity(GQL, v.answeredAt) !== requestIdentity(GQL, undefined), v.answeredAt);
+  const d = await refusing(U, null);
+  check('#717 ...and a default probe refused the same way carries no marker', d.state === 'dead' && !('answeredAt' in d), d);
+  const never = makeProbeOnce(async () => ({ state: 'dead', reason: 'refused: internal' }));
+  const n = await never(U, GQL);
+  check('#717 a declared URL refused before anything was sent is marked "not sent"',
+    n.state === 'dead' && n.answeredAt === `(not sent) ${U}`, n);
+  // A FRAGMENT-ONLY REDIRECT returns to the declared URL with a request already sent, so a refusal
+  // on the next hop is "redirect refused", not "not sent" (#736 audit round 5) — chosen by hop count.
+  {
+    let calls = 0;
+    const secondRefused = makeProbeOnce(async () => (calls++ === 0 ? null : { state: 'transient', reason: 'DNS refused' }));
+    globalThis.fetch = async () => body(null, { status: 302, headers: { location: '#again' } });
+    const fr = await secondRefused(U, GQL);
+    check('#717 a refusal after a fragment-only redirect is "redirect refused", not "not sent"',
+      String(fr.answeredAt).startsWith('(redirect refused) ') && fr.answeredAt !== `(not sent) ${U}`, fr);
+    check('#717 ...so it does not share the identity of a declared URL never sent to',
+      requestIdentity(GQL, fr.answeredAt) !== requestIdentity(GQL, `(not sent) ${U}`), fr.answeredAt);
+  }
+  r = await runDeclared(U, GQL, () => body(null, { status: 302 }));
+  check('#717 a declared POST answered by a 3xx with no Location is marked as not followed',
+    r.state === 'dead' && r.answeredAt === `(redirect not followed) ${U}`, r);
+  r = await runDeclared(U, GQL, () => body(null, { status: 302, headers: { location: 'https://[' } }));
+  check('#717 ...and one with an unparseable Location', r.state === 'dead' && r.answeredAt === `(redirect not followed) ${U}`, r);
+  r = await runDeclared(U, GQL, () => body(null, { status: 302, headers: { location: 'https://u:p@data.test/x' } }));
+  check('#717 ...and one redirecting to a URL with userinfo', r.state === 'dead' && r.answeredAt === `(redirect not followed) ${U}`, r);
+}
+
+// ---- #717 (#736 audit round 4): a recovery is credited to the request that RECOVERED ----
+//
+// applySettle spread the failed first-pass row into the recovered row, `answeredAt` included, so
+// `okRequests` credited the failed request with the success — in both directions.
+{
+  const spec = { method: 'POST', contentType: ALLOWED.contentType, body: ALLOWED.body };
+  const failedRedirected = [{ slug: 'gnomad', url: GNOMAD, declaredProbe: spec, state: 'dead', status: 404, reason: 'HTTP 404', answeredAt: 'https://cdn.test/x' }];
+  let { merged } = applySettle(failedRedirected, [{ row: 0, state: 'ok', status: 200 }]);
+  check('#717 a redirected failure then a direct success: the recovered row carries no answeredAt',
+    merged[0].state === 'recovered' && !('answeredAt' in merged[0]), merged[0]);
+  const failedDirect = [{ slug: 'gnomad', url: GNOMAD, declaredProbe: spec, state: 'dead', status: 404, reason: 'HTTP 404' }];
+  ({ merged } = applySettle(failedDirect, [{ row: 0, state: 'ok', status: 200, answeredAt: 'https://cdn.test/y' }]));
+  check('#717 a direct failure then a redirected success: the recovered row carries the success\'s answeredAt',
+    merged[0].state === 'recovered' && merged[0].answeredAt === 'https://cdn.test/y', merged[0]);
+}
 
 // The declaration names ONE url. After a redirect the prober is at a URL the page said nothing
 // about, so it falls back to the default HEAD/GET rather than POSTing a GraphQL query at it.
@@ -1953,8 +2040,8 @@ const stripSrc = source.slice(at('const reportable = ({ declaredProbe'), at('con
   check('#720 control: ...and the first-pass row really is a reportable `dead`',
     first.length > 0 && first.every((r) => r.state === 'dead' && r.status === 404), first);
 
-  const { probed } = new Function('probedWithProbe', 'recoveredWithRawUrls', 'publicUrl',
-    `${stripSrc}return { probed };`)(first, [], publicUrl);
+  const { probed } = new Function('probedWithProbe', 'recoveredWithRawUrls', 'publicUrl', 'requestIdentity',
+    `${stripSrc}return { probed };`)(first, [], publicUrl, requestIdentity);
   check('#720 no reported row carries declaredProbe, declared or not',
     probed.length === 2 && probed.every((r) => !('declaredProbe' in r)), probed);
   check('#720 ...and the tuple body appears nowhere in the serialised report rows',
@@ -1967,6 +2054,55 @@ const stripSrc = source.slice(at('const reportable = ({ declaredProbe'), at('con
   // the settle pass still needs. Two objects, one of them untouched.
   check('#720 ...and the strip copies rather than mutating the row the settle pass reads',
     first[0].declaredProbe?.body === ALLOWED.body, first[0]);
+
+  // ---- #717: the row names its request, without quoting it ----
+  //
+  // Stripping the declaration also stripped the only record of which request a row answers, and
+  // corroborate.js then joined two vantages on the URL alone. The declared row carries `request`;
+  // the default row carries NO field, which is what keeps every older report readable as "default
+  // probe" and today's 953 default rows byte-identical.
+  const gnomadRequest = requestIdentity({ method: 'POST', contentType: ALLOWED.contentType, body: ALLOWED.body });
+  check('#717 a declared-probe row carries its request identity',
+    probed[0].request === gnomadRequest && /^POST sha256:[0-9a-f]{16}$/.test(probed[0].request), probed[0]);
+  {
+    const { probed: folded } = new Function('probedWithProbe', 'recoveredWithRawUrls', 'publicUrl', 'requestIdentity',
+      `${stripSrc}return { probed };`)([{ ...first[0], answeredAt: 'https://data.test/elsewhere?ticket=SECRET' }], [], publicUrl, requestIdentity);
+    check('#717 reportable folds answeredAt into the request and strips it',
+      folded[0].request === requestIdentity(first[0].declaredProbe, 'https://data.test/elsewhere?ticket=SECRET')
+        && folded[0].request !== probed[0].request && !('answeredAt' in folded[0])
+        && !JSON.stringify(folded[0]).includes('SECRET'), folded[0]);
+  }
+  check('#717 ...and a default-probe row carries no request field at all',
+    probed.length === 2 && !('request' in probed[1]), probed[1]);
+  // The body test above already reads the serialised rows WITH the new field on them, so the
+  // identity cannot have smuggled the body back in; this pins that the digest is a digest.
+  check('#717 ...and the identity does not quote the body or the content type',
+    !gnomadRequest.includes('__typename') && !gnomadRequest.includes('application/json'), gnomadRequest);
+  // Distinct requests get distinct identities, and the same request the same identity whichever
+  // object it arrives in -- the corroborator compares strings, so this IS the join.
+  check('#717 requestIdentity is stable across equal tuples and differs across unequal ones',
+    requestIdentity({ method: 'POST', contentType: ALLOWED.contentType, body: ALLOWED.body }) === gnomadRequest
+      && requestIdentity({ method: 'POST', contentType: ALLOWED.contentType, body: '{"query":"{ __typename }"}' }) !== gnomadRequest
+      && requestIdentity({ method: 'GET', contentType: null, body: null }) !== gnomadRequest
+      && requestIdentity(null) === null && requestIdentity(undefined) === null,
+    gnomadRequest);
+}
+
+// ---- #717: `okRequests` names the request behind each non-default `okUrls` entry ----
+const okSrc = source.slice(at('const answered = probed.filter'), at('const inconclusive = probed.filter'));
+{
+  const rows = [
+    { slug: 'gnomad', url: GNOMAD, state: 'ok', status: 200, request: 'POST sha256:0123456789abcdef' },
+    { slug: 'other', url: GNOMAD, state: 'recovered', status: 200 },
+    { slug: 'plain', url: U, state: 'ok', status: 200 },
+    { slug: 'gone', url: 'https://data.test/gone.csv', state: 'dead', status: 404, request: 'POST sha256:fedcba9876543210' },
+  ];
+  const { okUrls, okRequests } = new Function('probed', `${okSrc}return { okUrls, okRequests };`)(rows);
+  check('#717 okUrls is unchanged: every answered URL, as a string, default or declared',
+    JSON.stringify(okUrls) === JSON.stringify([GNOMAD, GNOMAD, U]), okUrls);
+  check('#717 okRequests lists only the declared successes, with their identity',
+    okRequests.length === 1 && okRequests[0].url === GNOMAD
+      && okRequests[0].request === 'POST sha256:0123456789abcdef', okRequests);
 }
 
 
@@ -2060,11 +2196,11 @@ const CANARY = 'SUPERSECRETCANARY';
     slug: 'zzleak', url: credentialled, firstStatus: 404, firstReason: 'HTTP 404', settledStatus: 200,
   }];
   const { report } = new Function('reportableInput', 'recoveredInput', 'skills', 'jobs', 'ONLY_URLS',
-    'notDeclared', 'STALE_AFTER_DAYS', 'publicUrl', 'isHeld',
+    'notDeclared', 'STALE_AFTER_DAYS', 'publicUrl', 'isHeld', 'requestIdentity',
     `const probedWithProbe = reportableInput; const recoveredWithRawUrls = recoveredInput;
      ${reportSrc} return { report };`)(
     probedWithProbe, recoveredWithRawUrls, skills, [{}, {}],
-    new Set([credentialled, operatorSupplied]), [publicUrl(operatorSupplied)], 90, publicUrl, isHeld);
+    new Set([credentialled, operatorSupplied]), [publicUrl(operatorSupplied)], 90, publicUrl, isHeld, requestIdentity);
 
   const serialised = JSON.stringify(report);
   check('#720 the canary appears NOWHERE in the published report', !serialised.includes(CANARY),

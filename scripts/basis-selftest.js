@@ -147,13 +147,6 @@ const synth = ({ dead = 0, inconclusive = 0, okUrls = 0, recovered = 0, unprobed
   eq('and the reason survives', summary.deadSample[0]?.reason, 'not a valid URL: https://[');
 }
 
-{ // `value` STANDS IN FOR `url`. unprobed-style rows carry `value`; the notify step reads
-  // `f.url || f.value` and this reads the same field, so a malformed declaration still names
-  // itself in the excerpt rather than appearing as an empty string.
-  const { summary } = build(withDead([{ slug: 'a', value: '(frontmatter)', reason: 'frontmatter is not valid YAML' }]));
-  eq('value stands in for url', summary.deadSample[0]?.url, '(frontmatter)');
-}
-
 { // AN OLDER REPORT, MISSING THE FIELDS THAT CAME LATER. `recovered` and `okUrls` postdate parts
   // of this pipeline, so their absence is a report with no recoveries and unrecorded coverage, not
   // a malformed one. It publishes, with `dead` present and `ok` saying what the probe concluded.
@@ -207,6 +200,38 @@ const refuses = (what, report, expect) => {
   // absent reads as 0 and publishes.
   const { summary } = build({ checkedAt: '2026-12-26T12:00:00.000Z', skills: 1, datasets: 1, dead: [], inconclusive: [], ok: true });
   eq('absent arrays read as 0 and publish', [summary.counts.recovered, summary.counts.okUrls, summary.counts.unprobed], [0, 0, 0]);
+}
+
+{ // THE REQUEST-IDENTITY FIELDS (#717) are refused here exactly as the corroborator refuses them, by
+  // the same function. Audit of #736 round 2: `okRequests: {}` was refused (exit 2) as a full report
+  // and, once this publisher turned it into a basis, confirmed a death (exit 1).
+  const base = synth({ dead: 1, okUrls: 1 });
+  refuses('okRequests: {}', { ...base, okRequests: {} }, 'okRequests that is not an array');
+  refuses('okRequests entry null', { ...base, okRequests: [null] }, 'okRequests entry at index 0 that is not a row');
+  refuses('okRequests orphan', { ...base, okRequests: [{ url: 'https://h9.test/never', request: 'POST sha256:0123456789abcdef' }] },
+    'for a URL its okUrls lists fewer times');
+  refuses('a dead row request "default"', { ...base, okRequests: [], dead: [{ ...base.dead[0], request: 'default' }] },
+    "whose request is not in the producer's format");
+  refuses('a request with no okRequests', { ...base, dead: [{ ...base.dead[0], request: 'POST sha256:0123456789abcdef' }] },
+    'carrying a request, but no okRequests array');
+  // The controls: a report carrying well-formed identity, and one carrying none, both publish.
+  const ok1 = build({ ...base, okRequests: [{ url: base.okUrls[0], request: 'POST sha256:0123456789abcdef' }],
+    dead: [{ ...base.dead[0], request: 'POST sha256:fedcba9876543210' }] });
+  eq('well-formed request identity publishes', ok1.summary.counts.dead, 1);
+  eq('a report with no identity fields still publishes', build(base).summary.counts.dead, 1);
+}
+
+{ // A FULL REPORT THAT IS ALSO A BASIS is refused here as the corroborator refuses it (#736 audit
+  // round 4): a stray `deadUrls: []` beside the rows, or a `rows` block declaring itself a basis.
+  // Each was refused (exit 2) as the artifact and, published, confirmed a death (exit 1).
+  const base = synth({ dead: 1 });
+  refuses('a stray deadUrls: [] beside dead rows', { ...base, deadUrls: [] }, 'offers two dead-URL sources');
+  refuses('a rows block declaring a basis', { ...base, rows: { complete: false, artifact: { name: 'ci-liveness-report' } } },
+    'declares itself a v2 liveness basis');
+  // The controls: a non-array deadUrls, and a rows block that does not declare a basis, still publish
+  // — the corroborator accepts both as full reports.
+  eq('a non-array deadUrls still publishes', build({ ...base, deadUrls: 'x' }).summary.counts.dead, 1);
+  eq('a rows block without complete:false still publishes', build({ ...base, rows: { artifact: { name: 'a' } } }).summary.counts.dead, 1);
 }
 
 { // `dead` absent while the report does not say it is fine. The exact reproducer from the audit.
@@ -359,34 +384,110 @@ const refuses = (what, report, expect) => {
      body.includes('did not fit a 60000-character body'));
 }
 
-{ // A ROW WITH NO `url`, AND ONE THAT IS NOT `https://`. `deadUrls` reads `url` only and applies
-  // the consumer's own regex, so neither reaches the list — and both are still counted. Reading
-  // `url` alone rather than `url ?? value` is the faithful choice twice over: in check-datasets.js
-  // a `dead` row always carries `url` while `value` belongs to `unprobed` (a declaration that could
-  // not be made into a URL at all, so there is nothing to re-probe), and the nightshift reads
-  // `d.url` alone — a list built from `value` would offer it addresses it drops on arrival.
-  const dead = [
+{ // A ROW WITH NO `url`, OR ONE THAT IS NOT AN https URL AT ALL, IS REFUSED — the corroborator refuses
+  // the same report (fullReportFault in lib.js; audit of #736, round 3). These rows used to be counted
+  // as filtered and the list published; check-datasets.js never writes one, and a report malformed
+  // enough that the corroborator will not read it is not one to publish a basis from.
+  for (const [what, row] of [
+    ['a value-only row', { slug: 'novalue', value: '(frontmatter)', reason: 'frontmatter is not valid YAML' }],
+    ['a plain http url', { slug: 'plainhttp', url: 'http://h/insecure', status: 404, reason: 'HTTP 404' }],
+    ['an ftp url', { slug: 'notaurl', url: 'ftp://h/x', status: 404, reason: 'HTTP 404' }],
+    ['an empty url', { slug: 'empty', url: '', status: 404, reason: 'HTTP 404' }],
+    ['a non-string url', { slug: 'nonstring', url: 42, status: 404, reason: 'HTTP 404' }],
+  ]) {
+    refuses(`dead row with ${what}`, withDead([{ slug: 'ok', url: 'https://h/live', status: 404, reason: 'HTTP 404' }, row]),
+      'dead entry at index 1 with no https url');
+  }
+  // An https URL this body cannot offer is still FILTERED, not refused: it is a real checker row (a
+  // literal space; validate.js and the probe accept more than the re-probe step does).
+  const { summary, body } = build(withDead([
     { slug: 'ok', url: 'https://h/live', status: 404, reason: 'HTTP 404' },
-    { slug: 'novalue', value: '(frontmatter)', reason: 'frontmatter is not valid YAML' },
-    { slug: 'httpsinvalue', value: 'https://h/in-value', reason: 'not probed' },
-    { slug: 'plainhttp', url: 'http://h/insecure', status: 404, reason: 'HTTP 404' },
     { slug: 'spaces', url: 'https://h/with space', status: 404, reason: 'HTTP 404' },
-    { slug: 'notaurl', url: 'ftp://h/x', status: 404, reason: 'HTTP 404' },
-    { slug: 'empty', url: '', status: 404, reason: 'HTTP 404' },
-    { slug: 'nonstring', url: 42, status: 404, reason: 'HTTP 404' },
-  ];
-  const { summary, body } = build(withDead(dead));
+  ]));
   eq('only the re-probable https URL is listed', summary.deadUrls, ['https://h/live']);
-  eq('the excluded rows are still counted', summary.counts.dead, 8);
+  eq('the excluded row is still counted', summary.counts.dead, 2);
   eq('a filtered list is not an omitted one', summary.deadUrlsOmitted, false);
-  ok('and the human line gives the real count and the real reasons',
-     body.includes('carries 1 URL(s) for the 8 dead row(s)')
-     && body.includes('7 row(s) are counted but not listed')
-     && body.includes('carry no `url` at all')
+  ok('and the human line gives the real count and the real reason',
+     body.includes('carries 1 URL(s) for the 2 dead row(s)') && body.includes('1 row(s) are counted but not listed')
      && body.includes('cannot offer'));
-  // The display excerpt DOES show `value`, because a reader needs to see which declaration broke —
-  // the two fields answer different questions and are allowed to differ.
-  eq('the excerpt still names a value-only row', summary.deadSample[1]?.url, '(frontmatter)');
+}
+
+{ // A DECLARED-PROBE ROW IS LISTED, AND NAMED AGAIN (#717). `deadUrls` is the nightshift's re-probe
+  // queue and stays exactly as main built it: every dead URL, declared probe or not (#736 audit round
+  // 5 — a declared death dropped from it was never re-probed). A request-aware report names, in
+  // `deadUrlsDeclaredOnly`, the listed URLs whose every dead row came from a declared probe, so a
+  // corroborator can tell which request failed without the rows.
+  const req = 'POST sha256:0123456789abcdef';
+  const { summary, body } = build(withDead([
+    { slug: 'gnomad', url: 'https://gnomad.test/api', status: 404, reason: 'HTTP 404', request: req },
+    { slug: 'plain', url: 'https://h/live', status: 404, reason: 'HTTP 404' },
+    { slug: 'both-a', url: 'https://h/both', status: 404, reason: 'HTTP 404', request: req },
+    { slug: 'both-b', url: 'https://h/both', status: 404, reason: 'HTTP 404' },
+  ], { okRequests: [] }));
+  eq('declared: every dead URL is listed, as on main', summary.deadUrls, ['https://gnomad.test/api', 'https://h/live', 'https://h/both']);
+  eq('declared: the declared-only URL is named by its index into deadUrls', summary.deadUrlsDeclaredOnly, [0]);
+  eq('declared: main\'s identity holds', summary.deadUrls.length + summary.deadUrlsFiltered + summary.deadUrlsDuplicate, summary.counts.dead);
+  eq('declared: nothing is filtered for being declared', summary.deadUrlsFiltered, 0);
+  eq('declared: and the json block carries the indexes', jsonBlock(body)?.deadUrlsDeclaredOnly, [0]);
+  // A request-aware report with no declared rows publishes an empty list.
+  const plain = build({ ...synth({ dead: 2 }), okRequests: [] });
+  eq('declared: none declared -> an empty list', plain.summary.deadUrlsDeclaredOnly, []);
+  // A LEGACY REPORT (no `okRequests`) cannot say which rows were declared probes — it recorded a
+  // declared POST's failure with no `request` — so no list is published and the corroborator joins on
+  // the URL alone (#736 audit round 4).
+  const legacy = build(synth({ dead: 2 }));
+  ok('legacy: no deadUrlsDeclaredOnly', !('deadUrlsDeclaredOnly' in legacy.summary) && !('deadUrlsDeclaredOnly' in (jsonBlock(legacy.body) || {})));
+  eq('legacy: every row is still listed', legacy.summary.deadUrls.length, 2);
+  // OMITTED WITH THE LIST: past the URL bound no list is published, and the declared-only list is
+  // empty with it, so it can never name a URL the basis did not list.
+  const many = build({ ...withDead(Array.from({ length: MAX_DEAD_URLS + 1 }, (_, i) => ({ slug: `s${i}`, url: `https://h/${i}`, status: 404, reason: 'HTTP 404', request: req }))), okRequests: [] });
+  eq('declared: omitted with the list', [many.summary.deadUrlsOmitted, many.summary.deadUrlsDeclaredOnly], [true, []]);
+  // THE METADATA NEVER COSTS THE LIST (#736 audit round 6). 250 dead URLs and one declared probe,
+  // sized so the list fits only without the declared-only indexes: main published all 250, and so
+  // must this. The indexes are dropped (the key left out, so the basis reads as legacy), never the list. The size is FOUND, not guessed — the smallest padding at which the indexes no longer
+  // fit — so the case sits on the boundary whatever the template's length becomes.
+  // Every URL carries `pad` characters, and row 1 `extra` more: `pad` gets near the bound in steps of
+  // ~260 characters, and `extra` walks the last steps one character at a time.
+  const rowsAt = (pad, extra) => Array.from({ length: 250 }, (_, i) => ({
+    slug: `s${i}`, url: `https://h/${'p'.repeat(pad + (i === 1 ? extra : 0))}/${i}`, status: 404, reason: 'HTTP 404',
+    ...(i === 0 ? { request: req } : {}),
+  }));
+  const at = (pad, extra) => build(withDead(rowsAt(pad, extra), { okRequests: [] }));
+  let pad = 150;
+  while (!at(pad + 1, 0).summary.deadUrlsOmitted) pad++;
+  let boundary = null;
+  for (let extra = 0; extra < 400 && boundary === null; extra++) {
+    const out = at(pad, extra);
+    if (!('deadUrlsDeclaredOnly' in out.summary) && !out.summary.deadUrlsOmitted) boundary = { extra, out };
+  }
+  ok('boundary: a size exists where the list fits only without the declared indexes', boundary !== null);
+  if (boundary) {
+    eq('boundary: all 250 URLs are still listed', boundary.out.summary.deadUrls.length, 250);
+    eq('boundary: the list is not omitted', boundary.out.summary.deadUrlsOmitted, false);
+    ok(`boundary: body ${boundary.out.body.length} is under the bound`, boundary.out.body.length <= BOUND);
+    // One character less and the indexes fit, so the case is a boundary rather than a size that
+    // drops them always.
+    const below = at(pad, boundary.extra - 1);
+    eq('boundary: one size smaller, the indexes are published', below.summary.deadUrlsDeclaredOnly, [0]);
+    // And the same rows from a legacy report — main's shape — list all 250 too.
+    const legacyAt = build(withDead(rowsAt(pad, boundary.extra).map(({ request, ...r }) => r)));
+    eq('boundary: a legacy report of the same rows lists all 250, as main did', legacyAt.summary.deadUrls.length, 250);
+  }
+}
+
+{ // A CHECKER PLACEHOLDER IN PLACE OF A URL (#736 audit round 5). check-datasets.js writes
+  // `(a URL carrying userinfo)` for a credential-bearing declaration it will not publish. That is a
+  // real checker row: it is counted and not listed, and the report — with its unrelated deaths — still
+  // publishes, as it did on main. Only the exact strings the writer uses are accepted.
+  const { summary, body } = build(withDead([
+    { slug: 'cred', url: '(a URL carrying userinfo)', reason: 'the declared URL carries credentials in its userinfo, which cannot be sent' },
+    { slug: 'gone', url: 'https://h/gone', status: 404, reason: 'HTTP 404' },
+  ]));
+  eq('placeholder: the unrelated death is listed', summary.deadUrls, ['https://h/gone']);
+  eq('placeholder: the placeholder row is counted, not listed', [summary.counts.dead, summary.deadUrlsFiltered], [2, 1]);
+  ok('placeholder: and the prose names it', body.includes('carry a placeholder the checker wrote'));
+  refuses('a placeholder-like string the checker never writes', withDead([{ slug: 'x', url: '(a url carrying userinfo)', reason: 'r' }]),
+    'dead entry at index 0 with no https url');
 }
 
 { // NOTHING DEAD. An empty list is not an omitted one, and the body says which.
@@ -400,7 +501,7 @@ const refuses = (what, report, expect) => {
 
 { // EVERY ROW FILTERED OUT. Dead rows exist, none is re-probable: an empty list with a non-zero
   // count, which must not read as "nothing is dead".
-  const { summary, body } = build(withDead([{ slug: 'a', value: '(frontmatter)', reason: 'bad yaml' }]));
+  const { summary, body } = build(withDead([{ slug: 'a', url: 'https://h/a b', status: 404, reason: 'HTTP 404' }]));
   eq('all filtered: the list is empty', summary.deadUrls, []);
   eq('all filtered: but not omitted', summary.deadUrlsOmitted, false);
   eq('all filtered: and the count stands', summary.counts.dead, 1);
@@ -515,12 +616,13 @@ const refuses = (what, report, expect) => {
   const cases = {
     'all listed': [{ slug: 'a', url: 'https://h/1' }, { slug: 'b', url: 'https://h/2' }],
     'with duplicates': [{ slug: 'a', url: 'https://h/1' }, { slug: 'b', url: 'https://h/1' }],
-    'with filtered': [{ slug: 'a', url: 'https://h/1' }, { slug: 'b', value: '(frontmatter)' }],
-    'with both': [{ slug: 'a', url: 'https://h/1' }, { slug: 'b', url: 'https://h/1' }, { slug: 'c', url: 'not a url' }, { slug: 'd', url: 'https://h/2' }],
-    'nothing listable': [{ slug: 'a', url: 'ftp://h/1' }, { slug: 'b' }],
+    'with filtered': [{ slug: 'a', url: 'https://h/1' }, { slug: 'b', url: 'https://h/a b' }],
+    'with both': [{ slug: 'a', url: 'https://h/1' }, { slug: 'b', url: 'https://h/1' }, { slug: 'c', url: 'https://h/not listable' }, { slug: 'd', url: 'https://h/2' }],
+    'with declared': [{ slug: 'a', url: 'https://h/1' }, { slug: 'b', url: 'https://h/1', request: 'POST sha256:0123456789abcdef' }],
+    'nothing listable': [{ slug: 'a', url: 'https://h/a b' }, { slug: 'b', url: 'https://h/2', request: 'POST sha256:0123456789abcdef' }],
   };
   for (const [what, rows] of Object.entries(cases)) {
-    const { summary } = build(withDead(rows));
+    const { summary } = build(withDead(rows, { okRequests: [] }));
     eq(`identity holds, ${what}`,
        summary.deadUrls.length + summary.deadUrlsFiltered + summary.deadUrlsDuplicate, summary.counts.dead);
   }
@@ -545,7 +647,13 @@ const refuses = (what, report, expect) => {
   // uncaught stack, exiting 1, which in these workflows is the code that means "a dataset is dead".
   // The row is still counted and the artifact still has it verbatim.
   const hostile = JSON.parse('{"toString": null}');
-  for (const field of ['slug', 'reason', 'via', 'url']) {
+  // `reason` and `url` are now refused outright (fullReportFault: a string reason, an https url), so
+  // the publish is still not crashed by them — it refuses, with exit 2.
+  for (const field of ['reason', 'url']) {
+    refuses(`an unstringifiable ${field}`, withDead([{ slug: 'a', url: 'https://h/x', status: 404, reason: 'HTTP 404', [field]: hostile }]),
+      field === 'url' ? 'with no https url' : 'whose reason is not a string');
+  }
+  for (const field of ['slug', 'via']) {
     const row = { slug: 'a', url: 'https://h/x', status: 404, reason: 'HTTP 404', [field]: hostile };
     let out = null, threw = null;
     try { out = build(withDead([row])); } catch (e) { threw = e.message; }
@@ -555,10 +663,6 @@ const refuses = (what, report, expect) => {
       ok(`an unstringifiable ${field}: the json block still parses`, jsonBlock(out.body) !== null);
     }
   }
-  // A non-string `url` is not re-probable, so it is filtered rather than listed — the same reading
-  // as any other row with nothing to re-probe.
-  const urlCase = build(withDead([{ slug: 'a', url: hostile, status: 404, reason: 'HTTP 404' }]));
-  eq('an unstringifiable url is filtered, not listed', [urlCase.summary.deadUrls, urlCase.summary.deadUrlsFiltered], [[], 1]);
 }
 
 { // A `checkedAt` LONG ENOUGH TO SURVIVE EVERY REDUCTION. 60,000 characters used to reach the
@@ -745,12 +849,10 @@ const refuses = (what, report, expect) => {
 }
 
 { // A HOSTILE `status`. It is a number from `fetch` in every real report, so a string there is
-  // either a hand-edited report or a bug -- either way it is capped like any other text and
-  // cannot close the fence.
-  const { summary } = build(withDead([{ slug: 'a', url: 'https://h/x', status: `${T}json\n${'y'.repeat(5000)}`, reason: 'HTTP 500' }]));
-  eq('hostile status: capped', summary.deadSample[0]?.status.length, FIELD);
-  ok('hostile status: no backtick survives', !summary.deadSample[0]?.status.includes('`'));
-  ok('hostile status: no newline survives', !/[\r\n]/.test(summary.deadSample[0]?.status));
+  // either a hand-edited report or a bug. It used to be capped and published; the corroborator
+  // refuses a non-integer status, so the publisher now does too (audit of #736, round 3).
+  refuses('a hostile string status', withDead([{ slug: 'a', url: 'https://h/x', status: `${T}json\n${'y'.repeat(5000)}`, reason: 'HTTP 500' }]),
+    'whose status is not an integer');
 }
 
 { // A URL CARRYING A BACKTICK RUN, A NEWLINE AND A FENCE. Every field here can come from a
@@ -801,7 +903,7 @@ const refuses = (what, report, expect) => {
   // expands one NUL to six characters, so ten rows of four capped fields is ~72,000 -- over the
   // bound with every cap intact. The excerpt is then dropped WHOLE, which is the designed
   // outcome: a correct body with no excerpt, never a body with half a url in it.
-  const dead = Array.from({ length: 10 }, (_, i) => ({ slug: '\u0000'.repeat(400), url: '\u0000'.repeat(400), status: 404, reason: '\u0000'.repeat(400), via: '\u0000'.repeat(400) }));
+  const dead = Array.from({ length: 10 }, (_, i) => ({ slug: '\u0000'.repeat(400), url: `https://${'\u0000'.repeat(392)}`, status: 404, reason: '\u0000'.repeat(400), via: '\u0000'.repeat(400) }));
   const { summary, body } = build(withDead(dead));
   ok(`control chars: body ${body.length} is under the bound`, body.length <= BOUND);
   eq('control chars: the excerpt is dropped whole', summary.deadSample, []);

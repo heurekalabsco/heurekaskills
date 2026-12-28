@@ -198,6 +198,365 @@ expect_log () { # <expected-exit 0|1> <label> <ours> <theirs> <fixed-substring> 
 echo "corroborate selftest"
 expect 1 "both vantages saw it die -> stays dead"            agree-ours.json    agree-theirs.json
 expect 0 "only one vantage saw it -> downgraded"             disagree-ours.json disagree-theirs.json
+
+# ---------------------------------------------------------------------------
+# #717 ACCEPT CASE, WRITTEN BEFORE THE JOIN CHANGED: TODAY'S DECLARATIONS CORROBORATE AS THEY DID.
+#
+# The join moves from the URL alone to (url, request). The failure this repo keeps repeating is a
+# guard written for bad input that starts refusing good input, so the good input is pinned first,
+# and it is the real registry rather than a sample: every (skill, url) job check-datasets.js would
+# build today, each row carrying the request identity check-datasets.js would give it. On
+# 2026-12-28 that is 957 declarations over 945 distinct URLs, with 11 URLs declared by two skills
+# and one declared probe (gnomad's POST); registry-reports.mjs counts it afresh on every run.
+#
+# Both vantages dead: every row confirms, the shared URLs included. Ours dead and theirs answering
+# every request: every row is downgraded as a real disagreement, not as a different question.
+node .github/fixtures/corroborate-selftest/registry-reports.mjs "$TMP" "$NOW" "$MINUS_1H"
+REG_DECL=$(node -p 'require(process.argv[1]).declarations' "$TMP/registry-stats.json")
+REG_SHARED=$(node -p 'require(process.argv[1]).sharedUrls' "$TMP/registry-stats.json")
+REG_PROBES=$(node -p 'require(process.argv[1]).declaredProbes' "$TMP/registry-stats.json")
+echo "  ..   registry: $REG_DECL declarations, $REG_SHARED shared URLs, $REG_PROBES declared probe(s)"
+# Whatever the registry declares is covered: shared URLs and declared probes are counted and printed,
+# not required. The request-specific behaviour is held by the synthetic cases below, so removing the
+# registry's only declared probe does not break this case.
+assert_json 1 "registry: every declaration both vantages saw dead confirms" registry-ours-dead.json registry-theirs-dead.json \
+  "r.corroboration.confirmedDead === $REG_DECL && r.corroboration.downgraded === 0 && r.corroboration.ourDead === $REG_DECL"
+assert_json 0 "registry: every declaration the other side reached downgrades" registry-ours-dead.json registry-theirs-ok.json \
+  "r.corroboration.confirmedDead === 0 && r.corroboration.downgraded === $REG_DECL
+   && r.inconclusive.every((d) => /two networks disagree/.test(d.reason) && /^reached it/.test(d.disagreement.theirsSaid))"
+
+# ---------------------------------------------------------------------------
+# #717: TWO FINDINGS AT ONE URL ARE ONE FINDING ONLY WHEN THEY ANSWER THE SAME REQUEST.
+#
+# The join was on the URL alone, so the auditor's three reproductions all went through the real
+# CLI: a declared-probe POST failure confirmed by a default-probe failure at the same URL, confirmed
+# again by ANOTHER skill's default GET failure there, and a default success counted as disagreement
+# with a POST failure.
+#
+# A report carries request identity when it has an `okRequests` array (check-datasets.js writes one
+# on every report since #717, empty or not). Each case is derived from `agree-*`, the accepted pair
+# at the top of this file, given `okRequests: []` and then one change to the request a row answers.
+# The pair WITHOUT `okRequests` is a report from before #717, and the transition cases below say
+# what that means.
+POST_REQ='POST sha256:0123456789abcdef'
+derive agree-ours.json   id-ours.json   'o.okRequests = [];'
+derive agree-theirs.json id-theirs.json 'o.okRequests = [];'
+expect 1 "#717 both sides carrying identity, default probes -> confirmed" id-ours.json id-theirs.json
+# The accept direction: the same declared request on both sides confirms, as it always did.
+derive id-ours.json   req-post-ours.json   "o.dead[0].request = '$POST_REQ';"
+derive id-theirs.json req-post-theirs.json "o.dead[0].request = '$POST_REQ';"
+assert_json 1 "#717 same declared request on both sides -> confirmed" req-post-ours.json req-post-theirs.json \
+  "r.corroboration.confirmedDead === 1 && r.dead[0].request === '$POST_REQ' && r.dead[0].alsoDeadAt.status === 404"
+# POST failure here, default failure there.
+assert_json 0 "#717 POST failure vs default failure -> inconclusive" req-post-ours.json id-theirs.json \
+  "r.corroboration.confirmedDead === 0 && r.corroboration.downgraded === 1
+   && /a different request is a different question/.test(r.inconclusive[0].reason)
+   && r.inconclusive[0].disagreement.ourRequest === '$POST_REQ'
+   && JSON.stringify(r.inconclusive[0].disagreement.theirRequests) === JSON.stringify(['default'])"
+# The mirror: a default failure here is not confirmed by a POST failure there.
+assert_json 0 "#717 default failure vs POST failure -> inconclusive" id-ours.json req-post-theirs.json \
+  "r.corroboration.confirmedDead === 0 && /a different request is a different question/.test(r.inconclusive[0].reason)"
+# Another skill's GET at the same URL: the other vantage's only finding there is skill `other`'s
+# default probe, so our `gone` POST has no counterpart.
+derive id-theirs.json req-crossskill-theirs.json "o.dead[0].slug = 'other';"
+assert_json 0 "#717 another skill's GET failure does not confirm a POST" req-post-ours.json req-crossskill-theirs.json \
+  "r.corroboration.confirmedDead === 0 && /a different request is a different question/.test(r.inconclusive[0].reason)"
+# The same two skills, with the other vantage ALSO reporting that our POST answered there. Now it
+# did answer our question, and differently: that is a real disagreement again, and says so.
+derive req-crossskill-theirs.json req-crossskill-postok-theirs.json \
+  "o.okUrls.push(o.dead[0].url); o.okRequests = [{ url: o.dead[0].url, request: '$POST_REQ' }];"
+assert_json 0 "#717 ...unless that vantage reached our POST: a disagreement" req-post-ours.json req-crossskill-postok-theirs.json \
+  "r.corroboration.confirmedDead === 0 && /two networks disagree/.test(r.inconclusive[0].reason)
+   && /^reached it/.test(r.inconclusive[0].disagreement.theirsSaid)"
+# A default SUCCESS beside a POST failure says nothing about the POST.
+derive id-theirs.json req-defaultok-theirs.json "o.okUrls.push(o.dead[0].url); o.dead = [];"
+assert_json 0 "#717 default success vs POST failure -> different question" req-post-ours.json req-defaultok-theirs.json \
+  "r.corroboration.confirmedDead === 0 && !/two networks disagree/.test(r.inconclusive[0].reason)
+   && /a different request is a different question/.test(r.inconclusive[0].reason)"
+# Its control: the same success beside a DEFAULT failure is still the disagreement it was.
+assert_json 0 "#717 ...and beside a default failure it is still a disagreement" id-ours.json req-defaultok-theirs.json \
+  "/two networks disagree/.test(r.inconclusive[0].reason) && /^reached it/.test(r.inconclusive[0].disagreement.theirsSaid)"
+# `okUrls` stays a list of strings, and `okRequests` says which of its entries were NOT the default.
+# So a URL answered only by a declared POST is not a default success, and a URL answered both ways
+# is. Both directions, because a reader that counts wrongly gets one of them wrong.
+derive id-theirs.json req-postonly-ok-theirs.json \
+  "o.okUrls.push(o.dead[0].url); o.okRequests = [{ url: o.dead[0].url, request: '$POST_REQ' }]; o.dead = [];"
+assert_json 0 "#717 a declared success says nothing about the default probe" id-ours.json req-postonly-ok-theirs.json \
+  "/a different request is a different question/.test(r.inconclusive[0].reason)"
+derive req-postonly-ok-theirs.json req-bothways-ok-theirs.json "o.okUrls.push(o.okUrls[o.okUrls.length - 1]);"
+assert_json 0 "#717 a URL answered both ways answered the default too" id-ours.json req-bothways-ok-theirs.json \
+  "/two networks disagree/.test(r.inconclusive[0].reason) && /^reached it/.test(r.inconclusive[0].disagreement.theirsSaid)"
+
+# THE TRANSITION: A REPORT FROM BEFORE #717 IS REQUEST-UNKNOWN, NOT REQUEST-DEFAULT. The checker
+# already sent gnomad's approved POST before #717 and stripped its identity, so an old row with no
+# `request` may BE that POST. With either side lacking `okRequests` the join is on the URL alone, as
+# main did — otherwise an old record of the POST and a new record of the same POST read as
+# different requests and a real death is downgraded (audit of #736, finding 5).
+assert_json 1 "#717 transition: a legacy report joins a new POST on the URL" req-post-ours.json agree-theirs.json \
+  "r.corroboration.confirmedDead === 1"
+assert_json 1 "#717 transition: ...in either direction" agree-ours.json req-post-theirs.json \
+  "r.corroboration.confirmedDead === 1"
+# And a legacy success is read as reaching the URL, whatever it asked: the disagreement main reported.
+derive agree-theirs.json legacy-ok-theirs.json "o.okUrls.push(o.dead[0].url); o.dead = [];"
+assert_json 0 "#717 transition: a legacy success is a disagreement, as on main" req-post-ours.json legacy-ok-theirs.json \
+  "/two networks disagree/.test(r.inconclusive[0].reason)"
+# A row naming a request in a report with no `okRequests` half-carries the field: refused.
+derive agree-theirs.json half-id-theirs.json "o.dead[0].request = '$POST_REQ';"
+expect_msg 2 "#717 a request on a row with no okRequests -> refused" agree-ours.json half-id-theirs.json \
+  "carrying a request, but no okRequests array"
+
+# AGAINST A v2 BASIS. `deadUrls` lists every dead URL, as on main — it is the nightshift's re-probe
+# queue. A request-aware basis adds `deadUrlsDeclaredOnly`: the listed URLs whose every dead row came
+# from a declared probe. So a default-probe row of ours confirms only against a URL listed with a
+# default failure (in deadUrls, not declared-only), and a declared-probe row of ours is inconclusive
+# against any v2 basis that carries the list. A basis without the list predates it and is joined on
+# the URL alone, as on main (transitional).
+derive v2-agree-theirs.json v2-aware-theirs.json 'o.deadUrlsDeclaredOnly = [];'
+assert_json 1 "#717 v2 request-aware: a default row confirms against a default failure" id-ours.json v2-aware-theirs.json \
+  "r.corroboration.confirmedDead === 1"
+# A default row of ours asked two ways here (another skill's POST at the same URL answered) still
+# confirms: the listed URL had a default failure.
+derive id-ours.json req-twoways-ours.json \
+  "o.okUrls.push(o.dead[0].url); o.okRequests = [{ url: o.dead[0].url, request: '$POST_REQ' }];"
+assert_json 1 "#717 v2 request-aware: a URL asked two ways here still confirms its default row" req-twoways-ours.json v2-aware-theirs.json \
+  "r.corroboration.confirmedDead === 1"
+# A declared-probe row of ours is inconclusive against it — the audit's case: a published POST
+# failure confirmed a local default probe, and the reverse (audit of #736, rounds 1-3).
+assert_json 0 "#717 v2 request-aware: a declared-probe row is inconclusive" req-post-ours.json v2-aware-theirs.json \
+  "r.corroboration.confirmedDead === 0 && /names no declared request/.test(r.inconclusive[0].reason)
+   && /unknown in v2/.test(r.inconclusive[0].reason)
+   && r.inconclusive[0].disagreement.ourRequest === '$POST_REQ'"
+# An UNLISTED URL against a request-aware basis is not a request question: a declared row of ours
+# gets main's absence message, not "the request it found dead is unknown" (#736 audit round 6).
+derive v2-aware-theirs.json v2-aware-clean-theirs.json \
+  'o.deadUrls = []; o.counts.dead = 0; o.deadSample = []; o.deadUrlsDeclaredOnly = [];'
+assert_json 0 "#717 v2 request-aware: an unlisted URL gets the absence message, not a request one" req-post-ours.json v2-aware-clean-theirs.json \
+  "!/unknown in v2/.test(r.inconclusive[0].reason) && /does not list it among its dead URLs/.test(r.inconclusive[0].reason)"
+# A URL listed only for declared-probe failures does not confirm a default row of ours: a different
+# request failed there. Main published that URL too and the nightshift re-probes it — the list is
+# not shortened (audit of #736, round 5).
+derive v2-aware-theirs.json v2-declonly-theirs.json 'o.deadUrlsDeclaredOnly = [0];'
+assert_json 0 "#717 v2 request-aware: a declared-only URL does not confirm a default row" id-ours.json v2-declonly-theirs.json \
+  "r.corroboration.confirmedDead === 0 && /only for declared-probe failures/.test(r.inconclusive[0].reason)"
+# THE SAME POST ON BOTH SIDES via v2 is inconclusive: the basis names no declared request. That is a
+# #724-style gap — v2 cannot carry per-row evidence — and pinned as one.
+assert_json 0 "KNOWN GAP (#724-style): the same POST on both sides via v2 is inconclusive" req-post-ours.json v2-declonly-theirs.json \
+  "r.corroboration.confirmedDead === 0"
+# A legacy basis (no list) or a legacy ours joins on the URL alone, exactly as on main.
+expect 1 "#717 v2 transition: a legacy basis joins a POST row on the URL" req-post-ours.json v2-agree-theirs.json
+expect 1 "#717 v2 transition: a legacy ours joins on the URL"            agree-ours.json    v2-declonly-theirs.json
+# The list is checked: an array, of distinct URLs from deadUrls. And the fields of an unshipped draft
+# of #717 refuse rather than fall back to the legacy reading (audit of #736, round 5: a body with the
+# count and no flag confirmed the wrong request).
+derive v2-aware-theirs.json v2-declonly-type-theirs.json 'o.deadUrlsDeclaredOnly = "x";'
+expect_msg 2 "#717 v2: a non-array deadUrlsDeclaredOnly -> refused" id-ours.json v2-declonly-type-theirs.json \
+  "deadUrlsDeclaredOnly that is not an array"
+derive v2-aware-theirs.json v2-declonly-stray-theirs.json "o.deadUrlsDeclaredOnly = [1];"
+expect_msg 2 "#717 v2: a declared-only index past deadUrls -> refused" id-ours.json v2-declonly-stray-theirs.json \
+  "deadUrlsDeclaredOnly entry at index 0 that is not a distinct index into its deadUrls"
+derive v2-aware-theirs.json v2-declonly-neg-theirs.json "o.deadUrlsDeclaredOnly = [-1];"
+expect_msg 2 "#717 v2: a negative declared-only index -> refused" id-ours.json v2-declonly-neg-theirs.json \
+  "not a distinct index into its deadUrls"
+derive v2-aware-theirs.json v2-declonly-url-theirs.json "o.deadUrlsDeclaredOnly = [o.deadUrls[0]];"
+expect_msg 2 "#717 v2: a URL where an index belongs -> refused" id-ours.json v2-declonly-url-theirs.json \
+  "not a distinct index into its deadUrls"
+derive v2-aware-theirs.json v2-declonly-dup-theirs.json 'o.deadUrlsDeclaredOnly = [0, 0];'
+expect_msg 2 "#717 v2: a declared-only index named twice -> refused" id-ours.json v2-declonly-dup-theirs.json \
+  "deadUrlsDeclaredOnly entry at index 1 that is not a distinct index"
+derive v2-agree-theirs.json v2-staleflag-theirs.json 'o.deadUrlsDefaultOnly = false;'
+expect_msg 2 "#717 v2: a draft deadUrlsDefaultOnly field -> refused, not read as legacy" req-post-ours.json v2-staleflag-theirs.json \
+  "carries deadUrlsDefaultOnly, which no publisher writes"
+derive v2-agree-theirs.json v2-stalecount-theirs.json 'o.deadUrlsDeclared = 1;'
+expect_msg 2 "#717 v2: a draft deadUrlsDeclared count -> refused, not read as legacy" req-post-ours.json v2-stalecount-theirs.json \
+  "carries deadUrlsDeclared, which no publisher writes"
+
+# DUPLICATE ROWS AT ONE KEY DO NOT MAKE THE VERDICT DEPEND ON ROW ORDER (audit of #736, finding 4).
+# Two skills sharing a URL are two rows at one (url, request). Every row is kept and read; with
+# identity on both sides the confirmation quotes the same skill's rows, else all of them, first by
+# status then reason. A legacy comparison quotes the last row at the URL, which is what main kept.
+derive id-theirs.json dup-a-theirs.json \
+  "o.dead = [{ slug: 'zz', url: o.dead[0].url, status: 410, reason: 'HTTP 410' }, o.dead[0]];"
+derive id-theirs.json dup-b-theirs.json \
+  "o.dead = [o.dead[0], { slug: 'zz', url: o.dead[0].url, status: 410, reason: 'HTTP 410' }];"
+assert_json 1 "#717 duplicate rows at one key: quotes the same skill's row" id-ours.json dup-a-theirs.json \
+  "r.corroboration.confirmedDead === 1 && r.dead[0].alsoDeadAt.status === 404"
+assert_json 1 "#717 ...and the same in the other order" id-ours.json dup-b-theirs.json \
+  "r.corroboration.confirmedDead === 1 && r.dead[0].alsoDeadAt.status === 404"
+derive id-ours.json dup-other-ours.json "o.dead[0].slug = 'nomatch';"
+assert_json 1 "#717 no same-skill row: the first by status, either order" dup-other-ours.json dup-a-theirs.json \
+  "r.dead[0].alsoDeadAt.status === 404"
+assert_json 1 "#717 ...the other order quotes the same row" dup-other-ours.json dup-b-theirs.json \
+  "r.dead[0].alsoDeadAt.status === 404"
+
+# And a same-skill row that is NOT first by slug is still the one quoted, in either order.
+derive id-ours.json dup-zz-ours.json "o.dead[0].slug = 'zz'; o.dead[0].status = 410; o.dead[0].reason = 'HTTP 410';"
+assert_json 1 "#717 the same skill's row is quoted even when not first by slug" dup-zz-ours.json dup-a-theirs.json \
+  "r.dead[0].alsoDeadAt.status === 410"
+assert_json 1 "#717 ...in the other order too" dup-zz-ours.json dup-b-theirs.json \
+  "r.dead[0].alsoDeadAt.status === 410"
+
+# SAME-SKILL DUPLICATES (#736 audit, round 2): two rows from the SAME skill at one key, 404 and 410.
+# The quoted row was whichever came first; now it is the first by status, in either order.
+derive id-theirs.json samedup-a-theirs.json \
+  "o.dead = [{ ...o.dead[0], status: 410, reason: 'HTTP 410' }, o.dead[0]];"
+derive id-theirs.json samedup-b-theirs.json \
+  "o.dead = [o.dead[0], { ...o.dead[0], status: 410, reason: 'HTTP 410' }];"
+assert_json 1 "#717 same-skill duplicates: first by status, one order" id-ours.json samedup-a-theirs.json \
+  "r.dead[0].alsoDeadAt.status === 404"
+assert_json 1 "#717 ...and the other" id-ours.json samedup-b-theirs.json \
+  "r.dead[0].alsoDeadAt.status === 404"
+# Legacy: the last row at the URL, as main quoted it.
+derive samedup-a-theirs.json legacy-samedup-a-theirs.json 'delete o.okRequests;'
+derive samedup-b-theirs.json legacy-samedup-b-theirs.json 'delete o.okRequests;'
+assert_json 1 "#717 legacy duplicates quote the last row, as on main" agree-ours.json legacy-samedup-a-theirs.json \
+  "r.dead[0].alsoDeadAt.status === 404"
+assert_json 1 "#717 ...in either order" agree-ours.json legacy-samedup-b-theirs.json \
+  "r.dead[0].alsoDeadAt.status === 410"
+# A malformed reason on one duplicate could flip --json between a verdict and a serialiser fault by
+# row order. Every row is validated before any is chosen, so both orders refuse.
+derive samedup-a-theirs.json badreason-theirs.json "o.dead[0].reason = { nested: { deeper: true } };"
+expect_msg 2 "#717 a non-string reason on any dead row -> refused" id-ours.json badreason-theirs.json \
+  "whose reason is not a string"
+derive samedup-a-theirs.json badstatus-theirs.json "o.dead[0].status = '404';"
+expect_msg 2 "#717 a non-integer status on any dead row -> refused" id-ours.json badstatus-theirs.json \
+  "whose status is not an integer"
+
+# THE TIE-BREAK IS TOTAL (#736 audit round 3): two same-skill 404 rows, one with an empty reason and
+# one with none, compared equal and the quoted reason followed row order. Absent sorts before "".
+derive id-theirs.json tie-a-theirs.json "o.dead = [{ ...o.dead[0], reason: '' }, (({ reason, ...rest }) => rest)(o.dead[0])];"
+derive id-theirs.json tie-b-theirs.json "o.dead = [(({ reason, ...rest }) => rest)(o.dead[0]), { ...o.dead[0], reason: '' }];"
+assert_json 1 "#717 tie: absent reason is quoted before an empty one" id-ours.json tie-a-theirs.json \
+  "r.dead[0].alsoDeadAt.reason === null"
+assert_json 1 "#717 ...in either order" id-ours.json tie-b-theirs.json \
+  "r.dead[0].alsoDeadAt.reason === null"
+
+# MALFORMED FIELDS REFUSE. Each would otherwise be read as some request or some URL, and exit 1 is
+# the code for a confirmed death — a malformed row must never reach it.
+derive id-theirs.json req-null-theirs.json "o.dead[0].request = null;"
+expect_msg 2 "#717 a null request -> refused, not read as default" id-ours.json req-null-theirs.json \
+  "whose request is not in the producer's format"
+derive id-ours.json req-num-ours.json "o.dead[0].request = 5;"
+expect_msg 2 "#717 a numeric request on ours -> refused" req-num-ours.json id-theirs.json \
+  "whose request is not in the producer's format"
+derive id-theirs.json req-empty-theirs.json "o.inconclusive = [{ slug: 'x', url: 'https://h9.test/x', request: '' }];"
+expect_msg 2 "#717 an empty request on an inconclusive row -> refused" id-ours.json req-empty-theirs.json \
+  "inconclusive entry at index 0 whose request is not in the producer's format"
+# The literal string "default" is this file's internal name for an absent field. A producer never
+# writes it, and reading it as the default probe would let a row alias that key (audit finding 3).
+derive id-theirs.json req-literal-default-theirs.json "o.dead[0].request = 'default';"
+expect_msg 2 "#717 a literal request \"default\" -> refused" id-ours.json req-literal-default-theirs.json \
+  "whose request is not in the producer's format"
+derive id-theirs.json req-lowercase-theirs.json "o.dead[0].request = 'post sha256:0123456789abcdef';"
+expect_msg 2 "#717 a request not in the producer's exact format -> refused" id-ours.json req-lowercase-theirs.json \
+  "whose request is not in the producer's format"
+derive id-theirs.json req-okreq-type-theirs.json "o.okRequests = {};"
+expect_msg 2 "#717 a non-array okRequests -> refused" id-ours.json req-okreq-type-theirs.json \
+  "has a okRequests that is not an array"
+derive id-theirs.json req-okreq-row-theirs.json "o.okRequests = [null];"
+expect_msg 2 "#717 a null okRequests entry -> refused" id-ours.json req-okreq-row-theirs.json \
+  "okRequests entry at index 0 that is not a row"
+derive id-theirs.json req-okreq-badid-theirs.json \
+  "o.okRequests = [{ url: o.okUrls[0], request: 'default' }];"
+expect_msg 2 "#717 an okRequests entry whose request is \"default\" -> refused" id-ours.json req-okreq-badid-theirs.json \
+  "okRequests entry at index 0 that is not a row"
+derive id-theirs.json req-okreq-orphan-theirs.json \
+  "o.okRequests = [{ url: 'https://h9.test/never-listed', request: '$POST_REQ' }];"
+expect_msg 2 "#717 an okRequests entry okUrls does not list -> refused" id-ours.json req-okreq-orphan-theirs.json \
+  "for a URL its okUrls lists fewer times"
+derive id-theirs.json req-okreq-nourls-theirs.json \
+  "delete o.okUrls; o.okRequests = [];"
+expect_msg 2 "#717 okRequests with no okUrls -> refused" id-ours.json req-okreq-nourls-theirs.json \
+  "has an okRequests but no okUrls array"
+# A BLANK URL, AN UNNAMED UNPROBED ROW, AN UNSAFE COUNT (#736 audit round 2; all three also exit 1
+# on main). Each refuses: exit 1 is reserved for a verdict about a dataset.
+derive agree-ours.json   blankurl-ours.json   "o.dead[0].url = ' ';"
+derive agree-theirs.json blankurl-theirs.json "o.dead[0].url = ' ';"
+expect_msg 2 "a whitespace-only url on both sides -> refused" blankurl-ours.json blankurl-theirs.json \
+  "dead entry at index 0 with no https url"
+derive disagree-ours.json emptyunprobed-ours.json 'o.dead = []; o.unprobed = [{}];'
+expect_msg 2 "an unprobed row naming nothing -> refused, not exit 1" emptyunprobed-ours.json disagree-theirs.json \
+  "unprobed entry at index 0 without a slug and a reason"
+derive v2-agree-theirs.json v2-unsafe-theirs.json \
+  "o.deadUrlsFiltered = 2 ** 53; o.counts.dead = 2 ** 53;"
+expect_msg 2 "a count past 2**53 in a v2 basis -> refused" agree-ours.json v2-unsafe-theirs.json \
+  "is not a count"
+# Every count safe on its own, but the sum past 2**53: the identity would compare a rounded sum.
+derive v2-agree-theirs.json v2-unsafesum-theirs.json \
+  "o.deadUrlsFiltered = Number.MAX_SAFE_INTEGER; o.counts.dead = Number.MAX_SAFE_INTEGER;"
+expect_msg 2 "counts whose sum passes 2**53 -> refused" agree-ours.json v2-unsafesum-theirs.json \
+  "where integers are not exact"
+# NOT AN https URL, NOT A DEAD ROW, AN UNPROBED ROW OF WHITESPACE (#736 audit round 3; each exits 1
+# on main). A dead row's url must be an https URL — `"anything"` on both sides confirmed — though a
+# checker row for an unparseable declaration (`https://[`) is still read; a row in dead[] whose own
+# state says it is not dead is refused; and an unprobed row must name a non-blank slug and reason.
+derive agree-ours.json   anything-ours.json   "o.dead[0].url = 'anything';"
+derive agree-theirs.json anything-theirs.json "o.dead[0].url = 'anything';"
+expect_msg 2 "a dead url that is not an https URL on both sides -> refused" anything-ours.json anything-theirs.json \
+  "dead entry at index 0 with no https url"
+derive agree-ours.json   badparse-ours.json   "o.dead[0].url = 'https://['; o.dead[0].reason = 'not a valid URL: https://[';"
+derive agree-theirs.json badparse-theirs.json "o.dead[0].url = 'https://['; o.dead[0].reason = 'not a valid URL: https://[';"
+expect 1 "an unparseable https declaration is still a finding both sides confirm" badparse-ours.json badparse-theirs.json
+derive agree-theirs.json heldindead-theirs.json "o.dead[0].state = 'inconclusive';"
+expect_msg 2 "a row in dead[] whose state is not dead -> refused" agree-ours.json heldindead-theirs.json \
+  'whose state is not "dead"'
+derive agree-theirs.json stateok-theirs.json "o.dead[0].state = 'dead';"
+expect 1 "...and a row whose state says dead is read as before" agree-ours.json stateok-theirs.json
+derive disagree-ours.json blankunprobed-ours.json "o.dead = []; o.unprobed = [{ slug: '  ', value: 'x', reason: ' ' }];"
+expect_msg 2 "an unprobed row of whitespace -> refused, not exit 1" blankunprobed-ours.json disagree-theirs.json \
+  "unprobed entry at index 0 without a slug and a reason"
+# A FULL REPORT THAT IS ALSO A BASIS (#736 audit round 4). These refusals bind the --ours side too
+# now, because they live in fullReportFault with the publisher: a report the publisher would refuse
+# is one this side refuses. As --theirs they were refused already, by the dispatch.
+derive agree-ours.json strayurls-ours.json 'o.deadUrls = [];'
+expect_msg 2 "ours carrying a stray deadUrls[] -> refused" strayurls-ours.json agree-theirs.json \
+  "offers two dead-URL sources"
+derive agree-ours.json declares-ours.json 'o.rows = { complete: false, artifact: { name: "ci-liveness-report" } };'
+expect_msg 2 "ours declaring itself a basis -> refused" declares-ours.json agree-theirs.json \
+  "declares itself a v2 liveness basis"
+derive agree-ours.json strayurls-str-ours.json 'o.deadUrls = "x";'
+expect 1 "...and a non-array deadUrls on ours is read as before" strayurls-str-ours.json agree-theirs.json
+# A CHECKER PLACEHOLDER IN PLACE OF A URL (#736 audit round 5). check-datasets.js writes
+# `(a URL carrying userinfo)` for a credential-bearing declaration. Refusing the report for it lost
+# every unrelated verdict that night, which main still delivered. The row is read, never confirms —
+# two placeholders name no common URL — and the unrelated death beside it still confirms.
+derive agree-ours.json   placeholder-ours.json   "o.dead.push({ slug: 'cred', url: '(a URL carrying userinfo)', reason: 'the declared URL carries credentials in its userinfo, which cannot be sent' });"
+derive agree-theirs.json placeholder-theirs.json "o.dead.push({ slug: 'cred', url: '(a URL carrying userinfo)', reason: 'the declared URL carries credentials in its userinfo, which cannot be sent' });"
+assert_json 1 "a checker placeholder url is read, and the unrelated death still confirms" placeholder-ours.json placeholder-theirs.json \
+  "r.corroboration.confirmedDead === 1 && r.dead[0].slug === 'gone'
+   && r.inconclusive.some((d) => d.slug === 'cred' && /placeholder instead of this declaration/.test(d.reason))"
+derive agree-ours.json notsentinel-ours.json "o.dead.push({ slug: 'x', url: '(a url carrying userinfo)', reason: 'r' });"
+expect_msg 2 "...but only the exact strings the checker writes" notsentinel-ours.json agree-theirs.json \
+  "dead entry at index 1 with no https url"
+# NO VERDICT IS NOT A DISAGREEMENT (#736 audit rounds 5-6). The other vantage's only record of this
+# request is an inconclusive row (three closed connections before any response): the reason says it
+# could not reach a verdict, not that two networks disagree. The outcome is the same.
+derive agree-theirs.json noanswer-theirs.json \
+  "o.inconclusive = [{ slug: 'gone', url: o.dead[0].url, status: 0, reason: 'socket hang up', state: 'inconclusive' }]; o.dead = [];"
+assert_json 0 "a transport failure there is reported as no answer, not a disagreement" agree-ours.json noanswer-theirs.json \
+  "!/two networks disagree/.test(r.inconclusive[0].reason) && /could not reach a verdict/.test(r.inconclusive[0].reason)
+   && r.inconclusive[0].disagreement.theirsSaid === 'could not reach a verdict — inconclusive there'"
+# And an HTTP reply it would not judge (a 503) is worded the same, without calling it "no answer".
+derive noanswer-theirs.json noverdict503-theirs.json "o.inconclusive[0].status = 503; o.inconclusive[0].reason = 'HTTP 503';"
+assert_json 0 "...and so is a 503 it could not judge, without calling it no answer" agree-ours.json noverdict503-theirs.json \
+  "/could not reach a verdict/.test(r.inconclusive[0].reason) && !/no answer/.test(r.inconclusive[0].reason)"
+# A CLOSED OUTPUT PIPE: the reader goes away before the verdict is written. EPIPE was an unhandled
+# error and exit 1, with no verdict delivered (also on main). Now exit 2 and a named refusal.
+( sleep 0.5; node scripts/corroborate.js --ours "$TMP/agree-ours.json" --theirs "$TMP/agree-theirs.json" 2>"$TMP/epipe.err" ) | true
+epipe=${PIPESTATUS[0]}
+if [ "$epipe" = 2 ] && grep -q "could not write the verdict" "$TMP/epipe.err"; then
+  printf '  ok   %-58s exit=%s\n' "a closed stdout -> exit 2, not 1" "$epipe"
+else
+  printf '  FAIL %-58s exit=%s, wanted 2\n' "a closed stdout -> exit 2, not 1" "$epipe"; show "$TMP/epipe.err"; fail=1
+fi
+# A DEAD ROW WITH NO URL. On main two of them, one each side, joined on `undefined` and confirmed
+# each other with exit 1 (audit finding 3; pre-existing, refused here because exit 1 is a verdict).
+derive agree-ours.json   nourl-ours.json   'delete o.dead[0].url;'
+derive agree-theirs.json nourl-theirs.json 'delete o.dead[0].url;'
+expect_msg 2 "a dead row with no url on both sides -> refused, not confirmed" nourl-ours.json nourl-theirs.json \
+  "dead entry at index 0 with no https url"
+derive agree-theirs.json emptyurl-theirs.json "o.dead[0].url = '';"
+expect_msg 2 "a dead row with an empty url -> refused" agree-ours.json emptyurl-theirs.json \
+  "dead entry at index 0 with no https url"
 # The two blanket refusals assert their host COUNT. They checked the exit code alone for two rounds,
 # which cannot tell one guard from another and cannot tell either from a crash; the count is the
 # whole point of having both cases.
@@ -608,16 +967,15 @@ expect_log 1 "and the log names it rather than reading clean"  unprobed-only-our
 # `unprobed` from it left the suite green: nothing asserted `ok` on a run with no confirmations.
 assert_json 1 "and ok is false with no confirmations at all"   unprobed-only-ours.json disagree-theirs.json \
   'r.ok === false && r.corroboration.confirmedDead === 0 && r.corroboration.unprobed === 1'
-# AND THE LAST LINE OF DEFENCE: an unexpected throw must exit 2, not 1. This is the only input that
-# reaches it. A `url` of `{"toString": null}` parses as valid JSON, is a row object, and is not a
-# string — so `new URL(d.url)` throws in the blanket-failure guard AND the `String(d.url)` fallback
-# beside it throws too, which is how `liveness-basis.js` learned the same lesson. Before the catch
-# existed that escaped as exit 1: the code that means "a dataset is confirmed dead", from a fault in
-# the corroborator. A non-string `url` is deliberately not validated away, because then nothing
-# would reach this path and the catch would be a guard no test can distinguish from no guard.
+# A NON-STRING `url` ON A DEAD ROW IS REFUSED, and exits 2, not 1. This case used to be the one
+# input that reached the catch at the bottom of corroborate.js: a `url` of `{"toString": null}` threw
+# in the blanket-failure guard and the catch turned it into exit 2. Since the audit of #736 a dead
+# row's url must be a string — two equal non-strings, one each side, joined and confirmed each other
+# — so it is refused by name first. The catch is still reached by the two serialiser and renderer
+# cases below, in --json and in text mode, which is what keeps `catch-exits-1` caught.
 derive agree-ours.json unstringifiable-ours.json 'o.dead[0].url = { toString: null };'
 expect_msg 2 "an unstringifiable url exits 2, not 1"           unstringifiable-ours.json agree-theirs.json \
-  "This is a fault in the corroborator, not a verdict about a dataset."
+  "dead entry at index 0 with no https url"
 # AND `--json` MUST NOT DEPEND ON BUILDING THE PROSE AT ALL. A finished, correct verdict was being
 # thrown away because the renderer choked on a row the JSON carries verbatim: one otherwise-confirmed
 # death plus an unrelated `unprobed` row whose `value` is `{"toString": null}` exited 2 with no JSON,
