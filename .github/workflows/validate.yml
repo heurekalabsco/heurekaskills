@@ -52,9 +52,9 @@ jobs:
       - name: Fence and python-region extraction self-test
         run: npm run fences-selftest
 
-      # The detector behind the check-count rule (validate.js 4f-ter, #682). It is a refusal on
-      # changed Try-it blocks, so a detector that drifts toward refusing correct pages costs the
-      # merge queue; this suite holds the shapes it must accept as well as the ones it must not.
+      # The detector behind the check-count report (validate.js 4f-ter, #682). A report, not a
+      # gate; this suite holds the shapes it must accept, the ones it must not, the known
+      # mis-reads at their current verdict, and timing bounds that keep validate fast.
       - name: Check-count detector self-test
         run: npm run check-count-selftest
 

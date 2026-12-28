@@ -298,6 +298,88 @@ for (const src of ['x = "abc\\', "y = '\\", 's = """a\\']) {
   eq([m.text.length, m.code.length], [src.length, src.length], `masks of ${JSON.stringify(src)} keep its length`);
 }
 
+console.log('second audit of #734: fixed');
+
+// B1. A shell comment on the opener is not the command.
+eq(verdict(page(sh(
+  "while read a b; do echo \"$a\"; done <<'RUNS'   # compare with the python version",
+  'SRR8713496  bTDP1-IN-5A',
+  'RUNS'))).python, false, 'dimsum: "python" in a shell comment on the opener does not make TSV python');
+eq(verdict(page(sh(
+  "cat > 'check.py' <<'EOF'   # quoted target",
+  'print(f"{n} checks ran")',
+  'if not n: raise SystemExit(1)',
+  'EOF'))).guard, true, 'a quoted .py target survives comment stripping');
+
+// B6. Restored after round 1 narrowed the extractor.
+eq(verdict(page(sh(`python3 - <<<'print(f"{n} checks ran")'`))).python, true,
+   'a here-string fed to python is python');
+eq(verdict(page(sh(`cat <<<'print(f"{n} checks ran")'`))).python, false,
+   'a here-string fed to cat is not');
+eq(verdict(page(sh('python3 - \\', "  <<'EOF'", 'print(f"{n} checks ran")', 'if not n: raise SystemExit(1)', 'EOF'))).guard,
+   true, 'a heredoc whose python command is on the backslash-continued line above');
+
+// B7. Heading variants, judged as hasSection judges them (CommonMark: up to 3 spaces of indent).
+{
+  const md = `## Try<!-- note --> it\n\n${py('print("no count")')}\n## Limits\n`;
+  eq([hasSection(md, 'Try it'), verdict(md)], [true, NO], 'a comment inside the heading text: still the section');
+}
+eq(verdict(`## Try it\n\n${py('print("no count")')}\n  # Appendix\n\n${py('print(f"{n} checks ran")', 'if not n: raise SystemExit(1)')}`),
+   NO, 'an H1 indented two spaces still ends the section');
+eq(verdict(`   ## Try it\n\n${py('print(f"{n} checks ran")', 'if not n: raise SystemExit(1)')}`).guard,
+   true, 'a heading indented three spaces is a heading');
+
+// B8. Linear time. A long identifier before a parenthesised string of repeated phrases stalled
+// the round-1 detector past 10 s on a 7.6 KB page.
+{
+  const id = 'a'.repeat(4000);
+  const md = page(py('n = 0', `if n: unused = ${id} + ("${'checks ran '.repeat(300)}")`,
+    'print(f"{n} checks ran")', 'if not n: raise SystemExit(1)'));
+  const t0 = Date.now();
+  const r = verdict(md);
+  eq([r.guard, Date.now() - t0 < 1000], [true, true],
+     `a ${Math.round(md.length / 1024)} KB page with a long name before repeated phrases, judged in under a second`);
+}
+{
+  const id = 'a'.repeat(15000);
+  const md = page(py(`unused = ${id} + ("${'checks ran '.repeat(400)}")`));
+  const t0 = Date.now();
+  verdict(md);
+  eq(Date.now() - t0 < 2000, true, 'the same at the longest line the detector reads, still bounded');
+}
+
+// B2/B3. Valid reports and guards the round-1 detector refused.
+eq(verdict(page(py('print(', '    f"{n} checks ran"', ')', 'if not n: raise SystemExit(1)'))),
+   pass(['n']), 'the string on its own line inside print(...)');
+eq(verdict(page(py('summary = f"{n} checks ran"', 'print(summary)', 'if not n: raise SystemExit(1)'))),
+   pass(['n']), 'a report assigned to a name and that name printed');
+eq(verdict(page(py('summary = f"{n} checks ran"', 'log(summary)', 'if not n: raise SystemExit(1)'))),
+   NO, 'a report assigned to a name that is never printed is still not a report');
+eq(verdict(page(py('print(f"{n} checks ran")', 'sys.exit(0 if n else "no checks ran")'))),
+   pass(['n']), 'a string in the failing branch of the exit exits 1');
+
+console.log('known mis-reads: shapes this detector gets WRONG (recorded, not endorsed)');
+// Found by the second audit of #734, each reproduced by running python. They are why the rule is
+// a report and not a gate. Asserted at their CURRENT, WRONG verdict on purpose, as
+// census-selftest does: if anyone fixes one, its case fails and points here.
+
+eq(verdict(page(py('verbose = False', 'print(f"{n} checks ran")', 'if n == 0:', '    print("none")',
+  '    if verbose: raise SystemExit(1)'))).guard,
+   true, 'WRONG: an exit behind a further condition in the guarded block (verbose is False, so it exits 0)');
+eq(verdict(page(py('def main():', '    print(f"{n} checks ran")', '    if n == 0:', '        return', '        raise SystemExit(1)', 'main()'))).guard,
+   true, 'WRONG: an unreachable exit after `return` counts');
+eq(verdict(page(py('def ok(c, w=""):', '    print("ok" if c else "FAIL", w)', 'print(f"{n} checks ran")', 'ok(n)'))).guard,
+   true, 'WRONG: a helper that only logs is trusted to fail the run');
+eq(verdict(page(py('minimum = 0', 'print(f"{n} checks ran")', 'if n < minimum: raise SystemExit(1)'))).guard,
+   true, 'WRONG: a comparison against a name assumes the name is a positive count (minimum = 0 here)');
+{
+  const names = Array.from({ length: 17 }, (_, i) => `c${i}`);
+  eq(verdict(page(py(...names.map((c) => `print(f"{${c}} checks ran")`), 'if not available_rows: raise SystemExit(1)'))).guard,
+     true, 'WRONG: past 16 counted names any identifier is accepted, so a guard on an unrelated name counts');
+}
+eq(verdict(page(sh('cat > t.txt <<EOF', 'print(f"{n} checks ran")', 'EOF', 'python3 t.txt'))).python,
+   false, 'WRONG: a heredoc written to a non-.py file and then run by python is not read as python');
+
 // This file follows the rule it tests: it says how many cases ran, and an empty run fails.
 console.log(`\n${ran} check-count cases ran, ${failed} failed`);
 process.exit(failed || !ran ? 1 : 0);
