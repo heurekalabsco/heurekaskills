@@ -276,6 +276,15 @@ async function rejectIfInternal(u) {
 // to a later request whose own vetting returned a different set. One connection per request costs
 // a TLS handshake per probe; this script makes a few thousand requests a run, so that is cheap.
 //
+// THE REQUEST ON THE WIRE MATCHES WHAT `fetch` SENT, as far as a host can see it: the same header
+// set in the same order (Host and Connection first, then ours, then the three undici adds --
+// accept-language, sec-fetch-mode, accept-encoding) and `http/1.1` offered by ALPN in the TLS
+// hello. This is not cosmetic. The first CI run of this transport without them had vmh.life (5 URLs)
+// and rhea-db.org answer 403 with an HTML page, at the GitHub runner only, while every scheduled
+// run with `fetch` that day answered them normally and both answered 200 here to either transport.
+// Bot filters score exactly these features, and a change of transport must not change the answer.
+// No body is ever read, so asking for gzip costs nothing.
+//
 // Redirects are never followed here, by construction: probeOnce follows them by hand, one call per
 // hop, and re-runs the guard at every hop before this is called again. The returned object has the
 // small part of the fetch Response surface probeOnce reads -- status, ok, headers, body.cancel().
@@ -301,8 +310,15 @@ function pinnedRequest(url, { method, headers = {}, body, signal } = {}, address
     if (opts?.all) return process.nextTick(cb, null, pick.map((a) => ({ address: a.address, family: a.family })));
     return process.nextTick(cb, null, pick[0].address, pick[0].family);
   };
-  const hdrs = { ...headers };
-  if (body !== null && body !== undefined) hdrs['Content-Length'] = Buffer.byteLength(body);
+  const hdrs = {
+    host: u.host,
+    connection: 'close',
+    ...headers,
+    'accept-language': '*',
+    'sec-fetch-mode': 'cors',
+    'accept-encoding': 'gzip, deflate',
+  };
+  if (body !== null && body !== undefined) hdrs['content-length'] = Buffer.byteLength(body);
   return new Promise((resolve, reject) => {
     const req = https.request({
       protocol: 'https:',
@@ -313,6 +329,7 @@ function pinnedRequest(url, { method, headers = {}, body, signal } = {}, address
       headers: hdrs,
       signal,
       agent: false,
+      ALPNProtocols: ['http/1.1'],
       lookup,
       ...(net.isIP(host) ? {} : { servername: host }),
     }, (res) => {
@@ -328,7 +345,12 @@ function pinnedRequest(url, { method, headers = {}, body, signal } = {}, address
         body: { cancel: () => { res.destroy(); return Promise.resolve(); } },
       });
     });
-    req.on('error', reject);
+    // Happy-eyeballs over several addresses fails with an AggregateError whose own message is
+    // empty, which reached the report as the bare word "AggregateError". Name what each address
+    // said instead.
+    req.on('error', (e) => reject(e && !e.message && Array.isArray(e.errors) && e.errors.length
+      ? Object.assign(new Error(e.errors.map((x) => x && x.message).filter(Boolean).join('; ') || String(e.code || e)), { code: e.code })
+      : e));
     req.end(body ?? undefined);
   });
 }

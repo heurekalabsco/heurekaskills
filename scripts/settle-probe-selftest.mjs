@@ -71,7 +71,7 @@ const check = (name, cond, extra) => {
 //
 // If this fires after you ADDED cases, put the new count here. If it fires after you did not, read
 // what went quiet.
-const EXPECTED_CASES = 361;
+const EXPECTED_CASES = 363;
 const U = 'https://data.test/file.csv';
 let seen = [];
 // `runFrom` exists for the authentication cases below, which have to start on api.github.com --
@@ -1273,7 +1273,7 @@ const makeProbe = (once, retries = 0) => new Function('RETRIES', 'probeOnce', 'c
   const pinnedRequest = new Function('https', 'net', `${transportSrc}return pinnedRequest;`)(https2.default, net2.default);
   const hello = await new Promise((resolve) => {
     const srv = net2.createServer((sock) => {
-      sock.once('data', (d) => { resolve({ sni: d.includes(Buffer.from('rebind.test')), at: sock.localAddress }); sock.destroy(); srv.close(); });
+      sock.once('data', (d) => { resolve({ sni: d.includes(Buffer.from('rebind.test')), alpn: d.includes(Buffer.from('http/1.1')), at: sock.localAddress }); sock.destroy(); srv.close(); });
     });
     srv.listen(0, '127.0.0.1', async () => {
       const port = srv.address().port;
@@ -1284,6 +1284,28 @@ const makeProbe = (once, retries = 0) => new Function('RETRIES', 'probeOnce', 'c
   check('#718 the transport connects to the pinned address without resolving the name',
     hello.at === '127.0.0.1' && !hello.enotfound, hello);
   check('#718 ...and still sends the hostname as the TLS server name', hello.sni === true, hello);
+  // The hello must look like the one `fetch` sent, which offered http/1.1 by ALPN. Without it two
+  // hosts answered the GitHub runner 403 with an HTML page on the first CI run of this transport.
+  check('#718 ...and offers http/1.1 by ALPN, as fetch did', hello.alpn === true, hello);
+  // THE HEADERS ON THE WIRE match what `fetch` sent, in its order. Checked by handing the same
+  // function node:http in place of node:https, so a plain local server can read the request; the
+  // header block is built before the module is touched, so this is the block a host receives.
+  const http2 = await import('node:http');
+  // `protocol` is the one option node:http refuses for an https: value; everything else is passed
+  // through untouched.
+  const plain = { request: (o, cb) => http2.default.request({ ...o, protocol: 'http:' }, cb) };
+  const viaHttp = new Function('https', 'net', `${transportSrc}return pinnedRequest;`)(plain, net2.default);
+  const raw = await new Promise((resolve) => {
+    const srv = http2.createServer((q, res) => { resolve(q.rawHeaders); res.end(); srv.close(); });
+    srv.listen(0, '127.0.0.1', () => {
+      viaHttp(`https://rebind.test:${srv.address().port}/f.csv`, { method: 'HEAD', headers: { 'User-Agent': 'ua', Accept: '*/*' } },
+        [{ address: '127.0.0.1', family: 4 }]).then((r) => r.body.cancel(), (e) => resolve([`request failed: ${e.message}`]));
+    });
+  });
+  const names = raw.filter((_, i) => i % 2 === 0).map((n) => n.toLowerCase());
+  check('#718 the request carries fetch\'s header set, in fetch\'s order, with the hostname as Host',
+    JSON.stringify(names) === JSON.stringify(['host', 'connection', 'user-agent', 'accept', 'accept-language', 'sec-fetch-mode', 'accept-encoding'])
+      && /^rebind\.test:\d+$/.test(raw[1]), raw);
   // FAIL CLOSED. A caller that forgot to vet must not fall through to resolving the name: no pin, no
   // connection. The server here would record any connection at all.
   let connected = false;
