@@ -565,32 +565,48 @@ a live service, every failure collected rather than stopping at the first. Until
 ended on `all checks passed`, which a run of zero checks would also have printed; it was
 converted to the two lines above and re-run end to end before the change merged.
 
-`validate.js` enforces the count — `N checks ran` (or `N checks passed`, `N of M checks
-passed`) actually printed with the count interpolated, and a test of that count whose zero
-branch exits non-zero — **only when the python inside `## Try it` changed** in the PR, or the
-skill is new. "Python" here means python fences and heredocs fed to python or written to a
-`.py` file; a heredoc of data (a TSV fixture, an R script) is neither judged nor counted as a
-change, so a shell-and-R Try it is never refused by this rule. The section is the one
-`hasSection` finds: a suffixed heading (`## Try it: smoke test`) counts, a heading inside an
-HTML comment does not, and the next level-1 or level-2 heading ends it. That scope is narrower than the
-bare-`assert` rule on purpose. Adding a count rewrites every check in the block, and a
-rewritten block has to be run again before `verified:` can stand. An edit that already changes
-the Try-it code already owes that run; a typo fix elsewhere in the page does not, and requiring
-the count there would force either an unplanned full run or code shipped unrun. So:
+**The count is reported, not enforced.** `validate.js` looks for the two halves — `N checks
+ran` (or `N checks passed`, `N of M checks passed`) printed with the count interpolated, and a
+test of that count whose zero branch exits non-zero — and writes what it finds into the summary
+at the end of the run. It never fails the run. When a PR changes the python inside a skill's
+`## Try it` (or adds a skill) and the detector finds no count and guard, that skill gets its own
+line labelled `advisory (#682)`: the edit already owes a re-run, so that is the moment to add the
+two lines. A changed skill whose Try-it python did not move is named on a softer line, and
+unchanged skills are a count in the queue line — on 2026-12-28, 230 of 235 python Try-it blocks,
+with the five that comply named instead.
 
-- Try-it python changed, or a new skill → refused until it counts.
-- Skill changed, Try-it python byte-identical (a prose edit, an updated observed value under
-  Expect, a reference-page fix) → named in the output, not refused.
-- Skill unchanged → counted in the queue line at the end of a green run. On 2026-12-28 that was
-  230 of 235 python Try-it blocks, which is why it is printed as a number and the five pages
-  that comply are named instead.
+**Why it is a report.** It shipped as a refusal in the first draft of #734. Two independent audits
+then reproduced fourteen defects in the detector by running python: valid pages refused, runs
+that checked nothing passed, and a 7.6 KB page that stalled the validator. Each round of fixes
+exposed new edge cases, because "exits non-zero when no check ran" is a property of running the
+program, and reading its text can only approximate that. Issue #682 allowed exactly this ("until
+then it can warn"), and the helper census set the precedent: a wrong line in a report costs a
+reader ten seconds, and a wrong refusal costs the merge queue.
 
-The detector is `checkCounter` in `scripts/lib.js`, and its note lists every shape it accepts;
-`npm run check-count-selftest` holds the accepted and refused cases, each taken from a real
-page, including one for each of six defects an independent audit of the first version
-reproduced. It reads python only — a counter kept in shell is not seen — and one count and one
-guard anywhere in the section satisfy it. If it refuses a block that does count, the refusal message names two lines
-that satisfy it; add them, and open an issue with the shape it missed.
+**What it reads.** "Python" means python fences, `python -c`, a here-string fed to python, and
+heredocs fed to python (the command may continue from the line above with a backslash), written
+to a `.py` file, or tagged `PY…`. Shell comments on the opener are ignored. A heredoc of data (a
+TSV fixture, an R script) is not read, so a shell-and-R Try it is never judged. The section is
+the one `hasSection` finds: a suffixed heading (`## Try it: smoke test`) counts, as does a heading
+indented up to three spaces or with a comment inside its text; a heading inside an HTML comment
+does not count, and the next level-1 or level-2 heading ends the section.
+
+**Its verdict is a floor, not a proof.** Known mis-reads, each asserted at its current wrong
+verdict in `npm run check-count-selftest`:
+
+- *False passes* (reported as counting, but a run of zero checks exits 0): an exit behind a further
+  condition inside the guarded block; an exit made unreachable by an earlier `return`; a helper
+  (`ok(n)`) that only logs; a comparison against a name that is actually 0 (`if n < minimum` with
+  `minimum = 0`, since a name is assumed to be a positive expected count); and more than 16
+  counted names, past which any identifier is accepted as the guard.
+- *False misses* (a block that does count, reported as not counting): a counter kept in shell; a
+  heredoc written to a file without a `.py` name and then run by python; a count reached through
+  more than one variable (`print(summary)` works, `print(prefix + summary)` does not); any guard
+  whose condition it cannot evaluate at zero.
+
+The detector is `checkCounter` in `scripts/lib.js`. One count and one guard anywhere in the
+section satisfy it. If it names a block that does
+count, say so in the PR; if you find a new mis-read, add it to the selftest's known list.
 
 **Containers are fine; privilege escalation is not.** A container runtime is an ordinary
 reader requirement — disclose it like an API key or a GPU. But `validate.js` rejects
