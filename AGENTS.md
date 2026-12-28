@@ -526,6 +526,65 @@ subtler one: above 2700 residues that index silently returns a different, shorte
 Keeping those apart is the whole point. Collapse them and every upstream release reads as
 a failure, and the section gets ignored within a month.
 
+**Checks that run under `-O`, counted, with a run of none treated as a failure (#682).** Two
+ways a `## Try it` block can check nothing and still exit 0, and the block's own output has to
+show both:
+
+- **Bare `assert`.** `python -O` and `PYTHONOPTIMIZE=1` delete every `assert` at compile time,
+  so a block built on them runs its fetches, prints its output and exits 0 having checked
+  nothing. Two audits reproduced a genuine failure printing `OK` that way. `validate.js`
+  refuses a bare `assert` in the python of any skill a PR touches, `SKILL.md` and reference
+  pages both.
+- **Checks that never execute.** A loop over an empty response, a helper that returns early,
+  a branch that skips the section holding the checks. Every check that did run passed, so the
+  block exits 0 and nothing says that none ran.
+
+The pattern that closes both is an `ok(cond, what)` helper that prints each check, records it,
+and lets the block end on the count:
+
+```python
+checks = []
+def ok(cond, what):
+    print(("  ok   " if cond else "  FAIL ") + what)
+    checks.append((bool(cond), what))
+
+ok(len(rows) == 250, f"{len(rows)} rows, 250 expected")
+...
+failed = [what for good, what in checks if not good]
+print(f"{len(checks)} checks ran, {len(failed)} failed")
+raise SystemExit(1 if failed or not checks else 0)
+```
+
+`skills/npcbench` is the worked example, 23 checks ending in exactly those two lines, and its
+Expect quotes the last line (`23 checks ran, 0 failed`) so a reader knows what to look for.
+`skills/scardock` does the same with a fixed expectation — `ok(ran == EXPECTED_CHECKS - 1, …)`
+as the final check, so a run that skips a comparison does not get to report a smaller clean
+run — and `skills/complexmpnn` and `skills/cbioportal` compare the count to an `EXPECTED`
+constant before exiting. `skills/crop-ontology` shows the helper at scale (41 checks, every
+failure collected rather than stopping at the first) but does not yet print the count; it
+ends on `all checks passed`, which a run of zero checks would also print.
+
+`validate.js` enforces the count — a printed `N checks ran` (or `N checks passed`, `N of M
+checks passed`) and a test of that count that exits non-zero at zero — **only when the python
+inside `## Try it` changed** in the PR, or the skill is new. That scope is narrower than the
+bare-`assert` rule on purpose. Adding a count rewrites every check in the block, and a
+rewritten block has to be run again before `verified:` can stand. An edit that already changes
+the Try-it code already owes that run; a typo fix elsewhere in the page does not, and requiring
+the count there would force either an unplanned full run or code shipped unrun. So:
+
+- Try-it python changed, or a new skill → refused until it counts.
+- Skill changed, Try-it python byte-identical (a prose edit, an updated observed value under
+  Expect, a reference-page fix) → named in the output, not refused.
+- Skill unchanged → counted in the queue line at the end of a green run. On 2026-12-28 that was
+  232 of 236 python Try-it blocks, which is why it is printed as a number and the four that
+  comply are named instead.
+
+The detector is `checkCounter` in `scripts/lib.js`, and its note lists every shape it accepts;
+`npm run check-count-selftest` holds the accepted and refused cases, each taken from a real
+page. It reads python only — a counter kept in shell is not seen — and one count anywhere in the
+section satisfies it. If it refuses a block that does count, the refusal message names two lines
+that satisfy it; add them, and open an issue with the shape it missed.
+
 **Containers are fine; privilege escalation is not.** A container runtime is an ordinary
 reader requirement — disclose it like an API key or a GPU. But `validate.js` rejects
 `--privileged`, mounting `/var/run/docker.sock`, mounting the host root filesystem, and piping
