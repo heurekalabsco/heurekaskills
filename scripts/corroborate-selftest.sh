@@ -198,6 +198,32 @@ expect_log () { # <expected-exit 0|1> <label> <ours> <theirs> <fixed-substring> 
 echo "corroborate selftest"
 expect 1 "both vantages saw it die -> stays dead"            agree-ours.json    agree-theirs.json
 expect 0 "only one vantage saw it -> downgraded"             disagree-ours.json disagree-theirs.json
+
+# ---------------------------------------------------------------------------
+# #717 ACCEPT CASE, WRITTEN BEFORE THE JOIN CHANGED: TODAY'S DECLARATIONS CORROBORATE AS THEY DID.
+#
+# The join moves from the URL alone to (url, request). The failure this repo keeps repeating is a
+# guard written for bad input that starts refusing good input, so the good input is pinned first,
+# and it is the real registry rather than a sample: every (skill, url) job check-datasets.js would
+# build today, each row carrying the request identity check-datasets.js would give it. On
+# 2026-12-28 that is 957 declarations over 945 distinct URLs, with 11 URLs declared by two skills
+# and one declared probe (gnomad's POST); registry-reports.mjs counts it afresh on every run.
+#
+# Both vantages dead: every row confirms, the shared URLs included. Ours dead and theirs answering
+# every request: every row is downgraded as a real disagreement, not as a different question.
+node .github/fixtures/corroborate-selftest/registry-reports.mjs "$TMP" "$NOW" "$MINUS_1H"
+REG_DECL=$(node -p 'require(process.argv[1]).declarations' "$TMP/registry-stats.json")
+REG_SHARED=$(node -p 'require(process.argv[1]).sharedUrls' "$TMP/registry-stats.json")
+REG_PROBES=$(node -p 'require(process.argv[1]).declaredProbes' "$TMP/registry-stats.json")
+echo "  ..   registry: $REG_DECL declarations, $REG_SHARED shared URLs, $REG_PROBES declared probe(s)"
+# The case only says what it claims while the registry holds both kinds it is about.
+assert_json 1 "registry: it holds shared URLs and a declared probe" registry-ours-dead.json registry-theirs-dead.json \
+  "$REG_SHARED >= 1 && $REG_PROBES >= 1 && r.dead.some((d) => typeof d.request === 'string')"
+assert_json 1 "registry: every declaration both vantages saw dead confirms" registry-ours-dead.json registry-theirs-dead.json \
+  "r.corroboration.confirmedDead === $REG_DECL && r.corroboration.downgraded === 0 && r.corroboration.ourDead === $REG_DECL"
+assert_json 0 "registry: every declaration the other side reached downgrades" registry-ours-dead.json registry-theirs-ok.json \
+  "r.corroboration.confirmedDead === 0 && r.corroboration.downgraded === $REG_DECL
+   && r.inconclusive.every((d) => /two networks disagree/.test(d.reason) && /^reached it/.test(d.disagreement.theirsSaid))"
 # The two blanket refusals assert their host COUNT. They checked the exit code alone for two rounds,
 # which cannot tell one guard from another and cannot tell either from a crash; the count is the
 # whole point of having both cases.
