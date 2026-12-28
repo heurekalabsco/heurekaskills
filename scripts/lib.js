@@ -376,7 +376,9 @@ function maskShell(line) {
   return out.length >= line.length ? out.slice(0, line.length) : out + ' '.repeat(line.length - out.length);
 }
 
-function heredocBodies(src) {
+// `withOpener` returns { body, opener, tag } per heredoc instead of the bare body: the raw
+// line that opened it and its tag, for a caller that has to know what the heredoc is FOR.
+function heredocBodies(src, withOpener = false) {
   const lines = src.split('\n');
   const out = [];
   let i = 0;
@@ -389,9 +391,13 @@ function heredocBodies(src) {
     // tag of `<<'PY'` is quoted, so a mask would blank the tag along with everything else;
     // what has to be unmasked is the operator, not its argument.
     const shellMask = maskShell(lines[i]);
-    const openers = [...lines[i].matchAll(/<<(-?)[ \t]*(?:'([^'\n]+)'|"([^"\n]+)"|([A-Za-z_][A-Za-z0-9_]*))/g)]
+    const openers = [...lines[i].matchAll(/(?<!<)<<(?!<)(-?)[ \t]*(?:'([^'\n]+)'|"([^"\n]+)"|([A-Za-z_][A-Za-z0-9_]*))/g)]
       .filter((m) => shellMask[m.index] === '<')
       .map((m) => ({ dash: m[1] === '-', tag: m[2] ?? m[3] ?? m[4] }));
+    // The whole shell command the heredoc belongs to: a `python3 - \` on the line above, joined
+    // by a trailing backslash, is part of the same command as the `<<'EOF'` below it.
+    let opener = lines[i];
+    for (let k = i - 1; k >= 0 && /\\[ \t]*$/.test(lines[k]); k--) opener = `${lines[k].replace(/\\[ \t]*$/, '')} ${opener}`;
     i++;
     for (const { dash, tag } of openers) {
       const buf = [];
@@ -402,7 +408,7 @@ function heredocBodies(src) {
         buf.push(raw);
         i++;
       }
-      out.push(buf.join('\n'));
+      out.push(withOpener ? { body: buf.join('\n'), opener, tag } : buf.join('\n'));
     }
   }
   return out;
@@ -436,6 +442,56 @@ export function pythonRegions(md) {
   return out;
 }
 
+
+// The python a `## Try it` block RUNS, for the check-count report (validate.js 4f-ter). Narrower
+// than pythonRegions, which reads every heredoc as python because the bare-assert rule it backs
+// only ever looks for one keyword and a heredoc of data cannot contain it as a statement. The
+// check-count report is the other way round: it reports a section for what is MISSING, so a
+// heredoc of TSV, R or YAML counted as python made a pure shell-and-R section reportable
+// (audit of #734: a one-space edit to dimsum's RUNS fixture was refused for printing no
+// count). A heredoc counts here only when its shell command -- comment stripped, joined with
+// any backslash-continued line above -- feeds it to python (`python3 - <<'PY'`,
+// `.venv/bin/python <<EOF`) or writes it to a `.py` file (`cat > check.py <<'PY'`), or its tag
+// says so (`PY`, `PYEOF`, `PYTHON`). Plus python fences, `python -c '...'`, and a here-string
+// fed to python. A section with none of these is not python, and is not judged.
+const PY_TAG = /^PY/i;
+const PY_TARGET = /(?:>{1,2}|\btee\b(?:[ \t]+-\w+)*)[ \t]*['"]?[^\s'"<>|;&]+\.py['"]?(?=[\s;|&<]|$)/;
+// A shell line with its comment removed, quotes respected: `done <<'RUNS'  # see the python
+// version` has no python in it. Quoted text is KEPT, unlike maskShell, because a `.py` target
+// is often quoted (`cat > 'check.py' <<'PY'`).
+function stripShellComment(line) {
+  let q = null;
+  for (let i = 0; i < line.length; i++) {
+    const c = line[i];
+    if (q) { if (q === '"' && c === '\\') { i++; continue; } if (c === q) q = null; continue; }
+    if (c === "'" || c === '"') { q = c; continue; }
+    if (c === '#' && (i === 0 || /\s/.test(line[i - 1]))) return line.slice(0, i);
+  }
+  return line;
+}
+const PY_EXE = /\bpython[\d.]*\b/;
+export function checkPythonRegions(md) {
+  const out = [];
+  for (const f of codeFences(md)) {
+    if (f.lang === 'python') { out.push(f.body); continue; }
+    for (const h of heredocBodies(f.body, true)) {
+      const cmd = stripShellComment(h.opener);
+      if (PY_TAG.test(h.tag) || PY_EXE.test(cmd) || PY_TARGET.test(cmd)) out.push(h.body);
+    }
+    for (const raw of f.body.split('\n')) {
+      const m2 = maskShell(raw);
+      for (const c of raw.matchAll(/\bpython[\d.]*\s+(?:-[-\w]+(?:[ \t]+[\w.]+)?\s+)*-c[ \t]*(?:'([^']*)'|"([^"]*)")/g)) {
+        if (m2[c.index] !== undefined && m2[c.index] !== ' ') out.push(c[1] ?? c[2] ?? '');
+      }
+      // A here-string fed to python: `python3 - <<<'print(1)'`. Only when python is the command
+      // on that line before the `<<<`, so a here-string fed to anything else stays out.
+      for (const h of raw.matchAll(/<<<[ \t]*(?:'([^']*)'|"([^"]*)")/g)) {
+        if (m2[h.index] === '<' && PY_EXE.test(stripShellComment(raw.slice(0, h.index)))) out.push(h[1] ?? h[2] ?? '');
+      }
+    }
+  }
+  return out;
+}
 
 // Discovery vocabulary for `data` skills. `covers` is deliberately free text — tissue,
 // assay, organism, modality, whatever a reader would actually type. It is NOT rendered as
@@ -542,16 +598,17 @@ export const proseOf = (md) => stripFences(md.replace(/^---\s*\n[\s\S]*?\n---\s*
 export function sectionBody(md, name) {
   const prose = proseOf(md);
   const esc = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  const m = new RegExp(`^##[ \\t]+${esc}\\b.*$`, 'm').exec(prose);
+  // Up to three spaces of indent, as CommonMark allows for an ATX heading; four is code.
+  const m = new RegExp(`^ {0,3}##[ \\t]+${esc}\\b.*$`, 'm').exec(prose);
   if (!m) return null;
   const after = prose.slice(m.index + m[0].length);
-  const next = /^#{1,2}[ \t]+\S/m.exec(after);   // next section at the same level or above
+  const next = /^ {0,3}#{1,2}[ \t]+\S/m.exec(after);   // next section at the same level or above
   return next ? after.slice(0, next.index) : after;
 }
 
 export const hasSection = (md, name) => sectionBody(md, name) !== null;
 
-// The raw text under an exact `## <name>` heading, fenced blocks INCLUDED, or '' when the
+// The raw text under an `## <name>` heading (trailing text allowed, as in sectionBody), fenced blocks INCLUDED, or '' when the
 // section is absent. sectionBody above returns prose with the code taken out; a gate that
 // scans the section's code needs the code. Both boundaries, the heading and the next `## `,
 // are found on blankFences(md), which keeps one line per line, so a `## ` line inside a fence
@@ -566,12 +623,27 @@ export function rawSection(md, name) {
   // to different lines. See scanFences.
   const body = normaliseEol(md).replace(/^---\s*\n[\s\S]*?\n---\s*\n/, '');
   const lines = body.split('\n');
-  const blank = blankFences(body).split('\n');
+  // The boundaries are found on the same view of the page sectionBody reads, so the two can
+  // never disagree about whether a section exists or where it ends (audit of #734): fences
+  // blanked, then HTML comments blanked character for character, newlines kept, so a heading
+  // written inside a comment cannot start or end the section and line numbers still line up.
+  // The heading and the end rule are sectionBody's own: `## <name>` with trailing text allowed
+  // (`## Try it: smoke test`), ended by the next heading of level 1 or 2. Before this, an
+  // exact-match `## Try it` here and a prefix match there meant a suffixed heading was a
+  // section to hasSection and an empty string to every gate scanning its code, and a
+  // following H1 did not end the section, so code under it was read as part of `## Try it`.
+  // A comment is replaced by NUL characters, newlines kept, and the NULs are dropped before a
+  // line is tested: sectionBody deletes comments outright, so `## Try<!-- x --> it` is the
+  // heading `## Try it` to it, and has to be here too.
+  const blank = blankFences(body)
+    .replace(/<!--[\s\S]*?-->/g, (c) => c.replace(/[^\n]/g, '\0'))
+    .split('\n')
+    .map((l) => l.replace(/\0/g, ''));
   const esc = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  const head = new RegExp(`^##\\s+${esc}\\s*$`);
+  const head = new RegExp(`^ {0,3}##[ \\t]+${esc}\\b.*$`);
   const start = blank.findIndex((l) => head.test(l));
   if (start === -1) return '';
-  let end = blank.findIndex((l, i) => i > start && /^##\s/.test(l));
+  let end = blank.findIndex((l, i) => i > start && /^ {0,3}#{1,2}[ \t]+\S/.test(l));
   if (end === -1) end = lines.length;
   return lines.slice(start + 1, end).join('\n');
 }
@@ -643,30 +715,20 @@ export function skillChecksum(files) {
 }
 
 
-// Bare `assert` statements in one python source, as the lines they sit on.
-//
-// A regex over raw source gets this wrong in BOTH directions, and an external review of
-// the first version of this rule reproduced both. It flagged `s = '; assert False'`, a
-// line starting with "assert" inside a triple-quoted string, and a comment containing
-// "; assert False" — a correct page refused, which is the costlier error. And it missed
-// `if True: assert False`, a one-line `def`/`else` suite, `assert(False)`, `assert[]`,
-// `assert""`, and a backslash continuation immediately after the keyword.
-//
-// So the source is masked first: every comment and every string body becomes spaces, with
-// length and newlines preserved, and only then is the keyword matched. A statement may
-// begin at the start of a line, after a `;`, or after the `:` of a one-line suite — and
-// `assert` as a one-line suite is the only thing a `:` can legally precede here, because
-// every other `:` context (dict, slice, annotation, lambda) is a syntax error before the
-// keyword. `\bassert\b` already rejects `assert_called_once` and `assertions`, and already
-// accepts `assert(`, `assert[` and `assert"` because the boundary sits before the symbol.
-export function bareAssertLines(src) {
+// Python source with its comments blanked, two ways, length and newlines preserved. `code`
+// blanks every string body too, so a keyword matched there is code; `text` keeps the strings,
+// so a phrase matched there is something the program prints or passes, not a comment about it.
+// One scanner for both, so the two can never disagree about where a string or a comment ends.
+// Shared by bareAssertLines and checkCounter below.
+export function maskPython(src) {
   const n = src.length;
   const mask = new Array(n);
+  const text = new Array(n);
   let i = 0;
   while (i < n) {
     const c = src[i];
     if (c === '#') {                                   // comment to end of line
-      while (i < n && src[i] !== '\n') { mask[i] = ' '; i++; }
+      while (i < n && src[i] !== '\n') { mask[i] = ' '; text[i] = ' '; i++; }
       continue;
     }
     if (c === '"' || c === "'") {
@@ -684,6 +746,7 @@ export function bareAssertLines(src) {
       while (j >= 0 && pfx.length < 2 && /[rRbBuUfF]/.test(src[j])) { pfx = src[j] + pfx; j--; }
       const boundary = j < 0 || !/[A-Za-z0-9_]/.test(src[j]);
       const raw = boundary && /[rR]/.test(pfx);
+      const from = i;
       mask[i] = ' ';
       i += close.length;
       for (let k = 0; k < close.length - 1; k++) mask[i - 1 - k] = ' ';
@@ -693,12 +756,37 @@ export function bareAssertLines(src) {
         mask[i] = src[i] === '\n' ? '\n' : ' ';
         i++;
       }
+      for (let k = from; k < Math.min(i, n); k++) text[k] = src[k];
       continue;
     }
     mask[i] = c;
+    text[i] = c;
     i++;
   }
-  const masked = mask.map((x) => x ?? ' ').join('');
+  return {
+    code: mask.map((x) => x ?? ' ').join(''),
+    text: text.map((x) => x ?? ' ').join(''),
+  };
+}
+
+// Bare `assert` statements in one python source, as the lines they sit on.
+//
+// A regex over raw source gets this wrong in BOTH directions, and an external review of
+// the first version of this rule reproduced both. It flagged `s = '; assert False'`, a
+// line starting with "assert" inside a triple-quoted string, and a comment containing
+// "; assert False" — a correct page refused, which is the costlier error. And it missed
+// `if True: assert False`, a one-line `def`/`else` suite, `assert(False)`, `assert[]`,
+// `assert""`, and a backslash continuation immediately after the keyword.
+//
+// So the source is masked first: every comment and every string body becomes spaces, with
+// length and newlines preserved, and only then is the keyword matched. A statement may
+// begin at the start of a line, after a `;`, or after the `:` of a one-line suite — and
+// `assert` as a one-line suite is the only thing a `:` can legally precede here, because
+// every other `:` context (dict, slice, annotation, lambda) is a syntax error before the
+// keyword. `\bassert\b` already rejects `assert_called_once` and `assertions`, and already
+// accepts `assert(`, `assert[` and `assert"` because the boundary sits before the symbol.
+export function bareAssertLines(src) {
+  const masked = maskPython(src).code;
   const lines = src.split('\n');
   const maskedLines = masked.split('\n');
   const out = [];
@@ -709,6 +797,450 @@ export function bareAssertLines(src) {
     if (/(^|[;:])[ \t]*assert(?![\p{L}\p{N}_])/u.test(ml)) out.push((lines[idx] ?? '').trim());
   });
   return out;
+}
+// Does a `## Try it` block report how many checks ran, and fail when none did? (#682 step 2)
+//
+// A block whose checks never execute -- a loop over an empty response, a helper that returns
+// before its first `ok`, a section of the script skipped by an early branch -- prints its
+// output and exits 0, and nothing in that output says so. A block that ends by printing
+// `N checks ran` and exits non-zero when N is 0 announces the failure itself. Both halves are
+// read here, from the python of the section as checkPythonRegions defines it (python fences,
+// and heredocs fed to python or written to a .py file -- never a heredoc of data):
+//
+//   reports  a string holding "checks ran", "checks passed" or "checks executed" (singular
+//            too) that is an argument of print() or sys.stdout/stderr.write(), and that really
+//            interpolates a counted value: an f-string or .format placeholder before the phrase
+//            (`{n} checks ran`, `{n} of {m} checks passed` -- the placeholder nearest the
+//            phrase is the count), a %-conversion with the `%` operator applied
+//            (`"%d checks ran" % ran`), a value printed before the string
+//            (`print(n, "checks ran")`), or a placeholder straight after it
+//            (`f"all checks passed ({n_ok})"`). NOT a report: a string assigned and never
+//            printed, `print("{n} checks ran")` (no f, so the braces print), a `%d` with no
+//            `%` operator, a literal number, or prose with nothing counted in front of it.
+//   guard    that counted value tested so that ZERO ends the run non-zero:
+//              - an exit decided by it: `raise SystemExit(1 if failed or not checks else 0)`
+//                (npcbench, crop-ontology), `sys.exit(0 if ran and not fails else 1)`;
+//              - an `if`/`elif` whose condition is true at zero -- `if not checks`, `if n == 0`,
+//                `if ran != EXPECTED` (complexmpnn), `if not (checks == EXPECTED)`
+//                (cbioportal) -- with a non-zero exit on the same line or anywhere at the
+//                first level of its indented block;
+//              - a call to a helper the section itself defines (`def ok(...)`) whose first
+//                argument is false at zero: `ok(ran == EXPECTED_CHECKS - 1, ...)` (scardock).
+//            The zero branch must be the failing one, decided by evaluating the condition with
+//            the count at 0 (atZero below): `SystemExit(0 if not n else 1)`, `if n != 0:`,
+//            `ok(n >= 0, ...)` and `print(n > 0)` all exit 0 at zero and are refused. A name
+//            compared against a non-literal is taken as a positive expected count. A condition
+//            it cannot decide is not a guard. A zero test counts only on a line indented no
+//            deeper than the count line: cellosaurus's helper tests a record called `n` eight
+//            spaces deep, and that is not its module-level counter `n`.
+//
+// A REPORT, never a refusal (validate.js 4f-ter says why): its verdict is a floor, and the
+// shapes it is known to misread are asserted at their current verdict in the selftest's
+// "known mis-reads" block. Accepted shapes were all taken from pages that comply. Measured on 2026-12-28 over the 235 pages whose `## Try it` holds
+// python by that definition (236 under pythonRegions; the 236th, dimsum, is shell and R): 19
+// print a count, 5 of those also fail at zero (cbioportal, complexmpnn, crop-ontology,
+// npcbench, scardock), and each of the other 14 was read by hand and does exit 0 when no check
+// runs. Two independent audits reproduced fourteen defects by execution; each is a case in
+// scripts/check-count-selftest.js, fixed or recorded as a known mis-read.
+//
+// What it cannot see: a counter kept in shell, and which of several python blocks the count
+// belongs to -- one count and one guard anywhere in the section satisfy it. Lines and
+// expressions past MAX_LINE / MAX_EXPR are not read, at most MAX_PHRASES phrases per line are
+// examined, and every backwards scan is by hand rather than an end-anchored regex, so any page
+// under the size cap costs linear time and constant stack.
+//
+// Returns { python, reports, guard, counter } -- `python` false when the section holds no
+// python at all, which the rule does not apply to.
+const COUNT_PHRASE = /checks?[ \t]+(?:ran|passed|executed)\b/gi;
+const NOT_COUNTER = new Set(['print', 'len', 'str', 'int', 'sum', 'format', 'sorted', 'list', 'sys',
+  'stdout', 'write', 'flush', 'and', 'or', 'not', 'if', 'else', 'in', 'for', 'True', 'False', 'None',
+  'f', 'r', 'b', 'u', 'rf', 'fr']);
+const identsIn = (s) => (s.match(/[A-Za-z_]\w*/g) || []).filter((w) => !NOT_COUNTER.has(w));
+const reEsc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+// Analysis bounds. A logical line or an expression longer than these is not read at all --
+// it can neither report a count nor guard one -- so a page near the 1 MiB cap costs linear
+// time and constant stack (audit of #734: a 680 KB page overflowed the stack). No page in the
+// registry comes near either bound; the longest Try-it logical line on 2026-12-28 is under 1,000.
+const MAX_LINE = 20000;
+const MAX_EXPR = 2000;
+const MAX_PHRASES = 64;
+// Calls that put a string in the run's output. A string passed to anything else is not a
+// report: nothing guarantees a reader sees it. A string assigned to a name counts only when that
+// name is itself passed to one of these (one level; checkCounter settles it).
+const EMITTERS = new Set(['print', 'sys.stdout.write', 'sys.stderr.write']);
+
+// The top-level comma-separated arguments of the bracket group opening at `open`, as
+// [start, end) index pairs, so the same span can be read from `code` and from `text`.
+function topLevelSpans(s, open) {
+  const out = [];
+  let depth = 0;
+  let from = open + 1;
+  for (let i = open; i < s.length; i++) {
+    const c = s[i];
+    if ('([{'.includes(c)) depth++;
+    else if (')]}'.includes(c)) { depth--; if (depth === 0) { out.push([from, i]); return out; } }
+    else if (c === ',' && depth === 1) { out.push([from, i]); from = i + 1; }
+  }
+  out.push([from, s.length]);
+  return out;
+}
+const topLevelArgs = (s, open) => topLevelSpans(s, open).map(([a, b]) => s.slice(a, b));
+
+// The name of the call whose `(` is the innermost one still open at position `p`, or null when
+// `p` is not directly inside a call's parentheses (a list, a dict, or no bracket at all).
+function enclosingCall(code, p) {
+  let depth = 0;
+  for (let i = p - 1; i >= 0; i--) {
+    const c = code[i];
+    if (')]}'.includes(c)) depth++;
+    else if ('([{'.includes(c)) {
+      if (depth > 0) { depth--; continue; }
+      if (c !== '(') return null;
+      // Read the name backwards by hand. `/([A-Za-z_][\w.]*)[ \t]*$/` on the prefix is retried
+      // from every start position, quadratic in a long identifier, and a 7.6 KB page stalled
+      // the validator past 10 s that way (second audit of #734).
+      let j = i - 1;
+      while (j >= 0 && (code[j] === ' ' || code[j] === '\t')) j--;
+      const end = j + 1;
+      while (j >= 0 && /[\w.]/.test(code[j])) j--;
+      const name = code.slice(j + 1, end);
+      return /^[A-Za-z_]/.test(name) ? name : null;
+    }
+  }
+  return null;
+}
+
+// What is counted, read off one logical line holding the phrase. `text` keeps strings, `code`
+// blanks them; both are the same length, so an index into one is an index into the other.
+// The phrase must sit in a string that is (1) an argument of print or a std-stream write, and
+// (2) really interpolated: a `{...}` placeholder needs an f-prefix or a `.format(` after the
+// string -- `print("{n} checks ran")` prints the braces -- and a %-conversion needs the `%`
+// operator. Returns { counted, idents } for the first occurrence that qualifies.
+function countOnLine(text, code) {
+  if (text.length > MAX_LINE) return { counted: false, idents: [] };
+  let seen = 0;
+  for (const m of text.matchAll(COUNT_PHRASE)) {
+    // Every step below is linear in the line, so the phrases examined per line are capped too:
+    // no page prints more than one count per statement, and a line of 2,000 repetitions is an
+    // input to survive, not to read.
+    if (++seen > MAX_PHRASES) break;
+    const call = enclosingCall(code, m.index);
+    // Where the string holding the phrase opens: `code` blanks strings and their quotes, so it
+    // is just past the last non-blank character of `code` before the phrase. Its prefix letters
+    // (`f`, `rf`) are code, so they are the identifier characters ending right there. Scanned
+    // by hand, for the same reason as enclosingCall.
+    let strStart = m.index;
+    while (strStart > 0 && /\s/.test(code[strStart - 1])) strStart--;
+    let pEnd = strStart;
+    let pStart = pEnd;
+    while (pStart > 0 && pEnd - pStart < 2 && /[rRbBuUfF]/.test(code[pStart - 1])) pStart--;
+    const prefix = code.slice(pStart, pEnd);
+    // A string assigned to a name and printed later (`summary = f"..."`, then `print(summary)`):
+    // remembered here and settled by checkCounter, which sees every line.
+    const assigned = call === null ? /^[ \t]*([A-Za-z_]\w*)[ \t]*=[ \t]*$/.exec(code.slice(0, pStart)) : null;
+    if (!EMITTERS.has(call ?? '') && !assigned) continue;
+    let b = m.index;
+    while (b > strStart && (text[b - 1] === ' ' || text[b - 1] === '\t')) b--;
+    // Only the end of `before` is ever examined, so the regexes below run on a bounded window.
+    const winStart = Math.max(0, b - 400);
+    const before = text.slice(winStart, b);
+    const inString = text.slice(strStart, b);
+    const isF = /f/i.test(prefix);
+    const fmtAt = /^\s*\.format[ \t]*\(/.exec(code.slice(m.index));
+    const fmtArgs = fmtAt ? topLevelArgs(code, m.index + fmtAt[0].length - 1) : null;
+    const fromBrace = (inner, k) => {
+      const name = inner.replace(/[!:][^{}]*$/, '').trim();
+      if (isF && name) return identsIn(name);
+      if (!fmtArgs) return null;                                    // braces printed literally
+      if (!name) return identsIn(fmtArgs[k] ?? '');
+      if (/^\d+$/.test(name)) return identsIn(fmtArgs[Number(name)] ?? '');
+      const kw = fmtArgs.find((a) => new RegExp(`^\\s*${reEsc(name)}\\s*=`).test(a));
+      return identsIn(kw ? kw.replace(/^[^=]*=/, '') : '');
+    };
+    const pctArgs = (k) => {
+      const op = /%[ \t]*(\(|[A-Za-z_])/.exec(code.slice(m.index));
+      if (!op) return null;                                         // `%d` printed literally
+      const at = m.index + op.index + op[0].length - 1;
+      const args = code[at] === '(' ? topLevelArgs(code, at) : [code.slice(at).split(/[^\w.]/)[0]];
+      return identsIn(args[k] ?? '');
+    };
+    const CONV = /%[-+ 0#]*\d*(?:\.\d+)?[dis]/g;
+    const brace = /\{([^{}]*)\}$/.exec(before);
+    if (brace) {
+      const ids = fromBrace(brace[1], (inString.match(/\{\}/g) || []).length - 1);
+      if (ids) return { counted: true, idents: ids, assignedTo: assigned?.[1] ?? null };
+      continue;
+    }
+    if (/%[-+ 0#]*\d*(?:\.\d+)?[dis]$/.test(before)) {
+      const ids = pctArgs((inString.match(CONV) || []).length - 1);
+      if (ids) return { counted: true, idents: ids, assignedTo: assigned?.[1] ?? null };
+      continue;
+    }
+    // The count right AFTER the phrase: `f"all checks passed ({n_ok})"`, `"checks ran: %d" % n`.
+    const tail = text.slice(m.index + m[0].length);
+    const tbrace = /^[ \t:=(]*\{([^{}]*?)(?:[!:][^{}]*)?\}/.exec(tail);
+    if (tbrace) {
+      const ids = fromBrace(tbrace[1], (inString.match(/\{\}/g) || []).length);
+      if (ids) return { counted: true, idents: ids, assignedTo: assigned?.[1] ?? null };
+      continue;
+    }
+    if (/^[ \t:=(]*%[-+ 0#]*\d*[dis]/.test(tail)) {
+      const ids = pctArgs(((inString + m[0]).match(CONV) || []).length);
+      if (ids) return { counted: true, idents: ids, assignedTo: assigned?.[1] ?? null };
+      continue;
+    }
+    // `print(n, "checks ran")`: the string opens right after a comma, with the phrase first.
+    const lead = /,[ \t]*[rRbBuUfF]{0,2}(["'])[ \t]*$/.exec(before);
+    if (lead) {
+      const head = code.slice(0, winStart + lead.index);
+      const open = head.lastIndexOf('(');
+      const args = open === -1 ? [] : head.slice(open + 1).split(',');
+      return { counted: true, idents: identsIn(args[args.length - 1] ?? ''), assignedTo: assigned?.[1] ?? null };
+    }
+  }
+  return { counted: false, idents: [] };
+}
+
+// `s` split on a top-level keyword (`or`, `and`, `if`, `else`), brackets respected. `code` only,
+// where strings are already blank.
+function splitTop(s, word) {
+  const out = [];
+  let depth = 0;
+  let from = 0;
+  const re = new RegExp(`^${word}(?![\\w])`);
+  for (let i = 0; i < s.length; i++) {
+    const c = s[i];
+    if ('([{'.includes(c)) depth++;
+    else if (')]}'.includes(c)) depth--;
+    else if (depth === 0 && (i === 0 || !/[\w.]/.test(s[i - 1])) && re.test(s.slice(i, i + word.length + 1))) {
+      out.push(s.slice(from, i));
+      from = i + word.length;
+      i += word.length - 1;
+    }
+  }
+  out.push(s.slice(from));
+  return out;
+}
+const unwrap = (s) => {
+  let e = s.trim();
+  for (;;) {
+    if (!(e.startsWith('(') && e.endsWith(')'))) return e;
+    const spans = topLevelSpans(e, 0);
+    if (spans.length !== 1 || spans[0][1] !== e.length - 1) return e;    // `(a) or (b)`
+    e = e.slice(1, -1).trim();
+  }
+};
+
+// The truth of a condition when the count `v` is zero: true, false, or null for "cannot tell".
+// Unknown names are null; a comparison against a name or expression that is not a literal
+// treats it as a positive expected count (`ran != EXPECTED` is true at zero).
+function atZero(expr, v) {
+  let e = unwrap(expr);
+  if (!e || e.length > MAX_EXPR) return null;
+  const ors = splitTop(e, 'or');
+  if (ors.length > 1) {
+    const r = ors.map((x) => atZero(x, v));
+    return r.includes(true) ? true : r.every((x) => x === false) ? false : null;
+  }
+  const ands = splitTop(e, 'and');
+  if (ands.length > 1) {
+    const r = ands.map((x) => atZero(x, v));
+    return r.includes(false) ? false : r.every((x) => x === true) ? true : null;
+  }
+  let neg = false;
+  for (let m; (m = /^not(?![\w])\s*/.exec(e)); ) { neg = !neg; e = unwrap(e.slice(m[0].length)); }
+  const V = String.raw`(?:len[ \t]*\([ \t]*${v}[ \t]*\)|${v})`;
+  let r = null;
+  if (new RegExp(`^${V}$`).test(e)) r = false;                          // 0 is falsy
+  else {
+    const c = new RegExp(String.raw`^${V}[ \t]*(==|!=|<=|>=|<|>)[ \t]*(.+)$`).exec(e);
+    if (c) {
+      const rhs = c[2].trim();
+      const k = /^-?\d+(?:\.\d+)?$/.test(rhs) ? Number(rhs) : null;
+      const cmp = { '==': (a, b) => a === b, '!=': (a, b) => a !== b, '<': (a, b) => a < b,
+        '<=': (a, b) => a <= b, '>': (a, b) => a > b, '>=': (a, b) => a >= b }[c[1]];
+      r = k !== null ? cmp(0, k) : cmp(0, 1);                         // a name: a positive count
+    }
+  }
+  return r === null ? null : neg ? !r : r;
+}
+
+// Does this exit argument end the run non-zero when the count `v` is zero? true, false, null.
+// `argCode` has strings blanked, `argText` keeps them. A string argument exits 1 (python prints
+// it); an empty argument, 0, None and False exit 0; a conditional is decided by atZero.
+function exitsNonZero(argCode, argText, v) {
+  const c = argCode.trim();
+  if (c.length > MAX_EXPR) return null;
+  // Nothing, or one string literal (its prefix letters, `f` or `rb`, are all `code` keeps).
+  if (!c || /^[rRbBuUfF]{1,2}$/.test(c)) return argText.trim() ? true : false;
+  const t = splitTop(c, 'if');
+  if (t.length === 2) {
+    const e = splitTop(t[1], 'else');
+    if (e.length !== 2) return null;
+    const off = argCode.indexOf(c);
+    const a = [off, off + t[0].length];
+    // To the end of the argument, not of its trimmed code: a trailing string branch is blank
+    // in `code`, so `0 if n else "no checks ran"` lost its string to the trim.
+    const b = [off + t[0].length + 2 + e[0].length + 4, argCode.length];
+    const z = atZero(e[0], v);
+    if (z === null) return null;
+    const [s, f] = z ? a : b;
+    return exitsNonZero(argCode.slice(s, f), argText.slice(s, f), v);
+  }
+  if (/^(?:0|None|False)$/.test(c)) return false;
+  if (/^(?:-?\d+|True)$/.test(c)) return Number(c === 'True' ? 1 : c) !== 0;
+  return null;
+}
+
+// The exit a logical line performs, if it is one: { arg spans } for SystemExit/sys.exit/exit/
+// quit/os._exit with its first argument, or { raise: true } for raising anything else, which
+// ends an uncaught run non-zero. null when the line is not an exit.
+function exitOf(code) {
+  const sx = /(?:\braise[ \t]+SystemExit|\b(?:sys\.exit|os\._exit|exit|quit))[ \t]*(\()?/.exec(code);
+  if (sx) {
+    if (!sx[1]) return { span: [0, 0] };                               // `raise SystemExit`: 0
+    const spans = topLevelSpans(code, sx.index + sx[0].length - 1);
+    return { span: spans[0] };
+  }
+  if (/^[ \t]*raise\b/.test(code) || /:[ \t]*raise\b/.test(code)) return { raise: true };
+  return null;
+}
+const exitNonZero = (code, text, v) => {
+  const x = exitOf(code);
+  if (!x) return null;
+  if (x.raise) return true;
+  const [s, f] = x.span;
+  return exitsNonZero(code.slice(s, f), text.slice(s, f), v);
+};
+
+// Physical lines joined into logical ones wherever a bracket is still open or a line ends in a
+// backslash, so `raise SystemExit(\n    1 if failed or not checks\n    else 0)` reads as one
+// statement. Split on `code`, where strings and comments are already blank, and applied to
+// `text` identically so the two stay aligned.
+function logicalLines(codeLines, textLines) {
+  const out = [];
+  let c = [];
+  let t = [];
+  let depth = 0;
+  codeLines.forEach((l, i) => {
+    // Joined untrimmed. Trimming the two masks separately misaligned them whenever a
+    // continuation line began with a string (`code` blanks the quote, so its first non-blank
+    // character was somewhere else): `print(\n    f"{n} checks ran")` was refused that way.
+    c.push(l);
+    t.push((textLines[i] ?? '').padEnd(l.length).slice(0, l.length));
+    for (const ch of l) { if ('([{'.includes(ch)) depth++; else if (')]}'.includes(ch)) depth = Math.max(0, depth - 1); }
+    if (depth === 0 && !/\\[ \t]*$/.test(l)) {
+      out.push({ code: c.join(' '), text: t.join(' ') });
+      c = []; t = [];
+    }
+  });
+  if (c.length) out.push({ code: c.join(' '), text: t.join(' ') });
+  return out;
+}
+
+const indentOf = (l) => l.length - l.replace(/^[ \t]+/, '').length;
+
+// Is the count `v` (a regex source) tested so that zero ends the run non-zero? Three shapes:
+//   (a) an exit whose argument is decided by `v`: `raise SystemExit(1 if failed or not checks
+//       else 0)`. The zero branch has to be the non-zero one: `SystemExit(0 if not n else 1)`
+//       exits 0 at zero and is refused.
+//   (b) an `if`/`elif` whose condition is TRUE at zero, with an exit that ends the run non-zero
+//       at the first level of its suite -- on the same line after the colon, or anywhere in
+//       the indented block below it, not only the next line.
+//   (c) a call to a helper the section defines (`def ok(...)`), whose first argument is FALSE at
+//       zero: `ok(ran == EXPECTED_CHECKS - 1, ...)`. `print(n > 0)` is not a helper and is not a
+//       check. `ok(n >= 0, ...)` passes at zero and is refused.
+function guards(lines, v, maxIndent, helpers) {
+  for (let i = 0; i < lines.length; i++) {
+    const { code, text } = lines[i];
+    if (!code.trim() || code.length > MAX_LINE) continue;
+    const ind = indentOf(code);
+    if (ind > maxIndent) continue;
+    const x = exitOf(code);
+    if (x && !x.raise && new RegExp(String.raw`(?<![\w.])${v}\b`).test(code.slice(...x.span))
+        && exitNonZero(code, text, v) === true) return true;
+    const head = /^[ \t]*(?:if|elif)\b/.exec(code);
+    if (head) {
+      // The condition ends at the last top-level colon.
+      let depth = 0;
+      let colon = -1;
+      for (let k = head[0].length; k < code.length; k++) {
+        const ch = code[k];
+        if ('([{'.includes(ch)) depth++;
+        else if (')]}'.includes(ch)) depth--;
+        else if (ch === ':' && depth === 0) colon = k;
+      }
+      if (colon !== -1 && atZero(code.slice(head[0].length, colon), v) === true) {
+        const rest = code.slice(colon + 1);
+        if (rest.trim()) {
+          if (exitNonZero(rest, text.slice(colon + 1), v) === true) return true;
+        } else {
+          let suite = -1;
+          for (let j = i + 1; j < lines.length; j++) {
+            const l = lines[j];
+            if (!l.code.trim()) continue;
+            const li = indentOf(l.code);
+            if (li <= ind) break;
+            if (suite === -1) suite = li;
+            if (li === suite && exitNonZero(l.code, l.text, v) === true) return true;
+          }
+        }
+      }
+    }
+    const call = /^[ \t]*([A-Za-z_]\w*)[ \t]*\(/.exec(code);
+    if (call && helpers.has(call[1])) {
+      const first = topLevelArgs(code, call[0].length - 1)[0] ?? '';
+      if (atZero(first, v) === false) return true;
+    }
+  }
+  return false;
+}
+
+export function checkCounter(section) {
+  const regions = checkPythonRegions(section).filter((r) => r.trim());
+  if (!regions.length) return { python: false, reports: false, guard: false, counter: [] };
+  let reports = false;
+  let maxIndent = 0;
+  const idents = new Set();
+  const pending = [];                      // reports assigned to a name: [name, idents, indent]
+  const lines = [];
+  const helpers = new Set();
+  for (const r of regions) {
+    const { code, text } = maskPython(r);
+    for (const d of code.matchAll(/^[ \t]*def[ \t]+([A-Za-z_]\w*)/gm)) if (d[1] !== 'print') helpers.add(d[1]);
+    // Pushed one at a time: a spread passes every element as an argument, and a page under the
+    // 1 MiB cap overflowed the stack that way (audit of #734).
+    for (const l of logicalLines(code.split('\n'), text.split('\n'))) {
+      lines.push(l);
+      const c = countOnLine(l.text, l.code);
+      if (c.counted && c.assignedTo) pending.push([c.assignedTo, c.idents, indentOf(l.code)]);
+      else if (c.counted) {
+        reports = true;
+        for (const id of c.idents) idents.add(id);
+        maxIndent = Math.max(maxIndent, indentOf(l.code));
+      }
+    }
+  }
+  // One level of indirection: `summary = f"{n} checks ran"` counts when `summary` itself is
+  // printed (`print(summary)`, `sys.stdout.write(summary + "\n")`) somewhere in the section.
+  for (const [name, ids, ind] of pending) {
+    const emit = new RegExp(String.raw`\b(?:print|sys\.std(?:out|err)\.write)[ \t]*\([ \t]*${reEsc(name)}\b`);
+    if (lines.some((l) => l.code.length <= MAX_LINE && emit.test(l.code))) {
+      reports = true;
+      for (const id of ids) idents.add(id);
+      maxIndent = Math.max(maxIndent, ind);
+    }
+  }
+  let guard = false;
+  if (reports) {
+    // Each counted name is one pass over the section, so past a handful (no real page prints
+    // more than two) the names are dropped and any identifier is accepted -- one pass, and the
+    // generous direction, rather than time that grows with names times lines.
+    guard = idents.size && idents.size <= 16
+      ? [...idents].some((v) => guards(lines, reEsc(v), maxIndent, helpers))
+      : guards(lines, String.raw`[A-Za-z_]\w*`, maxIndent, helpers);
+  }
+  return { python: true, reports, guard, counter: [...idents] };
 }
 // The flattening matters: a blank line inside a list fence carries the list's two spaces, and
 // comparing "x\n  " against "x\n" refused two copies that pandoc and bash both read as the

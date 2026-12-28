@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 import yaml from 'js-yaml';
 import {
   listSkillDirs, listSkillFiles, listSkillSymlinks, parseFrontmatterNaive, runnableBlocks,
-  pythonRegions, bareAssertLines,
+  pythonRegions, checkPythonRegions, bareAssertLines, checkCounter,
   CATEGORIES, SLUG_RE, VERSION_RE, ALLOWED_EXTENSIONS,
   MAX_COVERS, MAX_PAPERS, ACCESS_LEVELS, PAPER_ID_RE, CLIENT_READ_KEYS,
   hasSection, sectionBody, rawSection, DATASET_URL_RE, parseDatasetProbes, normaliseEol, publicUrl,
@@ -171,6 +171,14 @@ const CHANGED = (() => {
 const atBase = (slug) => fileAtBase(`skills/${slug}/SKILL.md`);
 const uncountedQueue = [];
 const uncountedUnknown = [];
+// #682 step 2, the check-count REPORT (4f-ter): pages that comply, unchanged pages that do not
+// (the queue), changed pages whose Try-it python moved without a detected count, changed pages
+// whose Try-it python did not move, and pages unjudged because no merge base resolved.
+const checkCountComplies = [];
+const checkCountQueue = [];
+const checkCountAdvisory = [];
+const checkCountChanged = [];
+const checkCountUnknown = [];
 // Skills whose frontmatter could not be read at all. They already reported a real
 // error; the NOTICE pairing below cannot say anything true about them, so it stays
 // quiet rather than adding a second, misleading one.
@@ -816,6 +824,57 @@ for (const slug of slugs) {
       + `output and exit 0 having checked nothing. Use an explicit check that runs either `
       + `way: \`if not (cond): raise AssertionError(msg)\`, or an \`ok(cond, what)\` helper `
       + `that counts and reports (see skills/crop-ontology). First: ${shown.join(' | ')}`);
+  }
+
+  // 4f-ter. `## Try it` reports how many checks ran, and fails when none did (#682 step 2).
+  //
+  //     A block whose checks never execute — a loop over an empty response, a branch that
+  //     skips the section holding them — prints its output and exits 0, and nothing in that
+  //     output says so. `checkCounter` in lib.js looks for both halves: a printed count
+  //     (`N checks ran`, `N checks passed`, `N of M checks passed`) and a test of that count
+  //     that ends the run non-zero at zero.
+  //
+  //     A REPORT, NOT A GATE, and it can never make this script exit non-zero. It shipped as a
+  //     refusal in the first draft of #734, and two independent audits then reproduced fourteen
+  //     defects in the detector by execution — valid pages refused, zero-check runs passed, a
+  //     7.6 KB page that stalled validation. Each round of fixes exposed new edge cases, because
+  //     "this program exits non-zero when it ran no checks" is a property of running the program,
+  //     and a static reading of its text can only approximate it. #682 allows exactly this
+  //     ("until then it can warn"), and helper-census set the precedent: a wrong line in a report
+  //     costs a reader ten seconds, a wrong refusal costs the merge queue. The verdict is a
+  //     floor, and the shapes it misreads are listed in AGENTS.md and held in
+  //     scripts/check-count-selftest.js.
+  //
+  //     What it reports, all in the summary at the end of the run:
+  //       - a changed skill whose Try-it python changed (or a new skill) and has no detected
+  //         count and zero-guard: named on its own line, labelled advisory. The edit already owes
+  //         a re-run, so this is the moment to add the count;
+  //       - a changed skill whose Try-it python did not move: named, softer;
+  //       - unchanged skills: counted in the queue line;
+  //       - no merge base: counted as unjudged.
+  if (hasTryIt) {
+    const tryNow = rawSection(raw, 'Try it');
+    const cc = checkCounter(tryNow);
+    if (cc.python) {
+      if (cc.reports && cc.guard) {
+        checkCountComplies.push(slug);
+      } else if (CHANGED === null) {
+        checkCountUnknown.push(slug);
+      } else if (!CHANGED.has(slug)) {
+        checkCountQueue.push(slug);
+      } else {
+        // The same python checkCounter reads, so an edit to a data heredoc (a TSV fixture, an R
+        // script) is not a change to the python.
+        const pyOf = (md) => checkPythonRegions(rawSection(md, 'Try it')).join('\n\0\n');
+        if (pyOf(raw) !== pyOf(atBase(slug))) {
+          checkCountChanged.push({ slug, why: cc.reports
+            ? `prints a check count (of ${cc.counter.slice(0, 3).join(', ') || 'a value not named'}) but no test of it was found that exits non-zero at zero`
+            : 'no printed check count was found' });
+        } else {
+          checkCountAdvisory.push(slug);
+        }
+      }
+    }
   }
 
   // 4g. `## Try it` has to run cold. The section exists so a reader — or a re-audit months
@@ -1535,4 +1594,31 @@ if (uncountedQueue.length) {
 }
 if (uncountedUnknown.length) {
   console.log(`  could not resolve a merge base, so the #388 floor was reported, not enforced, for: ${uncountedUnknown.join(', ')}`);
+}
+
+// #682 step 2, as a report. Never an error: see 4f-ter for why. Printed as counts while nearly
+// every page is on the queue — a 230-name line is read by nobody — with the pages that comply
+// named as the examples to copy, and the pages THIS change touched named one per line.
+{
+  const judged = checkCountComplies.length + checkCountQueue.length + checkCountAdvisory.length
+    + checkCountChanged.length + checkCountUnknown.length;
+  if (judged) {
+    console.log(`  ${checkCountComplies.length} of ${judged} python "## Try it" blocks report how many checks ran and fail when none did (#682, a report, not a gate)`
+              + (checkCountComplies.length ? `: ${checkCountComplies.join(', ')}` : ''));
+  }
+  for (const { slug, why } of checkCountChanged) {
+    console.log(`  advisory (#682): ${slug} changed its Try-it python and ${why} — `
+              + 'end the block with `print(f"{len(checks)} checks ran, {len(failed)} failed")` and '
+              + '`raise SystemExit(1 if failed or not checks else 0)` (see skills/npcbench) while you re-run it. '
+              + 'The detector is a floor: if the block already does this, say so in the PR');
+  }
+  if (checkCountAdvisory.length) {
+    console.log(`  advisory (#682): changed here with Try-it python untouched — add a check count when it is next run: ${checkCountAdvisory.join(', ')}`);
+  }
+  if (checkCountQueue.length) {
+    console.log(`  ${checkCountQueue.length} unchanged skill(s) do not, to be converted as their Try it is next edited`);
+  }
+  if (checkCountUnknown.length) {
+    console.log(`  could not resolve a merge base, so the check-count report (#682) did not judge ${checkCountUnknown.length} skill(s)`);
+  }
 }

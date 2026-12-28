@@ -526,6 +526,88 @@ subtler one: above 2700 residues that index silently returns a different, shorte
 Keeping those apart is the whole point. Collapse them and every upstream release reads as
 a failure, and the section gets ignored within a month.
 
+**Checks that run under `-O`, counted, with a run of none treated as a failure (#682).** Two
+ways a `## Try it` block can check nothing and still exit 0, and the block's own output has to
+show both:
+
+- **Bare `assert`.** `python -O` and `PYTHONOPTIMIZE=1` delete every `assert` at compile time,
+  so a block built on them runs its fetches, prints its output and exits 0 having checked
+  nothing. Two audits reproduced a genuine failure printing `OK` that way. `validate.js`
+  refuses a bare `assert` in the python of any skill a PR touches, `SKILL.md` and reference
+  pages both.
+- **Checks that never execute.** A loop over an empty response, a helper that returns early,
+  a branch that skips the section holding the checks. Every check that did run passed, so the
+  block exits 0 and nothing says that none ran.
+
+The pattern that closes both is an `ok(cond, what)` helper that prints each check, records it,
+and lets the block end on the count:
+
+```python
+checks = []
+def ok(cond, what):
+    print(("  ok   " if cond else "  FAIL ") + what)
+    checks.append((bool(cond), what))
+
+ok(len(rows) == 250, f"{len(rows)} rows, 250 expected")
+...
+failed = [what for good, what in checks if not good]
+print(f"{len(checks)} checks ran, {len(failed)} failed")
+raise SystemExit(1 if failed or not checks else 0)
+```
+
+`skills/npcbench` is the worked example, 23 checks ending in exactly those two lines, and its
+Expect quotes the last line (`23 checks ran, 0 failed`) so a reader knows what to look for.
+`skills/scardock` does the same with a fixed expectation — `ok(ran == EXPECTED_CHECKS - 1, …)`
+as the final check, so a run that skips a comparison does not get to report a smaller clean
+run — and `skills/complexmpnn` and `skills/cbioportal` compare the count to an `EXPECTED`
+constant before exiting. `skills/crop-ontology` shows the helper at scale: 41 checks against
+a live service, every failure collected rather than stopping at the first. Until 2026-12-28 it
+ended on `all checks passed`, which a run of zero checks would also have printed; it was
+converted to the two lines above and re-run end to end before the change merged.
+
+**The count is reported, not enforced.** `validate.js` looks for the two halves — `N checks
+ran` (or `N checks passed`, `N of M checks passed`) printed with the count interpolated, and a
+test of that count whose zero branch exits non-zero — and writes what it finds into the summary
+at the end of the run. It never fails the run. When a PR changes the python inside a skill's
+`## Try it` (or adds a skill) and the detector finds no count and guard, that skill gets its own
+line labelled `advisory (#682)`: the edit already owes a re-run, so that is the moment to add the
+two lines. A changed skill whose Try-it python did not move is named on a softer line, and
+unchanged skills are a count in the queue line — on 2026-12-28, 230 of 235 python Try-it blocks,
+with the five that comply named instead.
+
+**Why it is a report.** It shipped as a refusal in the first draft of #734. Two independent audits
+then reproduced fourteen defects in the detector by running python: valid pages refused, runs
+that checked nothing passed, and a 7.6 KB page that stalled the validator. Each round of fixes
+exposed new edge cases, because "exits non-zero when no check ran" is a property of running the
+program, and reading its text can only approximate that. Issue #682 allowed exactly this ("until
+then it can warn"), and the helper census set the precedent: a wrong line in a report costs a
+reader ten seconds, and a wrong refusal costs the merge queue.
+
+**What it reads.** "Python" means python fences, `python -c`, a here-string fed to python, and
+heredocs fed to python (the command may continue from the line above with a backslash), written
+to a `.py` file, or tagged `PY…`. Shell comments on the opener are ignored. A heredoc of data (a
+TSV fixture, an R script) is not read, so a shell-and-R Try it is never judged. The section is
+the one `hasSection` finds: a suffixed heading (`## Try it: smoke test`) counts, as does a heading
+indented up to three spaces or with a comment inside its text; a heading inside an HTML comment
+does not count, and the next level-1 or level-2 heading ends the section.
+
+**Its verdict is a floor, not a proof.** Known mis-reads, each asserted at its current wrong
+verdict in `npm run check-count-selftest`:
+
+- *False passes* (reported as counting, but a run of zero checks exits 0): an exit behind a further
+  condition inside the guarded block; an exit made unreachable by an earlier `return`; a helper
+  (`ok(n)`) that only logs; a comparison against a name that is actually 0 (`if n < minimum` with
+  `minimum = 0`, since a name is assumed to be a positive expected count); and more than 16
+  counted names, past which any identifier is accepted as the guard.
+- *False misses* (a block that does count, reported as not counting): a counter kept in shell; a
+  heredoc written to a file without a `.py` name and then run by python; a count reached through
+  more than one variable (`print(summary)` works, `print(prefix + summary)` does not); any guard
+  whose condition it cannot evaluate at zero.
+
+The detector is `checkCounter` in `scripts/lib.js`. One count and one guard anywhere in the
+section satisfy it. If it names a block that does
+count, say so in the PR; if you find a new mis-read, add it to the selftest's known list.
+
 **Containers are fine; privilege escalation is not.** A container runtime is an ordinary
 reader requirement — disclose it like an API key or a GPU. But `validate.js` rejects
 `--privileged`, mounting `/var/run/docker.sock`, mounting the host root filesystem, and piping

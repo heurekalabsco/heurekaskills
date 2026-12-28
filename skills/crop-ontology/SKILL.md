@@ -4,7 +4,7 @@ description: Resolve crop trait, method and scale definitions from Crop Ontology
 category: data
 license: CC-BY-4.0
 author: Heureka Labs
-version: 1.0.0
+version: 1.1.0
 tags: [public-data, ontology, plant-breeding]
 covers: [crop ontology, cropontology, observation variable, trait dictionary, grain yield, plant height, disease severity, method, scale, phenotyping, field trial, plant breeding, agronomic, germplasm, cultivar, wheat, rice, maize, cassava, barley, sorghum, sweet potato, banana, soybean, chickpea, cowpea, yam, groundnut, brapi, cgiar]
 papers: [PMID:22476066, PMID:22934074, PMID:30903186, PMID:37255566]
@@ -14,7 +14,7 @@ datasets: ["https://cropontology.org/brapi/v1/calls", "https://cropontology.org/
 allowed-tools: Read, Write, Edit, Bash
 verified:
   date: 2026-12-24
-  against: Crop Ontology BrAPI v1 at cropontology.org (live 2026-12-24; 40 ontology records, 38 in ontos_stats; all 40 RDF documents downloaded and read again; CO_321 version 2019-02-15, CO_334 version 2016-02-08) / Python standard library only, run on 3.14 and the guard suite re-run on 3.9.6 / macOS arm64, no key
+  against: Crop Ontology BrAPI v1 at cropontology.org (live 2026-12-24; 40 ontology records, 38 in ontos_stats; all 40 RDF documents downloaded and read again; CO_321 version 2019-02-15, CO_334 version 2016-02-08) / Python standard library only, run on 3.14 and the guard suite re-run on 3.9.6 / macOS arm64, no key; the Try it block re-run end to end 2026-12-28 after it gained a check count (41 checks ran, 0 failed, exit 0)
   executed: 10
   unverified: 0
 ---
@@ -1512,6 +1512,9 @@ The block writes the helper and then exercises every section of this page agains
 service, each documented error path included. Two of its downloads are 1.25 MB each; on
 2026-12-24 it ran in 287 seconds against a service answering a 50-row page in 30 to 45
 seconds.
+It ends by printing how many checks ran and how many failed, and exits non-zero if any
+failed or if none ran: read the last line, `41 checks ran, 0 failed` on 2026-12-28, not the
+absence of a `FAIL`.
 
 **Invariants** (a failure means the skill is wrong): a variable record carries `trait`,
 `method` and `scale` objects, and the **ids** of all three and the ontology id are the ones
@@ -2444,9 +2447,10 @@ PY
 python3 - <<'CHECK'
 import xml.etree.ElementTree as ET, cropont
 
-fails = []
+checks, fails = [], []
 def ok(cond, what):
     print(("  ok   " if cond else "  FAIL ") + what)
+    checks.append(what)
     if not cond: fails.append(what)
 
 def raised(fn):
@@ -2710,8 +2714,10 @@ ok(cropont.rdf_digest("joined_one.rdf", "CO_334")[1]
    "joining them on a separator cannot pass this")
 
 print()
-print("FAILED: " + "; ".join(fails) if fails else "all checks passed")
-raise SystemExit(1 if fails else 0)
+print(f"{len(checks)} checks ran, {len(fails)} failed")
+if fails:
+    print("FAILED: " + "; ".join(fails))
+raise SystemExit(1 if fails or not checks else 0)
 CHECK
 ```
 
@@ -2760,25 +2766,25 @@ CHECK
   ok   CO_334: dcterms:license on the ontology header is ['https://creativecommons.org/licenses/by/4.0/']
   ok   CO_334: dcterms:license on any other subject: []
   ok   CO_334: both fetches carry 1985 terms of CO_334, counted the same way by the downloader, the digest and the licence reader
-     CO_334: 1254189 then 1254174 bytes, SHA-256 DIFFERENT, 1993 then 1992 top-level subjects, 1985 then 1985 terms of CO_334, content digest same, header labels ['Cassava ontology'], other namespaces none — trap 13, nothing asserted
+     CO_334: 1254174 then 1254208 bytes, SHA-256 DIFFERENT, 1992 then 1993 top-level subjects, 1985 then 1985 terms of CO_334, content digest same, header labels ['Cassava ontology'], other namespaces none — trap 13, nothing asserted
   ok   CO_370: dcterms:license on the ontology header is ['https://creativecommons.org/licenses/by/4.0/']
   ok   CO_370: dcterms:license on any other subject: []
   ok   CO_370: both fetches carry 187 terms of CO_370, counted the same way by the downloader, the digest and the licence reader
-     CO_370: 155097 then 155079 bytes, SHA-256 DIFFERENT, 195 then 194 top-level subjects, 187 then 187 terms of CO_370, content digest same, header labels ['Apple (Malus domestica) ontology'], other namespaces none — trap 13, nothing asserted
+     CO_370: 155079 then 155101 bytes, SHA-256 DIFFERENT, 194 then 195 top-level subjects, 187 then 187 terms of CO_370, content digest same, header labels ['Apple (Malus domestica) ontology'], other namespaces none — trap 13, nothing asserted
   ok   CO_374: dcterms:license on the ontology header is ['https://creativecommons.org/licenses/by/4.0/']
   ok   CO_374: dcterms:license on any other subject: []
   ok   CO_374: both fetches carry 94 terms of CO_374, counted the same way by the downloader, the digest and the licence reader
-     CO_374: 79649 then 79649 bytes, SHA-256 DIFFERENT, 101 then 101 top-level subjects, 94 then 94 terms of CO_374, content digest same, header labels ['Red clover ontology'], other namespaces none — trap 13, nothing asserted
-  ok   1254189 bytes of text/xml; charset=utf-8, which is one of the types the downloader accepts — tested against XML_TYPES itself, not a second spelling of it
-     1985 of 1993 top-level subjects are CO_334 terms — printed, because how many terms cassava has is curation
+     CO_374: 79664 then 79688 bytes, SHA-256 DIFFERENT, 102 then 103 top-level subjects, 94 then 94 terms of CO_374, content digest same, header labels ['Red clover ontology'], other namespaces none — trap 13, nothing asserted
+  ok   1254174 bytes of text/xml; charset=utf-8, which is one of the types the downloader accepts — tested against XML_TYPES itself, not a second spelling of it
+     1985 of 1992 top-level subjects are CO_334 terms — printed, because how many terms cassava has is curation
   ok   the digest is deterministic for a file (1985 terms)
   ok   a round trip through the XML parser alone leaves the digest alone, so every edit below is the only difference in the file it is written to
   ok   rewriting all 1895 blank-node ids to b0, b1 … leaves the digest alone
-  ok   editing one term label ('1-EDIT') changes the digest — a constant digest cannot pass this
+  ok   editing one term label ('stmpub-EDIT') changes the digest — a constant digest cannot pass this
   ok   editing one term DEFINITION under an unchanged label changes the digest — hashing only ids and labels cannot pass this
   ok   one definition reading 'A|B' and two reading 'A' and 'B' digest differently — joining them on a separator cannot pass this
 
-all checks passed
+41 checks ran, 0 failed
 ```
 
 ## Sources
