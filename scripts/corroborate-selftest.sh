@@ -229,29 +229,36 @@ assert_json 0 "registry: every declaration the other side reached downgrades" re
 # #717: TWO FINDINGS AT ONE URL ARE ONE FINDING ONLY WHEN THEY ANSWER THE SAME REQUEST.
 #
 # The join was on the URL alone, so the auditor's three reproductions all went through the real
-# CLI: a declared-probe POST failure confirmed by a legacy default-probe failure at the same URL,
-# confirmed again by ANOTHER skill's default GET failure there, and a legacy success counted as
-# disagreement with a POST failure. Each case below is derived from `agree-*`, the accepted pair at
-# the top of this file, by changing only the request a row answers.
+# CLI: a declared-probe POST failure confirmed by a default-probe failure at the same URL, confirmed
+# again by ANOTHER skill's default GET failure there, and a default success counted as disagreement
+# with a POST failure.
+#
+# A report carries request identity when it has an `okRequests` array (check-datasets.js writes one
+# on every report since #717, empty or not). Each case is derived from `agree-*`, the accepted pair
+# at the top of this file, given `okRequests: []` and then one change to the request a row answers.
+# The pair WITHOUT `okRequests` is a report from before #717, and the transition cases below say
+# what that means.
 POST_REQ='POST sha256:0123456789abcdef'
-# The accept direction first: the same declared request on both sides confirms, as it always did.
-derive agree-ours.json   req-post-ours.json   "o.dead[0].request = '$POST_REQ';"
-derive agree-theirs.json req-post-theirs.json "o.dead[0].request = '$POST_REQ';"
+derive agree-ours.json   id-ours.json   'o.okRequests = [];'
+derive agree-theirs.json id-theirs.json 'o.okRequests = [];'
+expect 1 "#717 both sides carrying identity, default probes -> confirmed" id-ours.json id-theirs.json
+# The accept direction: the same declared request on both sides confirms, as it always did.
+derive id-ours.json   req-post-ours.json   "o.dead[0].request = '$POST_REQ';"
+derive id-theirs.json req-post-theirs.json "o.dead[0].request = '$POST_REQ';"
 assert_json 1 "#717 same declared request on both sides -> confirmed" req-post-ours.json req-post-theirs.json \
   "r.corroboration.confirmedDead === 1 && r.dead[0].request === '$POST_REQ' && r.dead[0].alsoDeadAt.status === 404"
-# POST failure here, legacy (no `request`) failure there. A report from before the field is read as
-# the default probe, which is what it was, and the default probe is not the POST.
-assert_json 0 "#717 POST failure vs legacy default failure -> inconclusive" req-post-ours.json agree-theirs.json \
+# POST failure here, default failure there.
+assert_json 0 "#717 POST failure vs default failure -> inconclusive" req-post-ours.json id-theirs.json \
   "r.corroboration.confirmedDead === 0 && r.corroboration.downgraded === 1
    && /a different request is a different question/.test(r.inconclusive[0].reason)
    && r.inconclusive[0].disagreement.ourRequest === '$POST_REQ'
    && JSON.stringify(r.inconclusive[0].disagreement.theirRequests) === JSON.stringify(['default'])"
 # The mirror: a default failure here is not confirmed by a POST failure there.
-assert_json 0 "#717 default failure vs POST failure -> inconclusive" agree-ours.json req-post-theirs.json \
+assert_json 0 "#717 default failure vs POST failure -> inconclusive" id-ours.json req-post-theirs.json \
   "r.corroboration.confirmedDead === 0 && /a different request is a different question/.test(r.inconclusive[0].reason)"
-# Another skill's GET at the same URL. Both reports are new-format; the other vantage's only finding
-# at this URL is skill `other`'s default probe, so our `gone` POST has no counterpart.
-derive agree-theirs.json req-crossskill-theirs.json "o.dead[0].slug = 'other';"
+# Another skill's GET at the same URL: the other vantage's only finding there is skill `other`'s
+# default probe, so our `gone` POST has no counterpart.
+derive id-theirs.json req-crossskill-theirs.json "o.dead[0].slug = 'other';"
 assert_json 0 "#717 another skill's GET failure does not confirm a POST" req-post-ours.json req-crossskill-theirs.json \
   "r.corroboration.confirmedDead === 0 && /a different request is a different question/.test(r.inconclusive[0].reason)"
 # The same two skills, with the other vantage ALSO reporting that our POST answered there. Now it
@@ -261,61 +268,130 @@ derive req-crossskill-theirs.json req-crossskill-postok-theirs.json \
 assert_json 0 "#717 ...unless that vantage reached our POST: a disagreement" req-post-ours.json req-crossskill-postok-theirs.json \
   "r.corroboration.confirmedDead === 0 && /two networks disagree/.test(r.inconclusive[0].reason)
    && /^reached it/.test(r.inconclusive[0].disagreement.theirsSaid)"
-# A legacy SUCCESS beside a POST failure: the other vantage reached the URL with the default probe,
-# which says nothing about the POST. Before #717 this read "two networks disagree".
-derive agree-theirs.json req-legacyok-theirs.json "o.okUrls.push(o.dead[0].url); o.dead = [];"
-assert_json 0 "#717 legacy success vs POST failure -> different question" req-post-ours.json req-legacyok-theirs.json \
+# A default SUCCESS beside a POST failure says nothing about the POST.
+derive id-theirs.json req-defaultok-theirs.json "o.okUrls.push(o.dead[0].url); o.dead = [];"
+assert_json 0 "#717 default success vs POST failure -> different question" req-post-ours.json req-defaultok-theirs.json \
   "r.corroboration.confirmedDead === 0 && !/two networks disagree/.test(r.inconclusive[0].reason)
    && /a different request is a different question/.test(r.inconclusive[0].reason)"
-# Its control: the same legacy success beside a DEFAULT failure is still the disagreement it was.
-assert_json 0 "#717 ...and beside a default failure it is still a disagreement" agree-ours.json req-legacyok-theirs.json \
+# Its control: the same success beside a DEFAULT failure is still the disagreement it was.
+assert_json 0 "#717 ...and beside a default failure it is still a disagreement" id-ours.json req-defaultok-theirs.json \
   "/two networks disagree/.test(r.inconclusive[0].reason) && /^reached it/.test(r.inconclusive[0].disagreement.theirsSaid)"
 # `okUrls` stays a list of strings, and `okRequests` says which of its entries were NOT the default.
 # So a URL answered only by a declared POST is not a default success, and a URL answered both ways
 # is. Both directions, because a reader that counts wrongly gets one of them wrong.
-derive agree-theirs.json req-postonly-ok-theirs.json \
+derive id-theirs.json req-postonly-ok-theirs.json \
   "o.okUrls.push(o.dead[0].url); o.okRequests = [{ url: o.dead[0].url, request: '$POST_REQ' }]; o.dead = [];"
-assert_json 0 "#717 a declared success says nothing about the default probe" agree-ours.json req-postonly-ok-theirs.json \
+assert_json 0 "#717 a declared success says nothing about the default probe" id-ours.json req-postonly-ok-theirs.json \
   "/a different request is a different question/.test(r.inconclusive[0].reason)"
 derive req-postonly-ok-theirs.json req-bothways-ok-theirs.json "o.okUrls.push(o.okUrls[o.okUrls.length - 1]);"
-assert_json 0 "#717 a URL answered both ways answered the default too" agree-ours.json req-bothways-ok-theirs.json \
+assert_json 0 "#717 a URL answered both ways answered the default too" id-ours.json req-bothways-ok-theirs.json \
   "/two networks disagree/.test(r.inconclusive[0].reason) && /^reached it/.test(r.inconclusive[0].disagreement.theirsSaid)"
-# AGAINST A v2 BASIS, which lists URLs and no requests. Our side asked this URL one way, so a
-# listed URL can only be that failure, and it confirms — the accept case for every declaration
-# today, the declared probe included.
-assert_json 1 "#717 v2: a URL asked one way here still confirms" req-post-ours.json v2-agree-theirs.json \
+
+# THE TRANSITION: A REPORT FROM BEFORE #717 IS REQUEST-UNKNOWN, NOT REQUEST-DEFAULT. The checker
+# already sent gnomad's approved POST before #717 and stripped its identity, so an old row with no
+# `request` may BE that POST. With either side lacking `okRequests` the join is on the URL alone, as
+# main did — otherwise an old record of the POST and a new record of the same POST read as
+# different requests and a real death is downgraded (audit of #736, finding 5).
+assert_json 1 "#717 transition: a legacy report joins a new POST on the URL" req-post-ours.json agree-theirs.json \
   "r.corroboration.confirmedDead === 1"
-# Asked two ways here — our POST failed, another skill's default probe at the same URL answered —
-# and the basis cannot say which failure it listed. Inconclusive, not a confirmation.
-derive req-post-ours.json req-twoways-ours.json \
-  "o.okUrls.push(o.dead[0].url);"
+assert_json 1 "#717 transition: ...in either direction" agree-ours.json req-post-theirs.json \
+  "r.corroboration.confirmedDead === 1"
+# And a legacy success is read as reaching the URL, whatever it asked: the disagreement main reported.
+derive agree-theirs.json legacy-ok-theirs.json "o.okUrls.push(o.dead[0].url); o.dead = [];"
+assert_json 0 "#717 transition: a legacy success is a disagreement, as on main" req-post-ours.json legacy-ok-theirs.json \
+  "/two networks disagree/.test(r.inconclusive[0].reason)"
+# A row naming a request in a report with no `okRequests` half-carries the field: refused.
+derive agree-theirs.json half-id-theirs.json "o.dead[0].request = '$POST_REQ';"
+expect_msg 2 "#717 a request on a row with no okRequests -> refused" agree-ours.json half-id-theirs.json \
+  "carrying a request, but no okRequests array"
+
+# AGAINST A v2 BASIS, which lists URLs and no requests and has only ever meant the default probe. It
+# confirms a default-probe row of ours asked no other way here.
+assert_json 1 "#717 v2: a default row asked one way here confirms" id-ours.json v2-agree-theirs.json \
+  "r.corroboration.confirmedDead === 1"
+# A declared-probe row against it is inconclusive: one request here says nothing about which
+# request the scheduled run made (audit of #736, finding 2).
+assert_json 0 "#717 v2: a declared-probe row cannot be confirmed" req-post-ours.json v2-agree-theirs.json \
+  "r.corroboration.confirmedDead === 0 && /the request it found dead is unknown/.test(r.inconclusive[0].reason)"
+# A default row asked two ways here — our default failed, another skill's POST at the same URL
+# answered — is ambiguous too.
+derive id-ours.json req-twoways-ours.json \
+  "o.okUrls.push(o.dead[0].url); o.okRequests = [{ url: o.dead[0].url, request: '$POST_REQ' }];"
 assert_json 0 "#717 v2: a URL asked two ways here cannot be confirmed" req-twoways-ours.json v2-agree-theirs.json \
   "r.corroboration.confirmedDead === 0 && /asked it 2 different ways/.test(r.inconclusive[0].reason)"
-# MALFORMED REQUEST FIELDS REFUSE. Each would otherwise be read as some request, and exit 1 is the
-# code for a confirmed death — a malformed row must never reach it.
-derive agree-theirs.json req-null-theirs.json "o.dead[0].request = null;"
-expect_msg 2 "#717 a null request -> refused, not read as default" agree-ours.json req-null-theirs.json \
-  "whose request is not a non-empty string"
-derive agree-ours.json req-num-ours.json "o.dead[0].request = 5;"
-expect_msg 2 "#717 a numeric request on ours -> refused" req-num-ours.json agree-theirs.json \
-  "whose request is not a non-empty string"
-derive agree-theirs.json req-empty-theirs.json "o.inconclusive = [{ slug: 'x', url: 'https://h9.test/x', request: '' }];"
-expect_msg 2 "#717 an empty request on an inconclusive row -> refused" agree-ours.json req-empty-theirs.json \
-  "inconclusive entry at index 0 whose request is not a non-empty string"
-derive agree-theirs.json req-okreq-type-theirs.json "o.okRequests = {};"
-expect_msg 2 "#717 a non-array okRequests -> refused" agree-ours.json req-okreq-type-theirs.json \
+# A legacy ours against v2 reads every row as default, which is how this compared before #717.
+expect 1 "#717 v2: a legacy ours still confirms"            agree-ours.json    v2-agree-theirs.json
+
+# DUPLICATE ROWS AT ONE KEY DO NOT MAKE THE VERDICT DEPEND ON ROW ORDER (audit of #736, finding 4).
+# Two skills sharing a URL are two rows at one (url, request). Every row is kept and read; the
+# confirmation quotes the same skill's row, else the first by (slug, status, reason).
+derive id-theirs.json dup-a-theirs.json \
+  "o.dead = [{ slug: 'zz', url: o.dead[0].url, status: 410, reason: 'HTTP 410' }, o.dead[0]];"
+derive id-theirs.json dup-b-theirs.json \
+  "o.dead = [o.dead[0], { slug: 'zz', url: o.dead[0].url, status: 410, reason: 'HTTP 410' }];"
+assert_json 1 "#717 duplicate rows at one key: quotes the same skill's row" id-ours.json dup-a-theirs.json \
+  "r.corroboration.confirmedDead === 1 && r.dead[0].alsoDeadAt.status === 404"
+assert_json 1 "#717 ...and the same in the other order" id-ours.json dup-b-theirs.json \
+  "r.corroboration.confirmedDead === 1 && r.dead[0].alsoDeadAt.status === 404"
+derive id-ours.json dup-other-ours.json "o.dead[0].slug = 'nomatch';"
+assert_json 1 "#717 no same-skill row: the first by slug, either order" dup-other-ours.json dup-a-theirs.json \
+  "r.dead[0].alsoDeadAt.status === 404"
+assert_json 1 "#717 ...the other order quotes the same row" dup-other-ours.json dup-b-theirs.json \
+  "r.dead[0].alsoDeadAt.status === 404"
+
+# And a same-skill row that is NOT first by slug is still the one quoted, in either order.
+derive id-ours.json dup-zz-ours.json "o.dead[0].slug = 'zz'; o.dead[0].status = 410; o.dead[0].reason = 'HTTP 410';"
+assert_json 1 "#717 the same skill's row is quoted even when not first by slug" dup-zz-ours.json dup-a-theirs.json \
+  "r.dead[0].alsoDeadAt.status === 410"
+assert_json 1 "#717 ...in the other order too" dup-zz-ours.json dup-b-theirs.json \
+  "r.dead[0].alsoDeadAt.status === 410"
+
+# MALFORMED FIELDS REFUSE. Each would otherwise be read as some request or some URL, and exit 1 is
+# the code for a confirmed death — a malformed row must never reach it.
+derive id-theirs.json req-null-theirs.json "o.dead[0].request = null;"
+expect_msg 2 "#717 a null request -> refused, not read as default" id-ours.json req-null-theirs.json \
+  "whose request is not in the producer's format"
+derive id-ours.json req-num-ours.json "o.dead[0].request = 5;"
+expect_msg 2 "#717 a numeric request on ours -> refused" req-num-ours.json id-theirs.json \
+  "whose request is not in the producer's format"
+derive id-theirs.json req-empty-theirs.json "o.inconclusive = [{ slug: 'x', url: 'https://h9.test/x', request: '' }];"
+expect_msg 2 "#717 an empty request on an inconclusive row -> refused" id-ours.json req-empty-theirs.json \
+  "inconclusive entry at index 0 whose request is not in the producer's format"
+# The literal string "default" is this file's internal name for an absent field. A producer never
+# writes it, and reading it as the default probe would let a row alias that key (audit finding 3).
+derive id-theirs.json req-literal-default-theirs.json "o.dead[0].request = 'default';"
+expect_msg 2 "#717 a literal request \"default\" -> refused" id-ours.json req-literal-default-theirs.json \
+  "whose request is not in the producer's format"
+derive id-theirs.json req-lowercase-theirs.json "o.dead[0].request = 'post sha256:0123456789abcdef';"
+expect_msg 2 "#717 a request not in the producer's exact format -> refused" id-ours.json req-lowercase-theirs.json \
+  "whose request is not in the producer's format"
+derive id-theirs.json req-okreq-type-theirs.json "o.okRequests = {};"
+expect_msg 2 "#717 a non-array okRequests -> refused" id-ours.json req-okreq-type-theirs.json \
   "has a okRequests that is not an array"
-derive agree-theirs.json req-okreq-row-theirs.json "o.okRequests = [null];"
-expect_msg 2 "#717 a null okRequests entry -> refused" agree-ours.json req-okreq-row-theirs.json \
+derive id-theirs.json req-okreq-row-theirs.json "o.okRequests = [null];"
+expect_msg 2 "#717 a null okRequests entry -> refused" id-ours.json req-okreq-row-theirs.json \
   "okRequests entry at index 0 that is not a row"
-derive agree-theirs.json req-okreq-orphan-theirs.json \
+derive id-theirs.json req-okreq-badid-theirs.json \
+  "o.okRequests = [{ url: o.okUrls[0], request: 'default' }];"
+expect_msg 2 "#717 an okRequests entry whose request is \"default\" -> refused" id-ours.json req-okreq-badid-theirs.json \
+  "okRequests entry at index 0 that is not a row"
+derive id-theirs.json req-okreq-orphan-theirs.json \
   "o.okRequests = [{ url: 'https://h9.test/never-listed', request: '$POST_REQ' }];"
-expect_msg 2 "#717 an okRequests entry okUrls does not list -> refused" agree-ours.json req-okreq-orphan-theirs.json \
+expect_msg 2 "#717 an okRequests entry okUrls does not list -> refused" id-ours.json req-okreq-orphan-theirs.json \
   "for a URL its okUrls lists fewer times"
-derive agree-theirs.json req-okreq-nourls-theirs.json \
+derive id-theirs.json req-okreq-nourls-theirs.json \
   "delete o.okUrls; o.okRequests = [];"
-expect_msg 2 "#717 okRequests with no okUrls -> refused" agree-ours.json req-okreq-nourls-theirs.json \
+expect_msg 2 "#717 okRequests with no okUrls -> refused" id-ours.json req-okreq-nourls-theirs.json \
   "has an okRequests but no okUrls array"
+# A DEAD ROW WITH NO URL. On main two of them, one each side, joined on `undefined` and confirmed
+# each other with exit 1 (audit finding 3; pre-existing, refused here because exit 1 is a verdict).
+derive agree-ours.json   nourl-ours.json   'delete o.dead[0].url;'
+derive agree-theirs.json nourl-theirs.json 'delete o.dead[0].url;'
+expect_msg 2 "a dead row with no url on both sides -> refused, not confirmed" nourl-ours.json nourl-theirs.json \
+  "dead entry at index 0 with no url string"
+derive agree-theirs.json emptyurl-theirs.json "o.dead[0].url = '';"
+expect_msg 2 "a dead row with an empty url -> refused" agree-ours.json emptyurl-theirs.json \
+  "dead entry at index 0 with no url string"
 # The two blanket refusals assert their host COUNT. They checked the exit code alone for two rounds,
 # which cannot tell one guard from another and cannot tell either from a crash; the count is the
 # whole point of having both cases.
@@ -339,8 +415,8 @@ expect_msg 2 "6 unrelated hosts, all 404 -> refused as a blanket" path404x6-ours
 # A report carrying `recovered` rows (see #691), against a vantage whose only death is on another
 # URL. These two fixtures differ only by the presence of the `recovered` key and give the SAME
 # answer, and since #693 that is a statement about WHERE the recovered rows count rather than
-# whether they do. With them, the other vantage spans three hosts on HTTP 403 and is suspect on it;
-# but nothing here is a confirmation, so there is nothing for that suspicion to withhold, and ours
+# whether they do. With them, the other vantage spans three hosts on HTTP 403; but nothing here is a
+# confirmation, so there is no shared blanket to withhold one for, and ours
 # is downgraded exactly as without them. Counting recovered rows into the whole-night refusal — the
 # version tried in #691 and withdrawn — refuses the first of these, so this pair still catches it.
 expect 0 "a report carrying recovered rows reads like one without" agree-ours.json settled-blanket-theirs.json
@@ -349,10 +425,12 @@ expect 0 "the same report with the recovered key absent"           agree-ours.js
 # ---------------------------------------------------------------------------
 # #693: A BLANKET THE SETTLE PASS PARTLY CLEARED, AND THE DEATHS IT MUST NOT TAKE WITH IT.
 #
-# The rule: recovered rows count, at the status they first failed with, toward whether a side is
-# SUSPECT on a status; a confirmation is withheld only when BOTH sides are suspect on the status each
-# reported for that URL; a night where every confirmation was withheld refuses, as a blanket always
-# has. The withdrawn version refused the whole night whenever either side crossed the threshold.
+# The rule: recovered rows count, at the status they first failed with, toward each side's hosts on
+# that status; a confirmation is withheld only when both sides failed this URL with the same status
+# and the hosts they failed with it overlap, away from this URL's host, in at least the signature's
+# threshold minus one — a blanket COMMON to both; a night where every confirmation was withheld
+# refuses, as a blanket always has. The withdrawn version refused the whole night whenever either
+# side crossed the threshold.
 #
 # THE ISSUE'S THREE REPRODUCTIONS FIRST: each confirmed by both vantages, each refused by the
 # withdrawn version. One side flapping is not two networks failing.
@@ -376,7 +454,7 @@ assert_json 1 "#693 one 404 both saw, plus three HTML-200 flaps -> confirmed" ht
   'r.corroboration.confirmedDead === 1'
 # THE GAP ITSELF: both vantages failing 403 across three hosts, each settle pass clearing one. Each
 # side's `dead` is two hosts, under the threshold, so the whole-night guard saw nothing and the two
-# confirmed each other — exit 1 on main. Now both sides are suspect on 403 and nothing survives.
+# confirmed each other — exit 1 on main. Now the two share 403 on h1, h2 and h3 and nothing survives.
 assert_json 1 "#693 control: without the flaps the two 403s still confirm" two403-theirs.json two403-theirs.json \
   'r.corroboration.confirmedDead === 2'
 derive two403-flap-ours.json two403-flap-theirs.json "o.checkedAt = '$MINUS_1H';"
@@ -390,8 +468,53 @@ derive two403-flap-theirs.json mixed-theirs.json \
   "o.dead.push({ slug: 'real', url: 'https://h9.test/gone.csv', status: 404, reason: 'HTTP 404' });"
 assert_json 1 "#693 ...an independent death beside it still confirms" mixed-ours.json mixed-theirs.json \
   "r.corroboration.confirmedDead === 1 && r.dead[0].slug === 'real' && r.corroboration.downgraded === 2
-   && r.inconclusive.every((d) => d.disagreement.blanket && d.disagreement.blanket.ours.status === 'HTTP 403'
-     && /both vantages show a blanket failure/.test(d.reason))"
+   && r.inconclusive.every((d) => d.disagreement.blanket && d.disagreement.blanket.status === 'HTTP 403'
+     && /on the same 3 unrelated hosts/.test(d.reason))"
+# A BLANKET IS WITHHELD ONLY WHEN IT IS COMMON TO BOTH VANTAGES (audit of #736, finding 1): the same
+# status on both sides, and the hosts each side failed with it — dead plus recovered — overlapping,
+# away from this URL's host, in at least the threshold minus one. The first cut tested each side
+# alone, and these two inputs refused deaths both vantages confirmed; main confirmed both.
+#
+# The same persistent 404 on both sides, plus five recovered 404s on hosts the two do not share: each
+# side spans six hosts on 404 alone, and they share nothing but the finding's own host.
+flaps agree-ours.json   disjoint-ours.json   404 'HTTP 404' a1.test a2.test a3.test a4.test a5.test
+flaps agree-theirs.json disjoint-theirs.json 404 'HTTP 404' b1.test b2.test b3.test b4.test b5.test
+assert_json 1 "#693 unrelated 404 flaps on each side do not withhold a shared 404" disjoint-ours.json disjoint-theirs.json \
+  'r.corroboration.confirmedDead === 1'
+# A 404 here and a 410 there, each side with flaps of its own status on the SAME five hosts: a
+# shared host set but two statuses, which is not one blanket.
+flaps agree-ours.json   s404-ours.json   404 'HTTP 404' a1.test a2.test a3.test a4.test a5.test
+derive agree-theirs.json s410-base-theirs.json 'o.dead[0].status = 410; o.dead[0].reason = "HTTP 410";'
+flaps s410-base-theirs.json s410-theirs.json 410 'HTTP 410' a1.test a2.test a3.test a4.test a5.test
+assert_json 1 "#693 a 404 here and a 410 there are not one blanket" s404-ours.json s410-theirs.json \
+  'r.corroboration.confirmedDead === 1'
+# The positive control on 404: the same five flaps on BOTH sides is a common blanket of six hosts
+# with the finding's own, at 404's threshold, and the confirmation is withheld.
+flaps agree-theirs.json shared404-theirs.json 404 'HTTP 404' a1.test a2.test a3.test a4.test a5.test
+expect_msg 2 "#693 the same six 404 hosts on both sides -> refused" s404-ours.json shared404-theirs.json \
+  "on the same 6 unrelated hosts"
+# The threshold boundary: one host short. Four shared flaps make five common hosts with the finding,
+# one under 404's six, so the death confirms.
+flaps agree-theirs.json shared404x4-theirs.json 404 'HTTP 404' a1.test a2.test a3.test a4.test
+assert_json 1 "#693 one host short of a common blanket -> confirmed" s404-ours.json shared404x4-theirs.json \
+  'r.corroboration.confirmedDead === 1'
+# On 403: each side has two persistent 403s and one recovered 403, but the recovered hosts differ.
+# For each finding the other side shares one other host, under 403's threshold minus one.
+derive two403-flap-ours.json two403-otherflap-theirs.json \
+  "o.checkedAt = '$MINUS_1H'; o.recovered[0].url = 'https://h4.test/f';"
+assert_json 1 "#693 two 403 blankets sharing too few hosts -> confirmed" two403-flap-ours.json two403-otherflap-theirs.json \
+  'r.corroboration.confirmedDead === 2'
+# ORDER-INDEPENDENT WITH DUPLICATES (audit finding 4): a second row at h1's key on the other side,
+# on 404, means not every row there is explained by the common 403 blanket, so h1 confirms and h2
+# is withheld — in either order of the two rows.
+derive two403-flap-theirs.json dupkey-a-theirs.json \
+  "o.dead = [{ slug: 'zz', url: 'https://h1.test/f', status: 404, reason: 'HTTP 404' }, ...o.dead];"
+derive two403-flap-theirs.json dupkey-b-theirs.json \
+  "o.dead = [...o.dead, { slug: 'zz', url: 'https://h1.test/f', status: 404, reason: 'HTTP 404' }];"
+assert_json 1 "#693 duplicate rows at one key: same verdict in one order" two403-flap-ours.json dupkey-a-theirs.json \
+  "r.corroboration.confirmedDead === 1 && r.dead[0].url === 'https://h1.test/f' && r.corroboration.downgraded === 1"
+assert_json 1 "#693 ...and in the other" two403-flap-ours.json dupkey-b-theirs.json \
+  "r.corroboration.confirmedDead === 1 && r.dead[0].url === 'https://h1.test/f' && r.corroboration.downgraded === 1"
 # The partly-cleared blanket on ONE side against a working vantage: unconfirmed, so inconclusive —
 # exactly as before, because the other vantage reached both URLs.
 derive two403-flap-ours.json gap-ok-theirs.json \
@@ -399,12 +522,12 @@ derive two403-flap-ours.json gap-ok-theirs.json \
 assert_json 0 "#693 a partly-cleared blanket the other side reached -> inconclusive" two403-flap-ours.json gap-ok-theirs.json \
   'r.corroboration.confirmedDead === 0 && r.corroboration.downgraded === 2
    && r.inconclusive.every((d) => /two networks disagree/.test(d.reason))'
-# AGAINST A v2 BASIS the other side has no statuses and no recovered rows, so it cannot be suspect,
+# AGAINST A v2 BASIS the other side has no statuses and no recovered rows, so it shares no blanket,
 # and the confirmation stands as it did before #693. That is #724's gap carried forward, pinned so
 # that closing #724 shows up here too.
 derive v2-agree-theirs.json v2-two403-theirs.json \
   "o.deadUrls = ['https://h1.test/f', 'https://h2.test/f']; o.counts.dead = 2;"
-assert_json 1 "KNOWN GAP #724: a suspect side against a v2 basis still confirms" two403-flap-ours.json v2-two403-theirs.json \
+assert_json 1 "KNOWN GAP #724: a blanket here against a v2 basis still confirms" two403-flap-ours.json v2-two403-theirs.json \
   'r.corroboration.confirmedDead === 2'
 # MALFORMED `recovered` REFUSES, now that it is read. `{}` and `[null]` threw a TypeError and exited
 # 1 when this was first tried in #691 — the code for a confirmed death.
@@ -803,16 +926,15 @@ expect_log 1 "and the log names it rather than reading clean"  unprobed-only-our
 # `unprobed` from it left the suite green: nothing asserted `ok` on a run with no confirmations.
 assert_json 1 "and ok is false with no confirmations at all"   unprobed-only-ours.json disagree-theirs.json \
   'r.ok === false && r.corroboration.confirmedDead === 0 && r.corroboration.unprobed === 1'
-# AND THE LAST LINE OF DEFENCE: an unexpected throw must exit 2, not 1. This is the only input that
-# reaches it. A `url` of `{"toString": null}` parses as valid JSON, is a row object, and is not a
-# string — so `new URL(d.url)` throws in the blanket-failure guard AND the `String(d.url)` fallback
-# beside it throws too, which is how `liveness-basis.js` learned the same lesson. Before the catch
-# existed that escaped as exit 1: the code that means "a dataset is confirmed dead", from a fault in
-# the corroborator. A non-string `url` is deliberately not validated away, because then nothing
-# would reach this path and the catch would be a guard no test can distinguish from no guard.
+# A NON-STRING `url` ON A DEAD ROW IS REFUSED, and exits 2, not 1. This case used to be the one
+# input that reached the catch at the bottom of corroborate.js: a `url` of `{"toString": null}` threw
+# in the blanket-failure guard and the catch turned it into exit 2. Since the audit of #736 a dead
+# row's url must be a string — two equal non-strings, one each side, joined and confirmed each other
+# — so it is refused by name first. The catch is still reached by the two serialiser and renderer
+# cases below, in --json and in text mode, which is what keeps `catch-exits-1` caught.
 derive agree-ours.json unstringifiable-ours.json 'o.dead[0].url = { toString: null };'
 expect_msg 2 "an unstringifiable url exits 2, not 1"           unstringifiable-ours.json agree-theirs.json \
-  "This is a fault in the corroborator, not a verdict about a dataset."
+  "dead entry at index 0 with no url string"
 # AND `--json` MUST NOT DEPEND ON BUILDING THE PROSE AT ALL. A finished, correct verdict was being
 # thrown away because the renderer choked on a row the JSON carries verbatim: one otherwise-confirmed
 # death plus an unrelated `unprobed` row whose `value` is `{"toString": null}` exited 2 with no JSON,

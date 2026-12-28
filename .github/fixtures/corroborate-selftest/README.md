@@ -78,14 +78,17 @@ time, with each row's request identity, for the #717 accept case: all of them co
 vantages saw them dead, and all downgrade as a disagreement when the other vantage reached them.
 
 **The #717 and #693 cases are derived**, from `agree-*`, `path404-*`, `blanket-theirs` and
-`v2-agree-theirs`. #717: a row's `request` names which request it answers (absent means the default
-probe), and two findings at one URL are one finding only when the requests match — a POST failure
-beside a legacy default failure, beside another skill's GET failure, or beside a legacy success is a
-different question and inconclusive. #693: recovered rows count, at the status they first failed
-with, toward whether a side is suspect on a status; a confirmation is withheld only when both sides
-are suspect on the status each reported, and a night where every confirmation was withheld refuses.
-The issue's three reproductions (confirmed deaths beside flaps on one side) confirm; a blanket both
-settle passes partly cleared refuses.
+`v2-agree-theirs`. #717: a report carries request identity when it has an `okRequests` array; a row's
+`request` names which request it answers (absent means the default probe), and when both sides carry
+identity two findings at one URL are one finding only when the requests match — a POST failure beside
+a default failure, beside another skill's GET failure, or beside a default success is a different
+question and inconclusive. A report without `okRequests` predates #717 and is joined on the URL
+alone, as before (transitional). A v2 basis confirms only a default-probe row asked no other way.
+#693: recovered rows count, at the status they first failed with, toward each side's hosts on that
+status; a confirmation is withheld only when both sides failed it with the same status and their
+host sets overlap, away from its own host, in at least the signature threshold minus one. The issue's
+three reproductions, and unrelated flaps on each side, confirm; a blanket both settle passes partly
+cleared on the same hosts refuses.
 
 `v2-unlisted-theirs` is `liveness-basis.js` output, not hand-written: it is what the publisher emits
 for a report with one dead row whose URL contains a space, which `HTTPS_URL` filters out of

@@ -193,17 +193,44 @@ function validateFullReport(r, label) {
     }
   });
 
+  // A DEAD ROW WITH NO URL STRING IS REFUSED. The URL is the join key: two rows with no `url` on two
+  // sides joined on `undefined` and confirmed each other with exit 1 — the code for a confirmed death
+  // — and two empty strings, or two equal numbers, would do the same. Pre-existing on main, and refused here because exit 1
+  // is reserved for a verdict.
+  (r.dead || []).forEach((row, i) => {
+    if (typeof row.url !== 'string' || row.url === '') {
+      die(`${label} report has a dead entry at index ${i} with no url string (got ${describe(row.url)})`
+        + ' — refusing: a death with no URL has nothing to corroborate against, and joining on an absent'
+        + ' key confirms one absent key with another');
+    }
+  });
+
   // `request` IS CHECKED, because it is now part of the join key (#717). Absent means the default
-  // probe — every report from before the field existed — and anything present must be a non-empty
-  // string. `null`, a number or an object is not "the default": reading a type error as an absence
-  // is how a malformed row joins as though it asked the question every other row asked.
+  // probe, and anything present must be in the producer's own format — `<METHOD> sha256:<16 hex>`,
+  // which requestIdentity in lib.js writes and nothing else does. `null`, a number or an object is
+  // not "the default", and neither is the string "default": that is this file's internal name for
+  // an absent field, and a row carrying it literally was never written by a producer.
   for (const field of ['dead', 'inconclusive']) {
     (r[field] || []).forEach((row, i) => {
-      if (row.request !== undefined && (typeof row.request !== 'string' || row.request === '')) {
-        die(`${label} report has a ${field} entry at index ${i} whose request is not a non-empty string`
-          + ` (got ${describe(row.request)}) — refusing rather than reading it as the default probe`);
+      if (row.request !== undefined && !isRequestId(row.request)) {
+        die(`${label} report has a ${field} entry at index ${i} whose request is not in the producer's format`
+          + ` <METHOD> sha256:<16 hex> (got ${describe(row.request)}) — refusing rather than reading it as some request`);
       }
     });
+  }
+  // A REPORT EITHER CARRIES REQUEST IDENTITY OR IT DOES NOT, and `okRequests` is the declaration:
+  // check-datasets.js writes it on every report since #717, even when it is empty. A row naming a
+  // request in a report with no `okRequests` is a report that half-carries the field, and which half
+  // is right is a guess.
+  if (r.okRequests === undefined) {
+    for (const field of ['dead', 'inconclusive']) {
+      const i = (r[field] || []).findIndex((row) => row.request !== undefined);
+      if (i !== -1) {
+        die(`${label} report has a ${field} entry at index ${i} carrying a request, but no okRequests array —`
+          + ' a report that names requests declares it with okRequests (even an empty one), so refusing'
+          + ' rather than guessing whether its other rows are default probes or unlabelled ones');
+      }
+    }
   }
   // `okRequests` names the request behind each `okUrls` entry that was not the default probe. Each
   // entry must be a row with a string `url` and a non-empty string `request`, and must account for
@@ -221,9 +248,9 @@ function validateFullReport(r, label) {
     const named = new Map();
     r.okRequests.forEach((e, i) => {
       if (e === null || typeof e !== 'object' || Array.isArray(e)
-        || typeof e.url !== 'string' || typeof e.request !== 'string' || e.request === '') {
+        || typeof e.url !== 'string' || !isRequestId(e.request)) {
         die(`${label} report has an okRequests entry at index ${i} that is not a row with a string url and a`
-          + ` non-empty string request (got ${describe(e)}) — refusing rather than guessing at a malformed report`);
+          + ` request in the producer's format (got ${describe(e)}) — refusing rather than guessing at a malformed report`);
       }
       named.set(e.url, (named.get(e.url) || 0) + 1);
       if (named.get(e.url) > (listed.get(e.url) || 0)) {
@@ -239,20 +266,37 @@ function validateFullReport(r, label) {
 // so it is named here, once.
 const DEFAULT_REQUEST = 'default';
 const requestOf = (row) => (row.request === undefined ? DEFAULT_REQUEST : row.request);
+
+// requestIdentity's output, exactly: an upper-case method, then a 16-hex sha256 prefix. Anything else
+// was not written by a producer, including the internal name above.
+const REQUEST_ID = /^[A-Z]+ sha256:[0-9a-f]{16}$/;
+const isRequestId = (v) => typeof v === 'string' && REQUEST_ID.test(v);
+
+// WHETHER A REPORT CARRIES REQUEST IDENTITY AT ALL (#717, and the transition it needs). A report from
+// before #717 has no `okRequests` key, and its rows carry no `request` — but that does NOT mean every
+// row was a default probe: the checker already sent gnomad's approved POST and stripped its identity
+// before writing the row. So such a report is request-UNKNOWN, not request-default.
+//
+// When either side is request-unknown, the join is on the URL alone, exactly as it was before #717 —
+// otherwise an old record of the POST and a new record of the same POST read as "different
+// requests" and a real death is downgraded. This is transitional: once both vantages run a checker
+// that writes `okRequests`, every comparison joins on (url, request) and #717's protection holds.
+const carriesIdentity = (r) => Array.isArray(r.okRequests);
 const sayRequest = (req) => (req === DEFAULT_REQUEST ? 'the default probe' : req);
 
 // Every (url -> set of requests) a full report says it asked: dead, inconclusive, and answered.
 // An `okUrls` entry is the default probe unless an `okRequests` entry accounts for it, which is
 // what makes a report from before `okRequests` existed read exactly as it always did.
-function requestsAsked(r) {
+function requestsAsked(r, known = carriesIdentity(r)) {
+  const reqOf = known ? requestOf : () => DEFAULT_REQUEST;
   const ways = new Map();
   const add = (url, req) => {
     if (!ways.has(url)) ways.set(url, new Set());
     ways.get(url).add(req);
   };
-  for (const row of [...(r.dead || []), ...(r.inconclusive || [])]) add(row.url, requestOf(row));
+  for (const row of [...(r.dead || []), ...(r.inconclusive || [])]) add(row.url, reqOf(row));
   const declaredOk = new Map();
-  for (const e of r.okRequests || []) {
+  for (const e of known ? (r.okRequests || []) : []) {
     add(e.url, e.request);
     declaredOk.set(e.url, (declaredOk.get(e.url) || 0) + 1);
   }
@@ -332,17 +376,19 @@ function validateDeadUrls(list) {
 
 // ---------------------------------------------------------------------------
 // The two views. Each carries ONLY what its shape can support, and downstream code reads nothing
-// else. Same keys on both, so no caller branches on the basis to find a field.
+// else. Same keys on both except `keyedBy`, which only a full report can supply and which the join
+// reads behind `requestsKnown`.
 //
 //   basis          which shape adjudicated, for the output and the log
 //   checkedAt      the other vantage's timestamp, as published
 //   deadUrls       Set of URL strings that vantage found dead, whatever it asked
-//   requestsKnown  whether its rows name their request. v1: true. v2: false — URL strings only
-//   deadRow        Map url -> Map request -> row: the join key (#717), and the status and reason a
-//                  confirmation quotes. v2: empty
+//   requestsKnown  whether it has per-row evidence at all. v1: true. v2: false — URL strings only
+//   identity       whether it carries request identity (an `okRequests` array). v2: false
+//   keyedBy(known) v1 only: { deadRow: Map url -> Map request -> [rows], seen: Map url -> Set of
+//                  requests reached or unreadable }, keyed on requests when `known`, else on the
+//                  URL alone. The join key (#717), and the rows a confirmation quotes
 //   deadRows       the rows themselves, for the blanket-failure guard. v2: null (it has none)
-//   seen           Map url -> Set of requests that vantage names as reached or as unreadable.
-//                  v2: empty
+//   recoveredRows  recovered rows at the status they first failed with (#693). v2: null
 //   coverageKnown  whether it can say WHICH URLs answered. v2: false, unconditionally
 //   probed         how many datasets it probed, or null
 //   deadReported   how many dead rows it FOUND — not how many it listed
@@ -355,17 +401,33 @@ function v1View(t) {
   // JOINED ON (url, request), NOT ON THE URL ALONE (#717). Keyed on the URL, a declared-probe POST
   // failure was "confirmed" by a default-probe failure at the same URL, and by another skill's GET
   // failure there — two vantages agreeing about a URL without having asked it the same question.
-  const deadRow = new Map();
-  for (const d of rows) {
-    if (!deadRow.has(d.url)) deadRow.set(d.url, new Map());
-    deadRow.get(d.url).set(requestOf(d), d);
-  }
+  //
+  // Built for a MODE because whether requests are compared depends on both reports, not on this one:
+  // when either side predates request identity the join is on the URL alone (see carriesIdentity).
+  //
+  // EVERY ROW AT A KEY IS KEPT, in an array. Two skills sharing a URL are two rows at one key, and a
+  // Map holding only the last of them made the verdict depend on the order of the rows: one 404 and
+  // one 410 at one key gave exit 1 in one order and exit 2 in the other. The join reads all of them
+  // and decides by a rule that does not depend on order — see `counterpart` and the blanket test.
+  const keyedBy = (known) => {
+    const reqOf = known ? requestOf : () => DEFAULT_REQUEST;
+    const deadRow = new Map();
+    for (const d of rows) {
+      if (!deadRow.has(d.url)) deadRow.set(d.url, new Map());
+      const atUrl = deadRow.get(d.url);
+      const req = reqOf(d);
+      if (!atUrl.has(req)) atUrl.set(req, []);
+      atUrl.get(req).push(d);
+    }
+    return { deadRow, seen: requestsAsked(t, known) };
+  };
   return {
     basis: 'v1-report',
     checkedAt: t.checkedAt,
     deadUrls: new Set(rows.map((d) => d.url)),
     requestsKnown: true,
-    deadRow,
+    identity: carriesIdentity(t),
+    keyedBy,
     deadRows: rows,
     // Deaths its settle pass cleared, at the status they first failed with: what the blanket guard
     // adds to `deadRows` to see a blanket the settle pass partly cleared (#693).
@@ -378,10 +440,8 @@ function v1View(t) {
     // successfully came back as "not in their report": the exact inverse of the truth, in the
     // field a human uses to decide which network to distrust.
     //
-    // Per request since #717: "they reached it" is only a disagreement with our failure when they
-    // reached it with the request we failed on. A legacy GET success beside our POST failure is a
-    // different question, not a contradiction.
-    seen: requestsAsked(t),
+    // Per request since #717, and built by `keyedBy` above for the same reason: "they reached it" is
+    // only a disagreement with our failure when they reached it with the request we failed on.
     // Whether the other report can speak to coverage at all. Without `okUrls` it cannot, and
     // saying "they did not probe this" on that basis would be a guess dressed as a finding.
     coverageKnown: Array.isArray(t.okUrls),
@@ -501,7 +561,7 @@ function v2View(t) {
     // NOR DOES IT NAME A REQUEST. `deadUrls` is URL strings, so this basis cannot say which request
     // found a URL dead. The join below handles that from OUR side: see `oursAsked`.
     requestsKnown: false,
-    deadRow: new Map(),
+    identity: false,
     // No rows at all, so the blanket-failure guard has nothing to test on this side. Said as a
     // null rather than an empty array, because an empty array reads as "tested, nothing found".
     deadRows: null,
@@ -511,8 +571,8 @@ function v2View(t) {
     // `inconclusive[]`, so it names no URL as reached and none as unreadable. Adding `deadUrls` to
     // it would change nothing — a URL in `deadUrls` is confirmed below and never reaches the
     // branches that read this set — and would read as if the basis had said something about
-    // coverage. It said nothing.
-    seen: new Map(),
+    // coverage. It said nothing. (The per-request `seen` a full report builds with `keyedBy` has no
+    // equivalent here for the same reason.)
     // FALSE FOR EVERY v2 BASIS, UNCONDITIONALLY, and that is the honest answer rather than a gap to
     // fill. This was `Array.isArray(theirs.okUrls)` on whichever object arrived, so injecting a
     // top-level `okUrls` into a v2 basis flipped it to true — a claim about which URLs that
@@ -558,19 +618,24 @@ const statusKey = (status, reason) => (status ? `HTTP ${status}` : (reason || 'u
 
 // Every status on which these rows fail across enough unrelated hosts to be a signature, in the
 // order first seen: Map status -> hosts.
-function blanketStatuses(rows) {
+const hostOf = (url) => {
+  try { return new URL(url).host; } catch { return String(url); }
+};
+const thresholdFor = (status) => (PATH_LEVEL_STATUSES.has(Number(status.replace(/^HTTP /, ''))) ? PATH_LEVEL_HOSTS : 3);
+// Map status -> Set of hosts these rows fail on with that status.
+function hostsByStatus(rows) {
   const byStatus = new Map();
   for (const d of rows || []) {
     const status = statusKey(d.status, d.reason);
-    let host;
-    try { host = new URL(d.url).host; } catch { host = String(d.url); }
     if (!byStatus.has(status)) byStatus.set(status, new Set());
-    byStatus.get(status).add(host);
+    byStatus.get(status).add(hostOf(d.url));
   }
+  return byStatus;
+}
+function blanketStatuses(rows) {
   const firing = new Map();
-  for (const [status, hosts] of byStatus) {
-    const pathLevel = PATH_LEVEL_STATUSES.has(Number(status.replace(/^HTTP /, '')));
-    if (hosts.size >= (pathLevel ? PATH_LEVEL_HOSTS : 3)) firing.set(status, [...hosts]);
+  for (const [status, hosts] of hostsByStatus(rows)) {
+    if (hosts.size >= thresholdFor(status)) firing.set(status, [...hosts]);
   }
   return firing;
 }
@@ -724,20 +789,42 @@ function adjudicate() {
   // threw away deaths BOTH vantages had independently found.
   //
   // So the recovered rows are counted HERE, and what they decide is narrower: which confirmations
-  // are independent. A side is suspect on a status when its dead rows plus its recovered rows (at
-  // the status each first failed with) span the signature's hosts on that status. A confirmation
-  // stands unless BOTH sides are suspect on the status each reported for that URL. One suspect side
-  // is the flap case: the other vantage's network was not failing that way, it found the URL dead
-  // too, and that is the independent evidence corroboration asks for. Two suspect sides is two
-  // networks failing the same way agreeing with each other, which is the case this whole guard was
-  // written about, one settle pass later.
+  // are independent. A confirmation is withheld only on positive evidence of a blanket COMMON to both
+  // vantages: both sides failed this URL with the same status, and the hosts each side failed with
+  // that status — dead rows plus recovered rows at the status they first failed with — overlap, away
+  // from this URL's own host, in at least the signature's threshold minus one hosts. Put the other
+  // way: the hosts BOTH vantages failed on with that status, this one included, are themselves a
+  // blanket signature at the guard's own threshold (3 hosts, 6 for 404 and 410).
   //
-  // A v2 BASIS HAS NO RECOVERED ROWS AND NO STATUSES, so it cannot be suspect here, and a
-  // confirmation against one stands as it did before. That is #724's gap, not a new one.
-  const oursSuspect = blanketStatuses([...ours.dead, ...recoveredAsRows(ours)]);
-  const theirSuspect = their.recoveredRows === null
+  // Why that threshold: it is the one the whole-night guard already uses for "past coincidence", and
+  // applying it to the intersection asks exactly the question that guard asks of one report — do
+  // unrelated hosts fail in lockstep — of the part the two reports share. Why the intersection and not
+  // each side separately: two vantages probe the same registry, so a shared egress failure (a proxy,
+  // a CDN in front of both) fails the SAME hosts on both sides. Flaps are not shared: the first cut
+  // of this guard tested each side alone, and one persistent 404 both sides saw, plus five recovered
+  // 404s on hosts the two sides do not share, refused a death both vantages had confirmed — the
+  // failure #693 calls worse than the gap. It also refused a 404 here against a 410 there. Different
+  // statuses are not one blanket, and hosts only one side failed are not a common one.
+  //
+  // A blanket on one side only is the flap case and always confirms: the other vantage's network was not
+  // failing that way, it found the URL dead too, and that is the independent evidence corroboration
+  // asks for.
+  //
+  // A v2 BASIS HAS NO RECOVERED ROWS AND NO STATUSES, so it shares no blanket with anything here, and
+  // a confirmation against one stands as it did before. That is #724's gap, not a new one.
+  const oursHosts = hostsByStatus([...ours.dead, ...recoveredAsRows(ours)]);
+  const theirHosts = their.recoveredRows === null
     ? null
-    : blanketStatuses([...their.deadRows, ...their.recoveredRows]);
+    : hostsByStatus([...their.deadRows, ...their.recoveredRows]);
+  // The common blanket behind one confirmation, or null when there is none.
+  const commonBlanket = (url, status) => {
+    if (theirHosts === null) return null;
+    const own = hostOf(url);
+    const mine = oursHosts.get(status) || new Set();
+    const yours = theirHosts.get(status) || new Set();
+    const shared = [...mine].filter((h) => h !== own && yours.has(h));
+    return shared.length >= thresholdFor(status) - 1 ? [own, ...shared] : null;
+  };
   const blanketRefused = [];
 
   // WHY THE OTHER VANTAGE COULD NOT HAVE LISTED *OUR* URL, if it could not. The same imported rules
@@ -766,8 +853,25 @@ function adjudicate() {
   // URL could be either failure, and nothing in that basis says which.
   const oursAsked = requestsAsked(ours);
 
+  // THE JOIN MODE, decided once from both reports. Requests are compared when both carry request
+  // identity; when either predates it the join is on the URL alone, as it was before #717 — see
+  // carriesIdentity for why that is transitional rather than a weakening.
+  const joinOnRequest = their.requestsKnown && their.identity && carriesIdentity(ours);
+  const { deadRow: theirDead, seen: theirSeen } = their.requestsKnown
+    ? their.keyedBy(joinOnRequest)
+    : { deadRow: new Map(), seen: new Map() };
+
+  // WHICH OF THEIR ROWS AT ONE KEY A CONFIRMATION QUOTES, decided without reference to row order: the
+  // row from the same skill if there is one, else the first by (slug, status, reason). Two skills
+  // sharing a URL are two rows at one key, and either is a real counterpart.
+  const order = (r) => JSON.stringify([String(r.slug ?? ''), String(r.status ?? ''), String(r.reason ?? '')]);
+  const counterpart = (rows, d) => rows.find((r) => r.slug === d.slug)
+    ?? [...rows].sort((a, b) => (order(a) < order(b) ? -1 : order(a) > order(b) ? 1 : 0))[0];
+
   for (const d of ours.dead) {
-    const req = requestOf(d);
+    const req = joinOnRequest ? requestOf(d) : DEFAULT_REQUEST;
+    // Every row the other vantage has at this key, when it is a full report.
+    let theirRows = null;
     let match = null;
     let sameQuestion = false;
     // Requests the other vantage asked this URL, none of them ours: a different question (#717).
@@ -775,37 +879,47 @@ function adjudicate() {
     // Requests OUR side asked this URL, when a v2 basis lists it and cannot say which it found dead.
     let ambiguousOurs = null;
     if (their.requestsKnown) {
-      const atUrl = their.deadRow.get(d.url);
+      const atUrl = theirDead.get(d.url);
       if (atUrl && atUrl.has(req)) {
         sameQuestion = true;
-        match = atUrl.get(req);
+        theirRows = atUrl.get(req);
+        match = counterpart(theirRows, d);
       } else {
-        const theirWays = their.seen.get(d.url);
+        const theirWays = theirSeen.get(d.url);
         if (theirWays && !theirWays.has(req)) otherRequests = [...theirWays];
       }
     } else if (their.deadUrls.has(d.url)) {
+      // A v2 BASIS NAMES NO REQUEST, and the only request it has ever been taken to mean is the
+      // default probe. So it confirms only a row of ours that asked the default probe, and only when
+      // this side asked that URL no other way. A declared-probe row against it is inconclusive: one
+      // request here says nothing about which request the scheduled run made, least of all across a
+      // registry revision between the two runs. When ours predates request identity its rows are all
+      // read as default, which is how this compared before #717.
+      const ourReq = carriesIdentity(ours) ? requestOf(d) : DEFAULT_REQUEST;
       const ways = oursAsked.get(d.url);
-      if (ways.size === 1) sameQuestion = true;
-      else ambiguousOurs = [...ways];
+      if (ourReq === DEFAULT_REQUEST && ways.size === 1) sameQuestion = true;
+      else ambiguousOurs = { ourReq, ways: [...ways] };
     }
     if (sameQuestion) {
       const ourStatus = statusKey(d.status, d.reason);
-      const theirStatus = match ? statusKey(match.status, match.reason) : null;
-      if (theirSuspect && oursSuspect.has(ourStatus) && theirSuspect.has(theirStatus)) {
-        const ourHosts = oursSuspect.get(ourStatus);
-        const theirHosts = theirSuspect.get(theirStatus);
+      // Withheld only when EVERY row the other vantage has at this key failed with our status — a row
+      // there on another status is evidence no common blanket explains — and the two blankets share
+      // hosts. Reading all the rows is what makes this independent of their order.
+      const common = theirRows && theirRows.every((t) => statusKey(t.status, t.reason) === ourStatus)
+        ? commonBlanket(d.url, ourStatus)
+        : null;
+      if (common) {
         const refused = {
           ...d,
           state: 'inconclusive',
           reason: `${d.reason} — the other vantage also found it dead (checked ${their.checkedAt}), but both`
-            + ` vantages show a blanket failure once the rows their settle passes cleared are counted: this one`
-            + ` ${ourStatus} across ${ourHosts.length} unrelated hosts, that one ${theirStatus} across`
-            + ` ${theirHosts.length}. Two networks failing the same way agreeing is not independent`
-            + ' evidence, so this is not knowledge',
+            + ` vantages failed with ${ourStatus} on the same ${common.length} unrelated hosts once the rows`
+            + ` their settle passes cleared are counted (${common.join(', ')}). That is one blanket failure`
+            + ' seen from two networks, not independent evidence, so this is not knowledge',
           disagreement: {
             oursSaid: d.reason ?? null,
-            theirsSaid: 'also dead, but both vantages were failing on this status across unrelated hosts',
-            blanket: { ours: { status: ourStatus, hosts: ourHosts }, theirs: { status: theirStatus, hosts: theirHosts } },
+            theirsSaid: 'also dead, but both vantages failed with this status on the same unrelated hosts',
+            blanket: { status: ourStatus, commonHosts: common },
           },
         };
         blanketRefused.push(refused);
@@ -840,9 +954,13 @@ function adjudicate() {
         ? `but the other vantage asked this URL ${otherRequests.map(sayRequest).join(' and ')}, and this`
           + ` vantage asked ${sayRequest(req)} (checked ${their.checkedAt}); a different request is a`
           + ' different question, so its answer neither confirms nor contradicts this one'
-        : `and the other vantage's v2 basis lists this URL among its dead (checked ${their.checkedAt}), but`
-          + ` this vantage asked it ${ambiguousOurs.length} different ways (${ambiguousOurs.map(sayRequest).join(', ')})`
-          + ' and that basis names no request, so it cannot say which of them it found dead';
+        : ambiguousOurs.ourReq !== DEFAULT_REQUEST
+          ? `and the other vantage's v2 basis lists this URL among its dead (checked ${their.checkedAt}), but this`
+            + ` vantage asked ${sayRequest(ambiguousOurs.ourReq)} and that basis names no request — it has only`
+            + ' ever meant the default probe — so the request it found dead is unknown and cannot confirm this one'
+          : `and the other vantage's v2 basis lists this URL among its dead (checked ${their.checkedAt}), but`
+            + ` this vantage asked it ${ambiguousOurs.ways.length} different ways (${ambiguousOurs.ways.map(sayRequest).join(', ')})`
+            + ' and that basis names no request, so it cannot say which of them it found dead';
       downgraded.push({
         ...d,
         state: 'inconclusive',
@@ -871,7 +989,7 @@ function adjudicate() {
     // about WHY differs.
     // `theySaw` is per request: by this point any request the other vantage asked this URL is ours,
     // because a different one was answered above.
-    const theySaw = their.seen.get(d.url)?.has(req) === true;
+    const theySaw = theirSeen.get(d.url)?.has(req) === true;
     if (theySaw || !their.coverageKnown || (their.probed !== null && their.probed > 0)) {
       // A FILTERED DEATH IS THE FOURTH POSSIBILITY, not an aside. The three this text named are all
       // about coverage — reached it, could not tell, never looked — and a dead row that vantage
@@ -921,11 +1039,10 @@ function adjudicate() {
   // sit in `inconclusive` with the reason above.
   if (blanketRefused.length && !confirmed.length) {
     const b = blanketRefused[0].disagreement.blanket;
-    die(`both reports show a blanket failure once the rows their settle passes cleared are counted — ours`
-      + ` ${b.ours.status} across ${b.ours.hosts.length} unrelated hosts (${b.ours.hosts.join(', ')}), theirs`
-      + ` ${b.theirs.status} across ${b.theirs.hosts.length} (${b.theirs.hosts.join(', ')}) — and every`
-      + ` confirmation (${blanketRefused.length}) is on those statuses. Refusing: agreement between two networks`
-      + ' is only evidence if both were working.');
+    die(`both reports failed with ${b.status} on the same ${b.commonHosts.length} unrelated hosts once the rows`
+      + ` their settle passes cleared are counted (${b.commonHosts.join(', ')}), and every confirmation`
+      + ` (${blanketRefused.length}) is explained by a blanket the two share. Refusing: agreement between two`
+      + ' networks is only evidence if both were working.');
   }
 
   const out = {
