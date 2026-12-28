@@ -14,7 +14,7 @@
 // Run: node scripts/settle-probe-selftest.mjs   (no network)
 import fs from 'node:fs';
 import yaml from 'js-yaml';
-import { parseDatasetProbes, ALLOWED_PROBES, DATASET_URL_RE, describeEndpoint, normaliseEol, hasSection, publicUrl } from './lib.js';
+import { parseDatasetProbes, ALLOWED_PROBES, DATASET_URL_RE, describeEndpoint, normaliseEol, hasSection, publicUrl, classificationMoved, isClientErrorStatus } from './lib.js';
 
 const source = fs.readFileSync(new URL('./check-datasets.js', import.meta.url), 'utf8');
 const at = (needle) => {
@@ -71,7 +71,7 @@ const check = (name, cond, extra) => {
 //
 // If this fires after you ADDED cases, put the new count here. If it fires after you did not, read
 // what went quiet.
-const EXPECTED_CASES = 354;
+const EXPECTED_CASES = 361;
 const U = 'https://data.test/file.csv';
 let seen = [];
 // `runFrom` exists for the authentication cases below, which have to start on api.github.com --
@@ -1154,8 +1154,8 @@ for (const [what, url] of [
 // the slice above, so it is sliced too rather than restated -- with `RETRIES` injected so a case
 // can choose whether a retry happens, and without the 500ms backoff that RETRIES 0 avoids.
 const probeImpl = source.slice(at('async function probe('), at('function collect('));
-const makeProbe = (once, retries = 0) => new Function('RETRIES', 'probeOnce',
-  `${probeImpl}return probe;`)(retries, once);
+const makeProbe = (once, retries = 0) => new Function('RETRIES', 'probeOnce', 'classificationMoved', 'isClientErrorStatus',
+  `${probeImpl}return probe;`)(retries, once, classificationMoved, isClientErrorStatus);
 {
   // The guard's own verdict, on a URL that carries a declared probe. The guard runs BEFORE the
   // declared request, so the POST is never sent, and the verdict that comes back whole is the
@@ -1298,6 +1298,56 @@ const makeProbe = (once, retries = 0) => new Function('RETRIES', 'probeOnce',
   srv.close();
   check('#718 the transport REFUSES to run with no vetted address, and connects nowhere',
     errs.length === 3 && errs.every((m) => /no vetted address for this request/.test(m)) && !connected, [errs, connected]);
+}
+
+
+// ---- #726: a host whose answers move between unavailable and client error is held ----
+//
+// `probe()` is where a URL's attempts meet. A 503 and then a 400 in one probe is the PubTator3
+// shape: maintenance served as 503, then as 400. Held as inconclusive with both statuses quoted,
+// in order. The controls matter as much: a first-attempt 4xx is still a death, a 429 is not
+// "unavailable", and a recovery is still a recovery.
+{
+  const seq = (statuses) => {
+    let i = 0;
+    return async (u, o) => {
+      // One answer per ATTEMPT: a HEAD that falls back to GET is one attempt, so the GET gets the
+      // same status the HEAD did.
+      const st = statuses[Math.min(o.method === 'GET' ? i - 1 : i++, statuses.length - 1)];
+      if (st === 'throw') throw new Error('ECONNRESET');
+      return body(null, { status: st });
+    };
+  };
+  globalThis.fetch = seq([503, 400]);
+  let v = await makeProbe(probeOnce, 2)(U);
+  check('#726 a 503 then a 400 in one probe is HELD as inconclusive, not dead',
+    v.state === 'inconclusive' && /HTTP 503, then HTTP 400/.test(String(v.reason)), v);
+  check('#726 ...and both answers are recorded, in the order they arrived',
+    JSON.stringify((v.classificationMoved || []).map((a) => a.status)) === '[503,400]', v);
+
+  globalThis.fetch = seq(['throw', 404]);
+  v = await makeProbe(probeOnce, 2)(U);
+  check('#726 no answer at all (a reset) and then a 404 is held too, quoting the network failure',
+    v.state === 'inconclusive' && /ECONNRESET, then HTTP 404/.test(String(v.reason)), v);
+
+  globalThis.fetch = seq([400]);
+  v = await makeProbe(probeOnce, 2)(U);
+  check('#726 control: a 400 on the FIRST attempt is still dead -- option 1, accepted',
+    v.state === 'dead' && v.status === 400 && v.classificationMoved === undefined, v);
+
+  globalThis.fetch = seq([429, 404]);
+  v = await makeProbe(probeOnce, 2)(U);
+  check('#726 control: a 429 then a 404 is still dead -- a rate limit is the host answering',
+    v.state === 'dead' && v.status === 404, v);
+
+  globalThis.fetch = seq([503, 200]);
+  v = await makeProbe(probeOnce, 2)(U);
+  check('#726 control: a 503 then a 200 is ok, not held', v.state === 'ok', v);
+
+  globalThis.fetch = seq([503, 503, 503]);
+  v = await makeProbe(probeOnce, 2)(U);
+  check('#726 control: three 503s are inconclusive exactly as before, with no moved trail',
+    v.state === 'inconclusive' && v.status === 503 && v.classificationMoved === undefined, v);
 }
 
 

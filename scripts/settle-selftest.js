@@ -6,11 +6,12 @@
 // population a guard must keep accepting gets written down before the guard is trusted.
 //
 // Two rules are load-bearing and each has its own section below:
-//   (A) the pass can only EXONERATE -- any second answer that is not an anonymous clean fetch
-//       leaves the first pass's finding byte-identical;
+//   (A) the pass can only EXONERATE OR HOLD -- an anonymous clean fetch clears a finding, a
+//       second answer that moves the host's classification (#726) holds it as inconclusive with
+//       both statuses quoted, and any other second answer leaves the finding byte-identical;
 //   (B) our faults are not a host's -- a dead result with no HTTP status is deterministic and
 //       is reported on the first pass, never deferred.
-import { settleCandidates, applySettle, settlePass } from './lib.js';
+import { settleCandidates, applySettle, settlePass, classificationMoved } from './lib.js';
 
 let failed = 0;
 const eq = (what, got, want) => {
@@ -45,10 +46,54 @@ const OK = (row, status = 200, extra = {}) => ({ row, state: 'ok', status, ...ex
   eq('transient second answer -> no recoveries', recovered, []);
 }
 
-{ // An inconclusive second answer likewise clears nothing.
+{ // An inconclusive second answer clears nothing -- it never reaches `recovered` or `ok`. But a
+  // 404 followed by a 500 is a host whose answers moved between client error and unavailable
+  // within one run (#726), so the finding is HELD as inconclusive, quoting both. This case said
+  // "still dead" before #726; the change is the fix, and the controls below keep it narrow.
   const first = [D('a', 'https://h/x', 404, 'HTTP 404')];
-  const { merged } = applySettle(first, [{ row: 0, state: 'inconclusive', status: 500, reason: 'HTTP 500' }]);
-  eq('inconclusive second answer -> still dead', merged, [D('a', 'https://h/x', 404, 'HTTP 404')]);
+  const { merged, recovered } = applySettle(first, [{ row: 0, state: 'inconclusive', status: 500, reason: 'HTTP 500' }]);
+  eq('404 then an inconclusive 500 -> held, not dead', merged.map((r) => r.state), ['inconclusive']);
+  ok('...and the reason quotes both, in order', /HTTP 404, then HTTP 500/.test(merged[0].reason));
+  eq('...and the trail is recorded', merged[0].classificationMoved, [{ status: 404, reason: 'HTTP 404' }, { status: 500, reason: 'HTTP 500' }]);
+  eq('...and the first status is still the row status', merged[0].status, 404);
+  eq('...and a held row is not a recovery', recovered, []);
+}
+
+{ // CONTROL: an inconclusive second answer that is a RATE LIMIT is not "unavailable". A 404 then
+  // three 429s is the host answering, and the 404 stands.
+  const first = [D('a', 'https://h/x', 404, 'HTTP 404')];
+  const { merged } = applySettle(first, [{ row: 0, state: 'inconclusive', status: 429, reason: 'HTTP 429' }]);
+  eq('404 then an inconclusive 429 -> still dead, byte-identical', merged, [D('a', 'https://h/x', 404, 'HTTP 404')]);
+}
+
+{ // CONTROL: a first-pass death that is not a 4xx -- the login heuristic reports a 200 serving HTML
+  // -- is not held by a later 503. Only a client-error claim can be contradicted by unavailability.
+  const first = [D('a', 'https://h/x', 200, 'returned HTML where data was expected')];
+  const { merged } = applySettle(first, [{ row: 0, state: 'inconclusive', status: 503, reason: 'HTTP 503' }]);
+  eq('a gated 200 then a 503 -> still dead', merged.map((r) => r.state), ['dead']);
+  // ...and not even when the settle answer was itself a move: the claim being doubted is not a 4xx.
+  const second = { row: 0, state: 'inconclusive', status: 400, reason: 'held',
+    classificationMoved: [{ status: 503, reason: 'HTTP 503' }, { status: 400, reason: 'HTTP 400' }] };
+  eq('a gated 200 then a held 503/400 -> still dead', applySettle(first, [second]).merged.map((r) => r.state), ['dead']);
+}
+
+{ // A settle answer that was itself held inside probe() (a 503 then a 400 on the second ask) after a
+  // first-pass 400: the whole sequence is quoted, first pass first.
+  const first = [D('pubtator3', 'https://h/x', 400, 'HTTP 400')];
+  const second = { row: 0, state: 'inconclusive', status: 400, reason: 'held',
+    classificationMoved: [{ status: 503, reason: 'HTTP 503' }, { status: 400, reason: 'HTTP 400' }] };
+  const { merged } = applySettle(first, [second]);
+  eq('a held settle answer composes with the first pass', (merged[0].classificationMoved || []).map((a) => a.status), [400, 503, 400]);
+  eq('...and the row is inconclusive', merged[0].state, 'inconclusive');
+}
+
+{ // CONTROL: the same class twice is not a move. A 404 then a 410 is still a death (and, per the
+  // first case above, byte-identical); a 503 then a 502 has no client error to doubt.
+  eq('classificationMoved: 404 then 410 -> null', classificationMoved([{ status: 404 }, { status: 410 }]), null);
+  eq('classificationMoved: 503 then 502 -> null', classificationMoved([{ status: 503 }, { status: 502 }]), null);
+  eq('classificationMoved: 429 then 404 -> null', classificationMoved([{ status: 429 }, { status: 404 }]), null);
+  ok('classificationMoved: a timeout (status 0) then a 404 -> moved, quoting the timeout',
+    /timeout after 20000ms, then HTTP 404/.test(classificationMoved([{ status: 0, reason: 'timeout after 20000ms' }, { status: 404, reason: 'HTTP 404' }])?.reason || ''));
 }
 
 { // AN AUTHENTICATED CLEAN FETCH DOES NOT CLEAR AN ANONYMOUS FAILURE. probe() retries

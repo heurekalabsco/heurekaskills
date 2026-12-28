@@ -416,6 +416,13 @@ rather than a host's — a malformed URL, a redirect loop, a checker crash — a
 first pass, because asking again cannot change them. Set `DATASET_CHECK_SETTLE_MS=0` to skip
 the wait when you want an answer about one URL right now.
 
+A URL whose answers within one run span "unavailable" (a 5xx, a timeout, a reset) and "client
+error" (a 4xx other than 429) is held as `inconclusive`, with every answer quoted in order, rather
+than reported dead (#726). A host that serves a maintenance window as HTTP 400 looks exactly like a
+dead dataset to a status-based check, and the body is deliberately not read to tell them apart. What
+this does not cover: a host answering 400 on every attempt of a run is still reported dead, because
+there is no disagreement within the run to read.
+
 **The full rows are the run's artifact; the issue body carries counts and one bounded list.** The
 scheduled check uploads its whole report as the `ci-liveness-report` artifact and publishes a
 summary to the `ci-liveness-report` issue: counts, a pointer to the artifact, `deadUrls` (the URLs

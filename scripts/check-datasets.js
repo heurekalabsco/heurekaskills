@@ -21,7 +21,7 @@ import dns from 'node:dns/promises';
 import https from 'node:https';
 import { fileURLToPath } from 'node:url';
 import yaml from 'js-yaml';
-import { listSkillDirs, hasSection, settlePass, DATASET_URL_RE, parseDatasetProbes, normaliseEol, publicUrl } from './lib.js';
+import { listSkillDirs, hasSection, settlePass, DATASET_URL_RE, parseDatasetProbes, normaliseEol, publicUrl, classificationMoved, isClientErrorStatus } from './lib.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, '..');
@@ -738,13 +738,22 @@ async function probeOnce(startUrl, declaredProbe = null) {
 }
 
 async function probe(url, declaredProbe = null) {
-  let last;
+  // Every answer this URL gave, in order, so a death that followed an outage can be seen as one
+  // (#726): see `classificationMoved` in lib.js. A 503 and then a 400 inside one probe is a host
+  // whose answers moved between unavailable and client error, and that is held as inconclusive
+  // with both statuses quoted. A 400 on the first attempt is still a death; nothing here changes
+  // when the first answer is final.
+  const answers = [];
   for (let attempt = 0; attempt <= RETRIES; attempt++) {
-    last = await probeOnce(url, declaredProbe);
-    if (last.state !== 'transient') return last;
+    const last = await probeOnce(url, declaredProbe);
+    answers.push(last);
+    if (last.state !== 'transient') {
+      const moved = last.state === 'dead' && isClientErrorStatus(last.status) ? classificationMoved(answers) : null;
+      return moved ? { ...last, ...moved } : last;
+    }
     if (attempt < RETRIES) await new Promise((r) => setTimeout(r, 500 * 2 ** attempt));
   }
-  return { ...last, state: 'inconclusive' };
+  return { ...answers[answers.length - 1], state: 'inconclusive' };
 }
 
 function collect() {
@@ -1047,7 +1056,10 @@ if (JSON_OUT) {
   for (const u of unprobed) console.log(`  ✗ ${u.slug}: declared "${u.value}" — ${u.reason}, so it was never checked`);
   for (const t of inconclusive) {
     const via = t.via ? ` [at ${t.via}]` : '';
-    console.log(`  ? ${t.slug}: ${t.url} — ${t.reason}${via} after ${RETRIES + 1} attempts (not counted as dead)`);
+    // A held row (#726) quotes its own sequence of answers, so the attempt count would be wrong
+    // for it: the answers it quotes can span the first pass and the settle pass.
+    const tail = t.classificationMoved ? '(not counted as dead)' : `after ${RETRIES + 1} attempts (not counted as dead)`;
+    console.log(`  ? ${t.slug}: ${t.url} — ${t.reason}${via} ${tail}`);
   }
   for (const r of recovered) {
     console.log(`  ~ ${r.slug}: ${r.url} — ${r.firstReason}, then HTTP ${r.settledStatus} `

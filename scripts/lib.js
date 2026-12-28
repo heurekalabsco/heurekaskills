@@ -1404,15 +1404,60 @@ export function settleCandidates(probed) {
     .filter((r) => r.state === 'dead' && typeof r.status === 'number');
 }
 
+// A HOST WHOSE ANSWERS SPAN "UNAVAILABLE" AND "CLIENT ERROR" IN ONE RUN HAS NOT GIVEN A VERDICT
+// (#726). The checker attributes a 4xx to the resource and a 5xx or a missing answer to the
+// network, and that rule is what keeps outages out of the alarm. A host that answers a maintenance
+// window with HTTP 400 defeats it: PubTator3 answered 503 at 06:30 UTC on 2026-12-27, the probe
+// called that inconclusive, and by 17:00 the same endpoints answered 400 "We are currently
+// updating the Database" and one was reported dead. Nothing about the dataset had changed.
+//
+// The body is NOT read to find this out. Status-based classification is what keeps this check
+// auditable; matching vendor prose would add a false-negative rate nobody has measured. What is
+// read instead is the host's own disagreement with itself: if, within one run, the same URL was
+// answered both "unavailable" (5xx, or no HTTP answer at all -- a timeout, a reset) and "client
+// error" (4xx), neither answer is believed and the row is held as `inconclusive`, quoting both in
+// the order they arrived, so a person can read the two statuses and decide.
+//
+// WHAT THIS DOES NOT COVER, said plainly. A host that answers 400 on every attempt of a run is
+// still reported dead: there is no disagreement to read. Comparing against an EARLIER run would
+// catch that, and the published summary carries no per-URL inconclusive statuses to compare
+// against (#723), so it is not attempted here.
+//
+// 429 is in neither class. It is the host answering, saying slow down, so it is not
+// "unavailable", and it is not a verdict about the resource either, so it is not a client error.
+// The api.github.com rate-limit 403 and the redirect-target refusal never end a probe as `dead`,
+// so they can never be the claim that is held; as earlier attempts they are client errors, and a
+// sequence of them with no 5xx or missing answer is not a move.
+export const isUnavailableStatus = (status) => status === 0 || (Number.isInteger(status) && status >= 500 && status < 600);
+export const isClientErrorStatus = (status) => Number.isInteger(status) && status >= 400 && status < 500 && status !== 429;
+
+// `answers` is the sequence of attempt rows for one URL in the order they arrived, each with a
+// `status` and a `reason`. Returns the fields that turn a dead row into a held one, or null when
+// the sequence does not contain both classes. Only a dead row's FINAL claim is ever held; callers
+// decide that, this only reads the evidence.
+export function classificationMoved(answers) {
+  const seq = answers.filter((a) => a && (isUnavailableStatus(a.status) || isClientErrorStatus(a.status)));
+  if (!seq.some((a) => isUnavailableStatus(a.status)) || !seq.some((a) => isClientErrorStatus(a.status))) return null;
+  const said = (a) => (a.status === 0 ? String(a.reason || 'no HTTP answer') : `HTTP ${a.status}`);
+  const trail = seq.map((a) => ({ status: a.status, reason: a.reason ?? null }));
+  return {
+    state: 'inconclusive',
+    reason: `the host answered ${seq.map(said).join(', then ')} within this run — its answers moved between `
+      + 'unavailable (5xx or no answer) and client error (4xx), so neither is believed and this is held, not reported dead',
+    classificationMoved: trail,
+  };
+}
+
 // Merge a settle pass back over the first pass.
 //
-// The settle pass can ONLY EXONERATE. If the second answer is `ok` the finding is a flap and
-// becomes `recovered`; any other second answer leaves the first pass's finding exactly as it
-// was, reason and all. That is deliberate: the first pass is the claim the report makes, and
-// letting a second 503 rewrite a first 404 would mean the reported reason is whichever
-// failure happened to land last. It also makes this function total — there is no third
-// outcome to decide — and keeps the rule that governs this whole script: a false green is
-// worse than a false red, so a second answer that is not a clean fetch clears nothing.
+// The settle pass can ONLY EXONERATE OR HOLD. If the second answer is `ok` the finding is a flap
+// and becomes `recovered`. If the second answer is a moved classification (see
+// `classificationMoved` below) the finding is held as `inconclusive`, quoting both answers. Any
+// other second answer leaves the first pass's finding exactly as it was, reason and all. That is
+// deliberate: the first pass is the claim the report makes, and letting a second 410 rewrite a
+// first 404 would mean the reported reason is whichever failure happened to land last. Neither
+// outcome can turn a URL into `ok`, so a false green is still impossible from this pass: a held
+// row is not in `okUrls`, and it is reported, in `inconclusive`, with both statuses.
 //
 // The pass itself, with its probe and its clock injected.
 //
@@ -1472,7 +1517,11 @@ export async function settlePass({ firstPassFn, probeFn, settleMs, sleepFn = (ms
 // way to launder a credential into a clean report.
 export function applySettle(probed, settled) {
   const cleared = new Map();
+  const held = new Map();
   for (const s of settled) {
+    // Held, not cleared, and checked before the clean-fetch test so the two can never both apply:
+    // a moved answer is `inconclusive`, never `ok`. Same positional identity as a clearing answer.
+    if (s.state === 'inconclusive') { held.set(s.row, s); continue; }
     if (s.state !== 'ok' || s.authenticated) continue;
     // No integer check on `s.row`. Map keys compare strictly, so a missing, fractional or
     // string row simply never matches an index and clears nothing -- which is already the
@@ -1485,7 +1534,13 @@ export function applySettle(probed, settled) {
   const merged = probed.map((r, row) => {
     if (r.state !== 'dead') return r;
     const s = cleared.get(row);
-    if (!s) return r;
+    if (!s) {
+      // Only a client-error claim is held. A first-pass death for another reason -- HTML where data
+      // was expected, a redirect with no Location -- is not contradicted by a later outage.
+      const h = isClientErrorStatus(r.status) ? held.get(row) : undefined;
+      const moved = h ? classificationMoved([r, ...(h.classificationMoved || [h])]) : null;
+      return moved ? { ...r, ...moved } : r;
+    }
     // `firstStatus` is carried, not just the reason, because a corroborator asks whether this
     // vantage saw a BLANKET failure -- one status repeated across unrelated hosts, which is how
     // an egress proxy looks. A recovered row was part of that blanket, so dropping its first
