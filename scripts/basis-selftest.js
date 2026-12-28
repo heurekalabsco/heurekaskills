@@ -425,10 +425,10 @@ const refuses = (what, report, expect) => {
     { slug: 'both-b', url: 'https://h/both', status: 404, reason: 'HTTP 404' },
   ], { okRequests: [] }));
   eq('declared: every dead URL is listed, as on main', summary.deadUrls, ['https://gnomad.test/api', 'https://h/live', 'https://h/both']);
-  eq('declared: the declared-only URL is named again', summary.deadUrlsDeclaredOnly, ['https://gnomad.test/api']);
+  eq('declared: the declared-only URL is named by its index into deadUrls', summary.deadUrlsDeclaredOnly, [0]);
   eq('declared: main\'s identity holds', summary.deadUrls.length + summary.deadUrlsFiltered + summary.deadUrlsDuplicate, summary.counts.dead);
   eq('declared: nothing is filtered for being declared', summary.deadUrlsFiltered, 0);
-  eq('declared: and the json block carries the list', jsonBlock(body)?.deadUrlsDeclaredOnly, ['https://gnomad.test/api']);
+  eq('declared: and the json block carries the indexes', jsonBlock(body)?.deadUrlsDeclaredOnly, [0]);
   // A request-aware report with no declared rows publishes an empty list.
   const plain = build({ ...synth({ dead: 2 }), okRequests: [] });
   eq('declared: none declared -> an empty list', plain.summary.deadUrlsDeclaredOnly, []);
@@ -442,6 +442,37 @@ const refuses = (what, report, expect) => {
   // empty with it, so it can never name a URL the basis did not list.
   const many = build({ ...withDead(Array.from({ length: MAX_DEAD_URLS + 1 }, (_, i) => ({ slug: `s${i}`, url: `https://h/${i}`, status: 404, reason: 'HTTP 404', request: req }))), okRequests: [] });
   eq('declared: omitted with the list', [many.summary.deadUrlsOmitted, many.summary.deadUrlsDeclaredOnly], [true, []]);
+  // THE METADATA NEVER COSTS THE LIST (#736 audit round 6). 250 dead URLs and one declared probe,
+  // sized so the list fits only without the declared-only indexes: main published all 250, and so
+  // must this. The indexes are dropped (the key left out, so the basis reads as legacy), never the list. The size is FOUND, not guessed — the smallest padding at which the indexes no longer
+  // fit — so the case sits on the boundary whatever the template's length becomes.
+  // Every URL carries `pad` characters, and row 1 `extra` more: `pad` gets near the bound in steps of
+  // ~260 characters, and `extra` walks the last steps one character at a time.
+  const rowsAt = (pad, extra) => Array.from({ length: 250 }, (_, i) => ({
+    slug: `s${i}`, url: `https://h/${'p'.repeat(pad + (i === 1 ? extra : 0))}/${i}`, status: 404, reason: 'HTTP 404',
+    ...(i === 0 ? { request: req } : {}),
+  }));
+  const at = (pad, extra) => build(withDead(rowsAt(pad, extra), { okRequests: [] }));
+  let pad = 150;
+  while (!at(pad + 1, 0).summary.deadUrlsOmitted) pad++;
+  let boundary = null;
+  for (let extra = 0; extra < 400 && boundary === null; extra++) {
+    const out = at(pad, extra);
+    if (!('deadUrlsDeclaredOnly' in out.summary) && !out.summary.deadUrlsOmitted) boundary = { extra, out };
+  }
+  ok('boundary: a size exists where the list fits only without the declared indexes', boundary !== null);
+  if (boundary) {
+    eq('boundary: all 250 URLs are still listed', boundary.out.summary.deadUrls.length, 250);
+    eq('boundary: the list is not omitted', boundary.out.summary.deadUrlsOmitted, false);
+    ok(`boundary: body ${boundary.out.body.length} is under the bound`, boundary.out.body.length <= BOUND);
+    // One character less and the indexes fit, so the case is a boundary rather than a size that
+    // drops them always.
+    const below = at(pad, boundary.extra - 1);
+    eq('boundary: one size smaller, the indexes are published', below.summary.deadUrlsDeclaredOnly, [0]);
+    // And the same rows from a legacy report — main's shape — list all 250 too.
+    const legacyAt = build(withDead(rowsAt(pad, boundary.extra).map(({ request, ...r }) => r)));
+    eq('boundary: a legacy report of the same rows lists all 250, as main did', legacyAt.summary.deadUrls.length, 250);
+  }
 }
 
 { // A CHECKER PLACEHOLDER IN PLACE OF A URL (#736 audit round 5). check-datasets.js writes

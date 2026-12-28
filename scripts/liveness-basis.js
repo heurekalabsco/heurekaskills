@@ -373,7 +373,11 @@ export function basisSummary(report, opts = {}) {
   // #717 recorded a declared probe's failure with no `request`, so its rows cannot be sorted into
   // default and declared; without the list, a corroborator joins on the URL alone, as it always did.
   const requestAware = Array.isArray(r.okRequests);
-  const declaredOnlyOf = (urls) => urls.filter((u) => !hasDefaultRow.has(u));
+  //
+  // AS INDEXES into `deadUrls`, not as URLs, so the metadata costs a few characters per declared URL
+  // rather than a second copy of each (#736 audit round 6: 250 URLs that main published whole were
+  // omitted once the list carried a URL copy). And it is dropped before the list is: see the ladder.
+  const declaredOnlyOf = (urls) => urls.flatMap((u, i) => (hasDefaultRow.has(u) ? [] : [i]));
 
   const sample = deadRows.slice(0, SAMPLE_MAX).map((f) => ({
     slug: cleanField(f && f.slug),
@@ -383,7 +387,9 @@ export function basisSummary(report, opts = {}) {
     via: cleanField(f && f.via),
   }));
 
-  const build = (deadUrls, deadUrlsOmitted, omitWhy, deadSample, deadSampleComplete) => {
+  // `declaredMode`: 'list' publishes the indexes; 'dropped' leaves the key out, so the basis reads
+  // exactly as one from before #717 (any marker saying it was dropped would cost characters too).
+  const build = (deadUrls, deadUrlsOmitted, omitWhy, deadSample, deadSampleComplete, declaredMode = 'list') => {
     const summary = {
       vantage,
       // Canonical ISO or null — see isoOrNull. Bounded by construction (24 characters), so it can
@@ -396,7 +402,7 @@ export function basisSummary(report, opts = {}) {
       rows: {
         complete: false,
         artifact,
-        note: `deadUrls is the actionable list and is complete unless deadUrlsOmitted is true, in which case no list is published for this run. When a list is published, deadUrls.length + deadUrlsFiltered + deadUrlsDuplicate equals counts.dead. deadUrlsDeclaredOnly, when present, names the listed URLs whose every dead row came from a declared probe rather than the default one. The full rows, and okUrls, are in the ${artifact.name} artifact of this run; deadSample here is a capped excerpt for human eyes and is never a corroboration basis.`,
+        note: `deadUrls is the actionable list and is complete unless deadUrlsOmitted is true, in which case no list is published for this run. When a list is published, deadUrls.length + deadUrlsFiltered + deadUrlsDuplicate equals counts.dead. deadUrlsDeclaredOnly, when present, gives the indexes into deadUrls of the URLs whose every dead row came from a declared probe rather than the default one. The full rows, and okUrls, are in the ${artifact.name} artifact of this run; deadSample here is a capped excerpt for human eyes and is never a corroboration basis.`,
       },
       deadUrls,
       deadUrlsOmitted,
@@ -407,7 +413,7 @@ export function basisSummary(report, opts = {}) {
       deadUrlsDuplicate: duplicate,
       // The listed URLs that failed only under a declared probe (#717): always a subset of
       // `deadUrls`, and omitted with it. Only for a request-aware report; see `requestAware`.
-      ...(requestAware ? { deadUrlsDeclaredOnly: declaredOnlyOf(deadUrls) } : {}),
+      ...(requestAware && declaredMode === 'list' ? { deadUrlsDeclaredOnly: declaredOnlyOf(deadUrls) } : {}),
       deadSample,
       deadSampleComplete,
     };
@@ -441,6 +447,16 @@ export function basisSummary(report, opts = {}) {
 
   const noSample = build(urls, overCount, countWhy, [], false);
   if (noSample.body.length <= BODY_MAX) return noSample;
+
+  // THE REQUEST METADATA GOES BEFORE THE LIST DOES. `deadUrls` is the nightshift's re-probe queue and
+  // what every default-probe confirmation rests on; the declared-only indexes are a refinement of it,
+  // and must never be what costs it (#736 audit round 6). Dropped, the basis is one from before #717,
+  // and the corroborator joins on the URL alone — the transitional reading every legacy basis gets.
+  // Reachable only within the few characters the indexes cost of the bound.
+  if (requestAware && urls.length > 0) {
+    const noDeclared = build(urls, overCount, countWhy, [], false, 'dropped');
+    if (noDeclared.body.length <= BODY_MAX) return noDeclared;
+  }
 
   // The list did not fit even alone, so it goes whole and says why, on the same flag a consumer
   // already reads. Reachable two ways: URLs far longer than the registry's measured 216-character

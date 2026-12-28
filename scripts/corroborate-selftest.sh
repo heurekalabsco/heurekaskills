@@ -216,9 +216,9 @@ REG_DECL=$(node -p 'require(process.argv[1]).declarations' "$TMP/registry-stats.
 REG_SHARED=$(node -p 'require(process.argv[1]).sharedUrls' "$TMP/registry-stats.json")
 REG_PROBES=$(node -p 'require(process.argv[1]).declaredProbes' "$TMP/registry-stats.json")
 echo "  ..   registry: $REG_DECL declarations, $REG_SHARED shared URLs, $REG_PROBES declared probe(s)"
-# The case only says what it claims while the registry holds both kinds it is about.
-assert_json 1 "registry: it holds shared URLs and a declared probe" registry-ours-dead.json registry-theirs-dead.json \
-  "$REG_SHARED >= 1 && $REG_PROBES >= 1 && r.dead.some((d) => typeof d.request === 'string')"
+# Whatever the registry declares is covered: shared URLs and declared probes are counted and printed,
+# not required. The request-specific behaviour is held by the synthetic cases below, so removing the
+# registry's only declared probe does not break this case.
 assert_json 1 "registry: every declaration both vantages saw dead confirms" registry-ours-dead.json registry-theirs-dead.json \
   "r.corroboration.confirmedDead === $REG_DECL && r.corroboration.downgraded === 0 && r.corroboration.ourDead === $REG_DECL"
 assert_json 0 "registry: every declaration the other side reached downgrades" registry-ours-dead.json registry-theirs-ok.json \
@@ -326,10 +326,16 @@ assert_json 0 "#717 v2 request-aware: a declared-probe row is inconclusive" req-
   "r.corroboration.confirmedDead === 0 && /names no declared request/.test(r.inconclusive[0].reason)
    && /unknown in v2/.test(r.inconclusive[0].reason)
    && r.inconclusive[0].disagreement.ourRequest === '$POST_REQ'"
+# An UNLISTED URL against a request-aware basis is not a request question: a declared row of ours
+# gets main's absence message, not "the request it found dead is unknown" (#736 audit round 6).
+derive v2-aware-theirs.json v2-aware-clean-theirs.json \
+  'o.deadUrls = []; o.counts.dead = 0; o.deadSample = []; o.deadUrlsDeclaredOnly = [];'
+assert_json 0 "#717 v2 request-aware: an unlisted URL gets the absence message, not a request one" req-post-ours.json v2-aware-clean-theirs.json \
+  "!/unknown in v2/.test(r.inconclusive[0].reason) && /does not list it among its dead URLs/.test(r.inconclusive[0].reason)"
 # A URL listed only for declared-probe failures does not confirm a default row of ours: a different
 # request failed there. Main published that URL too and the nightshift re-probes it — the list is
 # not shortened (audit of #736, round 5).
-derive v2-aware-theirs.json v2-declonly-theirs.json 'o.deadUrlsDeclaredOnly = [o.deadUrls[0]];'
+derive v2-aware-theirs.json v2-declonly-theirs.json 'o.deadUrlsDeclaredOnly = [0];'
 assert_json 0 "#717 v2 request-aware: a declared-only URL does not confirm a default row" id-ours.json v2-declonly-theirs.json \
   "r.corroboration.confirmedDead === 0 && /only for declared-probe failures/.test(r.inconclusive[0].reason)"
 # THE SAME POST ON BOTH SIDES via v2 is inconclusive: the basis names no declared request. That is a
@@ -345,12 +351,18 @@ expect 1 "#717 v2 transition: a legacy ours joins on the URL"            agree-o
 derive v2-aware-theirs.json v2-declonly-type-theirs.json 'o.deadUrlsDeclaredOnly = "x";'
 expect_msg 2 "#717 v2: a non-array deadUrlsDeclaredOnly -> refused" id-ours.json v2-declonly-type-theirs.json \
   "deadUrlsDeclaredOnly that is not an array"
-derive v2-aware-theirs.json v2-declonly-stray-theirs.json "o.deadUrlsDeclaredOnly = ['https://h9.test/not-listed'];"
-expect_msg 2 "#717 v2: a declared-only URL not in deadUrls -> refused" id-ours.json v2-declonly-stray-theirs.json \
-  "deadUrlsDeclaredOnly entry at index 0 that is not a distinct URL from its deadUrls"
-derive v2-aware-theirs.json v2-declonly-dup-theirs.json 'o.deadUrlsDeclaredOnly = [o.deadUrls[0], o.deadUrls[0]];'
-expect_msg 2 "#717 v2: a declared-only URL named twice -> refused" id-ours.json v2-declonly-dup-theirs.json \
-  "deadUrlsDeclaredOnly entry at index 1 that is not a distinct URL"
+derive v2-aware-theirs.json v2-declonly-stray-theirs.json "o.deadUrlsDeclaredOnly = [1];"
+expect_msg 2 "#717 v2: a declared-only index past deadUrls -> refused" id-ours.json v2-declonly-stray-theirs.json \
+  "deadUrlsDeclaredOnly entry at index 0 that is not a distinct index into its deadUrls"
+derive v2-aware-theirs.json v2-declonly-neg-theirs.json "o.deadUrlsDeclaredOnly = [-1];"
+expect_msg 2 "#717 v2: a negative declared-only index -> refused" id-ours.json v2-declonly-neg-theirs.json \
+  "not a distinct index into its deadUrls"
+derive v2-aware-theirs.json v2-declonly-url-theirs.json "o.deadUrlsDeclaredOnly = [o.deadUrls[0]];"
+expect_msg 2 "#717 v2: a URL where an index belongs -> refused" id-ours.json v2-declonly-url-theirs.json \
+  "not a distinct index into its deadUrls"
+derive v2-aware-theirs.json v2-declonly-dup-theirs.json 'o.deadUrlsDeclaredOnly = [0, 0];'
+expect_msg 2 "#717 v2: a declared-only index named twice -> refused" id-ours.json v2-declonly-dup-theirs.json \
+  "deadUrlsDeclaredOnly entry at index 1 that is not a distinct index"
 derive v2-agree-theirs.json v2-staleflag-theirs.json 'o.deadUrlsDefaultOnly = false;'
 expect_msg 2 "#717 v2: a draft deadUrlsDefaultOnly field -> refused, not read as legacy" req-post-ours.json v2-staleflag-theirs.json \
   "carries deadUrlsDefaultOnly, which no publisher writes"
@@ -515,14 +527,18 @@ assert_json 1 "a checker placeholder url is read, and the unrelated death still 
 derive agree-ours.json notsentinel-ours.json "o.dead.push({ slug: 'x', url: '(a url carrying userinfo)', reason: 'r' });"
 expect_msg 2 "...but only the exact strings the checker writes" notsentinel-ours.json agree-theirs.json \
   "dead entry at index 1 with no https url"
-# NO ANSWER IS NOT A DISAGREEMENT (#736 audit round 5). The other vantage's only record of this
+# NO VERDICT IS NOT A DISAGREEMENT (#736 audit rounds 5-6). The other vantage's only record of this
 # request is an inconclusive row (three closed connections before any response): the reason says it
-# got no answer, not that two networks disagree. The verdict is the same.
+# could not reach a verdict, not that two networks disagree. The outcome is the same.
 derive agree-theirs.json noanswer-theirs.json \
   "o.inconclusive = [{ slug: 'gone', url: o.dead[0].url, status: 0, reason: 'socket hang up', state: 'inconclusive' }]; o.dead = [];"
 assert_json 0 "a transport failure there is reported as no answer, not a disagreement" agree-ours.json noanswer-theirs.json \
-  "!/two networks disagree/.test(r.inconclusive[0].reason) && /got no answer/.test(r.inconclusive[0].reason)
-   && r.inconclusive[0].disagreement.theirsSaid === 'got no answer — inconclusive there'"
+  "!/two networks disagree/.test(r.inconclusive[0].reason) && /could not reach a verdict/.test(r.inconclusive[0].reason)
+   && r.inconclusive[0].disagreement.theirsSaid === 'could not reach a verdict — inconclusive there'"
+# And an HTTP reply it would not judge (a 503) is worded the same, without calling it "no answer".
+derive noanswer-theirs.json noverdict503-theirs.json "o.inconclusive[0].status = 503; o.inconclusive[0].reason = 'HTTP 503';"
+assert_json 0 "...and so is a 503 it could not judge, without calling it no answer" agree-ours.json noverdict503-theirs.json \
+  "/could not reach a verdict/.test(r.inconclusive[0].reason) && !/no answer/.test(r.inconclusive[0].reason)"
 # A CLOSED OUTPUT PIPE: the reader goes away before the verdict is written. EPIPE was an unhandled
 # error and exit 1, with no verdict delivered (also on main). Now exit 2 and a named refusal.
 ( sleep 0.5; node scripts/corroborate.js --ours "$TMP/agree-ours.json" --theirs "$TMP/agree-theirs.json" 2>"$TMP/epipe.err" ) | true

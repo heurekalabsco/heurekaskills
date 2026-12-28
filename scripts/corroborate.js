@@ -435,10 +435,11 @@ function v2View(t) {
         + ' itself states, and an unchecked list is not a complete one.');
     }
   }
-  // `deadUrlsDeclaredOnly` (#717): the listed URLs whose every dead row came from a declared probe.
-  // Present only on a request-aware basis, and then it must be an array of distinct URLs, each one in
-  // `deadUrls`. Anything else is a body whose request information cannot be trusted, and it refuses
-  // rather than falling back to the URL-only reading of a legacy basis.
+  // `deadUrlsDeclaredOnly` (#717): the listed URLs whose every dead row came from a declared probe,
+  // as indexes into `deadUrls` (compact, so it never costs the list its place in the body). Present
+  // only on a request-aware basis, and then it must be an array of distinct in-range indexes.
+  // Anything else is a body whose request information cannot be trusted, and it refuses rather than
+  // falling back to the URL-only reading of a legacy basis.
   let declaredOnly = null;
   if (t.deadUrlsDeclaredOnly !== undefined) {
     if (!Array.isArray(t.deadUrlsDeclaredOnly)) {
@@ -446,12 +447,12 @@ function v2View(t) {
         + ' — refusing rather than guessing which requests its list covers');
     }
     declaredOnly = new Set();
-    t.deadUrlsDeclaredOnly.forEach((u, i) => {
-      if (typeof u !== 'string' || !deadUrls.has(u) || declaredOnly.has(u)) {
-        die(`theirs basis has a deadUrlsDeclaredOnly entry at index ${i} that is not a distinct URL from its`
-          + ' deadUrls — refusing. It names listed URLs only, once each.');
+    t.deadUrlsDeclaredOnly.forEach((n, i) => {
+      if (!Number.isSafeInteger(n) || n < 0 || n >= t.deadUrls.length || declaredOnly.has(t.deadUrls[n])) {
+        die(`theirs basis has a deadUrlsDeclaredOnly entry at index ${i} that is not a distinct index into its`
+          + ` deadUrls (0 to ${t.deadUrls.length - 1}) — refusing. It names listed URLs only, once each.`);
       }
-      declaredOnly.add(u);
+      declaredOnly.add(t.deadUrls[n]);
     });
   }
   const accounted = t.deadUrls.length + t.deadUrlsFiltered + t.deadUrlsDuplicate;
@@ -775,12 +776,15 @@ function adjudicate() {
     } else if (carriesIdentity(ours) && their.declaredOnly !== null) {
       // A REQUEST-AWARE v2 BASIS says, per listed URL, whether any default-probe row died there.
       //   - A declared-probe row of ours: the basis names no declared request, so a listed URL may be
-      //     a default failure or a different declared probe's. Inconclusive, listed or not.
+      //     a default failure or a different declared probe's. Inconclusive. An UNLISTED URL is not a
+      //     request question at all — that vantage did not find it dead — and gets the same absence
+      //     message as on main (#736 audit round 6).
       //   - A default-probe row of ours: confirms only against a URL listed with a default failure,
       //     i.e. in `deadUrls` and not in `deadUrlsDeclaredOnly`. A declared-only URL is a different
       //     request's failure.
-      if (requestOf(d) !== DEFAULT_REQUEST) ambiguousOurs = { ourReq: requestOf(d) };
-      else if (their.declaredOnly.has(d.url)) ambiguousOurs = { ourReq: DEFAULT_REQUEST, declaredOnly: true };
+      if (requestOf(d) !== DEFAULT_REQUEST) {
+        if (their.deadUrls.has(d.url)) ambiguousOurs = { ourReq: requestOf(d) };
+      } else if (their.declaredOnly.has(d.url)) ambiguousOurs = { ourReq: DEFAULT_REQUEST, declaredOnly: true };
       else if (their.deadUrls.has(d.url)) sameQuestion = true;
     } else if (their.deadUrls.has(d.url)) {
       // A legacy side — ours with no `okRequests`, or a basis with no `deadUrlsDeclaredOnly` — joins
@@ -855,8 +859,9 @@ function adjudicate() {
     // because a different one was answered above.
     const theySaw = theirSeen.get(d.url)?.has(req) === true;
     // Seen but not reached: the other vantage's only record of this request is an inconclusive row —
-    // a timeout, a closed connection, a refusal on its own network. That is no answer, not an answer
-    // that disagrees, and the reason says so (#736 audit round 5). The verdict is the same.
+    // a timeout, a closed connection, a 429 or 503 it would not judge. That vantage reached no
+    // verdict, which is not a verdict that disagrees, and the reason says so (#736 audit rounds 5-6).
+    // The outcome is the same.
     const noAnswer = theySaw && theirReached.get(d.url)?.has(req) !== true;
     if (theySaw || !their.coverageKnown || (their.probed !== null && their.probed > 0)) {
       // A FILTERED DEATH IS THE FOURTH POSSIBILITY, not an aside. The three this text named are all
@@ -867,9 +872,9 @@ function adjudicate() {
       const unlistable = their.basis === 'v1-report' ? null : unlistableBy(d.url);
       const absence = their.basis === 'v1-report'
         ? (noAnswer
-          ? `but the other vantage got no answer to this request (checked ${their.checkedAt}) — it is inconclusive`
-            + ' there, a transport failure or a refusal on its own network rather than a reply — so nothing'
-            + ' corroborates it'
+          ? `but the other vantage could not reach a verdict for this request (checked ${their.checkedAt}) — it is`
+            + ' inconclusive there, whether for a transport failure or a reply it could not judge, such as a 429'
+            + ' or a 503 — so nothing corroborates it'
           : `but the other vantage did not find it dead (checked ${their.checkedAt}); two networks disagree, so this is not knowledge`)
         : `but the other vantage's v2 basis does not list it among its dead URLs (checked ${their.checkedAt}).`
           + ' That basis names no URL as reached, none as inconclusive and none as probed, so it cannot'
@@ -891,7 +896,7 @@ function adjudicate() {
         disagreement: {
           oursSaid: d.reason ?? null,
           theirsSaid: theySaw
-            ? (noAnswer ? 'got no answer — inconclusive there' : 'reached it, or could not attribute a failure to it')
+            ? (noAnswer ? 'could not reach a verdict — inconclusive there' : 'reached it, or could not attribute a failure to it')
             : (their.coverageKnown ? 'not in their report' : 'unknown — their report does not record which URLs answered'),
         },
       });

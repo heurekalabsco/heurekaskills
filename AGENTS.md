@@ -460,10 +460,12 @@ the list is omitted whole and `deadUrlsOmitted` says so. `deadUrlsFiltered` and
 `deadUrls.length + deadUrlsFiltered + deadUrlsDuplicate == counts.dead` — which is what makes "no
 row was silently dropped" a checkable property rather than a claim. `deadUrls` lists every dead URL, declared
 probe or not: it is the nightshift's re-probe queue. A report that carries request identity
-(`okRequests`) also publishes `deadUrlsDeclaredOnly`, the listed URLs whose every dead row came from a
-declared probe rather than the default one, so the corroborator confirms a default-probe row only
-against a URL listed with a default failure. A report from an older checker cannot tell its
-declared-probe rows apart, so it publishes no such list and is joined on the URL alone. Do not put the full rows back
+(`okRequests`) also publishes `deadUrlsDeclaredOnly`: indexes into `deadUrls` of the URLs whose every
+dead row came from a declared probe rather than the default one. The corroborator confirms a
+default-probe row only against a URL listed with a default failure, and a declared-probe row is
+inconclusive against such a basis. That metadata never costs the list its place: if the list fits only
+without it, it is dropped, and the basis is joined on the URL alone, as one from an older checker
+always is — an older checker cannot tell its declared-probe rows apart, so it publishes no such list. Do not put the full rows back
 in the body, and do not make any list degrade gracefully — a cap keeps the front of a list built in
 skills-directory order, so the same entries are withheld on every run, which is silencing rather
 than delay.

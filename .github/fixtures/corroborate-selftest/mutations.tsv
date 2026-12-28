@@ -119,13 +119,15 @@ lib:dead-url-must-parse	    if (typeof row.url !== 'string' || !(/^https:\/\/\S/
 lib:sentinels-refused	    if (typeof row.url !== 'string' || !(/^https:\/\/\S/.test(row.url) || isUrlSentinel(row.url))) {	    if (typeof row.url !== 'string' || !/^https:\/\/\S/.test(row.url)) {
 lib:sentinel-any-parenthesised	export const isUrlSentinel = (v) => typeof v === 'string' && URL_SENTINELS.has(v);	export const isUrlSentinel = (v) => typeof v === 'string' && /^\(.*\)$/i.test(v);
 sentinel-row-confirms	    if (isUrlSentinel(d.url)) {\n      downgraded.push({	    if (false) {\n      downgraded.push({
-v2-declared-row-confirms	      if (requestOf(d) !== DEFAULT_REQUEST) ambiguousOurs = { ourReq: requestOf(d) };	      if (false) ambiguousOurs = { ourReq: requestOf(d) };
-v2-declared-only-confirms-default	      else if (their.declaredOnly.has(d.url)) ambiguousOurs = { ourReq: DEFAULT_REQUEST, declaredOnly: true };	
+v2-declared-row-confirms	        if (their.deadUrls.has(d.url)) ambiguousOurs = { ourReq: requestOf(d) };	        if (false) ambiguousOurs = { ourReq: requestOf(d) };
+v2-declared-only-confirms-default	      } else if (their.declaredOnly.has(d.url)) ambiguousOurs = { ourReq: DEFAULT_REQUEST, declaredOnly: true };	      }
 v2-aware-basis-read-as-legacy	    } else if (carriesIdentity(ours) && their.declaredOnly !== null) {	    } else if (false) {
 legacy-ours-reads-aware-basis	    } else if (carriesIdentity(ours) && their.declaredOnly !== null) {	    } else if (their.declaredOnly !== null) {
 drop-declared-only-type-check	    if (!Array.isArray(t.deadUrlsDeclaredOnly)) {	    if (false) {
-declared-only-not-subset	      if (typeof u !== 'string' || !deadUrls.has(u) || declaredOnly.has(u)) {	      if (typeof u !== 'string' || declaredOnly.has(u)) {
-declared-only-allows-repeats	      if (typeof u !== 'string' || !deadUrls.has(u) || declaredOnly.has(u)) {	      if (typeof u !== 'string' || !deadUrls.has(u)) {
+declared-only-not-subset	      if (!Number.isSafeInteger(n) || n < 0 || n >= t.deadUrls.length || declaredOnly.has(t.deadUrls[n])) {	      if (!Number.isSafeInteger(n) || n < 0 || declaredOnly.has(t.deadUrls[n])) {
+declared-only-allows-repeats	      if (!Number.isSafeInteger(n) || n < 0 || n >= t.deadUrls.length || declaredOnly.has(t.deadUrls[n])) {	      if (!Number.isSafeInteger(n) || n < 0 || n >= t.deadUrls.length) {
+declared-only-allows-negative	      if (!Number.isSafeInteger(n) || n < 0 || n >= t.deadUrls.length || declaredOnly.has(t.deadUrls[n])) {	      if (!Number.isSafeInteger(n) || n >= t.deadUrls.length || declaredOnly.has(t.deadUrls[n])) {
+declared-row-unlisted-gets-request-message	        if (their.deadUrls.has(d.url)) ambiguousOurs = { ourReq: requestOf(d) };	        ambiguousOurs = { ourReq: requestOf(d) };
 stale-draft-fields-read-as-legacy	    if (t[stale] !== undefined) {	    if (false) {
 no-answer-reads-as-disagreement	    const noAnswer = theySaw && theirReached.get(d.url)?.has(req) !== true;	    const noAnswer = false;
 tie-empty-equals-absent	    if (ha !== hb) return ha ? 1 : -1;\n	
