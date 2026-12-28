@@ -643,30 +643,20 @@ export function skillChecksum(files) {
 }
 
 
-// Bare `assert` statements in one python source, as the lines they sit on.
-//
-// A regex over raw source gets this wrong in BOTH directions, and an external review of
-// the first version of this rule reproduced both. It flagged `s = '; assert False'`, a
-// line starting with "assert" inside a triple-quoted string, and a comment containing
-// "; assert False" — a correct page refused, which is the costlier error. And it missed
-// `if True: assert False`, a one-line `def`/`else` suite, `assert(False)`, `assert[]`,
-// `assert""`, and a backslash continuation immediately after the keyword.
-//
-// So the source is masked first: every comment and every string body becomes spaces, with
-// length and newlines preserved, and only then is the keyword matched. A statement may
-// begin at the start of a line, after a `;`, or after the `:` of a one-line suite — and
-// `assert` as a one-line suite is the only thing a `:` can legally precede here, because
-// every other `:` context (dict, slice, annotation, lambda) is a syntax error before the
-// keyword. `\bassert\b` already rejects `assert_called_once` and `assertions`, and already
-// accepts `assert(`, `assert[` and `assert"` because the boundary sits before the symbol.
-export function bareAssertLines(src) {
+// Python source with its comments blanked, two ways, length and newlines preserved. `code`
+// blanks every string body too, so a keyword matched there is code; `text` keeps the strings,
+// so a phrase matched there is something the program prints or passes, not a comment about it.
+// One scanner for both, so the two can never disagree about where a string or a comment ends.
+// Shared by bareAssertLines and checkCounter below.
+export function maskPython(src) {
   const n = src.length;
   const mask = new Array(n);
+  const text = new Array(n);
   let i = 0;
   while (i < n) {
     const c = src[i];
     if (c === '#') {                                   // comment to end of line
-      while (i < n && src[i] !== '\n') { mask[i] = ' '; i++; }
+      while (i < n && src[i] !== '\n') { mask[i] = ' '; text[i] = ' '; i++; }
       continue;
     }
     if (c === '"' || c === "'") {
@@ -684,6 +674,7 @@ export function bareAssertLines(src) {
       while (j >= 0 && pfx.length < 2 && /[rRbBuUfF]/.test(src[j])) { pfx = src[j] + pfx; j--; }
       const boundary = j < 0 || !/[A-Za-z0-9_]/.test(src[j]);
       const raw = boundary && /[rR]/.test(pfx);
+      const from = i;
       mask[i] = ' ';
       i += close.length;
       for (let k = 0; k < close.length - 1; k++) mask[i - 1 - k] = ' ';
@@ -693,12 +684,37 @@ export function bareAssertLines(src) {
         mask[i] = src[i] === '\n' ? '\n' : ' ';
         i++;
       }
+      for (let k = from; k < i; k++) text[k] = src[k];
       continue;
     }
     mask[i] = c;
+    text[i] = c;
     i++;
   }
-  const masked = mask.map((x) => x ?? ' ').join('');
+  return {
+    code: mask.map((x) => x ?? ' ').join(''),
+    text: text.map((x) => x ?? ' ').join(''),
+  };
+}
+
+// Bare `assert` statements in one python source, as the lines they sit on.
+//
+// A regex over raw source gets this wrong in BOTH directions, and an external review of
+// the first version of this rule reproduced both. It flagged `s = '; assert False'`, a
+// line starting with "assert" inside a triple-quoted string, and a comment containing
+// "; assert False" — a correct page refused, which is the costlier error. And it missed
+// `if True: assert False`, a one-line `def`/`else` suite, `assert(False)`, `assert[]`,
+// `assert""`, and a backslash continuation immediately after the keyword.
+//
+// So the source is masked first: every comment and every string body becomes spaces, with
+// length and newlines preserved, and only then is the keyword matched. A statement may
+// begin at the start of a line, after a `;`, or after the `:` of a one-line suite — and
+// `assert` as a one-line suite is the only thing a `:` can legally precede here, because
+// every other `:` context (dict, slice, annotation, lambda) is a syntax error before the
+// keyword. `\bassert\b` already rejects `assert_called_once` and `assertions`, and already
+// accepts `assert(`, `assert[` and `assert"` because the boundary sits before the symbol.
+export function bareAssertLines(src) {
+  const masked = maskPython(src).code;
   const lines = src.split('\n');
   const maskedLines = masked.split('\n');
   const out = [];
