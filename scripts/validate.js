@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 import yaml from 'js-yaml';
 import {
   listSkillDirs, listSkillFiles, listSkillSymlinks, parseFrontmatterNaive, runnableBlocks,
-  pythonRegions, bareAssertLines,
+  pythonRegions, bareAssertLines, checkCounter,
   CATEGORIES, SLUG_RE, VERSION_RE, ALLOWED_EXTENSIONS,
   MAX_COVERS, MAX_PAPERS, ACCESS_LEVELS, PAPER_ID_RE, CLIENT_READ_KEYS,
   hasSection, sectionBody, rawSection, DATASET_URL_RE, parseDatasetProbes, normaliseEol, publicUrl,
@@ -171,6 +171,13 @@ const CHANGED = (() => {
 const atBase = (slug) => fileAtBase(`skills/${slug}/SKILL.md`);
 const uncountedQueue = [];
 const uncountedUnknown = [];
+// #682 step 2, the check-count rule (4f-ter): pages that comply, unchanged pages that do not
+// (the queue), changed pages whose Try-it python did not move (told, not refused), and pages
+// that could not be judged because no merge base resolved.
+const checkCountComplies = [];
+const checkCountQueue = [];
+const checkCountAdvisory = [];
+const checkCountUnknown = [];
 // Skills whose frontmatter could not be read at all. They already reported a real
 // error; the NOTICE pairing below cannot say anything true about them, so it stays
 // quiet rather than adding a second, misleading one.
@@ -816,6 +823,54 @@ for (const slug of slugs) {
       + `output and exit 0 having checked nothing. Use an explicit check that runs either `
       + `way: \`if not (cond): raise AssertionError(msg)\`, or an \`ok(cond, what)\` helper `
       + `that counts and reports (see skills/crop-ontology). First: ${shown.join(' | ')}`);
+  }
+
+  // 4f-ter. `## Try it` reports how many checks ran, and fails when none did (#682 step 2).
+  //
+  //     A block whose checks never execute — a loop over an empty response, a branch that
+  //     skips the section holding them — prints its output and exits 0, and nothing in that
+  //     output says so. `checkCounter` in lib.js reads the two halves: a printed count
+  //     (`N checks ran`, `N checks passed`, `N of M checks passed`) and a test of that count
+  //     that ends the run non-zero at zero. Its note lists the shapes it accepts.
+  //
+  //     Scope is narrower than the bare-assert rule beside it, on purpose. On 2026-12-28, 4 of
+  //     the 236 pages whose `## Try it` holds python passed this (cbioportal, complexmpnn,
+  //     npcbench, scardock). Adding a count is a rewrite of every check in the block, and a
+  //     rewritten block has to be run again before `verified:` can stand — so requiring it of
+  //     any edit to a skill would make a typo fix or a reference-page correction either
+  //     re-run the whole block or ship code nobody ran. It is therefore REQUIRED only when the
+  //     python in `## Try it` itself changed against the merge base (a new skill counts:
+  //     everything in it is new), because that edit already owes a re-run. A changed skill
+  //     whose Try-it python is byte-identical is told, not refused; an unchanged skill is a
+  //     line in the queue at the end. A prose edit inside the section (an updated observed
+  //     value under Expect) does not move the python and does not trigger it.
+  //
+  //     With no merge base nothing can be said about what changed, so it is reported for
+  //     every skill and enforced on none, the way the #388 floor is.
+  if (hasTryIt) {
+    const tryNow = rawSection(raw, 'Try it');
+    const cc = checkCounter(tryNow);
+    if (cc.python) {
+      if (cc.reports && cc.guard) {
+        checkCountComplies.push(slug);
+      } else if (CHANGED === null) {
+        checkCountUnknown.push(slug);
+      } else if (!CHANGED.has(slug)) {
+        checkCountQueue.push(slug);
+      } else {
+        const pyOf = (md) => pythonRegions(rawSection(md, 'Try it')).join('\n\0\n');
+        if (pyOf(raw) !== pyOf(atBase(slug))) {
+          const missing = cc.reports
+            ? `prints a check count (of ${cc.counter.join(', ') || 'a value this check could not name'}) but nothing ends the run non-zero when it is 0`
+            : 'prints no check count';
+          err(slug, `"## Try it" ${missing}. A changed Try it must report how many checks ran and fail when none did (#682): `
+            + 'count each check in an `ok(cond, what)` helper, end with `print(f"{len(checks)} checks ran, {len(failed)} failed")` '
+            + 'and `raise SystemExit(1 if failed or not checks else 0)` — see skills/npcbench');
+        } else {
+          checkCountAdvisory.push(slug);
+        }
+      }
+    }
   }
 
   // 4g. `## Try it` has to run cold. The section exists so a reader — or a re-audit months
@@ -1535,4 +1590,25 @@ if (uncountedQueue.length) {
 }
 if (uncountedUnknown.length) {
   console.log(`  could not resolve a merge base, so the #388 floor was reported, not enforced, for: ${uncountedUnknown.join(', ')}`);
+}
+
+// #682 step 2, as a queue. Python `## Try it` blocks that do not report how many checks ran, or
+// do not fail when none did. A PR that changes one's Try-it python must fix it; the rest wait.
+// Printed as a count rather than a list while nearly every page is on it — a 232-name line is
+// read by nobody. The pages that comply are named instead, as the examples to copy.
+{
+  const judged = checkCountComplies.length + checkCountQueue.length + checkCountAdvisory.length + checkCountUnknown.length;
+  if (judged) {
+    console.log(`  ${checkCountComplies.length} of ${judged} python "## Try it" blocks report how many checks ran and fail when none did (#682)`
+              + (checkCountComplies.length ? `: ${checkCountComplies.join(', ')}` : ''));
+  }
+  if (checkCountQueue.length) {
+    console.log(`  ${checkCountQueue.length} unchanged skill(s) do not, converted when their Try it is next edited`);
+  }
+  if (checkCountAdvisory.length) {
+    console.log(`  changed here, Try-it python untouched, so not required yet — add a check count when you next run it: ${checkCountAdvisory.join(', ')}`);
+  }
+  if (checkCountUnknown.length) {
+    console.log(`  could not resolve a merge base, so the check-count rule (#682) was reported, not enforced, for ${checkCountUnknown.length} skill(s)`);
+  }
 }
