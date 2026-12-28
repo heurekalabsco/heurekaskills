@@ -565,9 +565,14 @@ a live service, every failure collected rather than stopping at the first. Until
 ended on `all checks passed`, which a run of zero checks would also have printed; it was
 converted to the two lines above and re-run end to end before the change merged.
 
-`validate.js` enforces the count — a printed `N checks ran` (or `N checks passed`, `N of M
-checks passed`) and a test of that count that exits non-zero at zero — **only when the python
-inside `## Try it` changed** in the PR, or the skill is new. That scope is narrower than the
+`validate.js` enforces the count — `N checks ran` (or `N checks passed`, `N of M checks
+passed`) actually printed with the count interpolated, and a test of that count whose zero
+branch exits non-zero — **only when the python inside `## Try it` changed** in the PR, or the
+skill is new. "Python" here means python fences and heredocs fed to python or written to a
+`.py` file; a heredoc of data (a TSV fixture, an R script) is neither judged nor counted as a
+change, so a shell-and-R Try it is never refused by this rule. The section is the one
+`hasSection` finds: a suffixed heading (`## Try it: smoke test`) counts, a heading inside an
+HTML comment does not, and the next level-1 or level-2 heading ends it. That scope is narrower than the
 bare-`assert` rule on purpose. Adding a count rewrites every check in the block, and a
 rewritten block has to be run again before `verified:` can stand. An edit that already changes
 the Try-it code already owes that run; a typo fix elsewhere in the page does not, and requiring
@@ -577,13 +582,14 @@ the count there would force either an unplanned full run or code shipped unrun. 
 - Skill changed, Try-it python byte-identical (a prose edit, an updated observed value under
   Expect, a reference-page fix) → named in the output, not refused.
 - Skill unchanged → counted in the queue line at the end of a green run. On 2026-12-28 that was
-  232 of 236 python Try-it blocks before crop-ontology was converted, which is why it is
-  printed as a number and the pages that comply are named instead.
+  230 of 235 python Try-it blocks, which is why it is printed as a number and the five pages
+  that comply are named instead.
 
 The detector is `checkCounter` in `scripts/lib.js`, and its note lists every shape it accepts;
 `npm run check-count-selftest` holds the accepted and refused cases, each taken from a real
-page. It reads python only — a counter kept in shell is not seen — and one count anywhere in the
-section satisfies it. If it refuses a block that does count, the refusal message names two lines
+page, including one for each of six defects an independent audit of the first version
+reproduced. It reads python only — a counter kept in shell is not seen — and one count and one
+guard anywhere in the section satisfy it. If it refuses a block that does count, the refusal message names two lines
 that satisfy it; add them, and open an issue with the shape it missed.
 
 **Containers are fine; privilege escalation is not.** A container runtime is an ordinary
