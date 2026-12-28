@@ -64,7 +64,7 @@ absent-list-reads-empty	  if (!Array.isArray(t.deadUrls)) {	  if (false) { t.dea
 drop-counts-are-counts	    if (!isCount(value)) {	    if (false) {
 drop-completeness-identity	  if (accounted !== counted) {	  if (false) {
 v2-claims-coverage	    coverageKnown: false,	    coverageKnown: Array.isArray(t.okUrls),
-v2-seen-takes-deadurls	    seen: new Set(),	    seen: new Set([...deadUrls, ...(t.okUrls || [])]),
+v2-seen-takes-deadurls	    seen: new Map(),	    seen: new Map([...deadUrls, ...(t.okUrls || [])].map((u) => [u, new Set(['default'])])),
 v2-counts-the-listed	    deadReported: counted,	    deadReported: t.deadUrls.length,
 v2-drops-filtered	    unlistedDead: t.deadUrlsFiltered,	    unlistedDead: null,
 # ---- the age, gap and clock bounds -----------------------------------------------------------------
@@ -84,7 +84,7 @@ blanket-skips-ours	  for (const [rows, label] of [[their.deadRows, "the other va
 blanket-skips-theirs	  for (const [rows, label] of [[their.deadRows, "the other vantage's"], [ours.dead, 'the ours']]) {	  for (const [rows, label] of [[ours.dead, 'the ours']]) {
 blanket-reads-empty-rows	    if (rows === null) continue;	    if (rows === null) rows = [];
 # ---- the join, the verdict and the exit code ------------------------------------------------------------
-join-on-sample	    if (their.deadUrls.has(d.url)) {	    if (their.deadUrls.has(d.url) || (theirs.deadSample || []).some((s) => s && s.url === d.url)) {
+join-on-sample	    } else if (their.deadUrls.has(d.url)) {	    } else if (their.deadUrls.has(d.url) || (theirs.deadSample || []).some((s) => s && s.url === d.url)) {
 confirmation-invents-a-status	        status: match ? (match.status ?? null) : null,	        status: match ? (match.status ?? null) : ((theirs.deadSample || []).find((s) => s && s.url === d.url)?.status ?? null),
 drop-v2-confirmation-note	          note: match	          note: false
 downgrade-claims-disagreement	      const absence = their.basis === 'v1-report'	      const absence = true
@@ -93,6 +93,21 @@ drop-unlistable-clause	          + (unlistable	          + (false
 exitcode-ignores-unprobed	exitCode: (confirmed.length || (out.unprobed || []).length) ? 1 : 0 }	exitCode: confirmed.length ? 1 : 0 }
 exitcode-ignores-confirmed	exitCode: (confirmed.length || (out.unprobed || []).length) ? 1 : 0 }	exitCode: (out.unprobed || []).length ? 1 : 0 }
 ok-ignores-unprobed	  out.ok = confirmed.length === 0 && (out.unprobed || []).length === 0;	  out.ok = confirmed.length === 0;
+# ---- #717: the join is on (url, request) -----------------------------------------------------------
+join-on-url-again	      if (atUrl && atUrl.has(req)) {	      if (atUrl && atUrl.size) {
+every-row-is-default	const requestOf = (row) => (row.request === undefined ? DEFAULT_REQUEST : row.request);	const requestOf = () => DEFAULT_REQUEST;
+drop-other-request-branch	        if (theirWays && !theirWays.has(req)) otherRequests = [...theirWays];	
+drop-request-type-check	      if (row.request !== undefined && (typeof row.request !== 'string' || row.request === '')) {	      if (false) {
+request-check-allows-empty	      if (row.request !== undefined && (typeof row.request !== 'string' || row.request === '')) {	      if (row.request !== undefined && typeof row.request !== 'string') {
+request-check-skips-inconclusive	  for (const field of ['dead', 'inconclusive']) {	  for (const field of ['dead']) {
+drop-okrequests-array-check	    if (!Array.isArray(r.okRequests)) {	    if (false) {
+drop-okrequests-needs-okurls	    if (!Array.isArray(r.okUrls)) {	    if (false) {
+drop-okrequests-row-check	      if (e === null || typeof e !== 'object' || Array.isArray(e)	      if (false && e === null || false
+drop-okrequests-count-check	      if (named.get(e.url) > (listed.get(e.url) || 0)) {	      if (false) {
+ok-default-ignores-okrequests	  for (const [u, n] of okCount) if (n > (declaredOk.get(u) || 0)) add(u, DEFAULT_REQUEST);	  for (const [u] of okCount) add(u, DEFAULT_REQUEST);
+ok-default-not-counted	  for (const [u, n] of okCount) if (n > (declaredOk.get(u) || 0)) add(u, DEFAULT_REQUEST);	  for (const [u] of okCount) if (!declaredOk.has(u)) add(u, DEFAULT_REQUEST);
+v2-confirms-ambiguous	      if (ways.size === 1) sameQuestion = true;	      sameQuestion = true;
+v2-confirms-nothing	      if (ways.size === 1) sameQuestion = true;	      if (false) sameQuestion = true;
 # ---- the log, which is the surface a person reads --------------------------------------------------------
 footer-branches-on-listed	    if (their.deadReported > 0) {	    if (their.deadUrls.size > 0) {
 footer-always-all-clear	    if (their.deadReported > 0) {	    if (false) {
@@ -107,3 +122,5 @@ log-does-not-name-the-basis	  const basisSaid = their.basis === 'v1-report'	  co
 # identity-counts-the-set	  const accounted = t.deadUrls.length + t.deadUrlsFiltered + t.deadUrlsDuplicate;	  const accounted = deadUrls.size + t.deadUrlsFiltered + t.deadUrlsDuplicate;
 # v2-rows-are-an-empty-array: deadRows is read in exactly one place, the blanket-failure loop, which skips null and finds no signature in an empty array. The null says 'this side has no rows to test' to a READER; the behaviour is the same.
 # v2-rows-are-an-empty-array	    deadRows: null,	    deadRows: [],
+# their-saw-ignores-request: by this line any request the other vantage asked this URL is ours — a URL it asked only some other way took the different-request branch above and `continue`d — so `seen.get(url)?.has(req)` and `seen.has(url)` agree on every input that reaches it.
+# their-saw-ignores-request	    const theySaw = their.seen.get(d.url)?.has(req) === true;	    const theySaw = their.seen.has(d.url);

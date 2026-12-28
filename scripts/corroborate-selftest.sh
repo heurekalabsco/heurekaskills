@@ -224,6 +224,98 @@ assert_json 1 "registry: every declaration both vantages saw dead confirms" regi
 assert_json 0 "registry: every declaration the other side reached downgrades" registry-ours-dead.json registry-theirs-ok.json \
   "r.corroboration.confirmedDead === 0 && r.corroboration.downgraded === $REG_DECL
    && r.inconclusive.every((d) => /two networks disagree/.test(d.reason) && /^reached it/.test(d.disagreement.theirsSaid))"
+
+# ---------------------------------------------------------------------------
+# #717: TWO FINDINGS AT ONE URL ARE ONE FINDING ONLY WHEN THEY ANSWER THE SAME REQUEST.
+#
+# The join was on the URL alone, so the auditor's three reproductions all went through the real
+# CLI: a declared-probe POST failure confirmed by a legacy default-probe failure at the same URL,
+# confirmed again by ANOTHER skill's default GET failure there, and a legacy success counted as
+# disagreement with a POST failure. Each case below is derived from `agree-*`, the accepted pair at
+# the top of this file, by changing only the request a row answers.
+POST_REQ='POST sha256:0123456789abcdef'
+# The accept direction first: the same declared request on both sides confirms, as it always did.
+derive agree-ours.json   req-post-ours.json   "o.dead[0].request = '$POST_REQ';"
+derive agree-theirs.json req-post-theirs.json "o.dead[0].request = '$POST_REQ';"
+assert_json 1 "#717 same declared request on both sides -> confirmed" req-post-ours.json req-post-theirs.json \
+  "r.corroboration.confirmedDead === 1 && r.dead[0].request === '$POST_REQ' && r.dead[0].alsoDeadAt.status === 404"
+# POST failure here, legacy (no `request`) failure there. A report from before the field is read as
+# the default probe, which is what it was, and the default probe is not the POST.
+assert_json 0 "#717 POST failure vs legacy default failure -> inconclusive" req-post-ours.json agree-theirs.json \
+  "r.corroboration.confirmedDead === 0 && r.corroboration.downgraded === 1
+   && /a different request is a different question/.test(r.inconclusive[0].reason)
+   && r.inconclusive[0].disagreement.ourRequest === '$POST_REQ'
+   && JSON.stringify(r.inconclusive[0].disagreement.theirRequests) === JSON.stringify(['default'])"
+# The mirror: a default failure here is not confirmed by a POST failure there.
+assert_json 0 "#717 default failure vs POST failure -> inconclusive" agree-ours.json req-post-theirs.json \
+  "r.corroboration.confirmedDead === 0 && /a different request is a different question/.test(r.inconclusive[0].reason)"
+# Another skill's GET at the same URL. Both reports are new-format; the other vantage's only finding
+# at this URL is skill `other`'s default probe, so our `gone` POST has no counterpart.
+derive agree-theirs.json req-crossskill-theirs.json "o.dead[0].slug = 'other';"
+assert_json 0 "#717 another skill's GET failure does not confirm a POST" req-post-ours.json req-crossskill-theirs.json \
+  "r.corroboration.confirmedDead === 0 && /a different request is a different question/.test(r.inconclusive[0].reason)"
+# The same two skills, with the other vantage ALSO reporting that our POST answered there. Now it
+# did answer our question, and differently: that is a real disagreement again, and says so.
+derive req-crossskill-theirs.json req-crossskill-postok-theirs.json \
+  "o.okUrls.push(o.dead[0].url); o.okRequests = [{ url: o.dead[0].url, request: '$POST_REQ' }];"
+assert_json 0 "#717 ...unless that vantage reached our POST: a disagreement" req-post-ours.json req-crossskill-postok-theirs.json \
+  "r.corroboration.confirmedDead === 0 && /two networks disagree/.test(r.inconclusive[0].reason)
+   && /^reached it/.test(r.inconclusive[0].disagreement.theirsSaid)"
+# A legacy SUCCESS beside a POST failure: the other vantage reached the URL with the default probe,
+# which says nothing about the POST. Before #717 this read "two networks disagree".
+derive agree-theirs.json req-legacyok-theirs.json "o.okUrls.push(o.dead[0].url); o.dead = [];"
+assert_json 0 "#717 legacy success vs POST failure -> different question" req-post-ours.json req-legacyok-theirs.json \
+  "r.corroboration.confirmedDead === 0 && !/two networks disagree/.test(r.inconclusive[0].reason)
+   && /a different request is a different question/.test(r.inconclusive[0].reason)"
+# Its control: the same legacy success beside a DEFAULT failure is still the disagreement it was.
+assert_json 0 "#717 ...and beside a default failure it is still a disagreement" agree-ours.json req-legacyok-theirs.json \
+  "/two networks disagree/.test(r.inconclusive[0].reason) && /^reached it/.test(r.inconclusive[0].disagreement.theirsSaid)"
+# `okUrls` stays a list of strings, and `okRequests` says which of its entries were NOT the default.
+# So a URL answered only by a declared POST is not a default success, and a URL answered both ways
+# is. Both directions, because a reader that counts wrongly gets one of them wrong.
+derive agree-theirs.json req-postonly-ok-theirs.json \
+  "o.okUrls.push(o.dead[0].url); o.okRequests = [{ url: o.dead[0].url, request: '$POST_REQ' }]; o.dead = [];"
+assert_json 0 "#717 a declared success says nothing about the default probe" agree-ours.json req-postonly-ok-theirs.json \
+  "/a different request is a different question/.test(r.inconclusive[0].reason)"
+derive req-postonly-ok-theirs.json req-bothways-ok-theirs.json "o.okUrls.push(o.okUrls[o.okUrls.length - 1]);"
+assert_json 0 "#717 a URL answered both ways answered the default too" agree-ours.json req-bothways-ok-theirs.json \
+  "/two networks disagree/.test(r.inconclusive[0].reason) && /^reached it/.test(r.inconclusive[0].disagreement.theirsSaid)"
+# AGAINST A v2 BASIS, which lists URLs and no requests. Our side asked this URL one way, so a
+# listed URL can only be that failure, and it confirms — the accept case for every declaration
+# today, the declared probe included.
+assert_json 1 "#717 v2: a URL asked one way here still confirms" req-post-ours.json v2-agree-theirs.json \
+  "r.corroboration.confirmedDead === 1"
+# Asked two ways here — our POST failed, another skill's default probe at the same URL answered —
+# and the basis cannot say which failure it listed. Inconclusive, not a confirmation.
+derive req-post-ours.json req-twoways-ours.json \
+  "o.okUrls.push(o.dead[0].url);"
+assert_json 0 "#717 v2: a URL asked two ways here cannot be confirmed" req-twoways-ours.json v2-agree-theirs.json \
+  "r.corroboration.confirmedDead === 0 && /asked it 2 different ways/.test(r.inconclusive[0].reason)"
+# MALFORMED REQUEST FIELDS REFUSE. Each would otherwise be read as some request, and exit 1 is the
+# code for a confirmed death — a malformed row must never reach it.
+derive agree-theirs.json req-null-theirs.json "o.dead[0].request = null;"
+expect_msg 2 "#717 a null request -> refused, not read as default" agree-ours.json req-null-theirs.json \
+  "whose request is not a non-empty string"
+derive agree-ours.json req-num-ours.json "o.dead[0].request = 5;"
+expect_msg 2 "#717 a numeric request on ours -> refused" req-num-ours.json agree-theirs.json \
+  "whose request is not a non-empty string"
+derive agree-theirs.json req-empty-theirs.json "o.inconclusive = [{ slug: 'x', url: 'https://h9.test/x', request: '' }];"
+expect_msg 2 "#717 an empty request on an inconclusive row -> refused" agree-ours.json req-empty-theirs.json \
+  "inconclusive entry at index 0 whose request is not a non-empty string"
+derive agree-theirs.json req-okreq-type-theirs.json "o.okRequests = {};"
+expect_msg 2 "#717 a non-array okRequests -> refused" agree-ours.json req-okreq-type-theirs.json \
+  "has a okRequests that is not an array"
+derive agree-theirs.json req-okreq-row-theirs.json "o.okRequests = [null];"
+expect_msg 2 "#717 a null okRequests entry -> refused" agree-ours.json req-okreq-row-theirs.json \
+  "okRequests entry at index 0 that is not a row"
+derive agree-theirs.json req-okreq-orphan-theirs.json \
+  "o.okRequests = [{ url: 'https://h9.test/never-listed', request: '$POST_REQ' }];"
+expect_msg 2 "#717 an okRequests entry okUrls does not list -> refused" agree-ours.json req-okreq-orphan-theirs.json \
+  "for a URL its okUrls lists fewer times"
+derive agree-theirs.json req-okreq-nourls-theirs.json \
+  "delete o.okUrls; o.okRequests = [];"
+expect_msg 2 "#717 okRequests with no okUrls -> refused" agree-ours.json req-okreq-nourls-theirs.json \
+  "has an okRequests but no okUrls array"
 # The two blanket refusals assert their host COUNT. They checked the exit code alone for two rounds,
 # which cannot tell one guard from another and cannot tell either from a crash; the count is the
 # whole point of having both cases.
