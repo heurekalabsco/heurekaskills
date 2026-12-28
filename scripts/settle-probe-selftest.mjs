@@ -14,7 +14,7 @@
 // Run: node scripts/settle-probe-selftest.mjs   (no network)
 import fs from 'node:fs';
 import yaml from 'js-yaml';
-import { parseDatasetProbes, ALLOWED_PROBES, DATASET_URL_RE, describeEndpoint, normaliseEol, hasSection, publicUrl, classificationMoved, isClientErrorStatus, attemptOf, isHeld, applySettle } from './lib.js';
+import { parseDatasetProbes, ALLOWED_PROBES, DATASET_URL_RE, describeEndpoint, normaliseEol, hasSection, publicUrl, classificationMoved, isClientErrorStatus, attemptOf, isHeld, applySettle, requestIdentity } from './lib.js';
 
 const source = fs.readFileSync(new URL('./check-datasets.js', import.meta.url), 'utf8');
 const at = (needle) => {
@@ -71,7 +71,7 @@ const check = (name, cond, extra) => {
 //
 // If this fires after you ADDED cases, put the new count here. If it fires after you did not, read
 // what went quiet.
-const EXPECTED_CASES = 395;
+const EXPECTED_CASES = 401;
 const U = 'https://data.test/file.csv';
 let seen = [];
 // `runFrom` exists for the authentication cases below, which have to start on api.github.com --
@@ -1953,8 +1953,8 @@ const stripSrc = source.slice(at('const reportable = ({ declaredProbe'), at('con
   check('#720 control: ...and the first-pass row really is a reportable `dead`',
     first.length > 0 && first.every((r) => r.state === 'dead' && r.status === 404), first);
 
-  const { probed } = new Function('probedWithProbe', 'recoveredWithRawUrls', 'publicUrl',
-    `${stripSrc}return { probed };`)(first, [], publicUrl);
+  const { probed } = new Function('probedWithProbe', 'recoveredWithRawUrls', 'publicUrl', 'requestIdentity',
+    `${stripSrc}return { probed };`)(first, [], publicUrl, requestIdentity);
   check('#720 no reported row carries declaredProbe, declared or not',
     probed.length === 2 && probed.every((r) => !('declaredProbe' in r)), probed);
   check('#720 ...and the tuple body appears nowhere in the serialised report rows',
@@ -1967,6 +1967,47 @@ const stripSrc = source.slice(at('const reportable = ({ declaredProbe'), at('con
   // the settle pass still needs. Two objects, one of them untouched.
   check('#720 ...and the strip copies rather than mutating the row the settle pass reads',
     first[0].declaredProbe?.body === ALLOWED.body, first[0]);
+
+  // ---- #717: the row names its request, without quoting it ----
+  //
+  // Stripping the declaration also stripped the only record of which request a row answers, and
+  // corroborate.js then joined two vantages on the URL alone. The declared row carries `request`;
+  // the default row carries NO field, which is what keeps every older report readable as "default
+  // probe" and today's 953 default rows byte-identical.
+  const gnomadRequest = requestIdentity({ method: 'POST', contentType: ALLOWED.contentType, body: ALLOWED.body });
+  check('#717 a declared-probe row carries its request identity',
+    probed[0].request === gnomadRequest && /^POST sha256:[0-9a-f]{16}$/.test(probed[0].request), probed[0]);
+  check('#717 ...and a default-probe row carries no request field at all',
+    probed.length === 2 && !('request' in probed[1]), probed[1]);
+  // The body test above already reads the serialised rows WITH the new field on them, so the
+  // identity cannot have smuggled the body back in; this pins that the digest is a digest.
+  check('#717 ...and the identity does not quote the body or the content type',
+    !gnomadRequest.includes('__typename') && !gnomadRequest.includes('application/json'), gnomadRequest);
+  // Distinct requests get distinct identities, and the same request the same identity whichever
+  // object it arrives in -- the corroborator compares strings, so this IS the join.
+  check('#717 requestIdentity is stable across equal tuples and differs across unequal ones',
+    requestIdentity({ method: 'POST', contentType: ALLOWED.contentType, body: ALLOWED.body }) === gnomadRequest
+      && requestIdentity({ method: 'POST', contentType: ALLOWED.contentType, body: '{"query":"{ __typename }"}' }) !== gnomadRequest
+      && requestIdentity({ method: 'GET', contentType: null, body: null }) !== gnomadRequest
+      && requestIdentity(null) === null && requestIdentity(undefined) === null,
+    gnomadRequest);
+}
+
+// ---- #717: `okRequests` names the request behind each non-default `okUrls` entry ----
+const okSrc = source.slice(at('const answered = probed.filter'), at('const inconclusive = probed.filter'));
+{
+  const rows = [
+    { slug: 'gnomad', url: GNOMAD, state: 'ok', status: 200, request: 'POST sha256:0123456789abcdef' },
+    { slug: 'other', url: GNOMAD, state: 'recovered', status: 200 },
+    { slug: 'plain', url: U, state: 'ok', status: 200 },
+    { slug: 'gone', url: 'https://data.test/gone.csv', state: 'dead', status: 404, request: 'POST sha256:fedcba9876543210' },
+  ];
+  const { okUrls, okRequests } = new Function('probed', `${okSrc}return { okUrls, okRequests };`)(rows);
+  check('#717 okUrls is unchanged: every answered URL, as a string, default or declared',
+    JSON.stringify(okUrls) === JSON.stringify([GNOMAD, GNOMAD, U]), okUrls);
+  check('#717 okRequests lists only the declared successes, with their identity',
+    okRequests.length === 1 && okRequests[0].url === GNOMAD
+      && okRequests[0].request === 'POST sha256:0123456789abcdef', okRequests);
 }
 
 
@@ -2060,11 +2101,11 @@ const CANARY = 'SUPERSECRETCANARY';
     slug: 'zzleak', url: credentialled, firstStatus: 404, firstReason: 'HTTP 404', settledStatus: 200,
   }];
   const { report } = new Function('reportableInput', 'recoveredInput', 'skills', 'jobs', 'ONLY_URLS',
-    'notDeclared', 'STALE_AFTER_DAYS', 'publicUrl', 'isHeld',
+    'notDeclared', 'STALE_AFTER_DAYS', 'publicUrl', 'isHeld', 'requestIdentity',
     `const probedWithProbe = reportableInput; const recoveredWithRawUrls = recoveredInput;
      ${reportSrc} return { report };`)(
     probedWithProbe, recoveredWithRawUrls, skills, [{}, {}],
-    new Set([credentialled, operatorSupplied]), [publicUrl(operatorSupplied)], 90, publicUrl, isHeld);
+    new Set([credentialled, operatorSupplied]), [publicUrl(operatorSupplied)], 90, publicUrl, isHeld, requestIdentity);
 
   const serialised = JSON.stringify(report);
   check('#720 the canary appears NOWHERE in the published report', !serialised.includes(CANARY),

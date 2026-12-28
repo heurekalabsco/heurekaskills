@@ -21,7 +21,7 @@ import dns from 'node:dns/promises';
 import https from 'node:https';
 import { fileURLToPath } from 'node:url';
 import yaml from 'js-yaml';
-import { listSkillDirs, hasSection, settlePass, DATASET_URL_RE, parseDatasetProbes, normaliseEol, publicUrl, classificationMoved, isClientErrorStatus, attemptOf, isHeld } from './lib.js';
+import { listSkillDirs, hasSection, settlePass, DATASET_URL_RE, parseDatasetProbes, normaliseEol, publicUrl, classificationMoved, isClientErrorStatus, attemptOf, isHeld, requestIdentity } from './lib.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, '..');
@@ -1096,8 +1096,17 @@ const { merged: probedWithProbe, recovered: recoveredWithRawUrls } = await settl
 // the row's `url` is what the scheduled run quotes into a public issue. See `publicUrl` in lib.js.
 // Two concerns, one pass over the rows, because a row that is safe to publish is one thing a reader
 // of this file should be able to check in one place.
-const reportable = ({ declaredProbe, attempts, ...row }) => (
-  typeof row.url === 'string' ? { ...row, url: publicUrl(row.url) } : row);
+//
+// THE DECLARATION LEAVES, ITS IDENTITY STAYS (#717). Stripping `declaredProbe` also stripped the
+// only record of WHICH request a row answers, so a corroborator joined two vantages on the URL
+// alone and a POST failure was "confirmed" by another skill's GET failure at the same URL. The row
+// now carries `request`, a digest that names the request without quoting the body, and only when
+// the request is not the default -- see requestIdentity in lib.js.
+const reportable = ({ declaredProbe, attempts, ...row }) => {
+  const out = typeof row.url === 'string' ? { ...row, url: publicUrl(row.url) } : row;
+  const request = requestIdentity(declaredProbe);
+  return request === null ? out : { ...out, request };
+};
 const probed = probedWithProbe.map(reportable);
 // `recovered` is built by applySettle from the first-pass rows, so it carries their URLs and needs
 // the same pass. It has no `declaredProbe` to strip; `reportable` is a no-op on that half.
@@ -1109,7 +1118,13 @@ const dead = probed.filter((r) => r.state === 'dead');
 // evidence. The first downgrades a dead result; the second corroborates nothing.
 // `recovered` is included: that URL answered cleanly on the second pass, and for a
 // corroborator "this vantage fetched it fine" is the same evidence whichever pass fetched it.
-const okUrls = probed.filter((r) => r.state === 'ok' || r.state === 'recovered').map((r) => r.url);
+const answered = probed.filter((r) => r.state === 'ok' || r.state === 'recovered');
+const okUrls = answered.map((r) => r.url);
+// The request behind every `okUrls` entry that was NOT the default probe (#717). `okUrls` stays a
+// list of strings, unchanged, because liveness-basis.js counts it and older corroborators read it;
+// this sits beside it. A reader takes an `okUrls` entry as the default probe unless an entry here
+// accounts for it, so a report from before this field reads exactly as it always did.
+const okRequests = answered.filter((r) => r.request).map((r) => ({ url: r.url, request: r.request }));
 const inconclusive = probed.filter((r) => r.state === 'inconclusive');
 // Held rows (#726) are inside `inconclusive`. Counted on their own because they are not
 // transient noise: each ended on a client error that was not believed, so the run must not
@@ -1156,6 +1171,7 @@ const report = {
     // is a real problem with a declaration, and without this nobody could see it flapping.
     recovered,
     okUrls,
+    okRequests,
     verification: {
       staleAfterDays: STALE_AFTER_DAYS,
       stale: staleVerify.map((s) => ({ slug: s.slug, verifiedOn: s.verifiedOn, ageDays: s.ageDays })),

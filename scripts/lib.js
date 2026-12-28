@@ -1980,3 +1980,29 @@ export function parseDatasetProbes(raw, declaredUrls) {
   // parser exists to prevent.
   return errors.length ? { probes: new Map(), errors } : { probes, errors };
 }
+
+// WHICH REQUEST A REPORT ROW ANSWERS, as a short string a corroborator can compare (#717).
+//
+// Two vantages agreeing that a URL is dead is evidence only when both asked the same question.
+// A URL can be asked more than one way: a `dataset_probes` entry replaces the default probe for
+// one skill's declaration, and a second skill declaring the same URL without one still gets the
+// default. So a report row names its request, and corroborate.js joins on (url, request).
+//
+// `null` for the default probe, and the row then carries no field at all. That is what keeps every
+// report from before this change readable: a row with no `request` is a default probe, which is
+// what every row was until a declared probe existed. It also keeps today's rows byte-identical for
+// the 953 declarations that use the default.
+//
+// A DIGEST, NOT THE TUPLE. The body is an egress detail and was deliberately stripped from report
+// rows (#720 round 2, finding 5); a row is pasted into a public issue. The method stays readable
+// because it is what a person comparing two rows needs first. Sixteen hex characters is far more
+// than the handful of tuples ALLOWED_PROBES can ever hold needs to tell apart.
+export function requestIdentity(declared) {
+  if (declared === null || declared === undefined) return null;
+  const { method, contentType = null, body = null } = declared;
+  const digest = crypto.createHash('sha256')
+    .update(JSON.stringify([method, contentType, body]))
+    .digest('hex')
+    .slice(0, 16);
+  return `${method} sha256:${digest}`;
+}
