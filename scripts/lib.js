@@ -1399,10 +1399,15 @@ export function settleCandidates(probed) {
   // cleared both -- including a row that was never a candidate, which breaks the rule that our
   // own faults are reported on the first pass. An index is unique by construction and nothing
   // in a URL or a slug can forge one.
+  //
+  // A HELD row (#726) is a candidate too. It ended on a client error, so it is a death that the
+  // first pass declined to believe because the same host had also been unavailable; skipping the
+  // second ask for it would let a 503-then-404 escape the very recheck a plain 404 gets.
   return probed
     .map((r, row) => ({ ...r, row }))
-    .filter((r) => r.state === 'dead' && typeof r.status === 'number');
+    .filter((r) => (r.state === 'dead' || isHeld(r)) && typeof r.status === 'number');
 }
+export const isHeld = (r) => !!r && r.state === 'inconclusive' && Array.isArray(r.classificationMoved);
 
 // A HOST WHOSE ANSWERS SPAN "UNAVAILABLE" AND "CLIENT ERROR" IN ONE RUN HAS NOT GIVEN A VERDICT
 // (#726). The checker attributes a 4xx to the resource and a 5xx or a missing answer to the
@@ -1431,33 +1436,68 @@ export function settleCandidates(probed) {
 export const isUnavailableStatus = (status) => status === 0 || (Number.isInteger(status) && status >= 500 && status < 600);
 export const isClientErrorStatus = (status) => Number.isInteger(status) && status >= 400 && status < 500 && status !== 429;
 
-// `answers` is the sequence of attempt rows for one URL in the order they arrived, each with a
-// `status` and a `reason`. Returns the fields that turn a dead row into a held one, or null when
-// the sequence does not contain both classes. Only a dead row's FINAL claim is ever held; callers
-// decide that, this only reads the evidence.
+// One attempt, as evidence: what was answered, why, by which host (`via`, absent for the declared
+// host) and whether a credential was carried. probe() records one per attempt, so a hold is
+// judged on EVERY answer, not only on the attempt a probe happened to end on.
+export const attemptOf = (a) => ({
+  status: a.status ?? null,
+  reason: a.reason ?? null,
+  ...(a.via ? { via: a.via } : {}),
+  ...(a.authenticated ? { authenticated: true } : {}),
+});
+
+// `answers` is the sequence of attempts for one URL in the order they arrived. Returns the fields
+// that turn a dead row into a held one, or null when the evidence does not hold it.
+//
+// THE DISAGREEMENT MUST BE ONE HOST'S. Answers are grouped by the host that gave them, and only a
+// host that answered both "unavailable" and "client error" is a move: a 404 from the declared host
+// and a timeout at a CDN it redirected to are two hosts each answering consistently, not one host
+// contradicting itself. And an AUTHENTICATED answer is not evidence here at all -- it describes a
+// request carrying a credential, which is not the anonymous reader's request.
+//
+// The returned trail is every answer, in order, with its host and credential state, so a reader
+// sees all of it, not a summary of the part that decided.
 export function classificationMoved(answers) {
-  const seq = answers.filter((a) => a && (isUnavailableStatus(a.status) || isClientErrorStatus(a.status)));
-  if (!seq.some((a) => isUnavailableStatus(a.status)) || !seq.some((a) => isClientErrorStatus(a.status))) return null;
-  const said = (a) => (a.status === 0 ? String(a.reason || 'no HTTP answer') : `HTTP ${a.status}`);
-  const trail = seq.map((a) => ({ status: a.status, reason: a.reason ?? null }));
+  const all = answers.filter(Boolean).map(attemptOf);
+  const groups = new Map();
+  for (const a of all) {
+    if (a.authenticated) continue;
+    const k = a.via || '';
+    if (!groups.has(k)) groups.set(k, []);
+    groups.get(k).push(a);
+  }
+  const moved = [...groups.values()].some((g) => g.some((a) => isUnavailableStatus(a.status)) && g.some((a) => isClientErrorStatus(a.status)));
+  if (!moved) return null;
   return {
     state: 'inconclusive',
-    reason: `the host answered ${seq.map(said).join(', then ')} within this run — its answers moved between `
+    reason: `the host answered ${describeAnswers(all)} within this run — its answers moved between `
       + 'unavailable (5xx or no answer) and client error (4xx), so neither is believed and this is held, not reported dead',
-    classificationMoved: trail,
+    classificationMoved: all,
   };
 }
+const describeAnswers = (all) => all.map((a) => {
+  const said = a.status === 0 ? String(a.reason || 'no HTTP answer') : `HTTP ${a.status}`;
+  return `${said}${a.via ? ` at ${a.via}` : ''}${a.authenticated ? ' (authenticated)' : ''}`;
+}).join(', then ');
 
 // Merge a settle pass back over the first pass.
 //
-// The settle pass can ONLY EXONERATE OR HOLD. If the second answer is `ok` the finding is a flap
-// and becomes `recovered`. If the second answer is a moved classification (see
-// `classificationMoved` below) the finding is held as `inconclusive`, quoting both answers. Any
-// other second answer leaves the first pass's finding exactly as it was, reason and all. That is
-// deliberate: the first pass is the claim the report makes, and letting a second 410 rewrite a
-// first 404 would mean the reported reason is whichever failure happened to land last. Neither
-// outcome can turn a URL into `ok`, so a false green is still impossible from this pass: a held
-// row is not in `okUrls`, and it is reported, in `inconclusive`, with both statuses.
+// The candidates are the first pass's deaths and its HELD rows (see settleCandidates). For each:
+//
+//   - an anonymous clean fetch clears it: `recovered`, exactly as before #726;
+//   - a client-error claim (a dead 4xx, or a held row) whose second ask saw the SAME host
+//     unavailable is held -- `inconclusive`, with every answer from both passes quoted;
+//   - a HELD row whose second ask answered only client errors, with no outage, is CONFIRMED dead.
+//     The host has stopped being unavailable and says the same thing two minutes later, which is
+//     the evidence a plain death needs. This is the one way this pass produces a death, and only
+//     from a row the first pass already found ending on a client error -- never from a URL that
+//     answered cleanly;
+//   - anything else leaves the first pass's row exactly as it was, reason and all. The first pass
+//     is the claim the report makes, and letting a second 410 rewrite a first 404 would mean the
+//     reported reason is whichever failure happened to land last.
+//
+// No outcome turns a URL into `ok` without a clean anonymous fetch, so a false green is still
+// impossible from this pass: a held row is not in `okUrls`, and it is reported, in `inconclusive`.
 //
 // The pass itself, with its probe and its clock injected.
 //
@@ -1517,11 +1557,11 @@ export async function settlePass({ firstPassFn, probeFn, settleMs, sleepFn = (ms
 // way to launder a credential into a clean report.
 export function applySettle(probed, settled) {
   const cleared = new Map();
-  const held = new Map();
+  const other = new Map();
   for (const s of settled) {
-    // Held, not cleared, and checked before the clean-fetch test so the two can never both apply:
-    // a moved answer is `inconclusive`, never `ok`. Same positional identity as a clearing answer.
-    if (s.state === 'inconclusive') { held.set(s.row, s); continue; }
+    // Only probe()'s own outcomes are evidence for a hold: `inconclusive` and `dead`. A bare
+    // `transient` is a single attempt that probe() never returns, and is ignored as before.
+    if (s.state === 'inconclusive' || s.state === 'dead') { other.set(s.row, s); continue; }
     if (s.state !== 'ok' || s.authenticated) continue;
     // No integer check on `s.row`. Map keys compare strictly, so a missing, fractional or
     // string row simply never matches an index and clears nothing -- which is already the
@@ -1532,14 +1572,34 @@ export function applySettle(probed, settled) {
   }
   const recovered = [];
   const merged = probed.map((r, row) => {
-    if (r.state !== 'dead') return r;
+    const held = isHeld(r);
+    if (r.state !== 'dead' && !held) return r;
     const s = cleared.get(row);
     if (!s) {
-      // Only a client-error claim is held. A first-pass death for another reason -- HTML where data
-      // was expected, a redirect with no Location -- is not contradicted by a later outage.
-      const h = isClientErrorStatus(r.status) ? held.get(row) : undefined;
-      const moved = h ? classificationMoved([r, ...(h.classificationMoved || [h])]) : null;
-      return moved ? { ...r, ...moved } : r;
+      const o = other.get(row);
+      // Only a client-error claim can be held or confirmed. A first-pass death for another
+      // reason -- HTML where data was expected, a redirect with no Location -- is not
+      // contradicted by a later outage, and stays exactly as it was.
+      if (!o || !isClientErrorStatus(r.status)) return r;
+      const first = r.attempts || [r];
+      const second = o.attempts || [o];
+      const sawOutage = second.some((a) => !a.authenticated && isUnavailableStatus(a.status));
+      if (sawOutage) {
+        const moved = classificationMoved([...first, ...second]);
+        if (moved) return { ...r, ...moved };
+      }
+      if (held && o.state === 'dead' && isClientErrorStatus(o.status) && !sawOutage) {
+        const { classificationMoved: trail, ...rest } = r;
+        const finalFirst = first[first.length - 1] || r;
+        return {
+          ...rest,
+          state: 'dead',
+          reason: `${finalFirst.reason || `HTTP ${r.status}`} — held on the first pass (${describeAnswers(trail)}), `
+            + `then asked again and answered ${describeAnswers(second.map(attemptOf))} with no outage, so the hold is lifted`,
+          heldThenConfirmed: [...trail, ...second.map(attemptOf)],
+        };
+      }
+      return r;
     }
     // `firstStatus` is carried, not just the reason, because a corroborator asks whether this
     // vantage saw a BLANKET failure -- one status repeated across unrelated hosts, which is how

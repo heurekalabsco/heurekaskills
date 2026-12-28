@@ -409,19 +409,29 @@ A URL that answered as dead is asked a second time, two minutes later, and is on
 it fails both times. The reason is that the first alarms this check raised were all brief
 outages — EBI and NIH hosts answering HTTP 404 for a few minutes, every one of them fetching
 normally on a manual retry — and an alarm that is usually wrong is one people learn to ignore.
-The second ask can only clear a finding, never create one, so nothing a host does on the second
-pass can turn a healthy dataset into drift. A death that clears is still printed, as a flap,
+Only a URL whose first-pass answer was a host-answered failure is asked again, so nothing a host
+does on the second pass can turn a URL that answered cleanly into drift. A death that clears is
+still printed, as a flap,
 because a URL that flaps repeatedly is a real problem with a declaration. Faults that are ours
 rather than a host's — a malformed URL, a redirect loop, a checker crash — are reported on the
 first pass, because asking again cannot change them. Set `DATASET_CHECK_SETTLE_MS=0` to skip
 the wait when you want an answer about one URL right now.
 
-A URL whose answers within one run span "unavailable" (a 5xx, a timeout, a reset) and "client
-error" (a 4xx other than 429) is held as `inconclusive`, with every answer quoted in order, rather
-than reported dead (#726). A host that serves a maintenance window as HTTP 400 looks exactly like a
-dead dataset to a status-based check, and the body is deliberately not read to tell them apart. What
-this does not cover: a host answering 400 on every attempt of a run is still reported dead, because
-there is no disagreement within the run to read.
+A URL whose answers from one host within a run span "unavailable" (a 5xx, a timeout, a reset) and
+"client error" (a 4xx other than 429) is **held**: reported as `inconclusive`, with every answer
+quoted in order, rather than as dead (#726). A host that serves a maintenance window as HTTP 400
+looks exactly like a dead dataset to a status-based check, and the body is deliberately not read to
+tell them apart. Answers carrying a credential are not counted, and two hosts in one redirect chain
+each answering consistently are not a disagreement.
+
+So the second ask has three outcomes, not one. It **clears** a death or a held row when the URL
+fetches cleanly. It **holds** a death when the second ask finds the same host unavailable. And it
+**confirms** a held row as dead when the second ask answers only client errors, with no outage: the
+host has stopped being unavailable and still says the same thing. That last is the only way the
+second ask produces a death, and only for a row whose first pass already ended on a client error.
+A held row is never counted as reachable: the run names every held row and does not print that every
+dataset is reachable while any remain. What this does not cover: a host answering 400 on every
+attempt of a run is still reported dead, because there is no disagreement within the run to read.
 
 **The full rows are the run's artifact; the issue body carries counts and one bounded list.** The
 scheduled check uploads its whole report as the `ci-liveness-report` artifact and publishes a

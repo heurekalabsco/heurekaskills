@@ -14,7 +14,7 @@
 // Run: node scripts/settle-probe-selftest.mjs   (no network)
 import fs from 'node:fs';
 import yaml from 'js-yaml';
-import { parseDatasetProbes, ALLOWED_PROBES, DATASET_URL_RE, describeEndpoint, normaliseEol, hasSection, publicUrl, classificationMoved, isClientErrorStatus } from './lib.js';
+import { parseDatasetProbes, ALLOWED_PROBES, DATASET_URL_RE, describeEndpoint, normaliseEol, hasSection, publicUrl, classificationMoved, isClientErrorStatus, attemptOf, isHeld } from './lib.js';
 
 const source = fs.readFileSync(new URL('./check-datasets.js', import.meta.url), 'utf8');
 const at = (needle) => {
@@ -71,7 +71,7 @@ const check = (name, cond, extra) => {
 //
 // If this fires after you ADDED cases, put the new count here. If it fires after you did not, read
 // what went quiet.
-const EXPECTED_CASES = 363;
+const EXPECTED_CASES = 379;
 const U = 'https://data.test/file.csv';
 let seen = [];
 // `runFrom` exists for the authentication cases below, which have to start on api.github.com --
@@ -1004,7 +1004,7 @@ delete process.env.GITHUB_TOKEN;
 // `probeOnce` now returns whole, and because the distinction it draws -- a defect in the page
 // versus a fact about our resolver -- is the entire fix.
 const netmod = await import('node:net');
-const guardImpl = source.slice(at('function isPrivateAddress('), at('function looksLikeLogin('));
+const guardImpl = source.slice(at('// Every address a probe may not reach'), at('function looksLikeLogin('));
 // DNS_ATTEMPTS is 1 here so a throwing lookup is not retried three times with backoff; the retry
 // itself is not what these cases are about.
 const makeGuard = (lookup) => new Function('net', 'dns', 'DNS_ATTEMPTS',
@@ -1154,8 +1154,8 @@ for (const [what, url] of [
 // the slice above, so it is sliced too rather than restated -- with `RETRIES` injected so a case
 // can choose whether a retry happens, and without the 500ms backoff that RETRIES 0 avoids.
 const probeImpl = source.slice(at('async function probe('), at('function collect('));
-const makeProbe = (once, retries = 0) => new Function('RETRIES', 'probeOnce', 'classificationMoved', 'isClientErrorStatus',
-  `${probeImpl}return probe;`)(retries, once, classificationMoved, isClientErrorStatus);
+const makeProbe = (once, retries = 0) => new Function('RETRIES', 'probeOnce', 'classificationMoved', 'isClientErrorStatus', 'attemptOf',
+  `${probeImpl}return probe;`)(retries, once, classificationMoved, isClientErrorStatus, attemptOf);
 {
   // The guard's own verdict, on a URL that carries a declared probe. The guard runs BEFORE the
   // declared request, so the POST is never sent, and the verdict that comes back whole is the
@@ -1230,7 +1230,7 @@ const makeProbe = (once, retries = 0) => new Function('RETRIES', 'probeOnce', 'c
 {
   // LAYER 1, across a redirect: each hop is vetted and pinned AFRESH. A pin carried over from hop 0
   // would connect the redirect target to the declared host's address.
-  const sets = { 'data.test': [{ address: '93.184.216.34', family: 4 }], 'cdn.test': [{ address: '93.184.216.35', family: 4 }, { address: '2001:db8::1', family: 6 }] };
+  const sets = { 'data.test': [{ address: '93.184.216.34', family: 4 }], 'cdn.test': [{ address: '93.184.216.35', family: 4 }, { address: '2606:4700::1111', family: 6 }] };
   const guard = makeGuard(async (host) => sets[host]);
   pinsSeen = [];
   let n = 0;
@@ -1306,6 +1306,118 @@ const makeProbe = (once, retries = 0) => new Function('RETRIES', 'probeOnce', 'c
   check('#718 the request carries fetch\'s header set, in fetch\'s order, with the hostname as Host',
     JSON.stringify(names) === JSON.stringify(['host', 'connection', 'user-agent', 'accept', 'accept-language', 'sec-fetch-mode', 'accept-encoding'])
       && /^rebind\.test:\d+$/.test(raw[1]), raw);
+  // ---- audit of #735, P2-5: accept-encoding per request, as fetch sends it over HTTPS ----
+  // Read off Node's own fetch against a local HTTPS server on 2026-12-28: `br, gzip, deflate` on a
+  // request with no Range, `identity` on the ranged GET.
+  const askedWith = async (headers, method) => new Promise((resolve) => {
+    const srv = http2.createServer((q, res) => { resolve(q.headers['accept-encoding']); res.end(); srv.close(); });
+    srv.listen(0, '127.0.0.1', () => {
+      viaHttp(`https://rebind.test:${srv.address().port}/f.csv`, { method, headers }, [{ address: '127.0.0.1', family: 4 }])
+        .then((r) => r.body.cancel(), (e) => resolve(`request failed: ${e.message}`));
+    });
+  });
+  const aeHead = await askedWith({ 'User-Agent': 'ua', Accept: '*/*' }, 'HEAD');
+  const aeRange = await askedWith({ 'User-Agent': 'ua', Accept: '*/*', Range: 'bytes=0-0' }, 'GET');
+  check('#735 P2-5 accept-encoding is fetch\'s: br, gzip, deflate without a Range', aeHead === 'br, gzip, deflate', aeHead);
+  check('#735 P2-5 ...and identity on the ranged GET, as fetch sends it', aeRange === 'identity', aeRange);
+
+  // ---- P2-5: a header sent twice is JOINED, as fetch's Headers joins it, not truncated to the first ----
+  const dup = await new Promise((resolve) => {
+    const srv = net2.createServer((sock) => {
+      sock.once('data', () => {
+        sock.end('HTTP/1.1 302 Found\r\nLocation: /first\r\nLocation: /second\r\nContent-Type: text/csv\r\n'
+          + 'Content-Type: text/html\r\nContent-Length: 0\r\nConnection: close\r\n\r\n');
+      });
+    });
+    srv.listen(0, '127.0.0.1', () => {
+      viaHttp(`https://rebind.test:${srv.address().port}/f.csv`, { method: 'HEAD', headers: {} }, [{ address: '127.0.0.1', family: 4 }])
+        .then((r) => { r.body.cancel(); srv.close(); resolve({ loc: r.headers.get('location'), ct: r.headers.get('content-type') }); },
+          (e) => { srv.close(); resolve({ err: e.message }); });
+    });
+  });
+  check('#735 P2-5 duplicate Location and Content-Type are joined the way fetch joins them',
+    dup.loc === '/first, /second' && dup.ct === 'text/csv, text/html', dup);
+
+  // ---- P1-2: an unrequested 101 upgrade SETTLES, and the socket is closed ----
+  // With no `upgrade` listener Node closes the socket and emits neither `response` nor `error`, so
+  // the probe hung forever and the report was never written. Bounded here by a race, so a
+  // regression fails this case instead of hanging the suite.
+  const within = (p, ms) => Promise.race([p, new Promise((r) => setTimeout(() => r({ hung: true }), ms))]);
+  {
+    let closedAtServer = false;
+    const srv = net2.createServer((sock) => {
+      sock.on('close', () => { closedAtServer = true; });
+      sock.once('data', () => sock.write('HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n'));
+    });
+    await new Promise((r) => srv.listen(0, '127.0.0.1', r));
+    const out = await within(viaHttp(`https://rebind.test:${srv.address().port}/f.csv`, { method: 'HEAD', headers: {} },
+      [{ address: '127.0.0.1', family: 4 }]).then(() => ({ resolved: true }), (e) => ({ err: e.message })), 3000);
+    await new Promise((r) => setTimeout(r, 100));
+    srv.close();
+    check('#735 P1-2 an unrequested 101 upgrade REJECTS rather than hanging', /upgrade that was not asked for/.test(String(out.err)), out);
+    check('#735 P1-2 ...and the socket is closed', closedAtServer, closedAtServer);
+  }
+  {
+    // Any close before a response settles too: the server accepts, reads, and hangs up.
+    const srv = net2.createServer((sock) => sock.once('data', () => sock.destroy()));
+    await new Promise((r) => srv.listen(0, '127.0.0.1', r));
+    const out = await within(viaHttp(`https://rebind.test:${srv.address().port}/f.csv`, { method: 'HEAD', headers: {} },
+      [{ address: '127.0.0.1', family: 4 }]).then(() => ({ resolved: true }), (e) => ({ err: e.message })), 3000);
+    srv.close();
+    check('#735 P1-2 a connection closed before any response REJECTS', typeof out.err === 'string' && !out.hung, out);
+  }
+
+  // ---- P1-1: a literal private address in any spelling is refused BEFORE a connection ----
+  // Node does not call the pinned `lookup` for an IP literal, so the guard is the whole defence
+  // there. Real guard, real transport, a real listener on 127.0.0.1: nothing may arrive.
+  {
+    let arrived = 0;
+    const srv = net2.createServer((sock) => { arrived++; sock.destroy(); });
+    await new Promise((r) => srv.listen(0, '127.0.0.1', r));
+    const port = srv.address().port;
+    const realGuard = makeGuard(async () => { throw new Error('no lookup should happen for a literal'); });
+    const realProbeOnce = new Function('rejectIfInternal', 'publicUrl', 'pinnedRequest',
+      `${impl}const TIMEOUT_MS=500;const MAX_REDIRECTS=5;const UA="t";const LOGIN_RE=/(?:login)/i;const LOGIN_QUERY_RE=/(?:login)/i;return probeOnce;`
+    )(realGuard, publicUrl, pinnedRequest);
+    const v = await realProbeOnce(`https://[::ffff:127.0.0.1]:${port}/f.csv`);
+    await new Promise((r) => setTimeout(r, 50));
+    srv.close();
+    check('#735 P1-1 [::ffff:127.0.0.1] (which the URL parser writes as ::ffff:7f00:1) is refused as private',
+      v.state === 'dead' && /private or link-local/.test(String(v.reason)), v);
+    check('#735 P1-1 ...and nothing reached the loopback listener', arrived === 0, arrived);
+  }
+  {
+  // P1-1, the table, for URL literals and DNS answers alike. Every spelling here was either missed
+  // outright before (hex mapped, mapped non-loopback ranges, fe90::-febf::) or never listed.
+  const refusedLiterals = ['[::ffff:7f00:1]', '[::ffff:a00:1]', '[::ffff:c0a8:1]', '[::ffff:a9fe:a9fe]', '[::ffff:6440:1]',
+    '[fe90::1]', '[febf::1]', '[fc00::1]', '[fd12::1]', '[::]', '[::1]', '[64:ff9b::7f00:1]', '[64:ff9b:1::1]', '[2002:a9fe:a9fe::1]',
+    '[ff02::1]', '[2001:db8::1]', '[fec0::1]', '0.0.0.1', '224.0.0.1', '239.255.255.250', '240.0.0.1', '255.255.255.255',
+    '198.18.0.1', '192.0.2.1', '198.51.100.7', '203.0.113.9', '192.0.0.8', '100.127.255.254'];
+  const noLookup = makeGuard(async () => { throw new Error('no lookup should happen for a literal'); });
+  const missedLit = [];
+  for (const lit of refusedLiterals) {
+    const v = await noLookup(asUrl(`https://${lit}/f.csv`));
+    if (!(v && v.state === 'dead' && /private or link-local/.test(v.reason))) missedLit.push([lit, v]);
+  }
+  check('#735 P1-1 every private/reserved literal spelling is refused as a declaration defect', missedLit.length === 0, missedLit);
+  const missedDns = [];
+  for (const lit of refusedLiterals) {
+    const addr = lit.replace(/^\[|\]$/g, '');
+    const v = await makeGuard(async () => [{ address: addr, family: addr.includes(':') ? 6 : 4 }])(asUrl('https://public.test/f.csv'));
+    if (!(v && v.state === 'transient' && /resolves to the private address/.test(v.reason))) missedDns.push([addr, v]);
+  }
+  check('#735 P1-1 ...and the same addresses as DNS answers are refused as our resolver', missedDns.length === 0, missedDns);
+  // THE ACCEPT CONTROL, or a guard that refuses everything passes the two cases above.
+  const okLiterals = ['[2606:4700::1111]', '8.8.8.8', '93.184.216.34', '[::ffff:808:808]', '[64:ff9b::808:808]', '[2002:808:808::1]'];
+  const wronglyRefused = [];
+  for (const lit of okLiterals) {
+    const addr = lit.replace(/^\[|\]$/g, '');
+    const v = await makeGuard(async () => [{ address: addr, family: addr.includes(':') ? 6 : 4 }])(asUrl(`https://${lit}/f.csv`));
+    if (!v || v.state) wronglyRefused.push([lit, v]);
+  }
+  check('#735 P1-1 control: public addresses, including public IPv4 inside a mapped/NAT64/6to4 form, are accepted',
+    wronglyRefused.length === 0, wronglyRefused);
+  }
   // FAIL CLOSED. A caller that forgot to vet must not fall through to resolving the name: no pin, no
   // connection. The server here would record any connection at all.
   let connected = false;
@@ -1370,6 +1482,35 @@ const makeProbe = (once, retries = 0) => new Function('RETRIES', 'probeOnce', 'c
   v = await makeProbe(probeOnce, 2)(U);
   check('#726 control: three 503s are inconclusive exactly as before, with no moved trail',
     v.state === 'inconclusive' && v.status === 503 && v.classificationMoved === undefined, v);
+
+  // #735 P2-4: probe() carries EVERY attempt, so the settle merge can see a 503 that a probe ending
+  // on a 429 would otherwise have hidden.
+  globalThis.fetch = seq([503, 429, 429]);
+  v = await makeProbe(probeOnce, 2)(U);
+  check('#735 P2-4 probe() records every attempt, not only the last',
+    JSON.stringify((v.attempts || []).map((a) => a.status)) === '[503,429,429]', v);
+
+  // #735 P2-4: a network failure at a REDIRECT TARGET names that host, so a hold can tell it apart
+  // from the declared host.
+  let hop = 0;
+  globalThis.fetch = async () => { if (hop++ === 0) return body(null, { status: 302, headers: { location: 'https://cdn.test/f' } }); throw new Error('ECONNRESET'); };
+  v = await probeOnce(U);
+  check('#735 P2-4 a network failure after a redirect carries the hop it happened at', v.state === 'transient' && v.via === 'cdn.test', v);
+}
+{
+  // #735 P2-3: the CLI never says every dataset is reachable while a held row remains, and names it.
+  const summarySrc = source.slice(at('  if (held.length) {'), at('}\n\n// process.exitCode'));
+  const lines = [];
+  const run = (held, failed) => {
+    lines.length = 0;
+    new Function('console', 'held', 'failed', 'jobs', summarySrc)({ log: (x) => lines.push(x) }, held, failed, [{}]);
+    return lines.join('\n');
+  };
+  const out = run([{ slug: 'pubtator3', url: 'https://h/x' }], 0);
+  check('#735 P2-3 with a held row the run does NOT print that every dataset is reachable',
+    !/every probed dataset is reachable/.test(out), out);
+  check('#735 P2-3 ...and counts and names the held row', /1 dataset\(s\) held/.test(out) && /pubtator3 https:\/\/h\/x/.test(out), out);
+  check('#735 P2-3 control: with nothing held or dead, it still says so', /every probed dataset is reachable/.test(run([], 0)), lines);
 }
 
 
@@ -1815,11 +1956,11 @@ const CANARY = 'SUPERSECRETCANARY';
     slug: 'zzleak', url: credentialled, firstStatus: 404, firstReason: 'HTTP 404', settledStatus: 200,
   }];
   const { report } = new Function('reportableInput', 'recoveredInput', 'skills', 'jobs', 'ONLY_URLS',
-    'notDeclared', 'STALE_AFTER_DAYS', 'publicUrl',
+    'notDeclared', 'STALE_AFTER_DAYS', 'publicUrl', 'isHeld',
     `const probedWithProbe = reportableInput; const recoveredWithRawUrls = recoveredInput;
      ${reportSrc} return { report };`)(
     probedWithProbe, recoveredWithRawUrls, skills, [{}, {}],
-    new Set([credentialled, operatorSupplied]), [publicUrl(operatorSupplied)], 90, publicUrl);
+    new Set([credentialled, operatorSupplied]), [publicUrl(operatorSupplied)], 90, publicUrl, isHeld);
 
   const serialised = JSON.stringify(report);
   check('#720 the canary appears NOWHERE in the published report', !serialised.includes(CANARY),

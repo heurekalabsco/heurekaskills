@@ -21,7 +21,7 @@ import dns from 'node:dns/promises';
 import https from 'node:https';
 import { fileURLToPath } from 'node:url';
 import yaml from 'js-yaml';
-import { listSkillDirs, hasSection, settlePass, DATASET_URL_RE, parseDatasetProbes, normaliseEol, publicUrl, classificationMoved, isClientErrorStatus } from './lib.js';
+import { listSkillDirs, hasSection, settlePass, DATASET_URL_RE, parseDatasetProbes, normaliseEol, publicUrl, classificationMoved, isClientErrorStatus, attemptOf, isHeld } from './lib.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(__dirname, '..');
@@ -161,19 +161,75 @@ const CONCURRENCY = positiveInt(process.env.DATASET_CHECK_CONCURRENCY, 8, 'DATAS
 // Set to 0 to skip the pass.
 const SETTLE_MS = nonNegativeInt(process.env.DATASET_CHECK_SETTLE_MS, 120000, 'DATASET_CHECK_SETTLE_MS');
 
-function isPrivateAddress(host) {
-  if (net.isIP(host) === 0) return false;
-  if (net.isIPv4(host)) {
-    const [a, b] = host.split('.').map(Number);
-    return a === 10 || a === 127 || a === 0
-      || (a === 172 && b >= 16 && b <= 31)
-      || (a === 192 && b === 168)
-      || (a === 169 && b === 254)             // link-local, incl. cloud metadata
-      || (a === 100 && b >= 64 && b <= 127);  // CGNAT
+// Every address a probe may not reach, as CIDR ranges. ONE table for URL literals and for DNS
+// answers alike, applied after the address is reduced to a canonical byte form -- so
+// `::ffff:7f00:1`, `::ffff:127.0.0.1` and `127.0.0.1` are one address, not three spellings of which
+// only one was caught. The earlier version matched two dotted IPv4-mapped prefixes by string and
+// `fe80` by prefix, which missed the hexadecimal mapped form (what the URL parser itself produces
+// for `[::ffff:127.0.0.1]`), every other private IPv4 range once mapped, and fe90::-febf:: of the
+// link-local /10. Node does not call the pinned `lookup` for an IP literal, so for a literal this
+// table is the whole guard.
+//
+// IPv4: "this network" 0/8, RFC 1918, CGNAT, loopback, link-local (incl. cloud metadata), IETF
+// protocol assignments 192.0.0/24, the three documentation nets, the 6to4 relay anycast, the
+// benchmarking 198.18/15, multicast 224/4 and reserved 240/4 (which includes broadcast).
+const BLOCKED_V4 = [
+  ['0.0.0.0', 8], ['10.0.0.0', 8], ['100.64.0.0', 10], ['127.0.0.0', 8], ['169.254.0.0', 16],
+  ['172.16.0.0', 12], ['192.0.0.0', 24], ['192.0.2.0', 24], ['192.88.99.0', 24], ['192.168.0.0', 16],
+  ['198.18.0.0', 15], ['198.51.100.0', 24], ['203.0.113.0', 24], ['224.0.0.0', 4], ['240.0.0.0', 4],
+];
+// IPv6: unspecified and loopback (both inside ::/96, see below), NAT64 local-use 64:ff9b:1::/48,
+// the discard prefix 100::/64, documentation 2001:db8::/32 and 3fff::/20, ULA fc00::/7, link-local
+// fe80::/10, the deprecated site-local fec0::/10, and multicast ff00::/8.
+const BLOCKED_V6 = [
+  ['64:ff9b:1::', 48], ['100::', 64], ['2001:db8::', 32], ['3fff::', 20],
+  ['fc00::', 7], ['fe80::', 10], ['fec0::', 10], ['ff00::', 8],
+];
+// IPv6 prefixes that CARRY an IPv4 address, which is then judged by the IPv4 table: IPv4-mapped
+// ::ffff:0:0/96, IPv4-compatible ::/96 (deprecated, and it contains :: and ::1, whose embedded
+// 0.0.0.0 and 0.0.0.1 fall in 0/8), the NAT64 well-known prefix 64:ff9b::/96, and 6to4 2002::/16
+// (bits 16-47). A NAT64 or 6to4 gateway would deliver to the embedded address, so it is the one
+// that matters.
+const EMBEDS_V4 = [['::ffff:0:0', 96, 12], ['::', 96, 12], ['64:ff9b::', 96, 12], ['2002::', 16, 2]];
+
+// Canonical bytes, or null for anything that is not an IP literal. IPv6 parsing is delegated to
+// the WHATWG URL parser, which accepts exactly the literal forms a URL can carry and normalises
+// them (dotted tails, `::` compression, case); a zone id is not valid there and is refused.
+function ipBytes(text) {
+  const h = String(text).replace(/^\[|\]$/g, '');
+  if (net.isIPv4(h)) return Uint8Array.from(h.split('.').map(Number));
+  if (!net.isIPv6(h)) return null;
+  let norm;
+  try { norm = new URL(`http://[${h}]/`).hostname.slice(1, -1); } catch { return null; }
+  const [head, tail = null] = norm.split('::');
+  const part = (x) => (x ? x.split(':') : []);
+  const hs = tail === null ? part(head) : [...part(head), ...Array(8 - part(head).length - part(tail).length).fill('0'), ...part(tail)];
+  if (hs.length !== 8) return null;
+  const out = new Uint8Array(16);
+  hs.forEach((x, i) => { const v = parseInt(x, 16); out[2 * i] = v >> 8; out[2 * i + 1] = v & 255; });
+  return out;
+}
+const inPrefix = (bytes, base, bits) => {
+  for (let i = 0; i < bits; i++) {
+    const bit = (b) => (b[i >> 3] >> (7 - (i & 7))) & 1;
+    if (bit(bytes) !== bit(base)) return false;
   }
-  const h = host.toLowerCase().replace(/^\[|\]$/g, '');
-  return h === '::1' || h === '::' || h.startsWith('fc') || h.startsWith('fd')
-    || h.startsWith('fe80') || h.startsWith('::ffff:127.') || h.startsWith('::ffff:10.');
+  return true;
+};
+const BLOCKED_V4_BYTES = BLOCKED_V4.map(([a, n]) => [ipBytes(a), n]);
+const BLOCKED_V6_BYTES = BLOCKED_V6.map(([a, n]) => [ipBytes(a), n]);
+const EMBEDS_V4_BYTES = EMBEDS_V4.map(([a, n, at]) => [ipBytes(a), n, at]);
+
+function isPrivateAddress(host) {
+  const b = ipBytes(host);
+  // Node calls it an IP but it would not reduce to bytes -- a zone id (`fe80::1%en0`) is the case
+  // that exists. Refused: an address this function cannot classify is not one it vetted.
+  if (!b) return net.isIP(String(host).replace(/^\[|\]$/g, '')) !== 0;
+  if (b.length === 4) return BLOCKED_V4_BYTES.some(([base, n]) => inPrefix(b, base, n));
+  for (const [base, n, at] of EMBEDS_V4_BYTES) {
+    if (inPrefix(b, base, n)) return isPrivateAddress(Array.from(b.slice(at, at + 4)).join('.'));
+  }
+  return BLOCKED_V6_BYTES.some(([base, n]) => inPrefix(b, base, n));
 }
 
 // Two kinds of refusal, and they are not the same evidence (#688).
@@ -283,7 +339,20 @@ async function rejectIfInternal(u) {
 // and rhea-db.org answer 403 with an HTML page, at the GitHub runner only, while every scheduled
 // run with `fetch` that day answered them normally and both answered 200 here to either transport.
 // Bot filters score exactly these features, and a change of transport must not change the answer.
-// No body is ever read, so asking for gzip costs nothing.
+// accept-encoding follows fetch's rule per request, read off Node's fetch over HTTPS on 2026-12-28:
+// `identity` when the request carries a Range (the ranged GET fallback), `br, gzip, deflate`
+// otherwise. No body is ever read, so the encoding asked for costs nothing either way.
+//
+// RESPONSE HEADERS ARE BUILT FROM rawHeaders, appended one by one, which is what fetch does: a
+// header sent twice is joined with ", " (Set-Cookie excepted, by Headers itself). `res.headers`
+// keeps only the FIRST Location and the first Content-Type, so a host repeating either would have
+// been read differently here than by fetch -- a different redirect target, or HTML missed.
+//
+// EVERY PATH SETTLES. A response resolves; an error rejects; an unexpected `upgrade` (a 101 to a
+// request that asked for none) rejects and destroys the socket -- with no listener, Node closes
+// the socket and emits neither `response` nor `error`, so the promise would never settle, the pool
+// worker would hang, and the report would never be written. Any other `close` before a response
+// rejects for the same reason. The timeout in `once()` cannot rescue a request already closed.
 //
 // Redirects are never followed here, by construction: probeOnce follows them by hand, one call per
 // hop, and re-runs the guard at every hop before this is called again. The returned object has the
@@ -316,10 +385,12 @@ function pinnedRequest(url, { method, headers = {}, body, signal } = {}, address
     ...headers,
     'accept-language': '*',
     'sec-fetch-mode': 'cors',
-    'accept-encoding': 'gzip, deflate',
+    'accept-encoding': Object.keys(headers).some((k) => k.toLowerCase() === 'range') ? 'identity' : 'br, gzip, deflate',
   };
   if (body !== null && body !== undefined) hdrs['content-length'] = Buffer.byteLength(body);
   return new Promise((resolve, reject) => {
+    let settled = false;
+    const done = (fn, v) => { if (!settled) { settled = true; fn(v); } };
     const req = https.request({
       protocol: 'https:',
       hostname: host,
@@ -335,20 +406,26 @@ function pinnedRequest(url, { method, headers = {}, body, signal } = {}, address
     }, (res) => {
       res.on('error', () => {});
       const h = new Headers();
-      for (const [k, v] of Object.entries(res.headers)) {
-        for (const one of [].concat(v)) { try { h.append(k, one); } catch { /* a value Headers refuses carries no verdict */ } }
+      for (let i = 0; i + 1 < res.rawHeaders.length; i += 2) {
+        try { h.append(res.rawHeaders[i], res.rawHeaders[i + 1]); } catch { /* a value Headers refuses carries no verdict */ }
       }
-      resolve({
+      if (settled) { res.destroy(); return; }
+      done(resolve, {
         status: res.statusCode,
         ok: res.statusCode >= 200 && res.statusCode < 300,
         headers: h,
         body: { cancel: () => { res.destroy(); return Promise.resolve(); } },
       });
     });
+    req.on('upgrade', (res, socket) => {
+      socket.destroy();
+      done(reject, new Error(`HTTP ${res.statusCode} upgrade that was not asked for`));
+    });
+    req.on('close', () => done(reject, new Error('connection closed before any response')));
     // Happy-eyeballs over several addresses fails with an AggregateError whose own message is
     // empty, which reached the report as the bare word "AggregateError". Name what each address
     // said instead.
-    req.on('error', (e) => reject(e && !e.message && Array.isArray(e.errors) && e.errors.length
+    req.on('error', (e) => done(reject, e && !e.message && Array.isArray(e.errors) && e.errors.length
       ? Object.assign(new Error(e.errors.map((x) => x && x.message).filter(Boolean).join('; ') || String(e.code || e)), { code: e.code })
       : e));
     req.end(body ?? undefined);
@@ -588,7 +665,9 @@ async function probeOnce(startUrl, declaredProbe = null) {
     // each hop is resolved once, here, and every request at this hop -- HEAD, the GET fallback,
     // the authenticated retry -- is pinned to it. The next hop is vetted and pinned afresh.
     const vetted = await rejectIfInternal(u);
-    if (vetted?.state) return vetted;
+    // A resolver refusal at a redirect hop names that hop, like any other answer from it, so a
+    // hold (#726) can tell which host was unreachable. A `dead` refusal is returned as it was.
+    if (vetted?.state) return vetted.state === 'transient' ? { ...vetted, ...provenance(startUrl, u.href) } : vetted;
     const pin = vetted?.addresses ?? null;
 
     // A declared probe describes ONE url -- the one the page names -- so it applies only while
@@ -660,6 +739,8 @@ async function probeOnce(startUrl, declaredProbe = null) {
         state: 'transient',
         status: 0,
         reason: e.name === 'AbortError' ? `timeout after ${TIMEOUT_MS}ms` : redactToken(String(e.message || e)),
+        // Which hop failed, for the same reason as the guard's refusal above.
+        ...provenance(startUrl, u.href),
       };
     }
 
@@ -761,21 +842,26 @@ async function probeOnce(startUrl, declaredProbe = null) {
 
 async function probe(url, declaredProbe = null) {
   // Every answer this URL gave, in order, so a death that followed an outage can be seen as one
-  // (#726): see `classificationMoved` in lib.js. A 503 and then a 400 inside one probe is a host
-  // whose answers moved between unavailable and client error, and that is held as inconclusive
-  // with both statuses quoted. A 400 on the first attempt is still a death; nothing here changes
-  // when the first answer is final.
+  // (#726): see `classificationMoved` in lib.js. A 503 and then a 400 from one host inside one
+  // probe is a host whose answers moved between unavailable and client error, and that is held as
+  // inconclusive with every answer quoted. A 400 on the first attempt is still a death.
+  //
+  // `attempts` goes on EVERY result, not only on a held one, because the settle pass judges a
+  // hold on the whole history of both passes: its second ask can be a 503 followed by two 429s,
+  // and the 503 is the evidence even though the probe ends on a 429. It is internal and is
+  // stripped before the report (see `reportable`); the trail a reader sees is the hold's own.
   const answers = [];
   for (let attempt = 0; attempt <= RETRIES; attempt++) {
     const last = await probeOnce(url, declaredProbe);
     answers.push(last);
     if (last.state !== 'transient') {
+      const attempts = answers.map(attemptOf);
       const moved = last.state === 'dead' && isClientErrorStatus(last.status) ? classificationMoved(answers) : null;
-      return moved ? { ...last, ...moved } : last;
+      return moved ? { ...last, ...moved, attempts } : { ...last, attempts };
     }
     if (attempt < RETRIES) await new Promise((r) => setTimeout(r, 500 * 2 ** attempt));
   }
-  return { ...answers[answers.length - 1], state: 'inconclusive' };
+  return { ...answers[answers.length - 1], state: 'inconclusive', attempts: answers.map(attemptOf) };
 }
 
 function collect() {
@@ -950,7 +1036,7 @@ const { merged: probedWithProbe, recovered: recoveredWithRawUrls } = await settl
   // declared-probe URL could never recover from a flap.
   probeFn: (cands) => pool(cands, CONCURRENCY, async (j) =>
     ({ slug: j.slug, url: j.url, row: j.row, ...(await probe(j.url, j.declaredProbe ?? null)) })),
-  onWait: (cands, ms) => console.error(`${cands.length} dataset${cands.length === 1 ? '' : 's'} answered as dead; `
+  onWait: (cands, ms) => console.error(`${cands.length} dataset${cands.length === 1 ? '' : 's'} answered as dead or held; `
     + `re-asking in ${Math.round(ms / 1000)}s before reporting`),
 });
 
@@ -973,7 +1059,7 @@ const { merged: probedWithProbe, recovered: recoveredWithRawUrls } = await settl
 // the row's `url` is what the scheduled run quotes into a public issue. See `publicUrl` in lib.js.
 // Two concerns, one pass over the rows, because a row that is safe to publish is one thing a reader
 // of this file should be able to check in one place.
-const reportable = ({ declaredProbe, ...row }) => (
+const reportable = ({ declaredProbe, attempts, ...row }) => (
   typeof row.url === 'string' ? { ...row, url: publicUrl(row.url) } : row);
 const probed = probedWithProbe.map(reportable);
 // `recovered` is built by applySettle from the first-pass rows, so it carries their URLs and needs
@@ -988,6 +1074,10 @@ const dead = probed.filter((r) => r.state === 'dead');
 // corroborator "this vantage fetched it fine" is the same evidence whichever pass fetched it.
 const okUrls = probed.filter((r) => r.state === 'ok' || r.state === 'recovered').map((r) => r.url);
 const inconclusive = probed.filter((r) => r.state === 'inconclusive');
+// Held rows (#726) are inside `inconclusive`. Counted on their own because they are not
+// transient noise: each ended on a client error that was not believed, so the run must not
+// call the registry reachable while any remain.
+const held = inconclusive.filter(isHeld);
 
 // A declared dataset we could not even turn into a URL used to fall into no bucket at all:
 // not dead, not missing, absent from the output entirely, exit 0. That is exactly the false
@@ -1094,7 +1184,12 @@ if (JSON_OUT) {
   if (withoutTryIt.length) console.log(`  · ${withoutTryIt.length} skill(s) awaiting "## Try it": ${withoutTryIt.map((s) => s.slug).join(', ')}`);
   if (withoutGetFiles.length) console.log(`  · ${withoutGetFiles.length} data skill(s) awaiting "## Get the files": ${withoutGetFiles.map((s) => s.slug).join(', ')}`);
   if (inline.length) console.log(`  · ${inline.length} skill(s) generate their data inline, nothing to probe: ${inline.map((s) => s.slug).join(', ')}`);
-  if (!failed) console.log(jobs.length ? '✓ every probed dataset is reachable' : '✓ nothing to probe');
+  if (held.length) {
+    console.log(`  ! ${held.length} dataset(s) held, not reachable and not counted as dead — the host's answers moved between `
+      + `unavailable and client error: ${held.map((h) => `${h.slug} ${h.url}`).join(', ')}`);
+  }
+  if (!failed && !held.length) console.log(jobs.length ? '✓ every probed dataset is reachable' : '✓ nothing to probe');
+  else if (!failed) console.log(`· no dataset is dead; ${held.length} held (see above), so not every probed dataset is known to be reachable`);
 }
 
 // process.exitCode, not process.exit() — the latter can truncate piped stdout, and the

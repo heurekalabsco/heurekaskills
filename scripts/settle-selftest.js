@@ -11,7 +11,7 @@
 //       both statuses quoted, and any other second answer leaves the finding byte-identical;
 //   (B) our faults are not a host's -- a dead result with no HTTP status is deterministic and
 //       is reported on the first pass, never deferred.
-import { settleCandidates, applySettle, settlePass, classificationMoved } from './lib.js';
+import { settleCandidates, applySettle, settlePass, classificationMoved, isHeld } from './lib.js';
 
 let failed = 0;
 const eq = (what, got, want) => {
@@ -81,7 +81,8 @@ const OK = (row, status = 200, extra = {}) => ({ row, state: 'ok', status, ...ex
   // first-pass 400: the whole sequence is quoted, first pass first.
   const first = [D('pubtator3', 'https://h/x', 400, 'HTTP 400')];
   const second = { row: 0, state: 'inconclusive', status: 400, reason: 'held',
-    classificationMoved: [{ status: 503, reason: 'HTTP 503' }, { status: 400, reason: 'HTTP 400' }] };
+    classificationMoved: [{ status: 503, reason: 'HTTP 503' }, { status: 400, reason: 'HTTP 400' }],
+    attempts: [{ status: 503, reason: 'HTTP 503' }, { status: 400, reason: 'HTTP 400' }] };
   const { merged } = applySettle(first, [second]);
   eq('a held settle answer composes with the first pass', (merged[0].classificationMoved || []).map((a) => a.status), [400, 503, 400]);
   eq('...and the row is inconclusive', merged[0].state, 'inconclusive');
@@ -432,6 +433,87 @@ const OK = (row, status = 200, extra = {}) => ({ row, state: 'ok', status, ...ex
     await settlePass({ firstPassFn: async () => { throw new Error('probe pool died'); }, settleMs: 1, sleepFn: async () => {}, probeFn: async () => [] });
   } catch (e) { threw = e.message === 'probe pool died'; }
   ok('pass: a failed first pass is not swallowed', threw);
+}
+
+// ---------- audit of #735, P2-3 and P2-4: a hold is rechecked, and judged on every answer ----------
+
+// A row probe() held on the first pass: 503 then 404 from the declared host.
+const HELD = (slug, url) => ({ slug, url, state: 'inconclusive', status: 404, reason: 'held',
+  classificationMoved: [{ status: 503, reason: 'HTTP 503' }, { status: 404, reason: 'HTTP 404' }],
+  attempts: [{ status: 503, reason: 'HTTP 503' }, { status: 404, reason: 'HTTP 404' }] });
+
+{ // P2-3: a held row IS a settle candidate. Before, a 503-then-404 skipped the recheck a plain 404 gets.
+  const first = [HELD('a', 'https://h/x'), { slug: 'b', url: 'https://h/y', state: 'inconclusive', status: 503, reason: 'HTTP 503' }];
+  eq('P2-3 a held row is a settle candidate; a plain inconclusive is not', settleCandidates(first).map((r) => r.row), [0]);
+}
+
+{ // P2-3: the recheck answers 404 with no outage -> the hold is lifted and the death CONFIRMED.
+  const first = [HELD('a', 'https://h/x')];
+  const { merged, recovered } = applySettle(first, [{ row: 0, state: 'dead', status: 404, reason: 'HTTP 404', attempts: [{ status: 404, reason: 'HTTP 404' }] }]);
+  eq('P2-3 held, then a clean 404 on the recheck -> dead', merged.map((r) => r.state), ['dead']);
+  ok('P2-3 ...and the reason says it was held and then confirmed', /held on the first pass.*hold is lifted/.test(merged[0].reason));
+  eq('P2-3 ...and the whole history is kept', (merged[0].heldThenConfirmed || []).map((a) => a.status), [503, 404, 404]);
+  ok('P2-3 ...and it is no longer marked held', !isHeld(merged[0]) && merged[0].classificationMoved === undefined);
+  eq('P2-3 ...and it is not a recovery', recovered, []);
+}
+
+{ // P2-3: the recheck fetches cleanly -> recovered, like any death.
+  const first = [HELD('a', 'https://h/x')];
+  const { merged, recovered } = applySettle(first, [OK(0)]);
+  eq('P2-3 held, then a clean fetch -> recovered', merged.map((r) => r.state), ['recovered']);
+  eq('P2-3 ...and reported as a recovery', recovered.map((r) => r.firstStatus), [404]);
+}
+
+{ // P2-3: the recheck sees the outage again -> still held, with all four answers.
+  const first = [HELD('a', 'https://h/x')];
+  const { merged } = applySettle(first, [{ row: 0, state: 'dead', status: 404, reason: 'HTTP 404',
+    attempts: [{ status: 502, reason: 'HTTP 502' }, { status: 404, reason: 'HTTP 404' }] }]);
+  eq('P2-3 held, then 502 then 404 -> still held', merged.map((r) => r.state), ['inconclusive']);
+  eq('P2-3 ...quoting both passes', merged[0].classificationMoved.map((a) => a.status), [503, 404, 502, 404]);
+}
+
+{ // P2-3: the settle pass DISABLED leaves a held row held -- never dropped, never "reachable".
+  const out = await settlePass({ firstPassFn: async () => [HELD('a', 'https://h/x')], settleMs: 0,
+    sleepFn: async () => { throw new Error('must not wait'); }, probeFn: async () => { throw new Error('must not probe'); } });
+  ok('P2-3 with no settle pass a held row stays held', isHeld(out.merged[0]));
+}
+
+{ // P2-3: end to end through settlePass -- the held row is asked again and confirmed.
+  const asked = [];
+  const out = await settlePass({ firstPassFn: async () => [HELD('a', 'https://h/x')], settleMs: 1, sleepFn: async () => {},
+    probeFn: async (c) => { asked.push(...c.map((j) => j.row)); return c.map((j) => ({ row: j.row, state: 'dead', status: 404, reason: 'HTTP 404', attempts: [{ status: 404, reason: 'HTTP 404' }] })); } });
+  eq('P2-3 settlePass asks the held row again', asked, [0]);
+  eq('P2-3 ...and confirms it', out.merged.map((r) => r.state), ['dead']);
+}
+
+{ // P2-4: 404, then a recheck of 503 -> 429 -> 429. probe() ends on a 429, but the 503 is evidence.
+  const first = [D('a', 'https://h/x', 404, 'HTTP 404')];
+  const { merged } = applySettle(first, [{ row: 0, state: 'inconclusive', status: 429, reason: 'HTTP 429',
+    attempts: [{ status: 503, reason: 'HTTP 503' }, { status: 429, reason: 'HTTP 429' }, { status: 429, reason: 'HTTP 429' }] }]);
+  eq('P2-4 404 then 503/429/429 -> held, judged on every answer', merged.map((r) => r.state), ['inconclusive']);
+  eq('P2-4 ...and every answer is quoted', merged[0].classificationMoved.map((a) => a.status), [404, 503, 429, 429]);
+}
+
+{ // P2-4: three 5xx on the recheck are all quoted, not only the last.
+  const first = [D('a', 'https://h/x', 404, 'HTTP 404')];
+  const { merged } = applySettle(first, [{ row: 0, state: 'inconclusive', status: 504, reason: 'HTTP 504',
+    attempts: [{ status: 503, reason: 'HTTP 503' }, { status: 502, reason: 'HTTP 502' }, { status: 504, reason: 'HTTP 504' }] }]);
+  ok('P2-4 all three outage answers are in the reason', /HTTP 404, then HTTP 503, then HTTP 502, then HTTP 504/.test(merged[0].reason));
+}
+
+{ // P2-4 CONTROL: the outage was at a DIFFERENT host (a redirect target). Two hosts each answering
+  // consistently is not one host contradicting itself, so the 404 stands.
+  const first = [D('a', 'https://h/x', 404, 'HTTP 404')];
+  const { merged } = applySettle(first, [{ row: 0, state: 'inconclusive', status: 0, reason: 'timeout', via: 'cdn.test',
+    attempts: [{ status: 0, reason: 'timeout', via: 'cdn.test' }, { status: 0, reason: 'timeout', via: 'cdn.test' }] }]);
+  eq('P2-4 control: an outage at another host does not hold the declared host\'s 404', merged, [D('a', 'https://h/x', 404, 'HTTP 404')]);
+}
+
+{ // P2-4 CONTROL: an AUTHENTICATED outage is not evidence about the anonymous reader's request.
+  const first = [D('a', 'https://api.github.com/x', 404, 'HTTP 404')];
+  const { merged } = applySettle(first, [{ row: 0, state: 'inconclusive', status: 503, reason: 'HTTP 503', authenticated: true,
+    attempts: [{ status: 503, reason: 'HTTP 503', authenticated: true }] }]);
+  eq('P2-4 control: an authenticated 503 does not hold an anonymous 404', merged.map((r) => r.state), ['dead']);
 }
 
 console.log(failed === 0 ? `settle self-test: all cases ok` : `settle self-test: ${failed} FAILED`);
