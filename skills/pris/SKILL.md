@@ -66,7 +66,7 @@ those. And the underlying structure collections differ in what they permit. COD
 dedicates its collection under CC0-1.0, but a minority of its CIFs carry a
 per-file header naming IUCr Journals or AMCSD that asks for attribution ("may be
 used within the scientific community so long as proper attribution is given") —
-at least 20,775 of 535,261 entries (3.9%) by AMCSD's own cross-reference table,
+at least 20,775 of 535,261 entries (3.9%) by the COD-AMCSD cross-reference table,
 December 2026. Whether those headers bind beyond COD's CC0 grant has not been
 settled, so files without the header are the safe subset, and a build that
 redistributes COD files should read each header rather than assume CC0
