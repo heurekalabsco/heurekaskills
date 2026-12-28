@@ -25,6 +25,7 @@
     "helper-census": "node scripts/helper-census.js",
     "census-selftest": "node scripts/census-selftest.js",
     "fences-selftest": "node scripts/fences-selftest.js",
+    "check-count-selftest": "node scripts/check-count-selftest.js",
     "licence-selftest": "node scripts/licence-selftest.js",
     "gh-token-selftest": "node scripts/gh-token-selftest.mjs"
   },

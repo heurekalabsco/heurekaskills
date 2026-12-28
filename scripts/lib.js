@@ -726,6 +726,219 @@ export function bareAssertLines(src) {
   });
   return out;
 }
+// Does a `## Try it` block report how many checks ran, and fail when none did? (#682 step 2)
+//
+// A block whose checks never execute -- a loop over an empty response, a helper that returns
+// before its first `ok`, a section of the script skipped by an early branch -- prints its
+// output and exits 0, and nothing in that output says so. A block that ends by printing
+// `N checks ran` and exits non-zero when N is 0 announces the failure itself. Both halves are
+// read here, from the python regions of the section (the same extraction the block count and
+// the bare-assert rule use):
+//
+//   reports  a string in code -- not a comment -- holding "checks ran", "checks passed" or
+//            "checks executed" (singular too) next to a counted value: an f-string or .format
+//            placeholder before it (`{n} checks ran`, `{n} of {m} checks passed` -- the
+//            placeholder nearest the phrase is the count), a %-conversion before it
+//            (`%d checks ran`), a value printed before the string (`print(n, "checks ran")`),
+//            or a placeholder straight after it (`all checks passed ({n_ok})`). A literal
+//            number (`"23 checks ran"`) is not a count, and neither is prose such as "the
+//            per-set checks ran over ..." with nothing counted in front of it.
+//   guard    the value that count printed, tested so that zero ends the run non-zero:
+//              - in an exit expression: `raise SystemExit(1 if failed or not checks else 0)`
+//                (npcbench), `sys.exit(0 if ran and not fails else 1)`;
+//              - in an `if` whose own line or next non-blank line raises or exits:
+//                `if not checks: raise SystemExit("no checks ran")`, `if ran != EXPECTED:`
+//                (complexmpnn), `if not (checks == EXPECTED): raise ...` (cbioportal);
+//              - as the first argument of a call, compared: `ok(ran == EXPECTED_CHECKS - 1,
+//                ...)` (scardock), `ok(ran > 0, ...)`. That call is itself a check, so a run
+//                that reaches it with the wrong count fails through the ordinary route.
+//            A zero test counts only on a line indented no deeper than the count line. Without
+//            that, cellosaurus "passed": a helper's own `if not n: raise` about a record
+//            called `n`, eight spaces deep, read as a guard on the module-level counter `n`.
+//            Statements split across lines inside brackets are joined first. When no counted
+//            name can be read off the line, the shapes above on ANY identifier are accepted,
+//            rather than refusing a page this reader cannot follow.
+//
+// Deliberately generous toward pages, because the rule it backs is a refusal. Every accepted
+// shape above was taken from a page that complies, and the refusal message names two lines
+// that satisfy it, so a page written in a shape this misses costs its author one added line.
+// Measured on 2026-12-28 over the 236 pages whose `## Try it` holds python: 18 print a count,
+// 4 of those also fail at zero (cbioportal, complexmpnn, npcbench, scardock), and each of the
+// other 14 was read by hand and does exit 0 when no check runs -- `all([])` is True, or the
+// count is printed and nothing tests it. scripts/check-count-selftest.js holds those cases.
+//
+// What it cannot see: a counter kept in shell (only python is read), and which of several
+// python blocks the count belongs to -- one count and one guard anywhere in the section
+// satisfy it. Both are bounds a determined author can step around; the rule is there to make
+// the honest path the documented one, not to defeat an adversary.
+//
+// Returns { python, reports, guard, counter } -- `python` false when the section holds no
+// python at all, which the rule does not apply to.
+const COUNT_PHRASE = /checks?[ \t]+(?:ran|passed|executed)\b/gi;
+const NOT_COUNTER = new Set(['print', 'len', 'str', 'int', 'sum', 'format', 'sorted', 'list', 'sys',
+  'stdout', 'write', 'flush', 'and', 'or', 'not', 'if', 'else', 'in', 'for', 'True', 'False', 'None',
+  'f', 'r', 'b', 'u', 'rf', 'fr']);
+const identsIn = (s) => (s.match(/[A-Za-z_]\w*/g) || []).filter((w) => !NOT_COUNTER.has(w));
+const reEsc = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+// The top-level comma-separated arguments of the parenthesised group opening at `open`.
+function topLevelArgs(s, open) {
+  const out = [];
+  let depth = 0;
+  let cur = '';
+  for (let i = open; i < s.length; i++) {
+    const c = s[i];
+    if ('([{'.includes(c)) { depth++; if (depth === 1) continue; }
+    if (')]}'.includes(c)) { depth--; if (depth === 0) { out.push(cur); return out; } }
+    if (c === ',' && depth === 1) { out.push(cur); cur = ''; continue; }
+    if (depth >= 1) cur += c;
+  }
+  out.push(cur);
+  return out;
+}
+
+// What is counted, read off one line holding the phrase. `text` keeps strings, `code` blanks
+// them; both are the same length, so an index into one is an index into the other.
+// Returns { counted: bool, idents: [] } for the first occurrence of the phrase that is counted.
+function countOnLine(text, code) {
+  for (const m of text.matchAll(COUNT_PHRASE)) {
+    const before = text.slice(0, m.index).replace(/[ \t]+$/, '');
+    // Where the string holding the phrase opens: `code` blanks strings and their quotes, so it
+    // is just past the last non-blank character of `code` before the phrase.
+    const strStart = code.slice(0, m.index).search(/\S\s*$/) + 1;
+    const inString = before.slice(strStart);
+    // f-string or .format placeholder immediately before the phrase.
+    const brace = /\{([^{}]*)\}$/.exec(before);
+    if (brace) {
+      const inner = brace[1].replace(/[!:][^{}]*$/, '');
+      if (inner.trim()) return { counted: true, idents: identsIn(inner) };
+      // `"{} checks ran".format(n)`: count the empty placeholders before this one.
+      const k = (inString.match(/\{\}/g) || []).length - 1;
+      const fmt = code.indexOf('.format', m.index);
+      if (fmt !== -1) {
+        const args = topLevelArgs(code, code.indexOf('(', fmt));
+        return { counted: true, idents: identsIn(args[k] ?? '') };
+      }
+      return { counted: true, idents: [] };
+    }
+    // %-format: the k-th conversion in the string is the k-th argument after `%`.
+    const pct = /%[-+ 0#]*\d*(?:\.\d+)?[dis]$/.exec(before);
+    if (pct) {
+      const k = (inString.match(/%[-+ 0#]*\d*(?:\.\d+)?[dis]/g) || []).length - 1;
+      const after = code.slice(m.index);
+      const op = /%[ \t]*(\(|[A-Za-z_])/.exec(after);
+      if (op) {
+        const at = m.index + op.index + op[0].length - 1;
+        const args = code[at] === '(' ? topLevelArgs(code, at) : [code.slice(at).split(/[^\w.]/)[0]];
+        return { counted: true, idents: identsIn(args[k] ?? '') };
+      }
+      return { counted: true, idents: [] };
+    }
+    // The count right AFTER the phrase: `f"all checks passed ({n_ok})"`, `"checks ran: %d" % n`.
+    const tail = text.slice(m.index + m[0].length);
+    const tbrace = /^[ \t:=(]*\{([^{}]*?)(?:[!:][^{}]*)?\}/.exec(tail);
+    if (tbrace && tbrace[1].trim()) return { counted: true, idents: identsIn(tbrace[1]) };
+    const tpct = /^[ \t:=(]*%[-+ 0#]*\d*[dis]/.exec(tail);
+    if (tpct) {
+      const k = ((inString + m[0]).match(/%[-+ 0#]*\d*(?:\.\d+)?[dis]/g) || []).length;
+      const after = code.slice(m.index);
+      const op = /%[ \t]*(\(|[A-Za-z_])/.exec(after);
+      if (op) {
+        const at = m.index + op.index + op[0].length - 1;
+        const args = code[at] === '(' ? topLevelArgs(code, at) : [code.slice(at).split(/[^\w.]/)[0]];
+        return { counted: true, idents: identsIn(args[k] ?? '') };
+      }
+      return { counted: true, idents: [] };
+    }
+    // `print(n, "checks ran")`: the string opens right after a comma, with the phrase first.
+    const lead = /,[ \t]*[rRbBuUfF]{0,2}(["'])[ \t]*$/.exec(before);
+    if (lead) {
+      const call = code.slice(0, lead.index);
+      const open = call.lastIndexOf('(');
+      const args = open === -1 ? [] : call.slice(open + 1).split(',');
+      return { counted: true, idents: identsIn(args[args.length - 1] ?? '') };
+    }
+  }
+  return { counted: false, idents: [] };
+}
+
+const EXIT = /\b(?:raise|SystemExit|sys\.exit|os\._exit|exit|quit)\b/;
+
+// A zero test on `v` (a regex source for one identifier, or any identifier).
+const zeroTest = (v) => new RegExp(
+  String.raw`\bnot[ \t]*\(?[ \t]*(?:len[ \t]*\([ \t]*)?${v}\b`
+  + String.raw`|(?:\blen[ \t]*\([ \t]*${v}[ \t]*\)|(?<![\w.])${v}\b)[ \t]*(?:==[ \t]*0\b|<[ \t]*1\b|<=[ \t]*0\b|!=)`);
+// A truthy test on `v` inside an exit expression: `sys.exit(0 if ran and not fails else 1)`.
+const truthyInExit = (v) => new RegExp(String.raw`\bif[ \t]+(?:len[ \t]*\([ \t]*)?${v}\b[ \t]*\)?[ \t]*(?:and|else)\b|\band[ \t]+(?:len[ \t]*\([ \t]*)?${v}\b[ \t]*\)?[ \t]*else\b`);
+// A call whose first argument compares `v`: `ok(ran == EXPECTED, ...)`, `ok(len(checks) > 0, ...)`.
+const comparedInCall = (v) => new RegExp(String.raw`\b[A-Za-z_]\w*[ \t]*\([ \t]*(?:len[ \t]*\([ \t]*)?${v}\b[ \t]*\)?[ \t]*(?:==|>=|>)`);
+
+// Physical lines joined into logical ones wherever a bracket is still open or a line ends in a
+// backslash, so `raise SystemExit(\n    1 if failed or not checks else 0)` reads as one
+// statement. Safe on `code` only, where strings and comments are already blank.
+function logicalLines(lines) {
+  const out = [];
+  let cur = '';
+  let depth = 0;
+  for (const l of lines) {
+    cur = cur ? `${cur} ${l.trim()}` : l;
+    for (const c of l) { if ('([{'.includes(c)) depth++; else if (')]}'.includes(c)) depth = Math.max(0, depth - 1); }
+    if (depth === 0 && !/\\[ \t]*$/.test(l)) { out.push(cur); cur = ''; }
+  }
+  if (cur) out.push(cur);
+  return out;
+}
+
+const indentOf = (l) => l.length - l.replace(/^[ \t]+/, '').length;
+
+function guards(lines, v, maxIndent) {
+  const zero = zeroTest(v);
+  const truthy = truthyInExit(v);
+  const cmp = comparedInCall(v);
+  for (let i = 0; i < lines.length; i++) {
+    const l = lines[i];
+    if (!l.trim() || indentOf(l) > maxIndent) continue;
+    if (EXIT.test(l) && (zero.test(l) || truthy.test(l))) return true;
+    if (/^[ \t]*(?:if|elif)\b/.test(l) && zero.test(l)) {
+      const rest = l.slice(l.lastIndexOf(':') + 1);
+      let next = '';
+      for (let j = i + 1; j < lines.length; j++) if (lines[j].trim()) { next = lines[j]; break; }
+      if (EXIT.test(rest) || EXIT.test(next)) return true;
+    }
+    if (cmp.test(l)) return true;
+  }
+  return false;
+}
+
+export function checkCounter(section) {
+  const regions = pythonRegions(section).filter((r) => r.trim());
+  if (!regions.length) return { python: false, reports: false, guard: false, counter: [] };
+  let reports = false;
+  let guard = false;
+  const counter = [];
+  const codeLines = [];
+  const found = [];
+  let maxIndent = 0;
+  for (const r of regions) {
+    const { code, text } = maskPython(r);
+    const cl = code.split('\n');
+    const tl = text.split('\n');
+    codeLines.push(cl);
+    for (let i = 0; i < tl.length; i++) {
+      const c = countOnLine(tl[i], cl[i] ?? '');
+      if (c.counted) { reports = true; found.push(c.idents); maxIndent = Math.max(maxIndent, indentOf(cl[i] ?? '')); }
+    }
+  }
+  if (reports) {
+    const all = codeLines.flatMap(logicalLines);
+    const idents = [...new Set(found.flat())];
+    counter.push(...idents);
+    guard = idents.length
+      ? idents.some((v) => guards(all, reEsc(v), maxIndent))
+      : guards(all, String.raw`[A-Za-z_]\w*`, maxIndent);
+  }
+  return { python: true, reports, guard, counter };
+}
 // The flattening matters: a blank line inside a list fence carries the list's two spaces, and
 // comparing "x\n  " against "x\n" refused two copies that pandoc and bash both read as the
 // same payload. A review reproduced that.
